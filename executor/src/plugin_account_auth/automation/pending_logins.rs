@@ -4,6 +4,7 @@
 use super::{retry_delay, DISCOVERY_BATCH_SIZE};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -13,11 +14,13 @@ use tokio::{
 };
 
 pub(super) type Target = (u64, String);
+const LOCAL_TARGET_LIMIT: usize = 256;
 
 pub(in crate::plugin_account_auth) struct PendingLogins {
     state: Mutex<PendingLoginState>,
     ready: Notify,
     owner: watch::Sender<u64>,
+    pub(in crate::plugin_account_auth) retry_local: watch::Sender<()>,
 }
 
 impl Default for PendingLogins {
@@ -26,6 +29,7 @@ impl Default for PendingLogins {
             state: Mutex::default(),
             ready: Notify::new(),
             owner: watch::channel(0).0,
+            retry_local: watch::channel(()).0,
         }
     }
 }
@@ -136,6 +140,8 @@ impl Drop for ActionGate {
 struct PendingLoginState {
     revision: u64,
     entries: HashMap<Target, PendingLogin>,
+    local: HashMap<(PathBuf, String), watch::Sender<()>>,
+    unbound: BTreeMap<Target, Instant>,
     processing: HashSet<Target>,
     actions: HashMap<u64, Weak<ActionState>>,
     registered: BTreeMap<Target, Instant>,
@@ -278,6 +284,8 @@ impl PendingLoginState {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.local.clear();
+        self.unbound.clear();
         self.processing.clear();
         self.actions.clear();
         self.registered.clear();
@@ -373,9 +381,89 @@ impl Drop for PendingLoginBatch {
 }
 
 impl PendingLogins {
+    // Never reuse a targeted or inconclusive lookup as proof of an empty account set.
+    pub(in crate::plugin_account_auth) fn observe_status(
+        &self,
+        revision: u64,
+        id: u64,
+        slug: &str,
+        response: &serde_json::Value,
+    ) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision {
+            return;
+        }
+        let key = (id, slug.to_owned());
+        state.unbound.remove(&key);
+        if response
+            .get("status")
+            .is_some_and(serde_json::Value::is_null)
+            || response["managedState"] == "disabled" && response["probeOutcome"] == "confirmed"
+        {
+            // Eviction simply requires a fresh status probe. Never scan on a detail refresh.
+            if state.unbound.len() == LOCAL_TARGET_LIMIT {
+                state.unbound.pop_first();
+            }
+            state
+                .unbound
+                .insert(key, Instant::now() + Duration::from_secs(15));
+        }
+    }
+
+    pub(in crate::plugin_account_auth) fn take_unbound(&self, id: u64, slug: &str) -> bool {
+        self.state
+            .lock()
+            .expect("pending plugin logins")
+            .unbound
+            .remove(&(id, slug.to_owned()))
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    pub(in crate::plugin_account_auth) fn begin_local(
+        &self,
+        revision: u64,
+        key: (PathBuf, String),
+    ) -> Option<watch::Receiver<()>> {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision
+            || (state.local.len() >= LOCAL_TARGET_LIMIT && !state.local.contains_key(&key))
+        {
+            return None;
+        }
+        let (cancel, ticket) = watch::channel(());
+        state.local.insert(key, cancel);
+        Some(ticket)
+    }
+
+    pub(in crate::plugin_account_auth) fn finish_local(
+        &self,
+        key: &(PathBuf, String),
+        ticket: Option<&watch::Receiver<()>>,
+    ) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if ticket.is_none_or(|ticket| ticket.has_changed().is_ok()) {
+            state.local.remove(key);
+        }
+    }
+
+    pub(in crate::plugin_account_auth) fn local_pending(&self, key: &(PathBuf, String)) -> bool {
+        self.state
+            .lock()
+            .expect("pending plugin logins")
+            .local
+            .contains_key(key)
+    }
+
+    pub(in crate::plugin_account_auth) fn registering(&self, id: u64, slug: &str) -> bool {
+        let state = self.state.lock().expect("pending plugin logins");
+        let key = (id, slug.to_owned());
+        state.entries.contains_key(&key) || state.processing.contains(&key)
+    }
+
     pub(in crate::plugin_account_auth) fn submit(&self, installed_id: u64, connector_slug: String) {
         let mut state = self.state.lock().expect("pending plugin logins");
         let key = (installed_id, connector_slug);
+        state.unbound.remove(&key);
         state.remove_registered(&key);
         state.set_entry(
             key,
@@ -593,6 +681,26 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         task::{Context, Poll, Wake, Waker},
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn empty_status_is_single_use_and_scoped_to_owner_installation_and_connector() {
+        let logins = PendingLogins::default();
+        let empty = serde_json::json!({"status":null});
+        for slug in ["mail", "calendar"] {
+            logins.observe_status(0, 42, slug, &empty);
+        }
+        assert!(!logins.take_unbound(43, "mail"));
+        assert!(logins.take_unbound(42, "mail"));
+        assert!(!logins.take_unbound(42, "mail"));
+        assert!(logins.take_unbound(42, "calendar"));
+        logins.observe_status(0, 42, "mail", &empty);
+        tokio::time::advance(Duration::from_secs(16)).await;
+        assert!(!logins.take_unbound(42, "mail"));
+        logins.observe_status(0, 42, "mail", &empty);
+        logins.clear_owner();
+        logins.observe_status(0, 42, "mail", &empty);
+        assert!(!logins.take_unbound(42, "mail"));
+    }
 
     #[derive(Default)]
     struct CountWake(AtomicUsize);

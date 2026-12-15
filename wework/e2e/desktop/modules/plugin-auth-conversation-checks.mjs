@@ -5,7 +5,8 @@ import { managedRoot } from './managed-plugin-root.mjs'
 import { verifyPluginAuthDetailRefresh } from './plugin-auth-detail-refresh.mjs'
 import { verifyConversationQrAuthorization } from './plugin-conversation-auth.mjs'
 import { verifyLocalPluginLogin } from './plugin-auth-local-install.mjs'
-import { waitForLogPattern } from './shared.mjs'
+import { expectPluginLog } from './plugin-regression-fixture.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 
 export async function assertLocalLoginComplete(control) {
   const page = JSON.parse(await control.command('snapshot', 'body'))
@@ -155,15 +156,13 @@ async function verifyScopedQrLogin({
   )
   const login = await control.command('waitFor', manage, { enabled: true, text: '登录' })
   assert.equal(login.trim(), '登录')
-  let recoveryOffset
   try {
     await writeFile(failedExport, 'reject managed QR export')
-    const fromOffset = (await readFile(executorLog, 'utf8')).length
-    await control.command('clickWhenEnabled', manage)
-    await waitForLogPattern(
+    await expectPluginLog(
       executorLog,
-      new RegExp(`${enrollment} ok=false code=plugin_auth_provider_unavailable`),
-      { fromOffset }
+      `${enrollment} ok=false code=plugin_auth_provider_unavailable`,
+      () => control.command('clickWhenEnabled', manage),
+      DEFAULT_STEP_TIMEOUT_MS
     )
     await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
     await assertLocalLoginComplete(control)
@@ -176,14 +175,18 @@ async function verifyScopedQrLogin({
       'Managed export failure lost local QR auth'
     )
     await captureScreenshot(control, 'plugin-auth-scoped-qr-managed-export-failure.png', 'body')
-    recoveryOffset = (await readFile(executorLog, 'utf8')).length
+    await expectPluginLog(
+      executorLog,
+      `${enrollment} ok=true`,
+      async () => {
+        await rm(failedExport)
+        await signalAutomaticRetry()
+      },
+      DEFAULT_STEP_TIMEOUT_MS
+    )
   } finally {
     await rm(failedExport, { force: true })
   }
-  await signalAutomaticRetry()
-  await waitForLogPattern(executorLog, new RegExp(`${enrollment} ok=true`), {
-    fromOffset: recoveryOffset,
-  })
   const managedResult = await call('health', 'managed')
   assert.equal(managedResult.status, 'ok', 'Background QR registration did not recover')
   assert.equal(managedResult.managedState, 'ready')

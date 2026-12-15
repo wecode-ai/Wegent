@@ -56,6 +56,7 @@ export interface LocalConnectorAuthResult {
   verificationUrl?: string | null
   userCode?: string | null
   localAvailable?: boolean | null
+  localSyncPending?: boolean
   managedState?: ManagedConnectorAuthState | null
   probeOutcome?: 'confirmed' | 'retryable_failure' | 'reauth_required'
   actionScope?: 'local' | 'managed'
@@ -89,6 +90,11 @@ export interface LocalConnectorAuthTarget {
   actionScope?: 'local' | 'managed'
   accountId?: string | null
   connectionId?: string | null
+}
+
+type StartTarget = LocalConnectorAuthTarget & {
+  /** Try the existing CLI credential without starting an interactive login. */
+  reuseLocalAuth?: boolean
 }
 
 export interface LocalConnectorAuthTransport {
@@ -129,9 +135,14 @@ export function pluginLocalConnectorAuthTarget(
     : null
 }
 
-/** An isolated OAuth source must be authorized separately from the user's local CLI. */
+/** Isolated OAuth and targeted account recovery need their own authorization proof. */
 export function canSyncLocalLogin(target: LocalConnectorAuthTarget): boolean {
-  return target.purpose === 'managed_recovery' && !target.localAuth?.managedRecovery
+  return (
+    target.purpose === 'managed_recovery' &&
+    !target.localAuth?.managedRecovery &&
+    !target.accountId &&
+    !target.connectionId
+  )
 }
 
 interface LocalConnectorAuthHealthOptions {
@@ -184,7 +195,7 @@ export function clearLocalConnectorAuthHealthCache(): void {
 
 async function callLocalConnectorAuth(
   method: 'health' | 'start' | 'poll' | 'cancel' | 'logout',
-  target: LocalConnectorAuthTarget,
+  target: StartTarget,
   sessionId?: string | null,
   prepareRuntime = false
 ): Promise<LocalConnectorAuthResult> {
@@ -200,6 +211,9 @@ async function callLocalConnectorAuth(
       ...(prepareRuntime ? { prepareRuntime: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
       ...(target.purpose ? { purpose: target.purpose } : {}),
+      ...(method === 'start' && target.purpose === 'local_with_sync' && target.reuseLocalAuth
+        ? { reuseLocalAuth: true }
+        : {}),
       ...(target.actionScope ? { actionScope: target.actionScope } : {}),
       ...(target.accountId ? { accountId: target.accountId } : {}),
       ...(target.connectionId ? { connectionId: target.connectionId } : {}),
@@ -267,7 +281,7 @@ export function localConnectorAuthHealth(
   return request
 }
 
-export function localConnectorAuthStart(target: LocalConnectorAuthTarget) {
+export function localConnectorAuthStart(target: StartTarget) {
   return callLocalConnectorAuth('start', target)
 }
 

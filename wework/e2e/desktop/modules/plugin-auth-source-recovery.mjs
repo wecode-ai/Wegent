@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
-import { open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import {
+  observePluginLog,
+  pathExists,
+  requestPluginExecutor,
+  until,
+} from './plugin-regression-fixture.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { holdPluginWriteLease } from './plugin-write-lease.mjs'
 import { assertLocalLoginComplete } from './plugin-auth-conversation-checks.mjs'
@@ -586,6 +591,17 @@ async function verifyIsolatedBrowserRecovery({
     assert.ok(removed > 0, 'The target routing projection was not removed')
     await writeFile(browserGate, 'hold first browser')
     await writeFile(exportGate, 'hold source before staging')
+    const stale = await requestPluginExecutor(control, 'runtime.local_connector_auth.start', {
+      pluginKey: slug,
+      connectorSlug: 'isolated',
+      actionScope: 'managed',
+      purpose: 'local_with_sync',
+    })
+    assert.equal(
+      stale.payload.error?.code,
+      'plugin_auth_invalid_request',
+      'A stale connector descriptor must not route isolated OAuth through ordinary local login'
+    )
     const first = await auth('start')
     const [opened] = await until(
       readEvents,
@@ -648,12 +664,18 @@ async function verifyIsolatedBrowserRecovery({
       'The isolated connector did not offer login after disconnect',
       5_000
     )
-    // The provider revocation worker runs every 15s. Staging a new grant is fenced until then.
+    // The provider worker runs every 15s. Wait locally before checking the committed result.
+    await until(
+      () => pathExists(join(homePath, 'isolated-revoked')),
+      Boolean,
+      'The isolated OAuth provider did not receive revocation',
+      20_000
+    )
     await until(
       () => connectionFor('isolated'),
       value => value?.status === 'disconnected' && value.provider_revocation === 'revoked',
       'The previous isolated OAuth grant was not revoked before reconnect',
-      20_000
+      3_000
     )
     await control.command('clickWhenEnabled', manage)
     await control.command('waitFor', manage, { enabled: true, text: '退出登录', timeoutMs: 10_000 })
@@ -671,18 +693,11 @@ async function verifyIsolatedBrowserRecovery({
 }
 
 export async function observeSourceNotification(path) {
-  let file = await open(path, 'r')
-  let offset = (await file.stat()).size
-  let remainder = ''
-  const buffer = Buffer.alloc(64 * 1024)
+  const log = await observePluginLog(path)
   const observed = new Set()
   return {
     async received(requestId, event = 'plugin auth source recovery notification received', code) {
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
-      offset += bytesRead
-      const lines = (remainder + buffer.toString('utf8', 0, bytesRead)).split('\n')
-      remainder = lines.pop().slice(-512)
-      for (const line of lines) {
+      for (const line of await log.read()) {
         const id = line.match(/request_id=([a-f0-9]{64})/)?.[1]
         if (
           id &&
@@ -699,20 +714,10 @@ export async function observeSourceNotification(path) {
           if (reason) remember(`${kind}:${id}:${reason}`)
         }
       }
-      if (bytesRead < buffer.length) {
-        const current = await stat(path)
-        const opened = await file.stat()
-        if (current.ino !== opened.ino || current.dev !== opened.dev) {
-          await file.close()
-          file = await open(path, 'r')
-          offset = 0
-          remainder = ''
-        }
-      }
       return observed.has(
         `${event.includes('notification received') ? 'notification' : 'deferred'}:${requestId}${code ? `:${code}` : ''}`
       )
     },
-    close: () => file.close(),
+    close: log.close,
   }
 }

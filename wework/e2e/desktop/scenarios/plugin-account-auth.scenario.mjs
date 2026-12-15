@@ -903,6 +903,7 @@ export async function createDesktopScenario({
       await check()
       if (checkpoint === 'plugin-account-auth-password') {
         await verifyPluginNativeAuth({
+          api,
           cloud,
           control,
           proxy: nativeProxy,

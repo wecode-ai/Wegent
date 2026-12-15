@@ -655,16 +655,30 @@ async fn registration_deadline_includes_target_admission_and_leaves_other_packag
         Ok(())
     }));
     held.await.unwrap();
-    let mut queued = Request::LocalLogin {
-        root: root.clone(),
-        slug: "mail".to_owned(),
+    let connected = Arc::new(AtomicBool::new(true));
+    let transport = Transport::default();
+    *transport.1.lock().unwrap() = Some(json!({"user_id":42}));
+    let _running = super::super::broker::start(transport, temp.path().to_owned(), connected, false)
+        .await
+        .unwrap();
+    queue_login(&root, "mail", AuthorizationScope::capture());
+    assert!(login_pending(&root, "mail"));
+    let other_plugin = ResolvedConnector {
+        id: 43,
+        root: &other,
+        slug: "other",
         scope: AuthorizationScope::capture(),
-        deadline: Instant::now(),
     };
-    assert_eq!(
-        queued.prepare().await,
-        Err(AuthError("plugin_auth_timeout"))
-    );
+    let status = tokio::time::timeout(
+        Duration::from_secs(1),
+        other_plugin.exchange("status", &Value::Null, None),
+    )
+    .await
+    .expect("a blocked login must not occupy the lifecycle worker")
+    .unwrap();
+    assert_eq!(status["status"], "ok");
+    background::cancel(&root, "mail");
+    assert!(!login_pending(&root, "mail"));
     let (expired, available) = tokio::join!(
         register(&root, "mail", &Value::Null, None, Duration::from_millis(50)),
         tokio::time::timeout(Duration::from_secs(1), exchange(&other, "mail", "status")),
@@ -695,7 +709,9 @@ async fn late_login_success_from_previous_owner_does_not_register_or_report_succ
     );
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request::Exchange {
+        .send(Request {
+            projection: None,
+            ticket: None,
             payload: json!({"installed_plugin_id":42,"connector_slug":"mail","action":"login"}),
             account_scope: scope,
             reply,
@@ -727,7 +743,9 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     let payload = json!({"installed_plugin_id":42,"connector_slug":"mail","action":"logout"});
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request::Exchange {
+        .send(Request {
+            projection: None,
+            ticket: None,
             payload: payload.clone(),
             account_scope: Some(json!({"user_id": "previous-owner"})),
             reply,
@@ -741,7 +759,9 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     assert!(transport.0.lock().unwrap().is_empty());
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request::Exchange {
+        .send(Request {
+            projection: None,
+            ticket: None,
             payload: payload.clone(),
             account_scope: None,
             reply,
@@ -752,7 +772,9 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     connected.store(false, Ordering::Release);
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request::Exchange {
+        .send(Request {
+            projection: None,
+            ticket: None,
             payload: payload.clone(),
             account_scope: None,
             reply,
@@ -890,4 +912,71 @@ fn account_auth_only_connector_resolves_only_when_local_auth_is_not_required() {
         ),
         Ok(Some(77))
     );
+}
+
+#[tokio::test]
+async fn stalled_login_preserves_logout_order_but_cannot_fill_other_installations_slots() {
+    use super::super::{transport::PluginAuthFuture, PluginAuthTransport};
+    #[derive(Clone, Default)]
+    struct HeldLogin {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        logout: Arc<AtomicBool>,
+    }
+    impl PluginAuthTransport for HeldLogin {
+        fn exchange<'a>(&'a self, _: &'a str, payload: Value, _: Duration) -> PluginAuthFuture<'a> {
+            Box::pin(async move {
+                if payload["action"] == "login" {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                } else if payload["action"] == "logout" {
+                    self.logout.store(true, Ordering::Release);
+                }
+                Ok(json!({"success":true,"status":"ok"}))
+            })
+        }
+    }
+    let gate = HeldLogin::default();
+    let (cancel, receiver) = watch::channel(false);
+    let (sender, task) = start(
+        gate.clone(),
+        Arc::new(AtomicBool::new(true)),
+        receiver,
+        mpsc::channel(16).0,
+        Arc::default(),
+    );
+    let submit =
+        |id: u64, action: &str| {
+            let (reply, result) = oneshot::channel();
+            sender.try_send(Request {
+            payload: json!({"installed_plugin_id":id,"connector_slug":"mail","action":action}),
+            account_scope: None, projection: None, ticket: None, reply,
+        }).unwrap();
+            result
+        };
+    let login = submit(42, "login");
+    tokio::time::timeout(Duration::from_secs(1), gate.started.notified())
+        .await
+        .unwrap();
+    drop(login);
+    let logout = submit(42, "logout");
+    let pressure: Vec<_> = (0..MAX_REQUESTS - 2)
+        .map(|_| submit(42, "status"))
+        .collect();
+    let independent = tokio::time::timeout(Duration::from_secs(1), submit(43, "status"))
+        .await
+        .expect("another plugin must have capacity even when the first is saturated")
+        .unwrap()
+        .unwrap();
+    assert_eq!(independent["status"], "ok");
+    assert!(!gate.logout.load(Ordering::Acquire));
+    gate.release.notify_one();
+    assert_eq!(logout.await.unwrap().unwrap()["status"], "ok");
+    assert!(gate.logout.load(Ordering::Acquire));
+    assert_eq!(
+        pressure.into_iter().next_back().unwrap().await.unwrap(),
+        Err(AuthError("plugin_auth_busy_retry_later"))
+    );
+    cancel.send_replace(true);
+    task.await.unwrap();
 }

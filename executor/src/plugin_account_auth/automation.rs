@@ -483,6 +483,7 @@ impl Reconciler {
             return;
         }
         self.retry_signal_value = Some(value);
+        self.pending_logins.retry_local.send_replace(());
         self.retries.clear();
         self.failures.clear();
         self.pending_logins
@@ -501,7 +502,7 @@ fn select_installed_targets(owned: &[u64], requested: &[u64]) -> Vec<u64> {
     ids
 }
 
-fn retry_delay(attempt: u32) -> Duration {
+pub(super) fn retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(match attempt {
         1 => 30,
         2 => 60,

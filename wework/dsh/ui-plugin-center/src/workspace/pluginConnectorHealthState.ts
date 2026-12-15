@@ -13,6 +13,7 @@ import {
   localConnectorAuthHealth,
   localConnectorAuthDisplayState,
   pluginLocalConnectorAuthTarget,
+  type LocalConnectorAuthTarget,
   type PluginConnectorAuthState,
 } from '@/api/local/localConnectorAuth'
 import { getErrorMessage } from '@/lib/error-message'
@@ -36,12 +37,16 @@ interface HealthReadReceipt {
   isCurrent(): boolean
 }
 
+// An ambiguous managed account must never become an untargeted login or logout.
+type ManagedBinding = Pick<LocalConnectorAuthTarget, 'accountId' | 'connectionId'> | 'ambiguous'
+
 export function createPluginConnectorHealthState(key: string) {
   let input: HealthInput | undefined
-  let snapshot: { states: Record<string, PluginConnectorAuthState>; error: string | null } = {
-    states: {},
-    error: null,
-  }
+  let snapshot: {
+    states: Record<string, PluginConnectorAuthState>
+    bindings: Record<string, ManagedBinding | undefined>
+    error: string | null
+  } = { states: {}, bindings: {}, error: null }
   let generation = 0
   let request = 0
   let operation = 0
@@ -76,8 +81,8 @@ export function createPluginConnectorHealthState(key: string) {
     if (!latest || !observers.size) return Promise.resolve(null)
     const read = ++request
     if (!latest.usableOnThisDevice) {
-      if (Object.keys(snapshot.states).length || snapshot.error)
-        publish({ states: {}, error: null })
+      if (Object.keys(snapshot.bindings).length || snapshot.error)
+        publish({ states: {}, bindings: {}, error: null })
       return Promise.resolve(null)
     }
     if (latest.busy) return Promise.resolve(null)
@@ -94,28 +99,49 @@ export function createPluginConnectorHealthState(key: string) {
       return target ? [{ connector, target }] : []
     })
     if (!connectors.length) {
-      if (Object.keys(snapshot.states).length || snapshot.error)
-        publish({ states: {}, error: null })
+      if (Object.keys(snapshot.bindings).length || snapshot.error)
+        publish({ states: {}, bindings: {}, error: null })
       return Promise.resolve(null)
     }
     const version = generation
     const action = operation
     const pending: Promise<HealthReadReceipt | null> = Promise.all(
       connectors.map(async ({ connector, target }) => {
+        const slug = connector.slug
+        let binding = target.purpose === 'managed_recovery' ? snapshot.bindings[slug] : undefined
         try {
           const health = await localConnectorAuthHealth(target, { bypassCache })
           if (target.purpose === 'managed_recovery') {
-            // A background refresh must not undo a verified local login while export is pending.
-            if (health.localAvailable === true && !health.connectionId && canSyncLocalLogin(target))
-              return [connector.slug, 'connected', null] as const
+            const unavailable =
+              health.managedState === 'unavailable' && health.probeOutcome === 'retryable_failure'
+            if (health.reasonCode === 'plugin_auth_account_selection_required')
+              binding = 'ambiguous'
+            else if (health.accountId || health.connectionId)
+              binding = { accountId: health.accountId, connectionId: health.connectionId }
+            else if (health.probeOutcome !== 'retryable_failure') binding = undefined
+            // A healthy CLI alone does not override an explicit disconnect or opt into sync.
+            const previous = snapshot.states[slug]
+            const localFirst =
+              health.localSyncPending ||
+              (unavailable && previous !== 'disabled' && previous !== 'local_only')
             if (
-              health.managedState === 'unavailable' &&
-              health.probeOutcome === 'retryable_failure'
+              localFirst &&
+              !binding &&
+              canSyncLocalLogin(target) &&
+              health.localAvailable !== false
             )
               return [
-                connector.slug,
+                slug,
+                health.localAvailable === true ? 'connected' : null,
+                null,
+                binding,
+              ] as const
+            if (unavailable)
+              return [
+                slug,
                 health.localAvailable === false ? 'disconnected' : null,
                 null,
+                binding,
               ] as const
           }
           const state = localConnectorAuthDisplayState(health)
@@ -127,12 +153,13 @@ export function createPluginConnectorHealthState(key: string) {
                   })
                 : latest.t('workbench.plugins_local_auth_health_failed')
             )
-          return [connector.slug, state, null] as const
+          return [slug, state, null, binding] as const
         } catch (error) {
           return [
-            connector.slug,
+            slug,
             null,
             getErrorMessage(error, latest.t('workbench.plugins_local_auth_health_failed')),
+            binding,
           ] as const
         }
       })
@@ -141,11 +168,13 @@ export function createPluginConnectorHealthState(key: string) {
       if (read !== request) return followRead(read, version, action)
       publish({
         states: Object.fromEntries(
-          entries.flatMap(([slug, state]) => {
+          entries.flatMap(([slug, state, , binding]) => {
+            if (binding === 'ambiguous') return []
             const known = state ?? snapshot.states[slug]
             return known ? [[slug, known]] : []
           })
         ),
+        bindings: Object.fromEntries(entries.map(([slug, , , binding]) => [slug, binding])),
         error: entries.find(([, , error]) => error)?.[2] ?? null,
       })
       if (read !== request) return followRead(read, version, action)
@@ -204,12 +233,19 @@ export function createPluginConnectorHealthState(key: string) {
     },
     clear() {
       invalidateOperation()
-      publish({ states: {}, error: null })
+      publish({ states: {}, bindings: {}, error: null })
     },
     remember(slug: string, connected: PluginConnectorAuthState) {
       if (!observers.size || !input?.usableOnThisDevice) return
       invalidateOperation()
-      publish({ states: { ...snapshot.states, [slug]: connected }, error: null })
+      publish({
+        states: { ...snapshot.states, [slug]: connected },
+        bindings: {
+          ...snapshot.bindings,
+          [slug]: connected === 'disconnected' ? undefined : snapshot.bindings[slug],
+        },
+        error: null,
+      })
     },
   }
 }

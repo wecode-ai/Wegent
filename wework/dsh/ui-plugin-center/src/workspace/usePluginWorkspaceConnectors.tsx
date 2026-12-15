@@ -17,6 +17,7 @@ import {
   localConnectorAuthHealth,
   localConnectorAuthDisplayState,
   localConnectorAuthLogout,
+  localConnectorAuthStart,
   LocalConnectorAuthLogoutError,
   localQrManageActionFromHealth,
   pluginLocalConnectorAuthTarget,
@@ -280,7 +281,15 @@ export function usePluginWorkspaceConnectors({
         )
       : null
     if (localConnector && target) {
-      let operationTarget = target
+      const binding =
+        target.purpose === 'managed_recovery'
+          ? connectorHealth.getSnapshot().bindings[slug]
+          : undefined
+      if (binding === 'ambiguous') {
+        reportDetailError(t('workbench.plugins_local_auth_health_failed'), 'auth-health')
+        return
+      }
+      let operationTarget = { ...target, ...binding }
       const githubCli = isGithubCliTarget(target)
       const pluginDisplayName =
         plugin && 'raw' in plugin
@@ -300,23 +309,28 @@ export function usePluginWorkspaceConnectors({
         try {
           const stateBeforeLogin = localConnectorAuthBySlug[slug]
           const localLogin =
-            canSyncLocalLogin(target) &&
+            canSyncLocalLogin(operationTarget) &&
             (!stateBeforeLogin ||
               stateBeforeLogin === 'disconnected' ||
+              stateBeforeLogin === 'local_only' ||
               stateBeforeLogin === 'disabled')
           if (localLogin) operationTarget = { ...target, purpose: 'local_with_sync' }
-          const health = await localConnectorAuthHealth(operationTarget, {
-            bypassCache: true,
-            prepareRuntime: true,
-          })
+          // Reuse and enqueue in one local check; only a missing login opens the dialog.
+          const health = localLogin
+            ? await localConnectorAuthStart({ ...operationTarget, reuseLocalAuth: true })
+            : await localConnectorAuthHealth(operationTarget, {
+                bypassCache: true,
+                prepareRuntime: true,
+              })
           if (!detailIsCurrent()) return
           const nextAction = localQrManageActionFromHealth(health)
-          if (nextAction === 'wait') {
-            const state = localConnectorAuthDisplayState(health)
-            if (state) connectorHealth.remember(slug, state)
-            return
-          }
-          if (nextAction === 'retry') {
+          if (
+            nextAction === 'retry' ||
+            (binding?.accountId && health.accountId && health.accountId !== binding.accountId) ||
+            (binding?.connectionId &&
+              health.connectionId &&
+              health.connectionId !== binding.connectionId)
+          ) {
             reportDetailError(
               githubCli
                 ? t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
@@ -327,16 +341,21 @@ export function usePluginWorkspaceConnectors({
             )
             return
           }
-          // Reconnecting a disabled account can find an independent local credential.
-          const reconnect = localLogin && stateBeforeLogin === 'disabled'
-          action = reconnect || nextAction === 'disabled' ? 'login' : nextAction
-          const state = localConnectorAuthDisplayState(health)
-          if (state && !reconnect) connectorHealth.remember(slug, state)
-          // A local probe describes the credential source, not the user's sync intent.
-          if (!localLogin || health.actionScope === 'managed') {
+          if (nextAction === 'wait' || (localLogin && nextAction === 'logout')) {
+            const state = localConnectorAuthDisplayState(health)
+            if (state) connectorHealth.remember(slug, state)
+            return
+          }
+          action = nextAction === 'disabled' ? 'login' : nextAction
+          // A local probe may echo the managed scope without selecting an account.
+          if (
+            !localLogin ||
+            (health.actionScope === 'managed' && (health.accountId || health.connectionId))
+          ) {
             operationTarget = {
               ...target,
-              ...(health.actionScope ? { actionScope: health.actionScope } : {}),
+              ...binding,
+              ...(health.actionScope && !binding ? { actionScope: health.actionScope } : {}),
               ...(health.accountId ? { accountId: health.accountId } : {}),
               ...(health.connectionId ? { connectionId: health.connectionId } : {}),
             }

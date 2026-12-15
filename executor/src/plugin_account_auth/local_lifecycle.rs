@@ -20,102 +20,55 @@ use std::{
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
-    time::{timeout_at, Instant},
 };
 
-type Reply = oneshot::Sender<Result<Value, AuthError>>;
+mod background;
+pub(crate) use background::{login_pending, queue_login};
 
-pub(super) enum Request {
-    Exchange {
-        payload: Value,
-        account_scope: Option<Value>,
-        reply: Reply,
-    },
-    LocalLogin {
-        root: PathBuf,
-        slug: String,
-        scope: AuthorizationScope,
-        deadline: Instant,
-    },
+pub(super) struct Request {
+    payload: Value,
+    account_scope: Option<Value>,
+    projection: Option<StatusProjection>,
+    ticket: Option<watch::Receiver<()>>,
+    reply: oneshot::Sender<Result<Value, AuthError>>,
 }
 
-// Preserve FIFO order with logout, including while the installation is being resolved.
-pub(crate) fn queue_login(root: &Path, slug: &str, scope: AuthorizationScope) {
-    let result = super::broker::lifecycle_sender().and_then(|sender| {
-        sender
-            .try_send(Request::LocalLogin {
-                root: root.to_owned(),
-                slug: slug.to_owned(),
-                scope,
-                // Include queueing and preparation in the gateway's 15s budget.
-                deadline: Instant::now() + Duration::from_secs(15),
-            })
-            .map_err(|_| AuthError("plugin_auth_broker_unavailable"))
-    });
-    if let Err(error) = result {
-        log_login_failure(error);
-    }
+struct StatusProjection {
+    scope: AuthorizationScope,
+    root: PathBuf,
+    slug: String,
+    unbound_query: bool,
 }
 
-fn log_login_failure(error: AuthError) {
-    crate::logging::log_executor_event(
-        "plugin auth background login failed",
-        &[("code", error.0.to_owned())],
-    );
-}
-
-impl Request {
-    async fn prepare(&mut self) -> Result<(Value, Option<Value>), AuthError> {
-        match self {
-            Self::Exchange {
-                payload,
-                account_scope,
-                ..
-            } => Ok((payload.take(), account_scope.take())),
-            Self::LocalLogin {
-                root,
-                slug,
-                scope,
-                deadline,
-            } => {
-                if Instant::now() >= *deadline {
-                    return Err(AuthError("plugin_auth_timeout"));
-                }
-                timeout_at(*deadline, async {
-                    scope.ensure_current()?;
-                    let connector = resolve(root, slug, false, true)
-                        .await?
-                        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
-                    scope.ensure_current()?;
-                    let payload = connector.payload("login", &Value::Null, None).await?;
-                    Ok((payload, scope.account.take()))
-                })
-                .await
-                .map_err(|_| AuthError("plugin_auth_timeout"))?
+impl StatusProjection {
+    async fn apply(self, id: u64, response: Value) -> Result<Value, AuthError> {
+        self.scope.ensure_current()?;
+        if self.unbound_query {
+            if let Some((logins, revision)) = super::broker::authorization_epoch() {
+                self.scope.ensure_current()?;
+                logins.observe_status(revision, id, &self.slug, &response);
             }
         }
-    }
-
-    async fn cancelled(&mut self) {
-        match self {
-            Self::Exchange { reply, .. } => reply.closed().await,
-            Self::LocalLogin { deadline, .. } => tokio::time::sleep_until(*deadline).await,
+        if response["probeOutcome"] != "confirmed"
+            || response["managedState"] == "disabled"
+            || !response["connection_id"].is_string()
+        {
+            return Ok(response);
         }
-    }
-
-    fn finish(self, result: Result<Value, AuthError>) {
-        match (self, result) {
-            (Self::Exchange { reply, .. }, result) => {
-                let _ = reply.send(result);
+        // Serialize the binding write with the next logout, including slow disk I/O.
+        authorization::blocking(move || {
+            self.scope.ensure_current()?;
+            if let (Some(home), Some(account)) = (&self.scope.home, &self.scope.account) {
+                authorization::remember(id, &self.slug, &self.root, &response, home, account)?;
             }
-            (_, Err(error)) => log_login_failure(error),
-            (_, Ok(value)) if value["status"] != "ok" => {
-                log_login_failure(AuthError("plugin_auth_invalid_response"))
-            }
-            _ => {}
-        }
+            Ok(response)
+        })
+        .await
     }
 }
+
+const MAX_REQUESTS: usize = 16;
+const MAX_QUEUED_PER_INSTALLATION: usize = 4;
 
 pub(super) fn start<T: super::PluginAuthTransport>(
     transport: T,
@@ -124,76 +77,121 @@ pub(super) fn start<T: super::PluginAuthTransport>(
     reconcile: mpsc::Sender<ReconciliationRequest>,
     pending_logins: Arc<super::automation::PendingLogins>,
 ) -> (mpsc::Sender<Request>, JoinHandle<()>) {
-    let (sender, mut receiver) = mpsc::channel::<Request>(16);
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    use std::collections::{HashMap, VecDeque};
+
+    let (sender, mut receiver) = mpsc::channel::<Request>(MAX_REQUESTS);
     let task = tokio::spawn(async move {
+        // Keep writes ordered per installation without serializing unrelated plugins.
+        let mut queues = HashMap::<u64, VecDeque<Request>>::new();
+        let mut active = FuturesUnordered::new();
+        let mut outstanding = 0;
         loop {
-            let mut request = tokio::select! {
+            let (id, request) = tokio::select! {
+                biased;
                 _ = cancelled.changed() => break,
-                request = receiver.recv() => match request { Some(value) => value, None => break },
-            };
-            let (payload, account_scope) = tokio::select! {
-                _ = cancelled.changed() => break,
-                result = request.prepare() => match result {
-                    Ok(call) => call,
-                    Err(error) => {
-                        request.finish(Err(error));
+                Some(id) = active.next(), if !active.is_empty() => {
+                    outstanding -= 1;
+                    let queue = queues.get_mut(&id).expect("active installation");
+                    let Some(request) = queue.pop_front() else {
+                        queues.remove(&id);
+                        continue;
+                    };
+                    (id, request)
+                }
+                incoming = receiver.recv(), if outstanding < MAX_REQUESTS => {
+                    let Some(request) = incoming else { break };
+                    let Some(id) = request.payload["installed_plugin_id"].as_u64() else {
+                        let _ = request.reply.send(Err(AuthError("plugin_auth_invalid_request")));
+                        continue;
+                    };
+                    if let Some(queue) = queues.get_mut(&id) {
+                        if queue.len() >= MAX_QUEUED_PER_INSTALLATION {
+                            let _ = request.reply.send(Err(AuthError("plugin_auth_busy_retry_later")));
+                            continue;
+                        }
+                        queue.push_back(request);
+                        outstanding += 1;
                         continue;
                     }
+                    outstanding += 1;
+                    queues.insert(id, VecDeque::new());
+                    (id, request)
                 }
             };
-            if matches!(&request, Request::Exchange {reply, ..} if reply.is_closed()) {
-                continue;
-            }
-            if transport.account_scope() != account_scope {
-                request.finish(Err(AuthError("plugin_auth_execution_cancelled")));
-                continue;
-            }
-            let installed_id = payload["installed_plugin_id"].as_u64();
-            let action = payload["action"].as_str();
-            let scoped = if let Some(id) = installed_id {
-                transport.for_plugin(id, true)
-            } else {
-                transport.clone()
-            };
-            // Native login publishes its targeted registration while holding the write reservation.
-            let target = installed_id.filter(|_| action == Some("logout"));
-            let login_target =
-                installed_id.filter(|_| action == Some("login") && !scoped.uses_native_http());
-            let login_slug = payload["connector_slug"].as_str().map(str::to_owned);
-            let result = if transport.account_scope() != account_scope
-                || scoped.account_scope() != account_scope
-            {
-                Err(AuthError("plugin_auth_execution_cancelled"))
-            } else if !transport.available(connected.load(Ordering::Acquire)) {
-                Err(AuthError("plugin_auth_backend_unavailable"))
-            } else {
-                let gateway = NativeAuthGateway::new(scoped);
-                tokio::select! {
-                    biased;
-                    _ = cancelled.changed() => break,
-                    _ = request.cancelled() => Err(AuthError("plugin_auth_timeout")),
-                    result = gateway.call(
-                        "plugin.auth.local_lifecycle", payload
-                    ) => result,
-                }
-            };
-            let result = if transport.account_scope() != account_scope {
-                Err(AuthError("plugin_auth_execution_cancelled"))
-            } else {
-                result
-            };
-            if result.as_ref().is_ok_and(|result| result["status"] == "ok") {
-                if let (Some(id), Some(slug)) = (login_target, login_slug) {
-                    pending_logins.submit(id, slug);
-                }
-                if let Some(id) = target {
-                    let _ = reconcile.try_send(ReconciliationRequest::Target(id));
-                }
-            }
-            request.finish(result);
+            active.push(dispatch(
+                id,
+                request,
+                &transport,
+                &connected,
+                &reconcile,
+                &pending_logins,
+            ));
         }
     });
     (sender, task)
+}
+
+async fn dispatch<T: super::PluginAuthTransport>(
+    id: u64,
+    request: Request,
+    transport: &T,
+    connected: &AtomicBool,
+    reconcile: &mpsc::Sender<ReconciliationRequest>,
+    pending_logins: &super::automation::PendingLogins,
+) -> u64 {
+    let Request {
+        payload,
+        account_scope,
+        projection,
+        ticket,
+        mut reply,
+    } = request;
+    if reply.is_closed() || ticket.is_some_and(|ticket| ticket.has_changed().is_err()) {
+        return id;
+    }
+    let scoped = transport.for_plugin(id, true);
+    let action = payload["action"].as_str();
+    let logout = action == Some("logout");
+    let read_only = action == Some("status");
+    // Native login publishes registration while holding the write reservation.
+    let login = (action == Some("login") && !scoped.uses_native_http())
+        .then(|| payload["connector_slug"].as_str().map(str::to_owned))
+        .flatten();
+    let result =
+        if transport.account_scope() != account_scope || scoped.account_scope() != account_scope {
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        } else if !transport.available(connected.load(Ordering::Acquire)) {
+            Err(AuthError("plugin_auth_backend_unavailable"))
+        } else {
+            let gateway = NativeAuthGateway::new(scoped);
+            // A submitted login must finish before a subsequent logout can be sent.
+            tokio::select! {
+                _ = reply.closed(), if read_only => return id,
+                result = tokio::time::timeout(Duration::from_secs(15), gateway.call(
+                    "plugin.auth.local_lifecycle", payload
+                )) => result.unwrap_or(Err(AuthError("plugin_auth_timeout"))),
+            }
+        };
+    let result = if transport.account_scope() != account_scope {
+        Err(AuthError("plugin_auth_execution_cancelled"))
+    } else {
+        result
+    };
+    if result.as_ref().is_ok_and(|result| result["status"] == "ok") {
+        if let Some(slug) = login {
+            pending_logins.submit(id, slug);
+        }
+        if logout {
+            let _ = reconcile.try_send(ReconciliationRequest::Target(id));
+        }
+    }
+    let result = match (projection, result) {
+        (Some(projection), Ok(response)) => projection.apply(id, response).await,
+        (_, result) => result,
+    };
+    let _ = reply.send(result);
+    id
 }
 
 /// Return None only for a connector without a managed account adapter.
@@ -211,7 +209,17 @@ pub async fn exchange_target(
         let Some(connector) = resolve(root, slug, action == "logout", true).await? else {
             return Ok(None);
         };
-        connector.exchange(action, target, None).await.map(Some)
+        if action == "logout" {
+            background::cancel(root, slug);
+        }
+        let mut status = connector.exchange(action, target, None).await?;
+        if action == "status"
+            && super::broker::authorization_epoch()
+                .is_some_and(|(logins, _)| logins.registering(connector.id, slug))
+        {
+            status["localSyncPending"] = json!(true);
+        }
+        Ok(Some(status))
     })
     .await
 }
@@ -239,6 +247,11 @@ pub(crate) async fn register(
             let connector = resolve(root, slug, false, true)
                 .await?
                 .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+            background::cancel(root, slug);
+            if proof.is_none() {
+                authorization::mark_login(connector.id, slug, connector.scope.clone(), None)
+                    .await?;
+            }
             connector.exchange("login", target, proof).await?;
             Ok(connector)
         })
@@ -262,6 +275,8 @@ pub(crate) async fn revoke(
         let Some(connector) = resolve(root, slug, true, true).await? else {
             return Ok(None);
         };
+        scope.ensure_current()?;
+        background::cancel(root, slug);
         let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
         let response = connector.exchange("logout", &Value::Null, None).await?;
         Ok(Some((response, cleanup)))
@@ -355,14 +370,31 @@ impl ResolvedConnector<'_> {
         target: &Value,
         proof: Option<&AuthorizedAttempt>,
     ) -> Result<Value, AuthError> {
-        let (id, root, slug) = (self.id, self.root, self.slug);
         let payload = self.payload(action, target, proof).await?;
+        let response = self.send(payload, None).await?;
+        project_managed_response(&response, action)
+    }
+
+    async fn send(
+        &self,
+        payload: Value,
+        ticket: Option<watch::Receiver<()>>,
+    ) -> Result<Value, AuthError> {
+        self.scope.ensure_current()?;
         let sender = super::broker::lifecycle_sender()?;
         let (reply, result) = oneshot::channel();
         sender
-            .try_send(Request::Exchange {
+            .try_send(Request {
+                projection: (payload["action"] == "status").then(|| StatusProjection {
+                    scope: self.scope.clone(),
+                    root: self.root.to_owned(),
+                    slug: self.slug.to_owned(),
+                    unbound_query: payload["account_id"].is_null()
+                        && payload["connection_id"].is_null(),
+                }),
                 payload,
                 account_scope: self.scope.account.clone(),
+                ticket,
                 reply,
             })
             .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
@@ -370,24 +402,7 @@ impl ResolvedConnector<'_> {
             .await
             .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
         self.scope.ensure_current()?;
-        let projected = project_managed_response(&response, action)?;
-        if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
-            if let (Some(home), Some(scope)) = (&self.scope.home, &self.scope.account) {
-                let (home, scope, root, slug, response) = (
-                    home.clone(),
-                    scope.clone(),
-                    root.to_owned(),
-                    slug.to_owned(),
-                    response.clone(),
-                );
-                super::authorization::blocking(move || {
-                    super::authorization::remember(id, &slug, &root, &response, &home, &scope)
-                })
-                .await?;
-                self.scope.ensure_current()?;
-            }
-        }
-        Ok(projected)
+        Ok(response)
     }
 }
 

@@ -423,6 +423,8 @@ fn registration_fixture() -> (tempfile::TempDir, Value) {
 
 #[tokio::test]
 async fn expired_intent_does_not_suppress_the_next_login() {
+    // This fixture pins its inventory across both discovery passes.
+    let _activation = crate::services::capability_activation::activate().await;
     let (home, package) = registration_fixture();
     let intents = |id: &str| {
         json!({"success": true, "migrations": [{

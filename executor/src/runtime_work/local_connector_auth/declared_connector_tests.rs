@@ -47,3 +47,39 @@ async fn local_login_preserves_the_plugin_result_without_a_cloud_broker() {
     assert!(result.get("managedState").is_none());
     assert!(result.get("reasonCode").is_none());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_rechecks_the_local_credential_and_rejects_isolated_recovery() {
+    let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    fs::create_dir(root.join(".codex-plugin")).unwrap();
+    let path = root.join(".codex-plugin/plugin.json");
+    let mut manifest = json!({"name":"example","connectors":[{
+        "slug":"mail","accountAuth":{"credentialType":"oauth2",
+            "localEnvironment":{"AUTH_HOME":{"type":"directory"}}},
+        "localAuth":{"kind":"local_qr","health":["auth.sh","ok"],
+            "start":["auth.sh","need_scan"],"poll":["auth.sh","ok"]}
+    }]});
+    fs::write(&path, manifest.to_string()).unwrap();
+    fs::write(root.join("auth.sh"), r#"printf '{"status":"%s"}' "$1""#).unwrap();
+    let target = json!({"pluginKey":"example","connectorSlug":"mail","pluginRoot":root,
+        "purpose":"local_with_sync","actionScope":"managed","reuseLocalAuth":true});
+    assert_eq!(start(target.clone()).await.unwrap()["status"], "ok");
+    let auth = &mut manifest["connectors"][0]["localAuth"];
+    auth["health"][1] = json!("need_login");
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert_eq!(start(target.clone()).await.unwrap()["status"], "need_login");
+    let auth = &mut manifest["connectors"][0]["localAuth"];
+    auth["kind"] = json!("browser_oauth");
+    auth["managedRecovery"] = json!({"sourceDirectoryEnvironment":"AUTH_HOME"});
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert_eq!(
+        start(target.clone()).await.unwrap_err().code,
+        "plugin_auth_invalid_request"
+    );
+    let mut local = target;
+    local["purpose"] = json!("local");
+    assert_eq!(health(local).await.unwrap()["status"], "need_login");
+}

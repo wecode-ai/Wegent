@@ -275,6 +275,23 @@ pub(crate) fn is_native_git_target(payload: &Value) -> bool {
 }
 
 pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
+    if payload["reuseLocalAuth"] == true {
+        // Probe only. The UI owns the decision to open a new authorization session.
+        let (root, spec) = resolve_request(&payload).await?;
+        let scope = login_sync_scope(&payload, &spec).ok_or_else(|| {
+            AppIpcError::new(
+                "plugin_auth_invalid_request",
+                "Expected a local sync target",
+            )
+        })?;
+        let mut probe = payload;
+        probe["prepareRuntime"] = json!(true);
+        let local = health::probe_local_health(&root, &spec, &probe).await?;
+        if local["status"] == "ok" {
+            local_lifecycle::queue_login(&root, &spec.connector_slug, scope);
+        }
+        return Ok(local);
+    }
     if gitlab_cli::is_target(&payload) {
         return gitlab_cli::start(&payload).await;
     }

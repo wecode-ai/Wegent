@@ -473,19 +473,8 @@ fn authorized_at(
     proof(&stored.context, &attempt.path, &attempt.scope)
 }
 
-pub(super) fn for_package(
-    home: &Path,
-    scope: Option<Value>,
-    package: &PreparedPackage,
-) -> Result<Option<Value>, AuthError> {
-    let Some(scope) = scope else {
-        return Ok(None);
-    };
-    let path = directory(home, &scope).join("attempts").join(target_name(
-        package.installed_plugin_id,
-        &package.connector_slug,
-    )?);
-    let Some(attempt) = read_attempt(&path)? else {
+fn for_package(path: &Path, package: &PreparedPackage) -> Result<Option<Value>, AuthError> {
+    let Some(attempt) = read_attempt(path)? else {
         return Ok(None);
     };
     match attempt.phase.as_str() {
@@ -506,6 +495,7 @@ pub(super) fn activate(
     connection: &ConnectionMetadata,
     root: &Path,
     context: Option<&Value>,
+    generation: &str,
 ) -> Result<(), AuthError> {
     let Some(scope) = scope else {
         return Ok(());
@@ -514,7 +504,10 @@ pub(super) fn activate(
     let name = target_name(package.installed_plugin_id, &package.connector_slug)?;
     let path = directory.join("attempts").join(&name);
     let mut retired = RetiredSource::default();
-    let _lock = lock_attempt(&path)?;
+    let lock = lock_attempt(&path)?;
+    if read_generation(&lock)? != generation {
+        return Ok(());
+    }
     let attempt = read_attempt(&path)?;
     let current = match (context, attempt.as_ref()) {
         (None, None) => true,
@@ -524,9 +517,6 @@ pub(super) fn activate(
     if !current {
         return Ok(());
     }
-    if context.is_none() {
-        write_generation(&_lock, &new_generation()?)?;
-    }
     write(
         &directory.join("bindings").join(&name),
         &json!({"account_id":connection.account_id,"connection_id":connection.id}),
@@ -535,7 +525,7 @@ pub(super) fn activate(
         retired.detach(&attempt.context, &directory)?;
         fs::remove_file(&path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     }
-    drop(_lock);
+    drop(lock);
     if let Err(error) = project_root(home, &scope, root, package.installed_plugin_id) {
         crate::logging::log_executor_event(
             "plugin auth routing projection deferred after registration",
@@ -577,6 +567,44 @@ fn new_generation() -> Result<String, AuthError> {
     Ok(nonce.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+// A first automatic enrollment may have no explicit login. Share its generation
+// with a concurrent logout, whichever starts first.
+fn current_generation(lock: &fs::File) -> Result<String, AuthError> {
+    let mut generation = read_generation(lock)?;
+    if generation.is_empty() {
+        generation = new_generation()?;
+        write_generation(lock, &generation)?;
+    }
+    Ok(generation)
+}
+
+/// A released login has no isolated attempt. Fence it at the explicit login
+/// action, never when a potentially older enrollment response arrives.
+pub(super) async fn mark_login(
+    id: u64,
+    slug: &str,
+    scope: AuthorizationScope,
+    cancelled: Option<tokio::sync::watch::Receiver<()>>,
+) -> Result<(), AuthError> {
+    scope.ensure_current()?;
+    let (Some(home), Some(account)) = (&scope.home, &scope.account) else {
+        return Ok(());
+    };
+    let path = directory(home, account)
+        .join("attempts")
+        .join(target_name(id, slug)?);
+    blocking_target(path.clone(), move || {
+        scope.ensure_current()?;
+        let lock = lock_attempt(&path)?;
+        scope.ensure_current()?;
+        if cancelled.is_some_and(|cancelled| cancelled.has_changed().is_err()) {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
+        }
+        write_generation(&lock, &new_generation()?)
+    })
+    .await
+}
+
 pub(super) async fn prepare_disconnect(
     id: u64,
     slug: &str,
@@ -592,7 +620,7 @@ pub(super) async fn prepare_disconnect(
         scope.ensure_current()?;
         let lock = lock_attempt(&directory.join("attempts").join(&name))?;
         scope.ensure_current()?;
-        let generation = read_generation(&lock)?;
+        let generation = current_generation(&lock)?;
         Ok(Some(Disconnection {
             scope,
             directory,
@@ -626,6 +654,10 @@ fn disconnect_at(
     if read_generation(&lock)? != expected.generation {
         return Ok(false);
     }
+    // Retire this generation under the same lock as binding cleanup. A late
+    // enrollment may finish at the backend but cannot recreate local state.
+    lock.set_len(0)
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     let path = expected.directory.join("bindings").join(&expected.name);
     if path.exists() {
         fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;

@@ -29,7 +29,7 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     local
 }
 
-async fn probe_local_health(
+pub(super) async fn probe_local_health(
     root: &Path,
     spec: &LocalAuthSpec,
     payload: &Value,
@@ -96,7 +96,11 @@ async fn managed_health(
             json!({"status":"error","managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"})
         }
     };
-    projected["localAvailable"] = if projected["managedState"] == "needs_auth"
+    if local_lifecycle::login_pending(root, &spec.connector_slug) {
+        projected["localSyncPending"] = json!(true);
+    }
+    projected["localAvailable"] = if projected["localSyncPending"] == true
+        || projected["managedState"] == "needs_auth"
         || projected["status"] == "need_login" && projected["managedState"].is_null()
         || payload["actionScope"] == "managed"
             && (projected["probeOutcome"] == "retryable_failure"

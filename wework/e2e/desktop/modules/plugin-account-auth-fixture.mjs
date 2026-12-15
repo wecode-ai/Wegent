@@ -52,6 +52,7 @@ from pathlib import Path
 source = Path.home() / "account-auth-synthetic.json"
 assert os.environ.get("WEGENT_PLUGIN_AUTH_BROKER"), "Local auth did not receive the broker"
 if sys.argv[1:] == ["login"]:
+    (Path.home() / "account-auth-login-attempted").touch()
     source.write_text(json.dumps({"username":"alice@example.test","password":"${secret}-updated"}))
 elif sys.argv[1:] == ["logout"]:
     if (Path.home() / "account-auth-fail-logout").exists():
@@ -527,9 +528,12 @@ def detach(migration_id, credential):
     if path.exists():
         assert json.loads(path.read_text()) == credential
         path.unlink()
+def revoke(credential):
+    assert credential["account"] == "isolated@example.test"
+    Path(${JSON.stringify(join(home, 'isolated-revoked'))}).write_text("revoked")
 adapter = AccountAuthAdapter(connector_slug="isolated", credential_type="oauth2", export=export,
     account_id=lambda value:value["account"], execute=lambda value,args:0, allowed_commands=("read",),
-    authorize=export, revoke=lambda value:None, detach=detach)
+    authorize=export, revoke=revoke, detach=detach)
 raise SystemExit(adapter.main(sys.argv[1:]))
 `
   )
