@@ -291,7 +291,7 @@ pub(crate) fn extract_claude_result_error(output: &str) -> Option<String> {
         if value.get("type").and_then(Value::as_str) != Some("result") {
             continue;
         }
-        return match extract_result_outcome(&value) {
+        return match extract_result_outcome(&value, false) {
             Some(ExecutionOutcome::Failed { message })
             | Some(ExecutionOutcome::Cancelled { message }) => Some(message),
             _ => None,
@@ -362,7 +362,11 @@ pub(crate) fn collect_stream_summary(
             continue;
         }
         if !require_root_session || !child {
-            retryable_api_error |= contains_retryable_api_error(line);
+            retryable_api_error |= if is_subscription {
+                native_retryable_error(&value)
+            } else {
+                contains_retryable_api_error(line)
+            };
         }
         let root_init = !child && value["type"] == "system" && value["subtype"] == "init";
         let root_receipt = !child && (result || root_init);
@@ -393,7 +397,7 @@ pub(crate) fn collect_stream_summary(
             }
         }
         async_tasks.observe(&value);
-        let mut value = match partial_messages.normalize(value) {
+        let value = match partial_messages.normalize(value) {
             Ok(Some(value)) => value,
             Ok(None) => continue,
             Err(message) => {
@@ -411,7 +415,11 @@ pub(crate) fn collect_stream_summary(
             }
         };
         if value.get("type").and_then(Value::as_str) != Some("result")
-            && is_deferred_user_input_result(&value)
+            && if is_subscription {
+                native_tool_waits_for_user(&value)
+            } else {
+                is_deferred_user_input_result(&value)
+            }
         {
             return ClaudeStreamSummary {
                 outcome: ExecutionOutcome::WaitingForUserInput {
@@ -454,15 +462,7 @@ pub(crate) fn collect_stream_summary(
             if let Some(tool_use) = extract_deferred_tool_use(&value) {
                 deferred_tool_use = Some(tool_use);
             }
-            if is_subscription {
-                if let Some(structured) = value
-                    .get_mut("structured_output")
-                    .and_then(Value::as_object_mut)
-                {
-                    structured.remove("final_report");
-                }
-            }
-            match extract_result_outcome(&value) {
+            match extract_result_outcome(&value, is_subscription) {
                 Some(outcome)
                     if matches!(
                         outcome,
@@ -607,11 +607,19 @@ fn extract_error(value: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn extract_result_outcome(value: &Value) -> Option<ExecutionOutcome> {
+fn extract_result_outcome(value: &Value, is_subscription: bool) -> Option<ExecutionOutcome> {
     if value.get("type").and_then(Value::as_str) != Some("result") {
         return None;
     }
-    if is_deferred_user_input_result(value) {
+    let deferred = if is_subscription {
+        matches!(
+            value["stop_reason"].as_str(),
+            Some("tool_deferred" | "tool_deferred_unavailable")
+        ) && is_deferred_user_input_result(&value["result"])
+    } else {
+        is_deferred_user_input_result(value)
+    };
+    if deferred {
         return Some(ExecutionOutcome::WaitingForUserInput {
             stop_reason: result_stop_reason(value),
         });
@@ -727,6 +735,42 @@ fn contains_retryable_api_error(value: &str) -> bool {
     ]
     .iter()
     .any(|pattern| value.contains(pattern))
+}
+
+fn native_retryable_error(value: &Value) -> bool {
+    match value["type"].as_str() {
+        Some("error") => [&value["message"], &value["error"]["message"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .any(contains_retryable_api_error),
+        Some("result") if value["is_error"] == true => {
+            ["result", "message"].into_iter().any(|key| {
+                value[key]
+                    .as_str()
+                    .is_some_and(contains_retryable_api_error)
+            }) || value["errors"].as_array().is_some_and(|errors| {
+                errors
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(contains_retryable_api_error)
+            })
+        }
+        _ => false,
+    }
+}
+
+fn native_tool_waits_for_user(value: &Value) -> bool {
+    match value["type"].as_str() {
+        Some("tool_result") => is_deferred_user_input_result(value),
+        Some("user") => value["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block["type"] == "tool_result" && is_deferred_user_input_result(block)
+                })
+            }),
+        _ => false,
+    }
 }
 
 pub fn extract_text(value: &Value) -> Option<String> {
