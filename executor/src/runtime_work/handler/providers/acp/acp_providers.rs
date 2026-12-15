@@ -53,6 +53,25 @@ impl Discovery {
     fn sign_in_required(&self) -> bool {
         self.error.as_deref() == Some("authentication_required")
     }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn available_for_test() -> Self {
+        Self {
+            models: vec![ProviderModel {
+                id: "test-model".into(),
+                label: "Test model".into(),
+                is_default: true,
+                family: None,
+            }],
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DiscoveryStatus {
+    error: Option<String>,
+    capabilities: Value,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -484,118 +503,54 @@ pub(super) fn read_catalog(
     include_config: bool,
     include_models: bool,
 ) -> Result<(Vec<Value>, Vec<Value>), AppIpcError> {
-    let default_descriptors = || {
-        let mut defaults = vec![unconfigured_provider(
-            &AcpProvider::antigravity(),
+    let mut descriptors = vec![unconfigured_provider(
+        &AcpProvider::antigravity(),
+        "not_configured",
+        include_config,
+    )];
+    if include_config {
+        descriptors.push(unconfigured_provider(
+            &AcpProvider::opencode(),
             "not_configured",
-            include_config,
-        )];
-        if include_config {
-            defaults.push(unconfigured_provider(
-                &AcpProvider::opencode(),
-                "not_configured",
-                true,
-            ));
-        }
-        defaults
-    };
-    let path = provider_db_path();
-    if !path.try_exists().map_err(store_error)? {
-        return Ok((default_descriptors(), Vec::new()));
+            true,
+        ));
     }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    if !provider_db_path().try_exists().map_err(store_error)? {
+        return Ok((descriptors, Vec::new()));
+    }
+    let db = provider_db()?;
+    let mut query = db
+        .prepare("SELECT config, snapshot FROM providers ORDER BY id")
         .map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
+    let rows = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(store_error)?;
-    let mut antigravity_slot: Option<Value> = None;
-    let mut opencode_slot: Option<Value> = None;
-    let mut custom_descriptors = Vec::new();
     let mut models = Vec::new();
-
-    if include_models {
-        let mut query = match db.prepare("SELECT config, snapshot FROM providers ORDER BY id") {
-            Ok(query) => query,
-            Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                if msg.contains("no such table: providers") =>
-            {
-                return Ok((default_descriptors(), Vec::new()));
+    for row in rows {
+        let (config, snapshot) = row.map_err(store_error)?;
+        let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
+        let discovery = if include_models {
+            serde_json::from_str(&snapshot).map_err(store_error)?
+        } else {
+            let status: DiscoveryStatus = serde_json::from_str(&snapshot).map_err(store_error)?;
+            Discovery {
+                error: status.error,
+                capabilities: status.capabilities,
+                ..Discovery::default()
             }
-            Err(error) => return Err(store_error(error)),
         };
-        let rows = query
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(store_error)?;
-        for row in rows {
-            let (config, snapshot) = row.map_err(store_error)?;
-            let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-            let discovery: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
-            let descriptor = provider.descriptor(&discovery, include_config);
-            match provider.id.as_str() {
-                ANTIGRAVITY_ID => antigravity_slot = Some(descriptor),
-                OPENCODE_ID if include_config => opencode_slot = Some(descriptor),
-                _ => custom_descriptors.push(descriptor),
-            }
+        let descriptor = provider.descriptor(&discovery, include_config);
+        match provider.id.as_str() {
+            ANTIGRAVITY_ID => descriptors[0] = descriptor,
+            OPENCODE_ID if include_config => descriptors[1] = descriptor,
+            _ => descriptors.push(descriptor),
+        }
+        if include_models {
             models.extend(provider.public_models(&discovery));
         }
-    } else {
-        let mut query = match db.prepare(
-            "SELECT config, json_extract(snapshot, '$.error'), json_extract(snapshot, '$.capabilities')
-             FROM providers ORDER BY id",
-        ) {
-            Ok(query) => query,
-            Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                if msg.contains("no such table: providers") =>
-            {
-                return Ok((default_descriptors(), Vec::new()));
-            }
-            Err(error) => return Err(store_error(error)),
-        };
-        let rows = query
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .map_err(store_error)?;
-        for row in rows {
-            let (config, error, capabilities_raw) = row.map_err(store_error)?;
-            let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-            let capabilities = capabilities_raw
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .unwrap_or(Value::Null);
-            let discovery = Discovery {
-                error,
-                capabilities,
-                ..Discovery::default()
-            };
-            let descriptor = provider.descriptor(&discovery, include_config);
-            match provider.id.as_str() {
-                ANTIGRAVITY_ID => antigravity_slot = Some(descriptor),
-                OPENCODE_ID if include_config => opencode_slot = Some(descriptor),
-                _ => custom_descriptors.push(descriptor),
-            }
-        }
     }
-
-    let mut descriptors = Vec::with_capacity(2 + custom_descriptors.len());
-    descriptors.push(antigravity_slot.unwrap_or_else(|| {
-        unconfigured_provider(
-            &AcpProvider::antigravity(),
-            "not_configured",
-            include_config,
-        )
-    }));
-    if include_config {
-        descriptors.push(opencode_slot.unwrap_or_else(|| {
-            unconfigured_provider(&AcpProvider::opencode(), "not_configured", true)
-        }));
-    }
-    descriptors.extend(custom_descriptors);
     Ok((descriptors, models))
 }
 

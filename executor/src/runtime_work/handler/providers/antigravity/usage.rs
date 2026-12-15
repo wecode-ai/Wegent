@@ -17,6 +17,7 @@ use wegent_subprocess::{spawn_program_parts, GroupedChild};
 
 use crate::runtime_work::handler::{
     acp_providers::{antigravity_profile_root, provider_db_path, AcpProvider, ANTIGRAVITY_ID},
+    providers::antigravity::ISOLATED_ENV,
     AppIpcError, RuntimeWorkRpcHandler,
 };
 
@@ -48,11 +49,6 @@ const BASE_ENVIRONMENT: &[&str] = &[
     "SystemRoot",
     "COMSPEC",
     "PATHEXT",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -67,8 +63,6 @@ type SharedUsageResult = Result<Value, (String, String)>;
 type InFlightReceiver = watch::Receiver<Option<SharedUsageResult>>;
 
 static IN_FLIGHT_USAGE: LazyLock<Mutex<HashMap<String, InFlightReceiver>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static EXPIRED_USAGE_GENERATIONS: LazyLock<Mutex<HashMap<PathBuf, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct InFlightGuard {
@@ -151,68 +145,130 @@ pub(in crate::runtime_work::handler) fn supports_account_quota(profile: Option<&
 
 struct PreparedAntigravityProvider {
     provider: AcpProvider,
-    db_path: PathBuf,
+    revision: String,
     generation: String,
+    scope: String,
     flight_key: String,
 }
 
-fn is_generation_expired(db_path: &Path, generation: &str) -> bool {
-    EXPIRED_USAGE_GENERATIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(db_path)
-        .is_some_and(|expired| expired == generation)
+struct QuotaAvailability {
+    available: bool,
+    scope: Option<String>,
 }
 
-fn mark_generation_expired(db_path: PathBuf, generation: String) {
-    EXPIRED_USAGE_GENERATIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(db_path, generation);
+fn provider_scope(revision: &str, generation: &str) -> String {
+    format!("{revision}:{generation}")
 }
 
-fn clear_generation_expired(db_path: &Path) {
-    EXPIRED_USAGE_GENERATIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(db_path);
+fn query_provider_status_without_snapshot(
+    db: &Connection,
+) -> Result<Option<(String, String, bool)>, rusqlite::Error> {
+    // Check `provider_models` via its `(provider_id, ordinal)` primary key index instead of
+    // reading or parsing `providers.snapshot`: `discover()` always populates >= 1 model when
+    // `error.is_none()`, and error / `authentication_required` snapshots always clear models.
+    db.query_row(
+        "SELECT p.config, p.generation,
+                EXISTS(SELECT 1 FROM provider_models m WHERE m.provider_id = p.id)
+         FROM providers p
+         WHERE p.id = ?1",
+        [ANTIGRAVITY_ID],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        },
+    )
+    .optional()
 }
 
-fn read_antigravity_quota_available_sync() -> Result<bool, AppIpcError> {
+fn read_antigravity_quota_availability_sync() -> Result<QuotaAvailability, AppIpcError> {
     let db_path = provider_db_path();
     if !db_path
         .try_exists()
         .map_err(|_| usage_unavailable("Antigravity provider store cannot be checked"))?
     {
-        return Ok(false);
+        return Ok(QuotaAvailability {
+            available: false,
+            scope: None,
+        });
     }
     let db = match Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(db) => db,
-        Err(_) => return Ok(false),
+        Err(_) => {
+            return Ok(QuotaAvailability {
+                available: false,
+                scope: None,
+            })
+        }
     };
     let _ = db.busy_timeout(Duration::from_secs(2));
-    let row = match db
+    let row = match query_provider_status_without_snapshot(&db) {
+        Ok(Some(row)) => row,
+        Ok(None) | Err(_) => {
+            return Ok(QuotaAvailability {
+                available: false,
+                scope: None,
+            })
+        }
+    };
+    let (config, generation, has_models) = row;
+    if !has_models {
+        return Ok(QuotaAvailability {
+            available: false,
+            scope: None,
+        });
+    }
+    let Ok(provider) = serde_json::from_str::<AcpProvider>(&config) else {
+        return Ok(QuotaAvailability {
+            available: false,
+            scope: None,
+        });
+    };
+    if !supports_account_quota(provider.profile_directory.as_deref()) {
+        return Ok(QuotaAvailability {
+            available: false,
+            scope: None,
+        });
+    }
+    let revision = provider.revision();
+    Ok(QuotaAvailability {
+        available: true,
+        scope: Some(provider_scope(&revision, &generation)),
+    })
+}
+
+fn read_provider_error_from_empty_snapshot(db: &Connection) -> Option<String> {
+    let snapshot: String = db
         .query_row(
-            "SELECT json_extract(config, '$.profile_directory'), json_extract(snapshot, '$.error'), generation
-             FROM providers WHERE id = ?1",
+            "SELECT snapshot FROM providers WHERE id = ?1",
             [ANTIGRAVITY_ID],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
+            |row| row.get(0),
         )
         .optional()
-    {
-        Ok(Some(row)) => row,
-        Ok(None) | Err(_) => return Ok(false),
+        .ok()??;
+    serde_json::from_str::<Value>(&snapshot)
+        .ok()
+        .and_then(|parsed| parsed["error"].as_str().map(str::to_owned))
+}
+
+fn current_provider_matches_scope_sync(expected_revision: &str, expected_generation: &str) -> bool {
+    let db_path = provider_db_path();
+    let Ok(db) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
     };
-    let (profile_directory, error, generation) = row;
-    Ok(error.is_none()
-        && !is_generation_expired(&db_path, &generation)
-        && supports_account_quota(profile_directory.as_deref()))
+    let _ = db.busy_timeout(Duration::from_secs(2));
+    let Ok(Some((config, generation, has_models))) = query_provider_status_without_snapshot(&db)
+    else {
+        return false;
+    };
+    if !has_models || generation != expected_generation {
+        return false;
+    }
+    serde_json::from_str::<AcpProvider>(&config)
+        .ok()
+        .is_some_and(|provider| provider.revision() == expected_revision)
 }
 
 fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, AppIpcError> {
@@ -234,20 +290,7 @@ fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, A
             )
         })?;
     let _ = db.busy_timeout(Duration::from_secs(2));
-    let row = match db
-        .query_row(
-            "SELECT config, json_extract(snapshot, '$.error'), generation FROM providers WHERE id = ?1",
-            [ANTIGRAVITY_ID],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()
-    {
+    let row = match query_provider_status_without_snapshot(&db) {
         Ok(Some(row)) => row,
         Ok(None) => {
             return Err(AppIpcError::new(
@@ -256,7 +299,8 @@ fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, A
             ))
         }
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-            if msg.contains("no such table: providers") =>
+            if msg.contains("no such table: providers")
+                || msg.contains("no such table: provider_models") =>
         {
             return Err(AppIpcError::new(
                 "provider_unavailable",
@@ -270,9 +314,11 @@ fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, A
             ))
         }
     };
-    let (config, error, generation) = row;
-    if let Some(code) = error.as_deref() {
-        if code == "authentication_required" {
+    let (config, generation, has_models) = row;
+    if !has_models {
+        if read_provider_error_from_empty_snapshot(&db).as_deref()
+            == Some("authentication_required")
+        {
             return Err(AppIpcError::new(
                 "authentication_required",
                 "Antigravity sign-in is required",
@@ -295,16 +341,14 @@ fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, A
             "Antigravity account quota is unavailable for gateway profiles",
         ));
     }
-    let flight_key = format!(
-        "{}:{}:{}",
-        db_path.display(),
-        provider.revision(),
-        generation
-    );
+    let revision = provider.revision();
+    let scope = provider_scope(&revision, &generation);
+    let flight_key = format!("{}:{scope}", db_path.display());
     Ok(PreparedAntigravityProvider {
         provider,
-        db_path,
+        revision,
         generation,
+        scope,
         flight_key,
     })
 }
@@ -315,10 +359,14 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         if payload["checkOnly"] == true {
-            let available = tokio::task::spawn_blocking(read_antigravity_quota_available_sync)
-                .await
-                .map_err(|_| usage_unavailable("Antigravity quota check failed"))??;
-            return Ok(json!({ "available": available }));
+            let availability =
+                tokio::task::spawn_blocking(read_antigravity_quota_availability_sync)
+                    .await
+                    .map_err(|_| usage_unavailable("Antigravity quota check failed"))??;
+            return Ok(json!({
+                "available": availability.available,
+                "scope": availability.scope,
+            }));
         }
         self.read_antigravity_usage().await
     }
@@ -379,15 +427,42 @@ impl RuntimeWorkRpcHandler {
         .await
         .map_err(|_| usage_unavailable("Antigravity quota staging failed"))??;
 
-        let result = run_usage_command(&prepared.provider, temp_home.path(), temp_cwd.path()).await;
-        match &result {
-            Ok(_) => clear_generation_expired(&prepared.db_path),
-            Err(error) if error.code == "authentication_required" => {
-                mark_generation_expired(prepared.db_path.clone(), prepared.generation.clone());
+        let mut result =
+            run_usage_command(&prepared.provider, temp_home.path(), temp_cwd.path()).await;
+        let handler = self.clone();
+        let expected_revision = prepared.revision.clone();
+        let expected_generation = prepared.generation.clone();
+        let auth_expired = matches!(&result, Err(error) if error.code == "authentication_required");
+        let succeeded = result.is_ok();
+        let still_current = tokio::task::spawn_blocking(move || {
+            drop((temp_home, temp_cwd));
+            if auth_expired {
+                // Atomically mark sign-in required only if neither revision nor generation
+                // changed, so a slow request from a previous account cannot overwrite a newer sign-in.
+                handler.mark_antigravity_sign_in_required(&expected_revision, &expected_generation);
+                return false;
             }
-            Err(_) => {}
+            if succeeded {
+                return current_provider_matches_scope_sync(
+                    &expected_revision,
+                    &expected_generation,
+                );
+            }
+            true
+        })
+        .await
+        .unwrap_or(false);
+
+        if let Ok(Value::Object(ref mut object)) = result {
+            if !still_current {
+                result = Err(AppIpcError::new(
+                    "configuration_changed",
+                    "Antigravity account changed during quota lookup",
+                ));
+            } else {
+                object.insert("scope".into(), json!(prepared.scope));
+            }
         }
-        let _ = tokio::task::spawn_blocking(move || drop((temp_home, temp_cwd))).await;
         guard.finish(to_shared_result(&result));
         result
     }
@@ -417,6 +492,9 @@ fn prepare_isolated_usage_home(profile: Option<&str>) -> Result<tempfile::TempDi
     let config_dir = gemini_dir.join("config");
     create_private_dir(&cli_dir)?;
     create_private_dir(&config_dir)?;
+    create_private_dir(&temp_home.path().join(".config"))?;
+    create_private_dir(&temp_home.path().join(".local/share"))?;
+    create_private_dir(&temp_home.path().join(".cache"))?;
 
     let root = antigravity_profile_root();
     if is_symlink(&root) {
@@ -613,11 +691,12 @@ async fn run_usage_command(
         .env("HOME", temp_home)
         .env("USERPROFILE", temp_home)
         .env("GEMINI_HOME", temp_home.join(".gemini"))
-        // Antigravity CLI 1.5 reads AGY_CLI_FORCE_FILE_TOKEN_STORAGE to stay on file token
-        // storage inside the staged temporary HOME rather than touching the host OS keyring.
-        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
-        .env("PYTHONUNBUFFERED", "1")
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        .env("XDG_CONFIG_HOME", temp_home.join(".config"))
+        .env("XDG_DATA_HOME", temp_home.join(".local/share"))
+        .env("XDG_CACHE_HOME", temp_home.join(".cache"))
+        .env("APPDATA", temp_home.join(".config"))
+        .env("LOCALAPPDATA", temp_home.join(".local/share"))
+        .envs(ISOLATED_ENV.iter().copied());
 
     let mut child = GroupedChild::spawn(&mut command).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -779,234 +858,5 @@ fn usage_unavailable(message: &'static str) -> AppIpcError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime_work::handler::acp_providers::{AcpProvider, Discovery};
-
-    #[test]
-    fn parses_grouped_antigravity_usage_json_and_rfc3339_reset_times() {
-        let raw = r#"{
-            "status": "SUCCESS",
-            "command": {
-                "name": "usage",
-                "data": {
-                    "groups": [
-                        {
-                            "name": "Gemini Models",
-                            "buckets": [
-                                {
-                                    "id": "gemini-weekly",
-                                    "name": "Weekly Limit Remaining",
-                                    "window": "weekly",
-                                    "remaining_fraction": 0.8584,
-                                    "reset_time": "2026-12-19T21:59:31Z"
-                                },
-                                {
-                                    "id": "gemini-5h",
-                                    "name": "Five Hour Limit Remaining",
-                                    "window": "5h",
-                                    "remaining_fraction": 1.2,
-                                    "reset_time": "2026-12-14T07:30:21Z"
-                                }
-                            ]
-                        },
-                        {
-                            "name": "Claude and GPT models",
-                            "buckets": [
-                                {
-                                    "id": "3p-weekly",
-                                    "name": "Weekly Limit Remaining",
-                                    "window": "weekly",
-                                    "remaining_fraction": 1
-                                },
-                                {
-                                    "id": "3p-5h",
-                                    "name": "Five Hour Limit Remaining",
-                                    "window": "5h",
-                                    "remaining_fraction": -0.1
-                                }
-                            ]
-                        }
-                    ]
-                }
-            }
-        }"#;
-
-        let parsed = parse_usage_output(raw).expect("valid usage JSON");
-        let groups = parsed["groups"].as_array().unwrap();
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0]["name"], "Gemini Models");
-        assert_eq!(groups[0]["buckets"][0]["window"], "weekly");
-        assert_eq!(groups[0]["buckets"][0]["resetsAt"], 1_797_717_571);
-        assert_eq!(groups[0]["buckets"][1]["remainingFraction"], 1.0);
-        assert_eq!(groups[1]["name"], "Claude and GPT models");
-        assert_eq!(groups[1]["buckets"][1]["remainingFraction"], 0.0);
-        assert!(groups[1]["buckets"][0]["resetsAt"].is_null());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stages_isolated_profile_coalesces_concurrent_reads_and_drains_large_stderr() {
-        use std::os::unix::fs::PermissionsExt;
-
-        crate::test_env::run_with_executor_home(async {
-            let cli_dir = tempfile::tempdir().unwrap();
-            let invocations = cli_dir.path().join("invocations.log");
-            let cli = cli_dir.path().join("fake-agy");
-            fs::write(
-                &cli,
-                format!(
-                    r#"#!/bin/sh
-if [ "$1" != "usage" ] || [ "$2" != "--json" ]; then
-  exit 2
-fi
-printf 'x\n' >> '{}'
-sleep 0.15
-token_file="$HOME/.gemini/antigravity-cli/authstore.enc"
-if [ ! -f "$token_file" ]; then
-  echo "Error: Please sign in to view account usage." >&2
-  exit 1
-fi
-if [ -e "$HOME/.gemini/antigravity-cli/escaped.txt" ] || [ -e "$HOME/.gemini/antigravity-cli/conversation_summaries.db" ] || [ -e "$HOME/.gemini/antigravity-cli/unlisted.txt" ]; then
-  echo "Error: Unexpected non-allowlisted file staged" >&2
-  exit 3
-fi
-# Emit >64 KiB on stderr to verify pipe draining never deadlocks child exit.
-dd if=/dev/zero bs=1024 count=96 2>/dev/null | tr '\0' 'w' >&2
-token_marker=$(cat "$token_file")
-printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"name":"%s","buckets":[{{"id":"g-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.64,"reset_time":"2026-12-14T07:30:21Z"}}]}}]}}}}}}\n' "$token_marker"
-"#,
-                    invocations.display()
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-
-            let handler = RuntimeWorkRpcHandler::new("mac", "unused");
-            assert_eq!(
-                handler
-                    .antigravity_usage_rpc(json!({"checkOnly": true}))
-                    .await
-                    .unwrap(),
-                json!({"available": false})
-            );
-            assert_eq!(
-                handler.read_antigravity_usage().await.unwrap_err().code,
-                "provider_unavailable"
-            );
-
-            let profile_root = antigravity_profile_root();
-            let profile_app_dir = profile_root.join("profile-quota/antigravity-acp");
-            fs::create_dir_all(&profile_app_dir).unwrap();
-            fs::write(profile_app_dir.join("authstore.enc"), "Gemini Models").unwrap();
-            fs::write(profile_app_dir.join("conversation_summaries.db"), "sqlite").unwrap();
-            fs::write(profile_app_dir.join("unlisted.txt"), "extra").unwrap();
-            let outside = cli_dir.path().join("outside-secret.txt");
-            fs::write(&outside, "secret").unwrap();
-            std::os::unix::fs::symlink(&outside, profile_app_dir.join("escaped.txt")).unwrap();
-
-            let mut provider = AcpProvider::antigravity();
-            provider.executable = cli.to_string_lossy().into_owned();
-            provider.profile_directory = Some("profile-quota".into());
-
-            handler
-                .persist_acp_provider(&provider, &Discovery::authentication_required(), None)
-                .unwrap();
-            let generation =
-                crate::runtime_work::handler::acp_providers::provider_generation(ANTIGRAVITY_ID)
-                    .unwrap();
-            assert_eq!(
-                handler
-                    .antigravity_usage_rpc(json!({"checkOnly": true}))
-                    .await
-                    .unwrap(),
-                json!({"available": false})
-            );
-            assert_eq!(
-                handler.read_antigravity_usage().await.unwrap_err().code,
-                "authentication_required"
-            );
-
-            handler
-                .persist_acp_provider(&provider, &Discovery::default(), generation.as_deref())
-                .unwrap();
-            assert_eq!(
-                handler
-                    .antigravity_usage_rpc(json!({"checkOnly": true}))
-                    .await
-                    .unwrap(),
-                json!({"available": true})
-            );
-
-            let (first, second, third) = tokio::join!(
-                handler.read_antigravity_usage(),
-                handler.read_antigravity_usage(),
-                handler.read_antigravity_usage(),
-            );
-            let usage = first.unwrap();
-            assert_eq!(usage, second.unwrap());
-            assert_eq!(usage, third.unwrap());
-            assert_eq!(usage["groups"][0]["name"], "Gemini Models");
-            assert_eq!(usage["groups"][0]["buckets"][0]["remainingFraction"], 0.64);
-            let spawn_count = fs::read_to_string(&invocations).unwrap().lines().count();
-            assert_eq!(
-                spawn_count, 1,
-                "Concurrent usage reads must coalesce into one CLI execution"
-            );
-
-            // Confirmed authentication_required invalidates availability for the current
-            // generation until re-authentication writes a new generation.
-            fs::remove_file(profile_app_dir.join("authstore.enc")).unwrap();
-            assert_eq!(
-                handler.read_antigravity_usage().await.unwrap_err().code,
-                "authentication_required"
-            );
-            assert_eq!(
-                handler
-                    .antigravity_usage_rpc(json!({"checkOnly": true}))
-                    .await
-                    .unwrap(),
-                json!({"available": false})
-            );
-            fs::write(profile_app_dir.join("authstore.enc"), "Gemini Models").unwrap();
-            let current_generation =
-                crate::runtime_work::handler::acp_providers::provider_generation(ANTIGRAVITY_ID)
-                    .unwrap();
-            handler
-                .persist_acp_provider(
-                    &provider,
-                    &Discovery::default(),
-                    current_generation.as_deref(),
-                )
-                .unwrap();
-            assert_eq!(
-                handler
-                    .antigravity_usage_rpc(json!({"checkOnly": true}))
-                    .await
-                    .unwrap(),
-                json!({"available": true})
-            );
-
-            // Gateway-only profiles without Google sign-in must not report account quota.
-            let config_dir = profile_root.join("profile-quota/config");
-            fs::create_dir_all(&config_dir).unwrap();
-            fs::write(
-                config_dir.join("config.json"),
-                r#"{"gateway":{"enabled":true}}"#,
-            )
-            .unwrap();
-            assert!(!supports_account_quota(Some("profile-quota")));
-            assert_eq!(
-                handler
-                    .antigravity_usage_rpc(json!({"checkOnly": true}))
-                    .await
-                    .unwrap(),
-                json!({"available": false})
-            );
-            assert_eq!(
-                handler.read_antigravity_usage().await.unwrap_err().code,
-                "quota_unavailable"
-            );
-        });
-    }
-}
+#[path = "usage_tests.rs"]
+mod tests;

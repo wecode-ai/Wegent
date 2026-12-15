@@ -3,6 +3,7 @@ import { isDesktopRuntime } from '@/lib/runtime-environment'
 import type {
   LocalExecutorRequest,
   RuntimeProviderUsageService,
+  RuntimeUsageAvailability,
   RuntimeUsageDisplay,
   RuntimeUsageGroupDisplay,
   RuntimeUsageWindowDisplay,
@@ -186,20 +187,28 @@ export function emptyAntigravityUsageDisplay(): RuntimeUsageDisplay {
   return formatAntigravityUsageDisplay(null)
 }
 
-export async function isAntigravityUsageAvailable(
+export async function getAntigravityUsageAvailability(
   request: LocalExecutorRequest = requestLocalExecutor,
   desktopRuntime: boolean = isDesktopRuntime()
-): Promise<boolean> {
+): Promise<RuntimeUsageAvailability> {
   if (!desktopRuntime) {
-    return false
+    return { available: false, scope: null }
   }
   try {
-    const result = await request<{ available?: boolean }>('runtime.runner.acp_provider.usage', {
-      checkOnly: true,
-    })
-    return result.available === true
+    const result = await request<{ available?: boolean; scope?: string | null }>(
+      'runtime.runner.acp_provider.usage',
+      {
+        checkOnly: true,
+      }
+    )
+    const available = result.available === true
+    const scope =
+      available && typeof result.scope === 'string' && result.scope.trim()
+        ? result.scope.trim()
+        : null
+    return { available, scope }
   } catch {
-    return false
+    return { available: false, scope: null }
   }
 }
 
@@ -211,7 +220,7 @@ export async function getAntigravityUsageDisplay(
 }
 
 export const antigravityUsageService: RuntimeProviderUsageService = {
-  isUsageAvailable: () => isAntigravityUsageAvailable(),
+  getUsageAvailability: () => getAntigravityUsageAvailability(),
   getUsageDisplay: () => getAntigravityUsageDisplay(),
   getEmptyUsageDisplay: emptyAntigravityUsageDisplay,
   formatUsageResetTime: formatAntigravityUsageResetTime,

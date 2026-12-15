@@ -18,6 +18,7 @@ import {
   getRuntimeProviderExtension,
   resolveRuntimeProviderExtension,
   type RuntimeProviderUsageService,
+  type RuntimeUsageAvailability,
   type RuntimeUsageDisplay,
   type RuntimeUsageWindowDisplay,
 } from '@/providers'
@@ -46,9 +47,12 @@ const formatCodexUsageResetTime = (resetsAt: number | null, now?: Date, locale?:
   getCodexUsageService().formatUsageResetTime(resetsAt, now, locale)
 const getLocalCodexUsageDisplay = () => getCodexUsageService().getUsageDisplay()
 
-const antigravityAvailabilityResource = createAsyncResource(
+const EMPTY_USAGE_AVAILABILITY: RuntimeUsageAvailability = { available: false, scope: null }
+
+const antigravityAvailabilityResource = createAsyncResource<RuntimeUsageAvailability>(
   'settings-antigravity-quota-availability',
-  async () => (await getAntigravityUsageService()?.isUsageAvailable?.()) ?? false,
+  async () =>
+    (await getAntigravityUsageService()?.getUsageAvailability?.()) ?? EMPTY_USAGE_AVAILABILITY,
   { refreshOnSubscribe: true }
 )
 
@@ -78,7 +82,7 @@ export function DesktopSettingsMenu({
   const [isWegentUsageExpanded, setIsWegentUsageExpanded] = useState(false)
   const [codexUsage, setCodexUsage] = useState<RuntimeUsageDisplay>(() => emptyCodexUsageDisplay())
   const antigravityAvailabilitySnapshot = useSyncExternalStore(
-    antigravityUsageService?.isUsageAvailable
+    antigravityUsageService?.getUsageAvailability
       ? antigravityAvailabilityResource.subscribe
       : subscribeIdleResource,
     antigravityAvailabilityResource.getSnapshot,
@@ -90,14 +94,16 @@ export function DesktopSettingsMenu({
     () => {
       void antigravityAvailabilityResource.reload()
     },
-    { enabled: Boolean(antigravityUsageService?.isUsageAvailable) }
+    { enabled: Boolean(antigravityUsageService?.getUsageAvailability) }
   )
-  const antigravityQuotaAvailable = Boolean(antigravityAvailabilitySnapshot.data)
+  const antigravityAvailability = antigravityAvailabilitySnapshot.data ?? EMPTY_USAGE_AVAILABILITY
+  const antigravityQuotaAvailable = antigravityAvailability.available
+  const antigravityQuotaScope = antigravityQuotaAvailable ? antigravityAvailability.scope : null
   const antigravityUsageResource = useMemo(
     () =>
       createAsyncResource(
-        'settings-antigravity-quota',
-        async () => {
+        `settings-antigravity-quota:${antigravityQuotaScope ?? 'none'}`,
+        async signal => {
           if (!antigravityUsageService) {
             return emptyCodexUsageDisplay()
           }
@@ -105,10 +111,12 @@ export function DesktopSettingsMenu({
             return await antigravityUsageService.getUsageDisplay()
           } catch (error) {
             if (
+              !signal.aborted &&
               error instanceof DshExecutorTransportError &&
               (error.code === 'authentication_required' ||
                 error.code === 'provider_unavailable' ||
-                error.code === 'quota_unavailable')
+                error.code === 'quota_unavailable' ||
+                error.code === 'configuration_changed')
             ) {
               void antigravityAvailabilityResource.reload()
             }
@@ -117,7 +125,7 @@ export function DesktopSettingsMenu({
         },
         { refreshOnSubscribe: true }
       ),
-    [antigravityUsageService]
+    [antigravityUsageService, antigravityQuotaScope]
   )
   const antigravityUsageSnapshot = useSyncExternalStore(
     antigravityQuotaAvailable && isAntigravityUsageExpanded
@@ -130,7 +138,9 @@ export function DesktopSettingsMenu({
     antigravityUsageSnapshot.data ??
     antigravityUsageService?.getEmptyUsageDisplay() ??
     emptyCodexUsageDisplay()
-  const antigravityQuotaLoading = antigravityUsageSnapshot.status === 'loading'
+  const antigravityQuotaLoading =
+    antigravityUsageSnapshot.status === 'loading' ||
+    (!antigravityUsageSnapshot.settled && antigravityUsageSnapshot.status === 'idle')
   const antigravityQuotaError =
     antigravityUsageSnapshot.status === 'error'
       ? t('workbench.quota_load_failed', '额度信息获取失败')
@@ -260,6 +270,7 @@ export function DesktopSettingsMenu({
     <div
       data-testid="settings-menu"
       data-antigravity-quota-state={antigravityAvailabilitySnapshot.status}
+      data-antigravity-quota-scope={antigravityQuotaScope ?? ''}
       className="contents"
     >
       <SettingsMenuItem
@@ -496,19 +507,23 @@ function UsageDisplayContent({
   usage: RuntimeUsageDisplay
   formatResetTime: RuntimeProviderUsageService['formatUsageResetTime']
 }) {
+  const { t } = useTranslation('common')
   if (usage.groups && usage.groups.length > 0) {
-    return (
-      <div className="space-y-2.5 text-xs leading-5 text-text-secondary">
-        {usage.groups.map(group => {
-          const visibleWindows = group.windows.filter(
-            window => !window.hideWhenNull || window.percent !== null
-          )
-          if (visibleWindows.length === 0) return null
-          return (
+    const visibleGroups = usage.groups
+      .map(group => ({
+        ...group,
+        windows: group.windows.filter(window => !window.hideWhenNull || window.percent !== null),
+      }))
+      .filter(group => group.windows.length > 0)
+
+    if (visibleGroups.length > 0) {
+      return (
+        <div className="space-y-2.5 text-xs leading-5 text-text-secondary">
+          {visibleGroups.map(group => (
             <div key={group.id} className="space-y-1">
               <div className="text-xs font-medium leading-4 text-text-muted">{group.title}</div>
               <div className="space-y-1.5">
-                {visibleWindows.map(window => (
+                {group.windows.map(window => (
                   <UsageWindowRow
                     key={window.id}
                     window={window}
@@ -517,19 +532,28 @@ function UsageDisplayContent({
                 ))}
               </div>
             </div>
-          )
-        })}
+          ))}
+        </div>
+      )
+    }
+  }
+
+  const visibleWindows = usage.windows.filter(
+    window => !window.hideWhenNull || window.percent !== null
+  )
+  if (visibleWindows.length === 0) {
+    return (
+      <div className="py-1 text-sm leading-[18px] text-text-secondary">
+        {t('workbench.quota_unavailable', '暂无数据')}
       </div>
     )
   }
 
   return (
     <div className="space-y-1.5 text-xs leading-5 text-text-secondary">
-      {usage.windows
-        .filter(window => !window.hideWhenNull || window.percent !== null)
-        .map(window => (
-          <UsageWindowRow key={window.id} window={window} formatResetTime={formatResetTime} />
-        ))}
+      {visibleWindows.map(window => (
+        <UsageWindowRow key={window.id} window={window} formatResetTime={formatResetTime} />
+      ))}
     </div>
   )
 }

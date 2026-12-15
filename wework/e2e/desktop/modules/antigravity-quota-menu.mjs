@@ -7,8 +7,11 @@ import { testId, until } from './plugin-regression-fixture.mjs'
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 const windowsQuote = value => `"${value.replaceAll('%', '%%')}"`
 
-// Simulates the external Antigravity account/quota service while keeping Electron, React,
-// IPC, Executor SQLite storage, isolated profile staging, and GroupedChild execution real.
+// Protocol integration test: simulates only the external Google quota API responses via a test
+// CLI because CI has no Google OAuth account, while keeping Electron, React, IPC, Executor
+// SQLite storage, isolated profile staging, account switching, and GroupedChild execution real.
+// Real Antigravity binary isolation and `usage --json` execution are verified separately in
+// `antigravity-runtime.scenario.mjs`.
 const CLI_SCRIPT = `import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -24,54 +27,96 @@ if (args[0] === 'usage' && args.includes('--json')) {
     process.stderr.write('Error: Please sign in to view account usage.\\n')
     process.exit(1)
   }
+  const mode = process.env.WEWORK_E2E_QUOTA_MODE || 'account-a'
   if (marker !== 'wework-antigravity-e2e-signed-in') {
     process.stderr.write('Error: Please sign in to view account usage.\\n')
     process.exit(1)
   }
+  const groupsByMode = {
+    'account-a': [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          {
+            id: 'gemini-weekly',
+            name: 'Weekly Limit Remaining',
+            window: 'weekly',
+            remaining_fraction: 0.86,
+            reset_time: '2026-12-19T21:59:31Z'
+          },
+          {
+            id: 'gemini-5h',
+            name: 'Five Hour Limit Remaining',
+            window: '5h',
+            remaining_fraction: 0.64,
+            reset_time: '2026-12-14T07:30:21Z'
+          }
+        ]
+      },
+      {
+        name: 'Claude and GPT models',
+        buckets: [
+          {
+            id: '3p-weekly',
+            name: 'Weekly Limit Remaining',
+            window: 'weekly',
+            remaining_fraction: 0.92
+          },
+          {
+            id: '3p-5h',
+            name: 'Five Hour Limit Remaining',
+            window: '5h',
+            remaining_fraction: 1
+          }
+        ]
+      }
+    ],
+    'account-b': [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          {
+            id: 'gemini-weekly',
+            name: 'Weekly Limit Remaining',
+            window: 'weekly',
+            remaining_fraction: 0.40,
+            reset_time: '2026-12-20T12:00:00Z'
+          },
+          {
+            id: 'gemini-5h',
+            name: 'Five Hour Limit Remaining',
+            window: '5h',
+            remaining_fraction: 0.25,
+            reset_time: '2026-12-15T09:00:00Z'
+          }
+        ]
+      },
+      {
+        name: 'Claude and GPT models',
+        buckets: [
+          {
+            id: '3p-weekly',
+            name: 'Weekly Limit Remaining',
+            window: 'weekly',
+            remaining_fraction: 0.80
+          },
+          {
+            id: '3p-5h',
+            name: 'Five Hour Limit Remaining',
+            window: '5h',
+            remaining_fraction: 0.70
+          }
+        ]
+      }
+    ],
+    empty: []
+  }
+  const groups = groupsByMode[mode] ?? groupsByMode['account-a']
   process.stdout.write(JSON.stringify({
     status: 'SUCCESS',
     command: {
       name: 'usage',
-      data: {
-        groups: [
-          {
-            name: 'Gemini Models',
-            buckets: [
-              {
-                id: 'gemini-weekly',
-                name: 'Weekly Limit Remaining',
-                window: 'weekly',
-                remaining_fraction: 0.86,
-                reset_time: '2026-12-19T21:59:31Z'
-              },
-              {
-                id: 'gemini-5h',
-                name: 'Five Hour Limit Remaining',
-                window: '5h',
-                remaining_fraction: 0.64,
-                reset_time: '2026-12-14T07:30:21Z'
-              }
-            ]
-          },
-          {
-            name: 'Claude and GPT models',
-            buckets: [
-              {
-                id: '3p-weekly',
-                name: 'Weekly Limit Remaining',
-                window: 'weekly',
-                remaining_fraction: 0.92
-              },
-              {
-                id: '3p-5h',
-                name: 'Five Hour Limit Remaining',
-                window: '5h',
-                remaining_fraction: 1
-              }
-            ]
-          }
-        ]
-      }
+      data: { groups }
     }
   }) + '\\n')
   process.exit(0)
@@ -158,12 +203,18 @@ export async function verifyAntigravityAccountMenuQuota({
   await mkdir(binDir, { recursive: true })
   const scriptPath = join(binDir, 'antigravity-quota-cli.mjs')
   await writeFile(scriptPath, CLI_SCRIPT, 'utf8')
-  const executable = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
-  const launcher =
-    process.platform === 'win32'
-      ? `@echo off\r\n${[process.execPath, scriptPath].map(windowsQuote).join(' ')} %*\r\n`
-      : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(scriptPath)} "$@"\n`
-  await writeFile(executable, launcher, { mode: 0o755 })
+  const writeLauncher = async (name, mode) => {
+    const file = join(binDir, process.platform === 'win32' ? `${name}.cmd` : name)
+    const content =
+      process.platform === 'win32'
+        ? `@echo off\r\nset WEWORK_E2E_QUOTA_MODE=${mode}\r\n${[process.execPath, scriptPath].map(windowsQuote).join(' ')} %*\r\n`
+        : `#!/bin/sh\nWEWORK_E2E_QUOTA_MODE=${shellQuote(mode)} exec ${shellQuote(process.execPath)} ${shellQuote(scriptPath)} "$@"\n`
+    await writeFile(file, content, { mode: 0o755 })
+    return file
+  }
+  const executableA = await writeLauncher('agy-account-a', 'account-a')
+  const executableB = await writeLauncher('agy-account-b', 'account-b')
+  const executableEmpty = await writeLauncher('agy-empty', 'empty')
 
   const profileAppDir = join(
     executorHome,
@@ -180,7 +231,7 @@ export async function verifyAntigravityAccountMenuQuota({
     const saved = await requestExecutor(
       control,
       'runtime.runner.acp_provider.save',
-      { id: 'antigravity', kind: 'antigravity', executable },
+      { id: 'antigravity', kind: 'antigravity', executable: executableA },
       probeTimeoutMs
     )
     assert.equal(saved.available, true)
@@ -206,6 +257,50 @@ export async function verifyAntigravityAccountMenuQuota({
     )
     assert.ok(panelText.includes('Gemini') && panelText.includes('Claude / GPT'))
     await capture?.('acp-conversation-10-antigravity-quota.png')
+
+    // Switching to another Antigravity account while the menu stays expanded must replace
+    // Account A's quota immediately rather than continuing to display stale numbers.
+    const savedB = await requestExecutor(
+      control,
+      'runtime.runner.acp_provider.save',
+      { id: 'antigravity', kind: 'antigravity', executable: executableB },
+      probeTimeoutMs
+    )
+    assert.equal(savedB.available, true)
+    assert.equal(savedB.quota_available, true)
+    await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+    await until(
+      () => control.command('getText', quotaPanel),
+      text =>
+        typeof text === 'string' &&
+        text.includes('25%') &&
+        text.includes('40%') &&
+        text.includes('70%') &&
+        text.includes('80%') &&
+        !text.includes('64%') &&
+        !text.includes('86%'),
+      'Switching Antigravity accounts did not replace previous account quota in the open menu',
+      uiTimeoutMs
+    )
+
+    // An empty quota payload must render the unavailable fallback instead of a blank panel.
+    const savedEmpty = await requestExecutor(
+      control,
+      'runtime.runner.acp_provider.save',
+      { id: 'antigravity', kind: 'antigravity', executable: executableEmpty },
+      probeTimeoutMs
+    )
+    assert.equal(savedEmpty.available, true)
+    await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+    await until(
+      () => control.command('getText', quotaPanel),
+      text =>
+        typeof text === 'string' &&
+        (text.includes('暂无数据') || text.includes('Unavailable')) &&
+        !text.includes('25%'),
+      'Empty Antigravity quota payload left the detail panel blank',
+      uiTimeoutMs
+    )
     await closeSettingsMenu(control)
   } finally {
     await requestExecutor(

@@ -25,6 +25,13 @@ pub(in crate::runtime_work::handler) fn antigravity_profile_root() -> PathBuf {
     crate::runtime_work::store::runtime_work_dir().join("antigravity-profiles")
 }
 
+// Keep OAuth credentials inside the isolated profile directory instead of the host's shared OS keyring.
+pub(in crate::runtime_work::handler) const ISOLATED_ENV: &[(&str, &str)] = &[
+    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+    ("PYTHONUNBUFFERED", "1"),
+    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+];
+
 pub(in crate::runtime_work::handler) fn launch(
     executable: &str,
     profile: Option<&str>,
@@ -41,13 +48,12 @@ pub(in crate::runtime_work::handler) fn launch(
         "--app-data-dir".into(),
         "antigravity-acp".into(),
     ]);
-    // Keep OAuth credentials inside the isolated profile directory instead of the host's shared OS keyring.
-    launch.env.extend([
-        ("GEMINI_HOME".into(), gemini_home),
-        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
-        ("PYTHONUNBUFFERED".into(), "1".into()),
-        ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
-    ]);
+    launch.env.insert("GEMINI_HOME".into(), gemini_home);
+    launch.env.extend(
+        ISOLATED_ENV
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+    );
     launch
 }
 

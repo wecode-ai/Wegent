@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { formatAntigravityUsageDisplay, isAntigravityUsageAvailable } from './usage'
+import { formatAntigravityUsageDisplay, getAntigravityUsageAvailability } from './usage'
 
 describe('antigravity usage formatting and availability', () => {
   it('normalizes model group titles and orders 5h before weekly windows', () => {
@@ -61,20 +61,37 @@ describe('antigravity usage formatting and availability', () => {
       ['5h', '100%', null],
       ['weekly', '100%', null],
     ])
+
+    const empty = formatAntigravityUsageDisplay({ groups: [] })
+    expect(empty.status).toBe('none')
+    expect(empty.groups).toEqual([])
+    expect(empty.windows).toEqual([])
   })
 
-  it('detects signed-in quota availability and hides on unavailable or failed checks', async () => {
-    const unavailable = vi.fn().mockResolvedValue({ available: false })
-    expect(await isAntigravityUsageAvailable(unavailable, true)).toBe(false)
+  it('returns account scope for signed-in accounts and hides on unavailable or failed checks', async () => {
+    const unavailable = vi.fn().mockResolvedValue({ available: false, scope: null })
+    expect(await getAntigravityUsageAvailability(unavailable, true)).toEqual({
+      available: false,
+      scope: null,
+    })
     expect(unavailable).toHaveBeenCalledWith('runtime.runner.acp_provider.usage', {
       checkOnly: true,
     })
 
-    const signedIn = vi.fn().mockResolvedValue({ available: true })
-    expect(await isAntigravityUsageAvailable(signedIn, true)).toBe(true)
-    expect(await isAntigravityUsageAvailable(signedIn, false)).toBe(false)
+    const signedIn = vi.fn().mockResolvedValue({ available: true, scope: 'rev-a:gen-1' })
+    expect(await getAntigravityUsageAvailability(signedIn, true)).toEqual({
+      available: true,
+      scope: 'rev-a:gen-1',
+    })
+    expect(await getAntigravityUsageAvailability(signedIn, false)).toEqual({
+      available: false,
+      scope: null,
+    })
 
     const failed = vi.fn().mockRejectedValue(new Error('executor unreachable'))
-    expect(await isAntigravityUsageAvailable(failed, true)).toBe(false)
+    expect(await getAntigravityUsageAvailability(failed, true)).toEqual({
+      available: false,
+      scope: null,
+    })
   })
 })

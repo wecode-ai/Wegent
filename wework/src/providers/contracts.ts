@@ -408,8 +408,13 @@ export interface RuntimeUsageDisplay {
   tooltip: string
 }
 
+export interface RuntimeUsageAvailability {
+  available: boolean
+  scope: string | null
+}
+
 export interface RuntimeProviderUsageService {
-  isUsageAvailable?(): Promise<boolean>
+  getUsageAvailability?(): Promise<RuntimeUsageAvailability>
   getUsageDisplay(): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
   formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null

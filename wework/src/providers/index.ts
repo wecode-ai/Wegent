@@ -110,6 +110,7 @@ export type {
   RuntimeTextGenerationDecision,
   RuntimeTextGenerationInput,
   RuntimeTransportOption,
+  RuntimeUsageAvailability,
   RuntimeUsageDisplay,
   RuntimeUsageGroupDisplay,
   RuntimeUsageWindowDisplay,
