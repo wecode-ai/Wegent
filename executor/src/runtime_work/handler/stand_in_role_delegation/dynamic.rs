@@ -98,7 +98,7 @@ impl RuntimeWorkRpcHandler {
         let attempt = saved["attempt"].as_u64().unwrap_or_default();
         let next = attempt.checked_add(1).ok_or_else(denied)?;
         let local = intent["sourceRoute"].is_null();
-        let (_guard, _queue, settings, authority) = self
+        let (_guard, _queue, settings, authority, _issue) = self
             .lock_issue_coordination(store, actor, device, processing)
             .await?;
         if !LocalTaskStore::issue_role_member(id, saved, &authority, "continue", created) {

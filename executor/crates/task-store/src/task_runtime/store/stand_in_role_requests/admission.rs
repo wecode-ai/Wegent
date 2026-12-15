@@ -129,7 +129,9 @@ enum PreparedStep<'a> {
 fn validate_prepared_coordination(
     tx: &Transaction<'_>,
     user: i64,
+    id: &str,
     target: &Value,
+    pending_intent: Option<&Value>,
     plan: &Value,
     step: PreparedStep<'_>,
 ) -> Result<Value, TaskRuntimeError> {
@@ -153,6 +155,16 @@ fn validate_prepared_coordination(
         || !scope["humanAssignmentId"]
             .as_str()
             .is_some_and(|id| !id.is_empty())
+        || !LocalTaskStore::prepared_coordination_scope_matches(
+            id,
+            intent,
+            scope,
+            "continue",
+            pending_intent.is_some(),
+        )
+        || pending_intent.is_some_and(|next| {
+            !LocalTaskStore::prepared_coordination_scope_matches(id, next, scope, "continue", false)
+        })
     {
         return Err(invalid());
     }
@@ -167,6 +179,9 @@ fn validate_prepared_coordination(
         || prior["issueDelegationGrant"]["userId"] != user
         || prior["issueDelegationGrant"]["rootTaskId"] != intent["sourceTaskId"]
         || prior["issueDelegationGrant"]["root"] != root
+        || !LocalTaskStore::prepared_coordination_scope_matches(
+            source, prior, scope, "status", false,
+        )
     {
         return Err(invalid());
     }
@@ -485,13 +500,23 @@ impl LocalTaskStore {
             {
                 return Err(TaskRuntimeError::VersionConflict);
             }
-            validate_prepared_coordination(&tx, user, &row, &plan, PreparedStep::Replay(receipt))?;
+            validate_prepared_coordination(
+                &tx,
+                user,
+                id,
+                &row,
+                None,
+                &plan,
+                PreparedStep::Replay(receipt),
+            )?;
             return Ok((row, true));
         }
         let source = validate_prepared_coordination(
             &tx,
             user,
+            id,
             &row,
+            Some(&pending["intent"]),
             &plan,
             PreparedStep::Activate(receipt),
         )?;
@@ -744,8 +769,15 @@ impl LocalTaskStore {
                 return Err(TaskRuntimeError::VersionConflict);
             }
             unlink_pending_prepared_target(&tx, user, id, &row["pendingPreparedCoordination"])?;
-            let mut source =
-                validate_prepared_coordination(&tx, user, &row, plan, PreparedStep::Reserve)?;
+            let mut source = validate_prepared_coordination(
+                &tx,
+                user,
+                id,
+                &row,
+                Some(intent),
+                plan,
+                PreparedStep::Reserve,
+            )?;
             let targets = source["preparedTargets"].as_array_mut();
             let entry = json!({"taskId":id,"attempt":attempt.checked_add(1).ok_or(TaskRuntimeError::VersionConflict)?,"triggerAttempt":plan["triggerAttempt"]});
             if let Some(targets) = targets {

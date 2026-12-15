@@ -719,3 +719,103 @@ fn repository_selection_participates_in_replay_fingerprint_and_clears_on_followu
     assert!(!replayed);
     assert!(continued["intent"].get("repositories").is_none());
 }
+
+#[test]
+fn prepared_coordination_rejects_triggers_from_a_prior_assignment_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(dir.path().join("tasks.sqlite")).unwrap();
+    let scope = |assignment: &str| {
+        json!({"userId":7,"deviceId":"mac","runtimeTaskId":"lead","projectStore":"cloud",
+            "cloudProjectId":"project","loopItemId":"issue","standInId":"default",
+            "humanAssignmentId":assignment})
+    };
+    let binding = |id: &str, assignment: &str| {
+        json!({"scope":scope(assignment),"taskId":id,"operations":["status","continue"]})
+    };
+
+    let mut target = intent("test", "target-v2");
+    target["issueDelegationGrant"] = json!({"userId":7,"rootTaskId":"lead","root":"root",
+        "coordination":binding("test", "assignment-2")});
+    store
+        .reserve_stand_in_role_request("test", 7, "root", &target, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("test", 7, 0, "mac")
+        .unwrap();
+
+    let mut prior_trigger = intent("dev", "build-v1");
+    prior_trigger["roleDelegation"]["root"] = json!("build-v1-root");
+    prior_trigger["issueDelegationGrant"] = json!({"userId":7,"rootTaskId":"lead",
+        "root":"build-v1-root","coordination":binding("old-build", "assignment-1")});
+    store
+        .reserve_stand_in_role_request("old-build", 7, "build-v1-root", &prior_trigger, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("old-build", 7, 0, "mac")
+        .unwrap();
+
+    let mut unbound_trigger = intent("dev", "build-unbound");
+    unbound_trigger["roleDelegation"]["root"] = json!("build-unbound-root");
+    unbound_trigger["issueDelegationGrant"] = json!({"userId":7,"rootTaskId":"lead",
+        "root":"build-unbound-root","coordination":Value::Null});
+    store
+        .reserve_stand_in_role_request(
+            "unbound-build",
+            7,
+            "build-unbound-root",
+            &unbound_trigger,
+            16,
+        )
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("unbound-build", 7, 0, "mac")
+        .unwrap();
+
+    for (trigger_id, trigger_root, request_id) in [
+        ("old-build", "build-v1-root", "prepare-from-old"),
+        ("unbound-build", "build-unbound-root", "prepare-from-unbound"),
+    ] {
+        let mut prepare = target.clone();
+        prepare["followupRequestId"] = json!(request_id);
+        prepare["preparedCoordination"] = json!({
+            "scope": scope("assignment-2"),
+            "triggerTaskId": trigger_id,
+            "triggerRoot": trigger_root,
+            "triggerAttempt": 0,
+        });
+        assert!(matches!(
+            store.continue_stand_in_role_request("test", 7, trigger_root, &prepare, Some(0)),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+    }
+
+    // Even if a stale plan existed in storage, activation rejects a trigger from an earlier scope.
+    let plan = json!({
+        "scope": scope("assignment-2"),
+        "triggerTaskId": "old-build",
+        "triggerRoot": "build-v1-root",
+        "triggerAttempt": 0,
+    });
+    let mut pending_intent = target.clone();
+    pending_intent["followupRequestId"] = json!("forged-after-old");
+    pending_intent["preparedCoordination"] = plan.clone();
+    let mut saved_target = store.stand_in_role_request("test", 7).unwrap().unwrap();
+    saved_target["pendingPreparedCoordination"] =
+        json!({"baseAttempt":0,"requestRoot":"build-v1-root","intent":pending_intent});
+    store
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE loop_items SET metadata=?2 WHERE id='test'",
+            params!["test", saved_target.to_string()],
+        )
+        .unwrap();
+    let mut activation = plan;
+    activation["receipt"] = json!("old-build-result");
+    activation["evidence"] =
+        json!({"taskId":"old-build","attempt":0,"status":"done","conclusion":"Stale"});
+    assert!(matches!(
+        store.activate_prepared_role_task("test", 7, 1, &activation),
+        Err(TaskRuntimeError::VersionConflict)
+    ));
+}

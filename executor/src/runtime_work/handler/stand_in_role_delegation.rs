@@ -1194,21 +1194,19 @@ impl RuntimeWorkRpcHandler {
         let creates_branch = matches!(name, "delegate_role_task" | "activate_prepared_role_task");
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
-        let prepared = if name == "delegate_role_task"
+        let has_prepare_after = name == "delegate_role_task"
             && args
                 .get("prepareAfterTaskId")
-                .is_some_and(|value| !value.is_null())
-        {
-            Some(self.prepare_role_coordination(&store, &actor, args, caller_command)?)
-        } else {
-            None
-        };
+                .is_some_and(|value| !value.is_null());
+        if has_prepare_after && !issue_delegation {
+            return Err(denied());
+        }
         let result_target =
             match actor.runtime_handle["executionRequest"]["standInRoleResultRoot"].as_str() {
                 Some(root)
                     if name == "delegate_role_task"
                         && issue_delegation
-                        && prepared.is_none()
+                        && !has_prepare_after
                         && args.get("taskId").is_some() =>
                 {
                     Some(dynamic::issue_result_target(
@@ -1260,16 +1258,29 @@ impl RuntimeWorkRpcHandler {
                 .activate_role_coordination(&store, &actor, args, caller_command, &roles)
                 .await;
         }
-        let cross_device = if issue_delegation && !dynamic {
+        let (cross_device, prepared) = if issue_delegation && !dynamic {
             let (issue, allowed) = self
                 .validate_issue_task_source(&store, &actor, &settings, identity.user, None)
                 .await?;
-            if prepared.is_some() || issue_scope::trusted_issue_dispatch(&actor, caller_command) {
+            if has_prepare_after || issue_scope::trusted_issue_dispatch(&actor, caller_command) {
                 validate_coordination_assignment(&actor, &issue)?;
             }
-            allowed
+            let prepared = if has_prepare_after {
+                let authority = issue_scope::history_authority(&actor, &issue);
+                Some(self.prepare_role_coordination(
+                    &store,
+                    &actor,
+                    args,
+                    caller_command,
+                    &issue,
+                    &authority,
+                )?)
+            } else {
+                None
+            };
+            (allowed, prepared)
         } else {
-            true
+            (true, None)
         };
         if name == "list_delegate_roles" {
             let cross_device = if let Some(grant) = inherited_issue {

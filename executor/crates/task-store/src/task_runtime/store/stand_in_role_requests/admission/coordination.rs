@@ -23,6 +23,42 @@ fn permits(grant: &Value, operation: &str) -> bool {
 }
 
 impl LocalTaskStore {
+    /// Verify a task's recorded coordination binding (if present) against the
+    /// exact assignment scope. Explicitly unbound (`null`) tasks never satisfy
+    /// a prepared trigger scope; pre-upgrade tasks without the field rely on
+    /// assignment-window checks in the caller.
+    pub fn prepared_coordination_scope_matches(
+        id: &str,
+        intent: &Value,
+        scope: &Value,
+        operation: &str,
+        allow_explicit_null: bool,
+    ) -> bool {
+        match intent["issueDelegationGrant"].get("coordination") {
+            Some(binding) if !binding.is_null() => {
+                binding["taskId"] == id
+                    && binding["scope"] == *scope
+                    && permits(binding, operation)
+            }
+            Some(_) => allow_explicit_null,
+            None => true,
+        }
+    }
+
+    pub fn created_on_or_after_assignment(created_at: &str, assignment_start: &str) -> bool {
+        let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+        // Cloud assignment history also represents UTC without an offset.
+        parse(assignment_start)
+            .or_else(|| {
+                assignment_start
+                    .parse::<chrono::NaiveDateTime>()
+                    .ok()
+                    .map(|time| time.and_utc().fixed_offset())
+            })
+            .zip(parse(created_at))
+            .is_some_and(|(from, created)| from <= created)
+    }
+
     /// Reject invalid targets before asking the cloud for current assignment
     /// history. This check alone cannot authorize a new continuation.
     pub(in super::super) fn issue_role_candidate(
@@ -104,21 +140,10 @@ impl LocalTaskStore {
         if membership.is_some_and(|binding| !binding.is_null()) {
             return true;
         }
-        let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
         match authority.get("historyFrom") {
-            // Cloud assignment history also represents UTC without an offset.
             Some(start) => start
                 .as_str()
-                .and_then(|value| {
-                    parse(value).or_else(|| {
-                        value
-                            .parse::<chrono::NaiveDateTime>()
-                            .ok()
-                            .map(|time| time.and_utc().fixed_offset())
-                    })
-                })
-                .zip(parse(created_at))
-                .is_some_and(|(from, created)| from <= created),
+                .is_some_and(|value| Self::created_on_or_after_assignment(created_at, value)),
             None => membership.is_none(),
         }
     }
