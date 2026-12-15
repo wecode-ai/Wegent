@@ -1,3 +1,4 @@
+import { runtimeConversationTurnGuidanceIds } from '@wegent/chat-core/runtime-conversation-turns'
 import { isRuntimeQueueBusyError } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
@@ -108,22 +109,16 @@ export function inlineGuidanceMessageIds(
   queuedMessages: readonly QueuedWorkbenchMessage[],
   activeTurn: RuntimeConversationTurn | undefined
 ): ReadonlySet<string> {
-  if (!activeTurn?.items.length) return EMPTY_INLINE_GUIDANCE_IDS
-  let sendingGuidanceIds: Set<string> | null = null
-  for (const message of queuedMessages) {
-    if (message.deliveryMode === 'guidance' && message.status === 'sending') {
-      sendingGuidanceIds ??= new Set()
-      sendingGuidanceIds.add(message.id)
-    }
-  }
-  if (!sendingGuidanceIds) return EMPTY_INLINE_GUIDANCE_IDS
+  if (!activeTurn?.items.length || !queuedMessages.length) return EMPTY_INLINE_GUIDANCE_IDS
+  let guidanceIds: ReadonlySet<string> | null = null
   let matched: Set<string> | null = null
-  for (const item of activeTurn.items) {
-    if (item.type !== 'user_message' || item.message.runtimeGuidance !== true) continue
-    const id = item.message.id || item.id
-    if (sendingGuidanceIds.has(id)) {
+  for (const message of queuedMessages) {
+    if (message.deliveryMode !== 'guidance' || message.status !== 'sending') continue
+    guidanceIds ??= runtimeConversationTurnGuidanceIds(activeTurn)
+    if (!guidanceIds.size) return EMPTY_INLINE_GUIDANCE_IDS
+    if (guidanceIds.has(message.id)) {
       matched ??= new Set()
-      matched.add(id)
+      matched.add(message.id)
     }
   }
   return matched ?? EMPTY_INLINE_GUIDANCE_IDS

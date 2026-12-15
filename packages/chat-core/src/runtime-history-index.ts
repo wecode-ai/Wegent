@@ -11,6 +11,14 @@ interface Aliases {
 }
 
 const identities = new WeakMap<Turn, Aliases>()
+const EMPTY_GUIDANCE_IDS: ReadonlySet<string> = new Set()
+const guidanceIdentities = new WeakMap<Turn, ReadonlySet<string>>()
+
+function guidanceItemId(item: Item | undefined): string | undefined {
+  return item?.type === 'user_message' && item.message.runtimeGuidance === true
+    ? item.message.id || item.id
+    : undefined
+}
 
 // Interaction IDs are turn-scoped and child agents can resume across turns.
 function hasAssistantAlias(item: Item) {
@@ -49,6 +57,21 @@ export function runtimeConversationTurnAssistantItemIds(turn: Turn) {
   return aliases(turn).assistants
 }
 
+export function runtimeConversationTurnGuidanceIds(turn: Turn): ReadonlySet<string> {
+  const cached = guidanceIdentities.get(turn)
+  if (cached) return cached
+  let ids: Set<string> | null = null
+  for (const item of turn.items) {
+    const id = guidanceItemId(item)
+    if (!id) continue
+    ids ??= new Set()
+    ids.add(id)
+  }
+  const result = ids ?? EMPTY_GUIDANCE_IDS
+  guidanceIdentities.set(turn, result)
+  return result
+}
+
 function retainTurnAliases(before: Turn, after: Turn) {
   const ids = identities.get(before)
   if (ids) identities.set(after, ids)
@@ -60,6 +83,8 @@ function retainTurnAliases(before: Turn, after: Turn) {
 export class TurnAliasChanges {
   private deltas?: Map<string, number>
   private userChanged = false
+  private guidanceRemoved = false
+  private addedGuidance?: Set<string>
 
   get unchanged() {
     // A zero net count can still reorder IDs. Only share an untouched list.
@@ -75,11 +100,33 @@ export class TurnAliasChanges {
 
   record(before: Item | undefined, after?: Item) {
     if (before?.type === 'user_message' || after?.type === 'user_message') this.userChanged = true
+    const removedGuidance = guidanceItemId(before)
+    const addedGuidance = guidanceItemId(after)
+    if (removedGuidance !== addedGuidance) {
+      if (removedGuidance !== undefined) {
+        this.guidanceRemoved = true
+      } else if (addedGuidance !== undefined) {
+        this.addedGuidance ??= new Set()
+        this.addedGuidance.add(addedGuidance)
+      }
+    }
     const removed = before && hasAssistantAlias(before) ? before.id : undefined
     const added = after && hasAssistantAlias(after) ? after.id : undefined
     if (removed === added) return
     if (removed !== undefined) this.change(removed, -1)
     if (added !== undefined) this.change(added, 1)
+  }
+
+  propagateGuidance(before: Turn, after: Turn) {
+    const cached = guidanceIdentities.get(before)
+    if (!cached || this.guidanceRemoved) return
+    if (!this.addedGuidance?.size) {
+      guidanceIdentities.set(after, cached)
+      return
+    }
+    const next = new Set(cached)
+    for (const id of this.addedGuidance) next.add(id)
+    guidanceIdentities.set(after, next)
   }
 
   private compare(before: string[], after: string[]) {
@@ -227,6 +274,12 @@ export function retainHistoryForReplacement(
     old.clientUserMessageId === turn.clientUserMessageId &&
     (old.items === turn.items || edits?.unchanged)
   if (unchanged) retainTurnAliases(old, turn)
+  if (old.items === turn.items) {
+    const cached = guidanceIdentities.get(old)
+    if (cached) guidanceIdentities.set(turn, cached)
+  } else if (edits) {
+    edits.propagateGuidance(old, turn)
+  }
   const ids = tails.get(before)
   if (!ids || turn.position !== old.position || turn.id !== old.id) return
   const deltas = index && !unchanged ? TurnAliasChanges.between(old, turn, edits) : undefined

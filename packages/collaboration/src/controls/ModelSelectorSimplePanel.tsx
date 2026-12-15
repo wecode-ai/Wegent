@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type Ref } from 'react'
+import { useId, useMemo, useRef, useState, type Ref } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import type { ModelSelectorProps } from './model-selector-types'
 import {
@@ -27,6 +27,8 @@ import { PersistentModeTrack } from './PersistentModeTrack'
 import { usePersistentPull } from './usePersistentPull'
 import { usePersistentUnlock } from './usePersistentUnlock'
 import styles from './ReasoningSlider.module.css'
+
+const EMPTY_POWER_SETTINGS: ModelPowerSetting[] = []
 
 interface ModelSelectorSimplePanelProps extends Pick<
   ModelSelectorProps,
@@ -77,7 +79,11 @@ export function ModelSelectorSimplePanel({
   onSelectModelOption,
 }: ModelSelectorSimplePanelProps) {
   const descriptionId = useId()
-  const powerSettings = preset?.settings ?? []
+  const powerSettings = preset?.settings ?? EMPTY_POWER_SETTINGS
+  const powerSettingsById = useMemo(
+    () => new Map(powerSettings.map(setting => [setting.id, setting])),
+    [powerSettings]
+  )
   const usePowerSlider = presetSelected && powerSettings.length >= 2
   const [dragPreview, setDragPreview] = useState<ModelPowerSetting>()
   const dragPreviewRef = useRef<ModelPowerSetting | undefined>(undefined)
@@ -267,9 +273,7 @@ export function ModelSelectorSimplePanel({
                     canPull
                       ? settingId => {
                           if (!pull.isDragging()) return
-                          const setting = powerSettings.find(
-                            candidate => candidate.id === settingId
-                          )
+                          const setting = powerSettingsById.get(settingId)
                           if (setting) updateDragPreview(setting)
                         }
                       : undefined
