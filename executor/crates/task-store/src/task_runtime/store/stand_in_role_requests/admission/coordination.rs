@@ -222,6 +222,15 @@ impl LocalTaskStore {
             return Err(invalid());
         }
         let request = ledger::coordination_id(user, id, action);
+        let check_replayed_stop = |response: Value| -> Result<Value, TaskRuntimeError> {
+            let admitted = response["attempt"].as_u64().ok_or_else(invalid)?;
+            if admitted != row["attempt"].as_u64().unwrap_or_default()
+                && cancellation::stopped(&tx, user, id, admitted)?
+            {
+                return Err(invalid());
+            }
+            Ok(response)
+        };
         // A newer turn can replace the live result and its coordination marker.
         // Only the receipt of this exact, still-authorized action survives that change.
         if trigger_attempt < current {
@@ -229,7 +238,8 @@ impl LocalTaskStore {
                 return Err(invalid());
             }
             return ledger::coordination_receipt(&tx, id, user, root, intent, &request)?
-                .ok_or(TaskRuntimeError::StandInRoleResultStale);
+                .ok_or(TaskRuntimeError::StandInRoleResultStale)
+                .and_then(check_replayed_stop);
         }
         let prior = &source["coordinatedResult"];
         let prepared = &source["preparedCoordination"];
@@ -246,7 +256,7 @@ impl LocalTaskStore {
         }
         if let Some(response) = ledger::coordination_receipt(&tx, id, user, root, intent, &request)?
         {
-            return Ok(response);
+            return check_replayed_stop(response);
         }
         let attempt = row["attempt"].as_u64().unwrap_or_default();
         if expected_attempt != Some(attempt)

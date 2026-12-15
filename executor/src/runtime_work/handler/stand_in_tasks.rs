@@ -641,6 +641,7 @@ impl RuntimeWorkRpcHandler {
                             processing: &processing,
                             guard: &mut processing_guard,
                             source_policy: true,
+                            issue: None,
                         },
                     )
                 })

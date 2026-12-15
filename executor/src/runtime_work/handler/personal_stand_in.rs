@@ -309,8 +309,10 @@ impl RuntimeWorkRpcHandler {
                 && trigger.is_none_or(|event| event.matches(role, "participatingTrigger"))
         }) {
             if kind == "local" {
-                let store =
-                    LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+                let store = self
+                    .issue_store_pool
+                    .open(&self.task_store_path)
+                    .map_err(settings_error)?;
                 store
                     .is_participating_issue(project, issue_id, &[0, user])
                     .map_err(settings_error)?

@@ -142,11 +142,15 @@ impl RuntimeWorkRpcHandler {
             ) else {
                 continue;
             };
-            if !self.local_task_link(source).is_some_and(|link| {
-                owned_role_task(&link, user, &self.device_id)
-                    && !matches!(link.status.as_str(), "archived" | "cancelled")
-                    && coordination_is_current(&link, &row)
-            }) {
+            if !self
+                .store
+                .read_task(source, |link| {
+                    owned_role_task(link, user, &self.device_id)
+                        && !matches!(link.status.as_str(), "archived" | "cancelled")
+                        && coordination_is_current(link, &row)
+                })
+                .unwrap_or(false)
+            {
                 store
                     .record_stand_in_role_route_failure(
                         &id,
@@ -338,7 +342,14 @@ impl RuntimeWorkRpcHandler {
                 return record_reply(&store, &json!(true), &json!(link.status), true);
             }
         }
-        self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
+        self.validate_role_attempt_state_with_store(
+            Some(&store),
+            link.as_ref(),
+            intent,
+            user,
+            attempt,
+            retrying,
+        )?;
         if primary_task && link.is_none() {
             store
                 .materialize_implicit_primary(user, &self.device_id)

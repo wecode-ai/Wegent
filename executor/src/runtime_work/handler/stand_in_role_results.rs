@@ -307,16 +307,29 @@ impl RuntimeWorkRpcHandler {
         false
     }
 
+    pub(super) fn role_task_has_unprocessed_children_with_store(
+        &self,
+        store: Option<&LocalTaskStore>,
+        task: &RuntimeTaskLink,
+        user: i64,
+    ) -> bool {
+        RoleChildrenIndex::new(self, user).has_unprocessed_children(task, |root| match store {
+            Some(store) => store.role_completion_requests_for_roots(user, &self.device_id, &[root]),
+            None => self
+                .issue_store_pool
+                .open(&self.task_store_path)
+                .and_then(|pooled| {
+                    pooled.role_completion_requests_for_roots(user, &self.device_id, &[root])
+                }),
+        })
+    }
+
     pub(super) fn role_task_has_unprocessed_children(
         &self,
         task: &RuntimeTaskLink,
         user: i64,
     ) -> bool {
-        RoleChildrenIndex::new(self, user).has_unprocessed_children(task, |root| {
-            LocalTaskStore::open(self.task_store_path.as_ref()).and_then(|store| {
-                store.role_completion_requests_for_roots(user, &self.device_id, &[root])
-            })
-        })
+        self.role_task_has_unprocessed_children_with_store(None, task, user)
     }
 
     pub(super) fn report_remote_role_result_ready(&self, link: &RuntimeTaskLink) {

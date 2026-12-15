@@ -11,6 +11,7 @@ pub(in crate::runtime_work::handler) struct RoleContinuationAdmission<'a, 'lock,
     pub(in crate::runtime_work::handler) guard:
         &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
     pub(in crate::runtime_work::handler) source_policy: bool,
+    pub(in crate::runtime_work::handler) issue: Option<&'a Value>,
 }
 
 pub(super) fn role_dependencies(args: &Value) -> Result<Value, AppIpcError> {
@@ -202,6 +203,7 @@ impl RuntimeWorkRpcHandler {
                     processing,
                     guard,
                     source_policy: false,
+                    issue: None,
                 },
             )
             .await?;
@@ -275,6 +277,7 @@ impl RuntimeWorkRpcHandler {
             processing,
             guard,
             source_policy,
+            issue: issue_context,
         } = admission;
         let user = actor.runtime_handle["origin"]["userId"]
             .as_i64()
@@ -283,16 +286,18 @@ impl RuntimeWorkRpcHandler {
         let mut branch = input["roleDelegation"].take();
         let request_root = branch["root"].as_str().ok_or_else(denied)?.to_owned();
         let id = super::super::stand_in_tasks::required(&input, "taskId")?;
-        let dynamic::ContinuationTarget {
-            record: saved,
-            coordinated_creation,
-        } = match saved {
-            Some(row) => row,
-            None => store
-                .stand_in_role_request(id, user)
-                .map_err(settings_error)?
-                .ok_or_else(denied)?
-                .into(),
+        let (saved, coordinated_creation, target_created) = match saved {
+            Some(dynamic::ContinuationTarget {
+                record,
+                coordinated_creation,
+            }) => (record, coordinated_creation, None),
+            None => {
+                let (record, created) = store
+                    .stand_in_role_request_with_created_at(id, user)
+                    .map_err(settings_error)?
+                    .ok_or_else(denied)?;
+                (record, None, Some(created))
+            }
         };
         let mut intent = saved["intent"].clone();
         intent
@@ -334,7 +339,36 @@ impl RuntimeWorkRpcHandler {
                 issue_scope::bind_task_grant(&mut intent, user, source, task_root, binding)?;
             } else if let Some(binding) = issue_scope::trusted_task_grant(actor, caller_command, id)
             {
-                issue_scope::bind_task_grant(&mut intent, user, source, task_root, binding)?;
+                let unbound = intent
+                    .get(ISSUE_GRANT)
+                    .and_then(|grant| grant.get("coordination"))
+                    .is_none_or(Value::is_null);
+                let created_at = target_created
+                    .as_deref()
+                    .or(coordinated_creation.as_deref());
+                let can_bind = !unbound
+                    || issue_context
+                        .zip(created_at)
+                        .is_some_and(|(issue_value, created)| {
+                            let authority = issue_scope::history_authority(actor, issue_value);
+                            coordination::validate_member_assignment_scope(
+                                id,
+                                &saved,
+                                created,
+                                &binding["scope"],
+                                "continue",
+                                Some(&authority),
+                                Some(issue_value),
+                                true,
+                            )
+                            .is_ok()
+                        });
+                if prepared && !can_bind {
+                    return Err(denied());
+                }
+                if can_bind {
+                    issue_scope::bind_task_grant(&mut intent, user, source, task_root, binding)?;
+                }
             }
         }
         intent["followupRequestId"] = input["requestId"].clone();
@@ -418,7 +452,14 @@ impl RuntimeWorkRpcHandler {
         if intent["sourceRoute"].is_null() {
             let link = self.local_task_link(id).ok_or_else(denied)?;
             self.validate_local_role_attempt_binding(&link, &intent, user)?;
-            self.validate_role_attempt_state(Some(&link), &intent, user, next, false)?;
+            self.validate_role_attempt_state_with_store(
+                Some(store),
+                Some(&link),
+                &intent,
+                user,
+                next,
+                false,
+            )?;
             if role_attempt(&link) != attempt
                 || (source_policy && !self.role_attempt_is_admitted(&link, user, attempt))
             {

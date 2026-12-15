@@ -26,7 +26,10 @@ impl RuntimeWorkRpcHandler {
         };
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let completed_local_attempt = if let Some(branch) = branch {
             let row = store
                 .owned_stand_in_role_branch(user, &self.device_id, conversation, root, branch)
@@ -34,14 +37,18 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?;
             self.completed_local_role_attempt(branch, user, &row)
         } else {
-            if !self.local_task_link(conversation).is_some_and(|link| {
-                let origin = &link.runtime_handle["origin"];
-                owned_role_task(&link, user, &self.device_id)
-                    && (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
-                        || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
-                            origin,
-                        ))
-            }) {
+            if !self
+                .store
+                .read_task(conversation, |link| {
+                    let origin = &link.runtime_handle["origin"];
+                    owned_role_task(link, user, &self.device_id)
+                        && (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
+                            || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                                origin,
+                            ))
+                })
+                .unwrap_or(false)
+            {
                 return Err(denied());
             }
             None

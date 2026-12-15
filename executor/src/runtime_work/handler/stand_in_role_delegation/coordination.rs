@@ -46,7 +46,7 @@ pub(super) fn result_consumed() -> AppIpcError {
     )
 }
 
-pub(super) fn validate_coordination_assignment(
+pub(in crate::runtime_work::handler) fn validate_coordination_assignment(
     actor: &RuntimeTaskLink,
     issue: &Value,
 ) -> Result<(), AppIpcError> {
@@ -132,20 +132,21 @@ fn reconcile_activation(
     Ok(false)
 }
 
-fn validate_trigger_assignment_scope(
-    trigger: &str,
+pub(super) fn validate_member_assignment_scope(
+    task_id: &str,
     saved: &Value,
     created: &str,
     scope: &Value,
+    operation: &str,
     authority: Option<&Value>,
     issue: Option<&Value>,
     allow_explicit_null: bool,
 ) -> Result<(), AppIpcError> {
     if !LocalTaskStore::prepared_coordination_scope_matches(
-        trigger,
+        task_id,
         &saved["intent"],
         scope,
-        "status",
+        operation,
         allow_explicit_null,
     ) {
         return Err(denied());
@@ -157,7 +158,7 @@ fn validate_trigger_assignment_scope(
         if let Some(authority) =
             authority.filter(|grant| grant["command"].is_string() && grant["scope"] == *scope)
         {
-            if !LocalTaskStore::issue_role_member(trigger, saved, authority, "status", created) {
+            if !LocalTaskStore::issue_role_member(task_id, saved, authority, operation, created) {
                 return Err(denied());
             }
         }
@@ -204,6 +205,21 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let scope = issue_coordination_scope(&actor.runtime_handle["origin"]).ok_or_else(denied)?;
+        let target_id = required(args, "taskId")?;
+        let (target_saved, target_created) = store
+            .stand_in_role_request_with_created_at(target_id, user)
+            .map_err(super::super::stand_in::settings_error)?
+            .ok_or_else(denied)?;
+        validate_member_assignment_scope(
+            target_id,
+            &target_saved,
+            &target_created,
+            &scope,
+            "continue",
+            Some(authority),
+            Some(issue),
+            true,
+        )?;
         let trigger = required(args, "prepareAfterTaskId")?;
         let (saved, created) = store
             .stand_in_role_request_with_created_at(trigger, user)
@@ -217,11 +233,12 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        validate_trigger_assignment_scope(
+        validate_member_assignment_scope(
             trigger,
             &saved,
             &created,
             &scope,
+            "status",
             Some(authority),
             Some(issue),
             false,
@@ -306,7 +323,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        validate_trigger_assignment_scope(trigger, &saved, &created, &scope, None, None, true)?;
+        validate_member_assignment_scope(
+            trigger, &saved, &created, &scope, "status", None, None, true,
+        )?;
         let issued = match &request["standInRoleResultAttempt"] {
             Value::Null => attempt,
             value => value.as_u64().ok_or_else(denied)?,
@@ -465,8 +484,8 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(denied)?;
         let id = required(args, "taskId")?;
         let expected_attempt = args["attempt"].as_u64().ok_or_else(denied)?;
-        let target = store
-            .stand_in_role_request(id, user)
+        let (target, target_created) = store
+            .stand_in_role_request_with_created_at(id, user)
             .map_err(super::super::stand_in::settings_error)?
             .ok_or_else(denied)?;
         let intent = &target["intent"];
@@ -496,16 +515,27 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let trigger = required(&activation, "triggerTaskId")?.to_owned();
-        validate_trigger_assignment_scope(
+        validate_member_assignment_scope(
             &trigger,
             &source,
             &created,
             &activation["scope"],
+            "status",
             None,
             None,
             false,
         )?;
         let replayed = reconcile_activation(&target, &target, expected_attempt, &activation)?;
+        validate_member_assignment_scope(
+            id,
+            &target,
+            &target_created,
+            &activation["scope"],
+            "continue",
+            None,
+            None,
+            !replayed,
+        )?;
         if replayed {
             activation["evidence"] = target["dependencyEvidence"][0].clone();
         } else {
@@ -539,11 +569,32 @@ impl RuntimeWorkRpcHandler {
         // A concurrent activation may have advanced the target while evidence
         // was being read. Reconcile the accepted receipt before checking the
         // native attempt, which may already be running.
-        let current = store
-            .stand_in_role_request(id, user)
+        let (current, current_created) = store
+            .stand_in_role_request_with_created_at(id, user)
             .map_err(super::super::stand_in::settings_error)?
             .ok_or_else(denied)?;
         let replayed = reconcile_activation(&target, &current, expected_attempt, &activation)?;
+        validate_member_assignment_scope(
+            id,
+            &current,
+            &current_created,
+            &activation["scope"],
+            "continue",
+            Some(&authority),
+            Some(&issue),
+            !replayed,
+        )?;
+        if !replayed
+            && !LocalTaskStore::prepared_coordination_scope_matches(
+                id,
+                &current["pendingPreparedCoordination"]["intent"],
+                &activation["scope"],
+                "continue",
+                false,
+            )
+        {
+            return Err(denied());
+        }
         if replayed {
             activation["evidence"] = current["dependencyEvidence"][0].clone();
         }
@@ -556,7 +607,8 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?;
             let pending_intent = &current["pendingPreparedCoordination"]["intent"];
             self.validate_local_role_attempt_binding(&link, pending_intent, user)?;
-            self.validate_role_attempt_state(
+            self.validate_role_attempt_state_with_store(
+                Some(store),
                 Some(&link),
                 pending_intent,
                 user,
@@ -570,11 +622,12 @@ impl RuntimeWorkRpcHandler {
         let (row, replayed) =
             self.with_locked_delegation_command(actor, caller_command, false, || {
                 let (current, source, created) = verify_trigger(&current)?;
-                validate_trigger_assignment_scope(
+                validate_member_assignment_scope(
                     &trigger,
                     &source,
                     &created,
                     &current["scope"],
+                    "status",
                     Some(&authority),
                     Some(&issue),
                     false,
@@ -622,7 +675,9 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .map_err(super::super::stand_in::settings_error)?;
         let settings = store
             .personal_stand_in(identity.user, &self.device_id)
@@ -639,11 +694,12 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
             let trigger = required(&activation, "triggerTaskId")?;
-            validate_trigger_assignment_scope(
+            validate_member_assignment_scope(
                 trigger,
                 &source,
                 &created,
                 &activation["scope"],
+                "status",
                 Some(&authority),
                 Some(&issue),
                 false,
@@ -653,7 +709,7 @@ impl RuntimeWorkRpcHandler {
             let records = store.prepared_role_targets(identity.user, targets).map_err(reservation_error)?;
             for target in targets {
                 let Some(id) = target["taskId"].as_str() else { continue };
-                let Some(record) = records.get(id) else { continue };
+                let Some((record, target_created)) = records.get(id) else { continue };
                 let Some(attempt) = target["attempt"].as_u64() else { continue };
                 let Some(plan) = selectable_plan(record,attempt) else { continue };
                 let activated = !plan["activatedReceipt"].is_null();
@@ -662,13 +718,17 @@ impl RuntimeWorkRpcHandler {
                     || record["cancelRequested"] == true || record["cancelGroup"] == true
                     || (record["coordinationCancelled"] == true && record["attempt"] == attempt)
                     || !self.role_grant_is_authorized(actor, &record["intent"])
-                    || !LocalTaskStore::prepared_coordination_scope_matches(
+                    || validate_member_assignment_scope(
                         id,
-                        &record["intent"],
+                        record,
+                        target_created,
                         &activation["scope"],
                         "continue",
+                        Some(&authority),
+                        Some(&issue),
                         !activated,
                     )
+                    .is_err()
                     || (!activated
                         && !LocalTaskStore::prepared_coordination_scope_matches(
                             id,

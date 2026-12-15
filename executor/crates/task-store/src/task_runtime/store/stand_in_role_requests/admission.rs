@@ -219,29 +219,41 @@ pub(super) fn block_prepared_targets(
     source: &str,
     attempt: u64,
     targets: &Value,
-) -> Result<(), TaskRuntimeError> {
+) -> Result<std::collections::HashSet<String>, TaskRuntimeError> {
+    let mut cleared = std::collections::HashSet::new();
     let Some(targets) = targets.as_array() else {
-        return Ok(());
+        return Ok(cleared);
     };
     let mut retained = Vec::with_capacity(targets.len());
+    let mut clear_target = tx.prepare_cached(
+        "UPDATE loop_items SET metadata=json_remove(metadata,'$.pendingPreparedCoordination'),updated_at=?6
+         WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2
+           AND coalesce(json_extract(metadata,'$.attempt'),0)+1=?3
+           AND json_extract(metadata,'$.pendingPreparedCoordination.intent.preparedCoordination.triggerTaskId')=?4
+           AND json_extract(metadata,'$.pendingPreparedCoordination.intent.preparedCoordination.triggerAttempt')=?5",
+    )?;
     for target in targets {
         if target["triggerAttempt"] != attempt {
             retained.push(target);
             continue;
         }
-        let removed = tx.execute(
-            "UPDATE loop_items SET metadata=json_remove(metadata,'$.pendingPreparedCoordination'),updated_at=?6
-             WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2
-               AND coalesce(json_extract(metadata,'$.attempt'),0)+1=?3
-               AND json_extract(metadata,'$.pendingPreparedCoordination.intent.preparedCoordination.triggerTaskId')=?4
-               AND json_extract(metadata,'$.pendingPreparedCoordination.intent.preparedCoordination.triggerAttempt')=?5",
-            params![target["taskId"].as_str(), user, target["attempt"].as_u64(), source, attempt, now()],
-        )?;
+        let target_id = target["taskId"].as_str();
+        let removed = clear_target.execute(params![
+            target_id,
+            user,
+            target["attempt"].as_u64(),
+            source,
+            attempt,
+            now()
+        ])?;
         // Activated actions retain their reverse link for replay.
         if removed == 0 {
             retained.push(target);
+        } else if let Some(id) = target_id {
+            cleared.insert(id.to_owned());
         }
     }
+    drop(clear_target);
     if retained.len() != targets.len() {
         tx.execute(
             "UPDATE loop_items SET metadata=json_set(metadata,'$.preparedTargets',json(?4))
@@ -249,6 +261,49 @@ pub(super) fn block_prepared_targets(
                AND coalesce(json_extract(metadata,'$.attempt'),0)=?3",
             params![source, user, attempt, json!(retained).to_string()],
         )?;
+    }
+    Ok(cleared)
+}
+
+pub(super) fn unlink_prepared_targets_for_source(
+    tx: &Transaction<'_>,
+    user: i64,
+    source: &str,
+    trigger_root: &str,
+    trigger_attempt: u64,
+    removals: &[(String, u64)],
+) -> Result<(), TaskRuntimeError> {
+    if removals.is_empty() {
+        return Ok(());
+    }
+    let targets: Option<String> = tx
+        .query_row(
+            "SELECT json_extract(metadata,'$.preparedTargets') FROM loop_items
+         WHERE id=?1 AND resource_type='stand_in_role_request'
+           AND json_extract(metadata,'$.userId')=?2 AND json_extract(metadata,'$.root')=?3
+           AND coalesce(json_extract(metadata,'$.attempt'),0)=?4
+           AND json_type(metadata,'$.preparedTargets')='array'",
+            params![source, user, trigger_root, trigger_attempt],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(targets) = targets {
+        let mut targets: Vec<Value> = serde_json::from_str(&targets)
+            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+        let previous_len = targets.len();
+        targets.retain(|target| {
+            target["triggerAttempt"].as_u64() != Some(trigger_attempt)
+                || !removals.iter().any(|(id, attempt)| {
+                    target["taskId"].as_str() == Some(id.as_str())
+                        && target["attempt"].as_u64() == Some(*attempt)
+                })
+        });
+        if targets.len() != previous_len {
+            tx.execute(
+                "UPDATE loop_items SET metadata=json_set(metadata,'$.preparedTargets',json(?2)) WHERE id=?1",
+                params![source, json!(targets).to_string()],
+            )?;
+        }
     }
     Ok(())
 }
@@ -260,42 +315,21 @@ fn unlink_prepared_target(
     attempt: u64,
     plan: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    let Some(source) = plan["triggerTaskId"].as_str() else {
+    let (Some(source), Some(root), Some(trigger_attempt)) = (
+        plan["triggerTaskId"].as_str(),
+        plan["triggerRoot"].as_str(),
+        plan["triggerAttempt"].as_u64(),
+    ) else {
         return Ok(());
     };
-    let targets: Option<String> = tx
-        .query_row(
-            "SELECT json_extract(metadata,'$.preparedTargets') FROM loop_items
-         WHERE id=?1 AND resource_type='stand_in_role_request'
-           AND json_extract(metadata,'$.userId')=?2 AND json_extract(metadata,'$.root')=?3
-           AND coalesce(json_extract(metadata,'$.attempt'),0)=?4
-           AND json_type(metadata,'$.preparedTargets')='array'",
-            params![
-                source,
-                user,
-                plan["triggerRoot"].as_str(),
-                plan["triggerAttempt"].as_u64()
-            ],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(targets) = targets {
-        let mut targets: Vec<Value> = serde_json::from_str(&targets)
-            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-        let previous_len = targets.len();
-        targets.retain(|target| {
-            target["taskId"] != id
-                || target["attempt"] != attempt
-                || target["triggerAttempt"] != plan["triggerAttempt"]
-        });
-        if targets.len() != previous_len {
-            tx.execute(
-                "UPDATE loop_items SET metadata=json_set(metadata,'$.preparedTargets',json(?2)) WHERE id=?1",
-                params![source, json!(targets).to_string()],
-            )?;
-        }
-    }
-    Ok(())
+    unlink_prepared_targets_for_source(
+        tx,
+        user,
+        source,
+        root,
+        trigger_attempt,
+        &[(id.to_owned(), attempt)],
+    )
 }
 
 pub(super) fn unlink_pending_prepared_target(

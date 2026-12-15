@@ -821,3 +821,81 @@ fn prepared_coordination_rejects_triggers_from_a_prior_assignment_scope() {
         Err(TaskRuntimeError::VersionConflict)
     ));
 }
+
+#[test]
+fn replaying_stopped_coordinated_result_attempt_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(dir.path().join("tasks.sqlite")).unwrap();
+    let scope = json!({
+        "userId": 7, "deviceId": "mac", "runtimeTaskId": "lead",
+        "projectStore": "cloud", "cloudProjectId": "project", "loopItemId": "issue-1",
+        "standInId": "default", "humanAssignmentId": "assignment-1",
+    });
+    let binding =
+        |id: &str| json!({"scope": scope, "taskId": id, "operations": ["status", "continue"]});
+    let mut trigger = intent("dev", "build-0");
+    trigger["roleDelegation"] = json!({"ancestors":["lead"],"root":"build-root","rootDevice":"mac","roles":["default","dev"]});
+    trigger["issueDelegationGrant"] =
+        json!({"userId":7,"rootTaskId":"lead","root":"build-root","coordination":binding("build")});
+    store
+        .reserve_stand_in_role_request("build", 7, "build-root", &trigger, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("build", 7, 0, "mac")
+        .unwrap();
+
+    let mut target = intent("tester", "test-0");
+    target["roleDelegation"] = json!({"ancestors":["lead"],"root":"test-root","rootDevice":"mac","roles":["default","tester"]});
+    target["issueDelegationGrant"] =
+        json!({"userId":7,"rootTaskId":"lead","root":"test-root","coordination":binding("test")});
+    store
+        .reserve_stand_in_role_request("test", 7, "test-root", &target, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("test", 7, 0, "mac")
+        .unwrap();
+
+    let authority = json!({
+        "scope": scope, "operations": ["status", "continue"],
+        "command": "owner-dispatch", "historyThrough": "2099-01-01T00:00:00Z",
+    });
+    let action = json!({
+        "scope": scope, "triggerTaskId": "build", "triggerRoot": "build-root",
+        "triggerAttempt": 0, "receipt": "build-receipt-0",
+    });
+    let mut coordinated = target.clone();
+    coordinated["followupRequestId"] = json!("retest-1");
+    let first = store
+        .continue_issue_role_from_result("test", 7, &coordinated, &authority, &action, Some(0))
+        .unwrap();
+    assert_eq!(first["attempt"], 1);
+    store
+        .record_stand_in_role_task_address("test", 7, 1, "mac")
+        .unwrap();
+
+    // Stop completed coordinated attempt 1 (writes stop marker while preserving outcome),
+    // then advance the task with an ordinary owner follow-up to attempt 2.
+    let stopped = store
+        .request_stand_in_role_cancellation_with_completion(
+            7,
+            "mac",
+            "lead",
+            "test-root",
+            Some("test"),
+            Some(1),
+        )
+        .unwrap();
+    assert!(stopped.is_empty());
+    let mut owner_next = target.clone();
+    owner_next["followupRequestId"] = json!("owner-2");
+    let (advanced, _) = store
+        .continue_stand_in_role_request("test", 7, "owner-root", &owner_next, Some(1))
+        .unwrap();
+    assert_eq!(advanced["attempt"], 2);
+
+    // Replaying the old result must fail closed because its admitted attempt 1 was stopped.
+    assert!(matches!(
+        store.continue_issue_role_from_result("test", 7, &coordinated, &authority, &action, None),
+        Err(TaskRuntimeError::VersionConflict)
+    ));
+}

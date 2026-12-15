@@ -407,6 +407,18 @@ impl RuntimeWorkRpcHandler {
         attempt: u64,
         retrying: bool,
     ) -> Result<(), AppIpcError> {
+        self.validate_role_attempt_state_with_store(None, link, intent, user, attempt, retrying)
+    }
+
+    pub(super) fn validate_role_attempt_state_with_store(
+        &self,
+        store: Option<&LocalTaskStore>,
+        link: Option<&RuntimeTaskLink>,
+        intent: &Value,
+        user: i64,
+        attempt: u64,
+        retrying: bool,
+    ) -> Result<(), AppIpcError> {
         let followup = intent["followupRequestId"].is_string();
         let Some(link) = link else {
             // A failed first dispatch may be retried before any local task exists.
@@ -425,20 +437,21 @@ impl RuntimeWorkRpcHandler {
                 "The specialist conversation is unavailable",
             ));
         }
+        let busy = self.is_busy_local_task(&link.local_task_id);
         if !followup
             && role_attempt_waits_for_first_command(link, attempt)
             && link.interaction_status.is_none()
-            && !self.is_busy_local_task(&link.local_task_id)
+            && !busy
         {
             return Ok(());
         }
         let completed = followup
             && link.status == "done"
-            && self.role_execution_status(link, true) == "done"
-            && !self.role_task_has_unprocessed_children(link, user);
+            && self.role_execution_status_with_busy(link, true, || busy) == "done"
+            && !self.role_task_has_unprocessed_children_with_store(store, link, user);
         if role_attempt(link) < attempt
             && link.interaction_status.is_none()
-            && !self.is_busy_local_task(&link.local_task_id)
+            && !busy
             && (completed || (retrying && link.status == "failed"))
         {
             return Ok(());
@@ -537,12 +550,44 @@ impl RuntimeWorkRpcHandler {
             {
                 let outcome =
                     match self.local_role_attempt_is_admitted(&link, intent, user, attempt) {
-                        Ok(true) => Some(
-                            self.validate_local_role_request_source(
-                                store, &actor, &settings, intent, user,
-                            )
-                            .await,
-                        ),
+                        Ok(true) => {
+                            let unlock = actor.runtime_handle["origin"]["projectStore"] == "cloud";
+                            if unlock {
+                                drop(guard.take());
+                            }
+                            let mut validated = self
+                                .validate_local_role_request_source(
+                                    store, &actor, &settings, &request, intent, user,
+                                )
+                                .await;
+                            if unlock {
+                                guard = Some(gate.lock().await);
+                                let still_pending = store
+                                    .stand_in_role_request(id, user)
+                                    .map_err(settings_error)?
+                                    .is_some_and(|row| {
+                                        row["attempt"].as_u64().unwrap_or(0) == attempt
+                                            && row["cancelRequested"] != true
+                                            && row["cancelGroup"] != true
+                                            && row["terminalError"].is_null()
+                                            && row["taskAddress"].is_null()
+                                    });
+                                if !still_pending {
+                                    return Ok(());
+                                }
+                                if validated.is_ok() {
+                                    if let Err(error) = self.recheck_pending_issue_result(
+                                        store, id, &request, &actor, &settings,
+                                    ) {
+                                        if error.code == "stand_in_busy" {
+                                            return Ok(());
+                                        }
+                                        validated = Err(error);
+                                    }
+                                }
+                            }
+                            Some(validated)
+                        }
                         Ok(false) => None,
                         Err(error) => Some(Err(error)),
                     };
@@ -635,13 +680,14 @@ impl RuntimeWorkRpcHandler {
             let settings = settings?;
             // A cloud Issue lookup can stall every other dispatch for this account.
             // The durable reservation owns the turn while its grant is checked.
-            let verify_unlocked = request["coordinatedResult"].is_object()
+            let verify_unlocked = (request["coordinatedResult"].is_object()
+                || request["preparedCoordination"].is_object())
                 && actor.runtime_handle["origin"]["projectStore"] == "cloud";
             if verify_unlocked {
                 drop(guard.take());
             }
             let validation = self
-                .validate_local_role_request_source(store, actor, &settings, intent, user)
+                .validate_local_role_request_source(store, actor, &settings, request, intent, user)
                 .await;
             if verify_unlocked {
                 *guard = Some(processing.lock().await);
@@ -660,7 +706,14 @@ impl RuntimeWorkRpcHandler {
                 enabled_role_attempt_target(&settings, &intent["roleId"], &self.device_id)?;
             self.validate_local_primary_followup(intent)?;
             let retrying = role_request_is_retry(request);
-            self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
+            self.validate_role_attempt_state_with_store(
+                Some(store),
+                link.as_ref(),
+                intent,
+                user,
+                attempt,
+                retrying,
+            )?;
             let mut prepared = RoleAttemptInput {
                 user,
                 attempt: Some(attempt),
@@ -722,6 +775,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         actor: &RuntimeTaskLink,
         settings: &Value,
+        request: &Value,
         intent: &Value,
         user: i64,
     ) -> Result<(), AppIpcError> {
@@ -729,8 +783,14 @@ impl RuntimeWorkRpcHandler {
             let target = (intent["roleId"] == "@primary")
                 .then(|| intent["targetDevice"].as_str())
                 .flatten();
-            self.validate_issue_task_source(store, actor, settings, user, target)
+            let (issue, _) = self
+                .validate_issue_task_source(store, actor, settings, user, target)
                 .await?;
+            if request["preparedCoordination"].is_object()
+                || request["coordinatedResult"].is_object()
+            {
+                super::stand_in_role_delegation::validate_coordination_assignment(actor, &issue)?;
+            }
         }
         let authorized = if intent["roleId"] == "@primary" {
             self.assistant_task_intent_is_authorized(actor, intent)

@@ -144,12 +144,36 @@ impl LocalTaskStore {
         &self,
         user: i64,
         targets: &[Value],
-    ) -> Result<HashMap<String, Value>, TaskRuntimeError> {
+    ) -> Result<HashMap<String, (Value, String)>, TaskRuntimeError> {
         let ids: Vec<_> = targets
             .iter()
             .filter_map(|target| target["taskId"].as_str())
             .collect();
-        self.role_requests_by_ids(user, &ids, true)
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let connection = self.connection()?;
+        let metadata = cancellation::metadata_with_stop();
+        let mut statement = connection.prepare(&format!(
+            "SELECT loop_items.id,{metadata},loop_items.created_at FROM json_each(?1) AS target
+             CROSS JOIN loop_items ON loop_items.id=target.value
+             WHERE target.type='text' AND resource_type='stand_in_role_request'
+               AND json_extract(metadata,'$.userId')=?2"
+        ))?;
+        let rows = statement.query_map(params![json!(ids).to_string(), user], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, raw, created) = row?;
+            let value = serde_json::from_str(&raw)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            Ok((id, (value, created)))
+        })
+        .collect()
     }
 
     fn role_requests_by_ids(

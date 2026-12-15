@@ -172,6 +172,11 @@ async fn reassigning_back_to_original_owner_rejects_old_triggers_for_prepared_co
     specialist["name"] = json!("Tester");
     specialist["enabled"] = json!(true);
     settings["roles"].as_array_mut().unwrap().push(specialist);
+    let mut builder = crate::test_env::stand_in_role("remote");
+    builder["id"] = json!("builder");
+    builder["name"] = json!("Builder");
+    builder["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(builder);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     origin["deviceId"] = json!("mac");
     origin["trigger"] = json!("assignment");
@@ -405,6 +410,317 @@ async fn reassigning_back_to_original_owner_rejects_old_triggers_for_prepared_co
         assert_eq!(unchanged["attempt"].as_u64().unwrap_or(0), 0);
         assert!(unchanged["preparedCoordination"].is_null());
     }
+
+    // Symmetric check: old unbound/legacy/bound targets from assignment #1 must also be
+    // rejected as prepared targets under a new assignment #2 trigger, and ordinary owner
+    // continuation must not bind an old unbound target into assignment #2.
+    let mut new_trigger = make_intent("builder", "new-build-root", "remote", json!("mac"));
+    new_trigger["issueDelegationGrant"]["coordination"] =
+        json!({"scope":second_scope,"taskId":"new-build","operations":["status","continue"]});
+    store
+        .reserve_stand_in_role_request("new-build", 7, "new-build-root", &new_trigger, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("new-build", 7, 0, "remote")
+        .unwrap();
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin});
+        super::store_runtime_execution_request(&mut link.runtime_handle, &owner_req);
+    });
+    for (target_id, request_id) in [
+        ("old-bound", "prep-target-old-bound"),
+        ("old-unbound", "prep-target-old-unbound"),
+        ("old-legacy", "prep-target-old-legacy"),
+    ] {
+        let error = handler
+            .role_delegation_operation(
+                &owner_identity,
+                "delegate_role_task",
+                &json!({
+                    "taskId":target_id,
+                    "roleId":"builder",
+                    "requestId":request_id,
+                    "prepareAfterTaskId":"new-build",
+                    "message":"Should not prepare old assignment target"
+                }),
+                Some("assignment-2-dispatch"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "permission_denied", "target={target_id}");
+    }
+    // Even if a stale prepared plan exists on old-unbound/old-legacy pointing to new-build,
+    // listing hides it and activation rejects it.
+    assert!(store
+        .stage_remote_stand_in_role_result(
+            "new-build",
+            7,
+            0,
+            &json!({"taskId":"new-build","attempt":0,"status":"done","resultId":"new-build-result","conclusion":"New build"})
+        )
+        .unwrap());
+    for target_id in ["old-unbound", "old-legacy"] {
+        let plan = json!({
+            "scope":second_scope,
+            "triggerTaskId":"new-build",
+            "triggerRoot":"new-build-root",
+            "triggerAttempt":0,
+        });
+        let mut target_row = store.stand_in_role_request(target_id, 7).unwrap().unwrap();
+        let mut forged = target_row["intent"].clone();
+        forged["followupRequestId"] = json!(format!("forged-target-{target_id}"));
+        forged["preparedCoordination"] = plan;
+        forged["issueDelegationGrant"]["coordination"] =
+            json!({"scope":second_scope,"taskId":target_id,"operations":["status","continue"]});
+        target_row["pendingPreparedCoordination"] =
+            json!({"baseAttempt":0,"requestRoot":"new-build-root","intent":forged});
+        let mut trigger_row = store
+            .stand_in_role_request("new-build", 7)
+            .unwrap()
+            .unwrap();
+        trigger_row["preparedTargets"] =
+            json!([{"taskId":target_id,"attempt":1,"triggerAttempt":0}]);
+        let conn = rusqlite::Connection::open(root.path().join("tasks.sqlite")).unwrap();
+        conn.execute(
+            "UPDATE loop_items SET metadata=?1 WHERE id=?2",
+            rusqlite::params![target_row.to_string(), target_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE loop_items SET metadata=?1 WHERE id='new-build'",
+            [trigger_row.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut callback_req: ExecutionRequest = serde_json::from_value(json!({
+            "task_id":"issue-chat","origin":origin,"user_id":7,
+            "runtime_command_id":"new-build-result","standInRoleResultTaskId":"new-build",
+            "standInRoleResultAttempt":0,"standInRoleResultRoot":"new-build-root"
+        }))
+        .unwrap();
+        let callback_identity = crate::task_runtime::mcp::stand_in_identity(&callback_req).unwrap();
+        handler
+            .stamp_stand_in_owner_request("issue-chat", &mut callback_req, true, false)
+            .unwrap();
+        handler.store.update_task("issue-chat", |link| {
+            super::store_runtime_execution_request(&mut link.runtime_handle, &callback_req);
+        });
+        let listed = handler
+            .role_delegation_operation(
+                &callback_identity,
+                "list_role_tasks",
+                &json!({"scope":"prepared"}),
+                Some("new-build-result"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed["tasks"], json!([]), "listed target={target_id}");
+        let activate_err = handler
+            .role_delegation_operation(
+                &callback_identity,
+                "activate_prepared_role_task",
+                &json!({"taskId":target_id,"attempt":1}),
+                Some("new-build-result"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            activate_err.code, "permission_denied",
+            "activate target={target_id}"
+        );
+    }
+
+    // Direct trusted continuation on an old unbound remote target keeps its ordinary
+    // continuation path without stamping assignment #2's coordination scope.
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin});
+        super::store_runtime_execution_request(&mut link.runtime_handle, &owner_req);
+    });
+    let mut clean_unbound = store
+        .stand_in_role_request("old-unbound", 7)
+        .unwrap()
+        .unwrap();
+    clean_unbound
+        .as_object_mut()
+        .unwrap()
+        .remove("pendingPreparedCoordination");
+    clean_unbound["resultStatus"] = json!("done");
+    clean_unbound["resultReceipt"] = json!("old-unbound-result");
+    rusqlite::Connection::open(root.path().join("tasks.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE loop_items SET metadata=?1 WHERE id='old-unbound'",
+            [clean_unbound.to_string()],
+        )
+        .unwrap();
+    let direct = handler
+        .role_delegation_operation(
+            &owner_identity,
+            "delegate_role_task",
+            &json!({
+                "taskId":"old-unbound",
+                "roleId":"builder",
+                "requestId":"direct-old-unbound",
+                "message":"Continue historical task without enrolling into new assignment"
+            }),
+            Some("assignment-2-dispatch"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(direct["accepted"], true);
+    let after_direct = store
+        .stand_in_role_request("old-unbound", 7)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_direct["attempt"], 1);
+    assert!(
+        after_direct["intent"]["issueDelegationGrant"]["coordination"].is_null(),
+        "old unbound target must not be bound into assignment #2: {after_direct}"
+    );
+}
+
+#[tokio::test]
+async fn mention_parent_reassignment_rejects_local_prepared_coordination_before_dispatch() {
+    use axum::{routing::get, Json, Router};
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let mut specialist = crate::test_env::stand_in_role("mac");
+    specialist["id"] = json!("tester");
+    specialist["name"] = json!("Tester");
+    specialist["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(specialist);
+    let mut builder = crate::test_env::stand_in_role("remote");
+    builder["id"] = json!("builder");
+    builder["name"] = json!("Builder");
+    builder["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(builder);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("mention");
+    origin["triggerCommentId"] = json!("comment-1");
+    origin["coordinationAssignmentId"] = origin["humanAssignmentId"].clone();
+    let project = origin["cloudProjectId"].as_str().unwrap().to_owned();
+    let issue_id = origin["loopItemId"].as_str().unwrap().to_owned();
+    let issue_identity = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&issue_identity, "issue-chat")
+        .unwrap();
+    let router = Router::new().route(
+        &format!("/api/v1/cloud-projects/{project}/loop-items/{issue_id}/activity-comments"),
+        get(|| async {
+            Json(json!([{
+                "id":"comment-1",
+                "body":"@default please check",
+                "mentions":[{"type":"user","id":"7"}]
+            }]))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let scope = super::stand_in_role_delegation::issue_coordination_scope(&origin).unwrap();
+    let mut target = json!({
+        "roleId":"tester","requestId":"test-0","sourceTaskId":"issue-chat","sourceDevice":"mac",
+        "sourceRoute":Value::Null,"targetDevice":"mac","title":"Tester","message":"Initial work",
+        "roleDelegation":{"root":"test-root","ancestors":["issue-chat"],"roles":["default","tester"],"rootDevice":"mac"},
+        "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":"test-root",
+            "coordination":{"scope":scope,"taskId":"test","operations":["status","continue"]}}
+    });
+    let trigger = json!({
+        "roleId":"builder","requestId":"build-0","sourceTaskId":"issue-chat","sourceDevice":"mac",
+        "sourceRoute":json!("mac"),"targetDevice":"remote","title":"Builder","message":"Build",
+        "roleDelegation":{"root":"build-root","ancestors":["issue-chat"],"roles":["default","builder"],"rootDevice":"mac"},
+        "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":"build-root",
+            "coordination":{"scope":scope,"taskId":"build","operations":["status","continue"]}}
+    });
+    store
+        .reserve_stand_in_role_request("test", 7, "test-root", &target, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("test", 7, 0, "mac")
+        .unwrap();
+    store
+        .reserve_stand_in_role_request("build", 7, "build-root", &trigger, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_task_address("build", 7, 0, "remote")
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "test".into(),
+        thread_id: Some("test-thread".into()),
+        status: "done".into(),
+        completed_at: Some(1),
+        runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
+            "standInId":"tester","sourceTaskId":"issue-chat","roleDelegation":target["roleDelegation"]},
+            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0,"userId":7,
+                "sourceTaskId":"issue-chat","roleDelegation":target["roleDelegation"]}}}),
+        ..Default::default()
+    });
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle["origin"] = origin.clone();
+        link.runtime_handle["executionRequest"] = json!({"user_id": 7});
+    });
+    target["followupRequestId"] = json!("retest-after-build");
+    target["message"] = json!("Run retest");
+    target["preparedCoordination"] = json!({"scope":scope,"triggerTaskId":"build","triggerRoot":"build-root","triggerAttempt":0});
+    store
+        .continue_stand_in_role_request("test", 7, "build-root", &target, Some(0))
+        .unwrap();
+    assert!(store
+        .stage_remote_stand_in_role_result(
+            "build",
+            7,
+            0,
+            &json!({"taskId":"build","attempt":0,"status":"done","resultId":"build-result","conclusion":"Built"})
+        )
+        .unwrap());
+    let activation = json!({
+        "scope":scope,"triggerTaskId":"build","triggerRoot":"build-root","triggerAttempt":0,
+        "receipt":"build-result",
+        "evidence":{"taskId":"build","attempt":0,"status":"done","conclusion":"Built"}
+    });
+    let (activated, _) = store
+        .activate_prepared_role_task("test", 7, 1, &activation)
+        .unwrap();
+    assert_eq!(activated["attempt"], 1);
+
+    // Reassign the Issue away while the activated local continuation is queued for dispatch.
+    let version = store.get_task(&project, &issue_id).unwrap().version;
+    store
+        .update_task(
+            &project,
+            &issue_id,
+            serde_json::from_value(json!({"version":version,"assignee_user_id":8})).unwrap(),
+        )
+        .unwrap();
+
+    handler.flush_stand_in_role_dependencies().await.unwrap();
+    server.abort();
+    let after = handler.local_task_link("test").unwrap();
+    assert_eq!(after.status, "done");
+    assert_eq!(
+        after.runtime_handle["executionRequest"]["standInDelegation"]["attempt"],
+        0
+    );
+    let request_after = store.stand_in_role_request("test", 7).unwrap().unwrap();
+    assert_eq!(
+        request_after["terminalError"], "permission_denied",
+        "{request_after}"
+    );
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -430,6 +746,11 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
     specialist["name"] = json!("Tester");
     specialist["enabled"] = json!(true);
     settings["roles"].as_array_mut().unwrap().push(specialist);
+    let mut builder = crate::test_env::stand_in_role("remote");
+    builder["id"] = json!("builder");
+    builder["name"] = json!("Builder");
+    builder["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(builder);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     origin["deviceId"] = json!("mac");
     origin["trigger"] = json!("assignment");

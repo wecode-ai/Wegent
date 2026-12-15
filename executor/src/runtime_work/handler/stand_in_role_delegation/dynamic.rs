@@ -118,7 +118,14 @@ impl RuntimeWorkRpcHandler {
                             .validate_local_role_attempt_binding(&link, intent, user)
                             .is_ok()
                         && self
-                            .validate_role_attempt_state(Some(&link), intent, user, next, false)
+                            .validate_role_attempt_state_with_store(
+                                Some(store),
+                                Some(&link),
+                                intent,
+                                user,
+                                next,
+                                false,
+                            )
                             .is_ok()
                 });
         let response = self.with_locked_delegation_command(actor, command, false, || {
@@ -160,6 +167,7 @@ impl RuntimeWorkRpcHandler {
                 row["attempt"] == request["attempt"]
                     && row["taskAddress"].is_null()
                     && row["coordinatedResult"] == request["coordinatedResult"]
+                    && row["preparedCoordination"] == request["preparedCoordination"]
             });
         if !pending {
             return Err(denied());
@@ -194,7 +202,10 @@ impl RuntimeWorkRpcHandler {
         command: Option<&str>,
         before: Option<(&str, &str)>,
     ) -> Result<Value, AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let result = actor.runtime_handle["executionRequest"]["standInRoleResultRoot"].is_string();
         let authority = if result {
             let settings = store

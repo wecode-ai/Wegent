@@ -76,23 +76,60 @@ fn discard_prepared_actions(
         serde_json::from_str(raw).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
     };
     // A completed prerequisite may have a receipt but still have pending targets.
+    let mut cleared_targets = std::collections::HashSet::new();
     for (id, attempt, targets, _) in &rows {
         if let Some(targets) = targets {
-            admission::block_prepared_targets(tx, user, id, *attempt, &parse(targets)?)?;
+            cleared_targets.extend(admission::block_prepared_targets(
+                tx,
+                user,
+                id,
+                *attempt,
+                &parse(targets)?,
+            )?);
         }
     }
+    let mut unlinks: std::collections::BTreeMap<(String, String, u64), Vec<(String, u64)>> =
+        std::collections::BTreeMap::new();
+    let mut clear_pending = tx.prepare_cached(
+        "UPDATE loop_items SET metadata=json_remove(CASE
+            WHEN json_extract(metadata,'$.root')=?3 AND json_extract(metadata,'$.intent.sourceRoute') IS NULL
+              AND json_extract(metadata,'$.pendingPreparedCoordination.baseAttempt')=coalesce(json_extract(metadata,'$.attempt'),0)
+            THEN json_set(metadata,'$.resultStatus','done') ELSE metadata END,
+            '$.pendingPreparedCoordination'),updated_at=?2 WHERE id=?1",
+    )?;
     for (id, _, _, pending) in rows {
         let Some(pending) = pending else { continue };
-        admission::unlink_pending_prepared_target(tx, user, &id, &parse(&pending)?)?;
+        if cleared_targets.contains(&id) {
+            continue;
+        }
+        let pending: Value = parse(&pending)?;
+        let plan = &pending["intent"]["preparedCoordination"];
+        if let (Some(attempt), Some(source), Some(trigger_root), Some(trigger_attempt)) = (
+            pending["baseAttempt"]
+                .as_u64()
+                .and_then(|attempt| attempt.checked_add(1)),
+            plan["triggerTaskId"].as_str(),
+            plan["triggerRoot"].as_str(),
+            plan["triggerAttempt"].as_u64(),
+        ) {
+            unlinks
+                .entry((source.to_owned(), trigger_root.to_owned(), trigger_attempt))
+                .or_default()
+                .push((id.clone(), attempt));
+        }
         // Local admission verified completion on the native task. Keep that
         // status for repeated cancellation without manufacturing a receipt.
-        tx.execute(
-            "UPDATE loop_items SET metadata=json_remove(CASE
-                WHEN json_extract(metadata,'$.root')=?3 AND json_extract(metadata,'$.intent.sourceRoute') IS NULL
-                  AND json_extract(metadata,'$.pendingPreparedCoordination.baseAttempt')=coalesce(json_extract(metadata,'$.attempt'),0)
-                THEN json_set(metadata,'$.resultStatus','done') ELSE metadata END,
-                '$.pendingPreparedCoordination'),updated_at=?2 WHERE id=?1",
-            params![id, now(), root],
+        clear_pending.execute(params![id, now(), root])?;
+    }
+    drop(clear_pending);
+    for ((source, trigger_root, trigger_attempt), removals) in unlinks {
+        admission::unlink_prepared_targets_for_source(
+            tx,
+            user,
+            &source,
+            &trigger_root,
+            trigger_attempt,
+            &removals,
         )?;
     }
     Ok(())
