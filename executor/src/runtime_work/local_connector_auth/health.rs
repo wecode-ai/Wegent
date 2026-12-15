@@ -104,7 +104,8 @@ async fn managed_health(
         || projected["status"] == "need_login" && projected["managedState"].is_null()
         || payload["actionScope"] == "managed"
             && (projected["probeOutcome"] == "retryable_failure"
-                || projected["reasonCode"] == "plugin_auth_disconnected")
+                || projected["reasonCode"] == "plugin_auth_disconnected"
+                || projected["reasonCode"] == "plugin_auth_sync_disabled")
     {
         local_availability(&probe_local_health(root, spec, payload).await)
     } else {

@@ -284,6 +284,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
                 "Expected a local sync target",
             )
         })?;
+        let _operation = QrAuthOperation::begin(&root)?;
         let mut probe = payload;
         probe["prepareRuntime"] = json!(true);
         let local = health::probe_local_health(&root, &spec, &probe).await?;

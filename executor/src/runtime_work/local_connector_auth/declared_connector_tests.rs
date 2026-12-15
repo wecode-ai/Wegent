@@ -66,6 +66,12 @@ async fn sync_rechecks_the_local_credential_and_rejects_isolated_recovery() {
     fs::write(root.join("auth.sh"), r#"printf '{"status":"%s"}' "$1""#).unwrap();
     let target = json!({"pluginKey":"example","connectorSlug":"mail","pluginRoot":root,
         "purpose":"local_with_sync","actionScope":"managed","reuseLocalAuth":true});
+    let removal = MarketplaceRemoval::begin(root.canonicalize().unwrap()).unwrap();
+    assert_eq!(
+        start(target.clone()).await.unwrap_err().code,
+        "marketplace_removal_in_progress"
+    );
+    drop(removal);
     assert_eq!(start(target.clone()).await.unwrap()["status"], "ok");
     let auth = &mut manifest["connectors"][0]["localAuth"];
     auth["health"][1] = json!("need_login");

@@ -390,7 +390,10 @@ export function localConnectorAuthDisplayState(
 ): PluginConnectorAuthState | null {
   const action = localQrManageActionFromHealth(health)
   if (action === 'logout') return 'connected'
-  if (action === 'disabled') return 'disabled'
+  if (action === 'disabled')
+    return health.reasonCode === 'plugin_auth_sync_disabled' && health.localAvailable === true
+      ? 'local_only'
+      : 'disabled'
   if (action === 'login') return health.localAvailable === true ? 'local_only' : 'disconnected'
   if (action === 'wait') {
     const managed = health.managedState ?? health.status

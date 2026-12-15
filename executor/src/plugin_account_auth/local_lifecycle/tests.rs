@@ -931,6 +931,11 @@ async fn stalled_login_preserves_logout_order_but_cannot_fill_other_installation
                     self.release.notified().await;
                 } else if payload["action"] == "logout" {
                     self.logout.store(true, Ordering::Release);
+                } else if payload["installed_plugin_id"] == 42 {
+                    assert!(
+                        self.logout.load(Ordering::Acquire),
+                        "queued reads must yield to logout"
+                    );
                 }
                 Ok(json!({"success":true,"status":"ok"}))
             })
@@ -945,24 +950,30 @@ async fn stalled_login_preserves_logout_order_but_cannot_fill_other_installation
         mpsc::channel(16).0,
         Arc::default(),
     );
-    let submit =
-        |id: u64, action: &str| {
-            let (reply, result) = oneshot::channel();
-            sender.try_send(Request {
-            payload: json!({"installed_plugin_id":id,"connector_slug":"mail","action":action}),
-            account_scope: None, projection: None, ticket: None, reply,
-        }).unwrap();
-            result
-        };
+    let submit = |id: u64, action: &str| {
+        let (reply, result) = oneshot::channel();
+        let payload =
+            json!({"installed_plugin_id": id, "connector_slug": "mail", "action": action});
+        sender
+            .try_send(Request {
+                payload,
+                account_scope: None,
+                projection: None,
+                ticket: None,
+                reply,
+            })
+            .unwrap();
+        result
+    };
     let login = submit(42, "login");
     tokio::time::timeout(Duration::from_secs(1), gate.started.notified())
         .await
         .unwrap();
     drop(login);
-    let logout = submit(42, "logout");
     let pressure: Vec<_> = (0..MAX_REQUESTS - 2)
         .map(|_| submit(42, "status"))
         .collect();
+    let logout = submit(42, "logout");
     let independent = tokio::time::timeout(Duration::from_secs(1), submit(43, "status"))
         .await
         .expect("another plugin must have capacity even when the first is saturated")

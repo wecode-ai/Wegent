@@ -106,11 +106,22 @@ pub(super) fn start<T: super::PluginAuthTransport>(
                         continue;
                     };
                     if let Some(queue) = queues.get_mut(&id) {
-                        if queue.len() >= MAX_QUEUED_PER_INSTALLATION {
+                        // Reserve the final slot for disconnect. It may pass pending
+                        // reads, but never an earlier write for this installation.
+                        let logout = request.payload["action"] == "logout";
+                        let limit = MAX_QUEUED_PER_INSTALLATION - usize::from(!logout);
+                        if queue.len() >= limit {
                             let _ = request.reply.send(Err(AuthError("plugin_auth_busy_retry_later")));
                             continue;
                         }
-                        queue.push_back(request);
+                        if logout {
+                            let position = queue.iter()
+                                .rposition(|prior| prior.payload["action"] != "status")
+                                .map_or(0, |index| index + 1);
+                            queue.insert(position, request);
+                        } else {
+                            queue.push_back(request);
+                        }
                         outstanding += 1;
                         continue;
                     }

@@ -93,6 +93,17 @@ describe('localQrManageActionFromHealth', () => {
     expect(localQrManageActionFromHealth({ status: 'need_login', managedState: 'disabled' })).toBe(
       'disabled'
     )
+    const disabled = {
+      status: 'need_login',
+      managedState: 'disabled',
+      reasonCode: 'plugin_auth_sync_disabled',
+      localAvailable: true,
+    } as const
+    expect(localConnectorAuthDisplayState(disabled)).toBe('local_only')
+    expect(localConnectorAuthDisplayState({ ...disabled, localAvailable: false })).toBe('disabled')
+    expect(
+      localConnectorAuthDisplayState({ ...disabled, reasonCode: 'plugin_auth_disconnected' })
+    ).toBe('disabled')
     expect(
       localConnectorAuthDisplayState({
         status: 'need_login',
