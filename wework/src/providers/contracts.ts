@@ -69,6 +69,7 @@ export interface ConversationToolInstance {
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
   models: UnifiedModel[]
+  selectableModels?: Map<string, UnifiedModel>
   preferredModel: UnifiedModel | null
 }
 
