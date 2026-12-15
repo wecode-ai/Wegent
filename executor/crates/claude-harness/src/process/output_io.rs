@@ -74,13 +74,14 @@ pub(super) async fn run_streaming_command_output<S>(
     sink: S,
     builder: ResponsesEventBuilder,
     task: (String, String),
-    session: stream_session::SessionRecorder,
+    turn: (stream_session::SessionRecorder, Option<SharedOutputText>),
     environment: &dyn ChildEnvironment,
 ) -> CommandOutcome
 where
     S: EventSink,
 {
     let (task_id, subtask_id) = task;
+    let (session, output_text) = turn;
     let approval = if crate::permission::interactive(&spec) {
         match crate::permission::handler() {
             Some(handler) => Some(handler),
@@ -155,6 +156,7 @@ where
                 debug_stdout_path,
                 captures_subscription_report,
                 expected_report_session,
+                output_text,
             },
             (session, approval),
         ),
@@ -200,6 +202,35 @@ pub(super) struct StreamingOutputOptions {
     pub(super) debug_stdout_path: Option<PathBuf>,
     pub(super) captures_subscription_report: bool,
     pub(super) expected_report_session: Option<String>,
+    pub(super) output_text: Option<SharedOutputText>,
+}
+
+struct OutputTextLease {
+    shared: Option<SharedOutputText>,
+    state: ClaudeOutputTextState,
+}
+
+impl OutputTextLease {
+    fn take(options: &mut StreamingOutputOptions) -> Self {
+        let shared = options.output_text.take();
+        let mut state = shared
+            .as_ref()
+            .map(|state| std::mem::take(&mut *state.lock().unwrap()))
+            .unwrap_or_default();
+        if options.captures_subscription_report {
+            state.subscription_text.get_or_insert_with(Default::default);
+        }
+        state.finish_segment();
+        Self { shared, state }
+    }
+}
+
+impl Drop for OutputTextLease {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.as_ref() {
+            *shared.lock().unwrap() = std::mem::take(&mut self.state);
+        }
+    }
 }
 
 pub(super) async fn run_prepared_streaming_command<S>(
@@ -387,7 +418,7 @@ pub(super) async fn read_streaming_stdout<R, S>(
     sink: S,
     builder: ResponsesEventBuilder,
     task: (String, String),
-    options: StreamingOutputOptions,
+    mut options: StreamingOutputOptions,
     session: Option<stream_session::SessionRecorder>,
     mut permission: Option<crate::permission::PermissionSession>,
 ) -> StreamingStdoutOutcome
@@ -397,14 +428,13 @@ where
 {
     let (task_id, subtask_id) = task;
     let mut output = String::new();
+    let mut text_lease = OutputTextLease::take(&mut options);
+    let output_text_state = &mut text_lease.state;
     let mut debug_stdout_file = options
         .debug_stdout_path
         .and_then(|path| open_debug_claude_stdout_file(&path).ok());
     let mut anonymous_block_count = 0usize;
-    let mut output_text_state = ClaudeOutputTextState {
-        subscription_text: options.captures_subscription_report.then(Default::default),
-        ..Default::default()
-    };
+    let mut received_report = false;
     let mut expected_report_session = options.expected_report_session;
     let mut tool_uses: HashMap<String, ClaudeToolUse> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
@@ -503,35 +533,25 @@ where
         if value.get("type").and_then(Value::as_str) == Some("user") {
             output_text_state.finish_segment();
         }
-        if output_text_state.subscription_text.is_some()
+        if !received_report
+            && output_text_state.subscription_text.is_some()
             && expected_report_session.as_deref().is_none_or(|expected| {
                 value["session_id"].as_str().map(str::trim) == Some(expected)
             })
         {
-            let report = crate::stream::submitted_report(&value, &async_tasks);
-            if let Some((report, visible)) = report.and_then(|report| {
-                output_text_state
+            if let Some(report) = crate::stream::submitted_report(&value, &async_tasks) {
+                received_report = true;
+                let already_visible = output_text_state
                     .subscription_text
-                    .take()
-                    .map(|v| (report, v))
-            }) {
-                let already_visible = match visible.contains(report, &mut output).await {
-                    Ok(matched) => matched,
-                    Err(error) => {
-                        dispatcher.flush().await;
-                        return StreamingStdoutOutcome::InvalidStream {
-                            stdout: output,
-                            message: format!("Claude report text replay failed: {error}"),
-                        };
-                    }
-                };
+                    .as_ref()
+                    .is_some_and(|visible| visible.contains(report));
                 if !already_visible {
                     output_text_state.finish_segment();
                     emit_claude_output_text(
                         &dispatcher,
                         &builder,
                         report,
-                        &mut output_text_state,
+                        output_text_state,
                         &task_id,
                         &subtask_id,
                     );
@@ -563,7 +583,7 @@ where
                 message_blocks,
                 &mut tool_uses,
                 &mut anonymous_block_count,
-                &mut output_text_state,
+                output_text_state,
                 !async_tasks.has_active_task(),
                 &task_id,
                 &subtask_id,
@@ -589,7 +609,7 @@ where
             &dispatcher,
             &builder,
             &text,
-            &mut output_text_state,
+            output_text_state,
             &task_id,
             &subtask_id,
         );

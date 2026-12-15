@@ -42,7 +42,7 @@ use crate::{
 };
 
 use crate::ChildEnvironment;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use wegent_subprocess::{decode_output, run_prepared_command, GroupedChild};
 pub use wegent_subprocess::{hide_windows_console, spawn_program_parts};
 
@@ -96,6 +96,8 @@ struct ClaudeOutputTextState {
     subscription_text: Option<report_text::VisibleReportText>,
 }
 
+type SharedOutputText = Arc<Mutex<ClaudeOutputTextState>>;
+
 impl ClaudeOutputTextState {
     fn observe_visible_text(&mut self, text: &str) {
         if let Some(visible_text) = self.subscription_text.as_mut() {
@@ -138,6 +140,7 @@ where
         task_id: String,
         subtask_id: String,
         session: stream_session::SessionRecorder,
+        output_text: Option<SharedOutputText>,
     },
 }
 
@@ -180,6 +183,7 @@ where
                 task_id,
                 subtask_id,
                 session,
+                output_text,
             } => {
                 run_streaming_command_output(
                     spec,
@@ -187,7 +191,7 @@ where
                     sink.clone(),
                     builder.as_ref().clone(),
                     (task_id.clone(), subtask_id.clone()),
-                    session.for_reader(),
+                    (session.for_reader(), output_text.clone()),
                     environment.as_ref(),
                 )
                 .await
@@ -413,6 +417,8 @@ impl AgentEngine for StreamProcessEngine {
             if manager.is_some() && request.claude_edit.is_some() {
                 return invalid_claude_edit();
             }
+            let capture_report = manager.is_none() && uses_subscription_report(&request);
+            let output_text = capture_report.then(|| Arc::new(Mutex::new(Default::default())));
             let runner = FollowUpCommandRunner::Streaming {
                 environment: Arc::clone(&environment),
                 sink: sink.clone(),
@@ -420,6 +426,7 @@ impl AgentEngine for StreamProcessEngine {
                 task_id: request.task_id.clone(),
                 subtask_id: request.subtask_id.clone(),
                 session: stream_session::SessionRecorder::new(&request),
+                output_text: output_text.clone(),
             };
             if let Some(manager) = manager {
                 return manager::run(
@@ -432,7 +439,6 @@ impl AgentEngine for StreamProcessEngine {
                 )
                 .await;
             }
-            let capture_report = uses_subscription_report(&request);
             let spec = if capture_report {
                 subscription_report_spec(spec)
             } else {
@@ -473,6 +479,7 @@ impl AgentEngine for StreamProcessEngine {
                         task_id: request.task_id.clone(),
                         subtask_id: request.subtask_id.clone(),
                         session: stream_session::SessionRecorder::new(&request),
+                        output_text,
                     };
                     let summary = handle_retryable_api_errors(
                         spec.clone(),
@@ -512,6 +519,7 @@ impl AgentEngine for StreamProcessEngine {
                             task_id: request.task_id.clone(),
                             subtask_id: request.subtask_id.clone(),
                             session: stream_session::SessionRecorder::new(&request),
+                            output_text,
                         };
                         match runner.run(retry_spec, timeout_seconds).await {
                             CommandOutcome::Success { stdout } => {

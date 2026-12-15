@@ -491,6 +491,7 @@ async fn subscription_completion_deduplicates_report_text_in_a_tool_use_message(
 async fn subscription_completion_preserves_the_report_across_a_retry() {
     let report = "Playback normal.\n【静默】";
     assert_report_after_optional_retry(report, Some("")).await;
+    assert_report_after_optional_retry(report, Some(report)).await;
     assert_report_after_optional_retry(report, Some("Playback failures detected.")).await;
 }
 
@@ -648,7 +649,7 @@ printf '%s\n' "$initial""#,
             },
             RecordingSlowSink {
                 delay: Duration::ZERO,
-                events,
+                events: events.clone(),
             },
             builder.clone(),
         )
@@ -656,9 +657,23 @@ printf '%s\n' "$initial""#,
     let ExecutionOutcome::Completed { content } = outcome else {
         panic!("Expected a completed subscription, got {outcome:?}");
     };
+    let events = events.lock().await;
+    let deltas: Vec<_> = events
+        .iter()
+        .filter(|event| event.event_type == "response.output_text.delta")
+        .collect();
+    assert_eq!(deltas[0].data["delta"], report);
+    if let Some(replacement) = retry_report.filter(|text| !text.is_empty() && *text != report) {
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(deltas[1].data["delta"], replacement);
+        assert_ne!(deltas[0].data["item_id"], deltas[1].data["item_id"]);
+        assert!(deltas[1].data["offset"].as_u64() > deltas[0].data["offset"].as_u64());
+    } else {
+        assert_eq!(deltas.len(), 1);
+    }
     if let Some(retry_report) = retry_report {
-        assert_ne!(content, report);
         if retry_report.is_empty() {
+            assert_ne!(content, report);
             assert_eq!(
                 builder.response_completed(&content).data["response"]["final_report"],
                 report
