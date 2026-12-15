@@ -3980,6 +3980,7 @@
     "add_device_cloud_create_failed": "创建失败，请重试。",
     "remote_docker_title": "远程 Docker 设备",
     "remote_docker_description": "根据当前系统环境生成 Docker 启动命令。容器由你自行启动、停止和删除。",
+    "remote_docker_version_notice": "建议使用 Docker Engine 20.10.10 或更高版本，旧版本可能导致容器启动失败。在远程主机上运行 docker version 查看 Server 版本。",
     "remote_docker_generate": "生成命令",
     "remote_docker_generating": "生成中…",
     "remote_docker_generate_failed": "生成远程设备命令失败，请重试。",
