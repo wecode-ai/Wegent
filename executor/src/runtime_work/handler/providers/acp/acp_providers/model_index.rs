@@ -291,7 +291,7 @@ fn pinned_model_detail_from(
 }
 
 const PINNED_MODEL_QUERY: &str = "
-    SELECT model.label, json_extract(provider.config, '$.label'), model.is_default
+    SELECT model.label, json_extract(provider.config, '$.label')
     FROM provider_models AS model INDEXED BY provider_models_pinned
     JOIN providers AS provider ON provider.id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
@@ -301,7 +301,6 @@ const PINNED_MODEL_QUERY: &str = "
 struct PinnedModel {
     label: String,
     provider_label: String,
-    is_default: bool,
 }
 
 pub(in crate::runtime_work::handler) fn pinned_labels(
@@ -328,7 +327,6 @@ fn pinned_model_from(
         Ok(PinnedModel {
             label: row.get(0)?,
             provider_label: row.get(1)?,
-            is_default: row.get(2)?,
         })
     })
     .optional()
@@ -601,27 +599,14 @@ mod tests {
         let mut db = Connection::open(&path).unwrap();
         initialize(&mut db).unwrap();
 
-        for (provider, id, label, provider_label, is_default) in [
-            (
-                "one",
-                "Shared",
-                "First exact model",
-                "First instance",
-                false,
-            ),
-            ("one", "SHARED", "Uppercase model", "First instance", true),
-            (
-                "two",
-                "Shared",
-                "Second instance model",
-                "Second instance",
-                true,
-            ),
+        for (provider, id, label, provider_label) in [
+            ("one", "Shared", "First exact model", "First instance"),
+            ("one", "SHARED", "Uppercase model", "First instance"),
+            ("two", "Shared", "Second instance model", "Second instance"),
         ] {
             let model = pinned_model_from(&db, provider, id).unwrap().unwrap();
             assert_eq!(model.label, label);
             assert_eq!(model.provider_label, provider_label);
-            assert_eq!(model.is_default, is_default);
         }
         assert!(pinned_model_from(&db, "one", "shared").unwrap().is_none());
         assert!(pinned_model_from(&db, "missing", "Shared")
@@ -666,6 +651,7 @@ mod tests {
         let auto_model = pinned_model_detail_from(&db, "agy-auto", "m1")
             .unwrap()
             .unwrap();
+        assert_eq!(auto_model["is_default"], json!(true));
         assert_eq!(
             auto_model["supported_command_approvals"],
             json!(["manual", "ai", "automatic"])
