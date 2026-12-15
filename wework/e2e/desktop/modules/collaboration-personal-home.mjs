@@ -90,6 +90,13 @@ export async function verifyCollaborationPersonalHome(
       'The local Issue remains available after every ordering request'
     )
   }
+  const home = scoped('[data-testid="personal-home"]')
+  await openPersonalHomeComposer(control, home)
+  await control.command(
+    'waitFor',
+    `${home} [data-testid="personal-home-create"] [data-testid="personal-home-record-mode"][aria-selected="true"]`,
+    { visible: true }
+  )
   assert.equal(
     Number(
       await control.command(
@@ -98,7 +105,7 @@ export async function verifyCollaborationPersonalHome(
       )
     ),
     1,
-    'My work keeps its recording composer inline by default'
+    'Opening creation on My work must show exactly one inline recording composer'
   )
   await control.command('click', scoped(`[data-testid="personal-home-issue-${issue.id}"]`))
   await control.command('waitFor', scoped('[data-testid="work-item-context-panel"]'))

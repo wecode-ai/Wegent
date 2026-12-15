@@ -94,6 +94,7 @@ function DelegationPicker({
   children: ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
   const {
     api,
     collaborationApi,
@@ -117,7 +118,14 @@ function DelegationPicker({
     <Popover modal open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <Button type="button" variant="ghost" size="sm" disabled={busy} showTooltip={false} />
+          <Button
+            ref={trigger}
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            showTooltip={false}
+          />
         }
         data-testid={testId}
         aria-label={label}
@@ -132,6 +140,7 @@ function DelegationPicker({
       <PopoverContent
         align="start"
         initialFocus="input"
+        finalFocus={() => trigger.current}
         aria-label={label}
         data-testid={`${testId}-menu`}
         className="w-[min(21rem,calc(100vw-1rem))] max-h-[var(--available-height)] overflow-y-auto p-2"

@@ -279,6 +279,8 @@ async function verifyGroupInlineMaintenance(control, scoped) {
   const find = id => scoped('[data-testid="' + id + '"]')
   await openProjectTeamRoles(control, scoped('').trim())
   const rules = find('collaboration-group-detail-tab-rules')
+  // Returning from Members can leave Rules below the expanded roster.
+  await control.command('scrollIntoView', rules, { visible: true })
   await control.command('waitFor', rules, { visible: true })
   if ((await control.command('getAttribute', rules, { value: 'aria-expanded' })) !== 'true')
     await control.command('click', rules)
