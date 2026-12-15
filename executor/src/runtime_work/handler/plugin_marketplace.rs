@@ -7,6 +7,7 @@ use super::*;
 use crate::local::plugin_cache::{
     native_cache_segment, read_codex_marketplace_cache, CachedCodexPlugin,
 };
+use crate::services::capability_activation;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use toml_edit::DocumentMut;
@@ -212,6 +213,7 @@ impl RuntimeWorkRpcHandler {
         let snapshot = self.bundled_marketplace_snapshot(&marketplace_id).await?;
         if snapshot.can_keep(&source) {
             if !snapshot.configured_source_matches(&source) {
+                let _activation = capability_activation::activate().await;
                 self.write_configured_marketplace_source(&marketplace_id, &source)
                     .await?;
             }
@@ -222,6 +224,9 @@ impl RuntimeWorkRpcHandler {
             }));
         }
 
+        // Native marketplace edits can truncate config.toml in place. Exclude turn
+        // startup until the source is committed or the old marketplace is restored.
+        let _activation = capability_activation::activate().await;
         let existing_marketplace_present = snapshot.present;
         let existing_source = snapshot.app_server_source.or(snapshot.configured_source);
         if should_remove_existing_marketplace(
@@ -1330,7 +1335,26 @@ done
                 )
                 .await
                 .expect("reconciliation did not reach the native write gate");
+                // A turn can already be resolving its provider when discovery finishes.
+                let launch = capability_activation::begin_execution().await;
                 drop(discovery);
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    std::future::poll_fn(|cx| {
+                        assert!(
+                            reconcile.as_mut().poll(cx).is_pending(),
+                            "marketplace mutation bypassed turn startup"
+                        );
+                        if capability_activation::try_begin_execution().is_none() {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    }),
+                )
+                .await
+                .expect("reconciliation did not wait for the launch configuration read");
+                drop(launch);
                 let error = reconcile.await.unwrap_err();
                 assert_eq!(
                     error.code,
@@ -1344,6 +1368,7 @@ done
                 );
                 fs::write(&config_path, &current).unwrap();
                 let discovery = gate.read().await;
+                let _launch = capability_activation::begin_execution().await;
                 let unchanged = tokio::time::timeout(
                     Duration::from_secs(10),
                     handler.reconcile_bundled_plugin_marketplace(json!({

@@ -51,6 +51,7 @@ impl CodexAppServerClient {
         let config_home =
             super::super::instance_home::request_home(request).unwrap_or_else(wework_codex_home);
         let launch = {
+            let _launch = crate::services::capability_activation::begin_execution().await;
             let _config_read =
                 read_codex_config_file_gate_for_client(&config_home, self, None).await?;
             build_codex_launch_config_with_route_scope(

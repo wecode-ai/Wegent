@@ -1315,6 +1315,7 @@ fn apply_runtime_handle_identity(
     permissions: Option<crate::protocol::StandInTaskPermissions>,
 ) {
     use super::stand_in_task_permissions::TASK_PERMISSIONS;
+    super::issue_wakeups::export(runtime_handle);
     runtime_handle.remove(TASK_PERMISSIONS);
     if let Some(permissions) = permissions {
         runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
