@@ -355,11 +355,13 @@ impl RuntimeWorkRpcHandler {
                                 id,
                                 &saved,
                                 created,
-                                &binding["scope"],
-                                "continue",
-                                Some(&authority),
-                                Some(issue_value),
-                                true,
+                                coordination::MemberAssignmentScope {
+                                    scope: &binding["scope"],
+                                    operation: "continue",
+                                    authority: Some(&authority),
+                                    issue: Some(issue_value),
+                                    allow_explicit_null: true,
+                                },
                             )
                             .is_ok()
                         });

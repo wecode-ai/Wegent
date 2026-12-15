@@ -132,22 +132,26 @@ fn reconcile_activation(
     Ok(false)
 }
 
+pub(super) struct MemberAssignmentScope<'a> {
+    pub(super) scope: &'a Value,
+    pub(super) operation: &'a str,
+    pub(super) authority: Option<&'a Value>,
+    pub(super) issue: Option<&'a Value>,
+    pub(super) allow_explicit_null: bool,
+}
+
 pub(super) fn validate_member_assignment_scope(
     task_id: &str,
     saved: &Value,
     created: &str,
-    scope: &Value,
-    operation: &str,
-    authority: Option<&Value>,
-    issue: Option<&Value>,
-    allow_explicit_null: bool,
+    check: MemberAssignmentScope<'_>,
 ) -> Result<(), AppIpcError> {
     if !LocalTaskStore::prepared_coordination_scope_matches(
         task_id,
         &saved["intent"],
-        scope,
-        operation,
-        allow_explicit_null,
+        check.scope,
+        check.operation,
+        check.allow_explicit_null,
     ) {
         return Err(denied());
     }
@@ -155,14 +159,21 @@ pub(super) fn validate_member_assignment_scope(
         .get("coordination")
         .is_none_or(Value::is_null);
     if unbound {
-        if let Some(authority) =
-            authority.filter(|grant| grant["command"].is_string() && grant["scope"] == *scope)
+        if let Some(authority) = check
+            .authority
+            .filter(|grant| grant["command"].is_string() && grant["scope"] == *check.scope)
         {
-            if !LocalTaskStore::issue_role_member(task_id, saved, authority, operation, created) {
+            if !LocalTaskStore::issue_role_member(
+                task_id,
+                saved,
+                authority,
+                check.operation,
+                created,
+            ) {
                 return Err(denied());
             }
         }
-        if let Some(issue) = issue {
+        if let Some(issue) = check.issue {
             let start = issue_scope::latest_assignment_start(issue).ok_or_else(denied)?;
             if !LocalTaskStore::created_on_or_after_assignment(created, start) {
                 return Err(denied());
@@ -214,11 +225,13 @@ impl RuntimeWorkRpcHandler {
             target_id,
             &target_saved,
             &target_created,
-            &scope,
-            "continue",
-            Some(authority),
-            Some(issue),
-            true,
+            MemberAssignmentScope {
+                scope: &scope,
+                operation: "continue",
+                authority: Some(authority),
+                issue: Some(issue),
+                allow_explicit_null: true,
+            },
         )?;
         let trigger = required(args, "prepareAfterTaskId")?;
         let (saved, created) = store
@@ -237,11 +250,13 @@ impl RuntimeWorkRpcHandler {
             trigger,
             &saved,
             &created,
-            &scope,
-            "status",
-            Some(authority),
-            Some(issue),
-            false,
+            MemberAssignmentScope {
+                scope: &scope,
+                operation: "status",
+                authority: Some(authority),
+                issue: Some(issue),
+                allow_explicit_null: false,
+            },
         )?;
         // A completed result that has already reached the parent cannot open a
         // later activation window for this attempt.
@@ -324,7 +339,16 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         validate_member_assignment_scope(
-            trigger, &saved, &created, &scope, "status", None, None, true,
+            trigger,
+            &saved,
+            &created,
+            MemberAssignmentScope {
+                scope: &scope,
+                operation: "status",
+                authority: None,
+                issue: None,
+                allow_explicit_null: true,
+            },
         )?;
         let issued = match &request["standInRoleResultAttempt"] {
             Value::Null => attempt,
@@ -519,22 +543,26 @@ impl RuntimeWorkRpcHandler {
             &trigger,
             &source,
             &created,
-            &activation["scope"],
-            "status",
-            None,
-            None,
-            false,
+            MemberAssignmentScope {
+                scope: &activation["scope"],
+                operation: "status",
+                authority: None,
+                issue: None,
+                allow_explicit_null: false,
+            },
         )?;
         let replayed = reconcile_activation(&target, &target, expected_attempt, &activation)?;
         validate_member_assignment_scope(
             id,
             &target,
             &target_created,
-            &activation["scope"],
-            "continue",
-            None,
-            None,
-            !replayed,
+            MemberAssignmentScope {
+                scope: &activation["scope"],
+                operation: "continue",
+                authority: None,
+                issue: None,
+                allow_explicit_null: !replayed,
+            },
         )?;
         if replayed {
             activation["evidence"] = target["dependencyEvidence"][0].clone();
@@ -578,11 +606,13 @@ impl RuntimeWorkRpcHandler {
             id,
             &current,
             &current_created,
-            &activation["scope"],
-            "continue",
-            Some(&authority),
-            Some(&issue),
-            !replayed,
+            MemberAssignmentScope {
+                scope: &activation["scope"],
+                operation: "continue",
+                authority: Some(&authority),
+                issue: Some(&issue),
+                allow_explicit_null: !replayed,
+            },
         )?;
         if !replayed
             && !LocalTaskStore::prepared_coordination_scope_matches(
@@ -626,11 +656,13 @@ impl RuntimeWorkRpcHandler {
                     &trigger,
                     &source,
                     &created,
-                    &current["scope"],
-                    "status",
-                    Some(&authority),
-                    Some(&issue),
-                    false,
+                    MemberAssignmentScope {
+                        scope: &current["scope"],
+                        operation: "status",
+                        authority: Some(&authority),
+                        issue: Some(&issue),
+                        allow_explicit_null: false,
+                    },
                 )?;
                 if [
                     "scope",
@@ -698,11 +730,13 @@ impl RuntimeWorkRpcHandler {
                 trigger,
                 &source,
                 &created,
-                &activation["scope"],
-                "status",
-                Some(&authority),
-                Some(&issue),
-                false,
+                MemberAssignmentScope {
+                    scope: &activation["scope"],
+                    operation: "status",
+                    authority: Some(&authority),
+                    issue: Some(&issue),
+                    allow_explicit_null: false,
+                },
             )?;
             let mut tasks = Vec::new();
             let targets = source["preparedTargets"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -722,11 +756,13 @@ impl RuntimeWorkRpcHandler {
                         id,
                         record,
                         target_created,
-                        &activation["scope"],
-                        "continue",
-                        Some(&authority),
-                        Some(&issue),
-                        !activated,
+                        MemberAssignmentScope {
+                            scope: &activation["scope"],
+                            operation: "continue",
+                            authority: Some(&authority),
+                            issue: Some(&issue),
+                            allow_explicit_null: !activated,
+                        },
                     )
                     .is_err()
                     || (!activated
