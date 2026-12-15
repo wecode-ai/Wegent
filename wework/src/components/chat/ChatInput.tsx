@@ -91,6 +91,8 @@ import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
 import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
 import {
+  RUNTIME_COMMAND_APPROVAL_OPTION,
+  RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
@@ -270,6 +272,7 @@ export interface ChatInputProps {
   onSelectCloudProject?: (project: CloudProject) => void
   isStreaming?: boolean
   isPersistentTurnActive?: boolean
+  inlineGuidanceMessageIds?: ReadonlySet<string>
   showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean
@@ -421,6 +424,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onSelectCloudProject,
     isStreaming = false,
     isPersistentTurnActive = false,
+    inlineGuidanceMessageIds,
     showPauseButton,
     onPause,
     showWorkspaceMenu,
@@ -790,9 +794,29 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
     const current = isSameModelSelection(model, controls.selectedModel)
+    const preservedOptions: ModelOptions = {}
+    const currentPermissionMode =
+      controls.permissionControls?.value ??
+      controls.selectedModelOptions[RUNTIME_PERMISSION_MODE_OPTION]
+    if (currentPermissionMode) {
+      preservedOptions[RUNTIME_PERMISSION_MODE_OPTION] = currentPermissionMode
+    }
+    const currentCommandApproval =
+      controls.permissionControls?.commandApproval ??
+      controls.selectedModelOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+    if (currentCommandApproval) {
+      preservedOptions[RUNTIME_COMMAND_APPROVAL_OPTION] = currentCommandApproval
+    }
+    if (controls.selectedModelOptions.collaborationMode) {
+      preservedOptions.collaborationMode = controls.selectedModelOptions.collaborationMode
+    }
     const options: ModelOptions = current
-      ? controls.selectedModelOptions
-      : { ...getDefaultModelOptions(model), [MODEL_SELECTION_OPTION]: 'model' }
+      ? { ...controls.selectedModelOptions, ...preservedOptions }
+      : {
+          ...getDefaultModelOptions(model),
+          ...preservedOptions,
+          [MODEL_SELECTION_OPTION]: 'model',
+        }
     if (options.reasoning === 'persistent') {
       if (goalDraftActive) onCancelGoalDraft?.()
       return
@@ -952,6 +976,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     queuedMessages,
     guidanceMessages,
     inlineGuidance: isPersistentTurnActive,
+    inlineGuidanceIds: inlineGuidanceMessageIds,
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
     onSendQueuedAsGuidance,

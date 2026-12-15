@@ -279,6 +279,154 @@ describe("Catalog reasoning and independent recommended presets", () => {
     }
   )
 
+  it('does not commit Ultra before releasing a persistent pull from High', () => {
+    const onSelectModelOption = vi.fn()
+    const onSelectModelAndOptions = vi.fn()
+    function Harness() {
+      const [selection, setSelection] = useState<ModelOptions>({
+        reasoning: 'high',
+        modelSelection: 'model',
+      })
+      return (
+        <ModelSelector
+          translate={createCollaborationTranslator('en')}
+          isMobile={false}
+          persistentModeEnabled
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={selection}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onSelectModelAndOptions={(nextModel, next) => {
+            onSelectModelAndOptions(nextModel, next)
+            setSelection(normalizeModelOptions(nextModel, next))
+          }}
+          onSelectModelOption={(key, value) => {
+            onSelectModelOption(key, value)
+            setSelection(current => normalizeModelOptions(astra, { ...current, [key]: value }))
+          }}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    }
+    act(() => root.render(<Harness />))
+    act(() => element('model-selector-button').click())
+    const thumb = element('model-control-reasoning-thumb')
+    const track = thumb.closest('[data-slot="slider-track"]')!
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 24))
+    vi.spyOn(thumb, 'getBoundingClientRect').mockReturnValue(new DOMRect(86, 0, 28, 28))
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frames.push(callback)
+      return frames.length
+    })
+    const clock = vi.spyOn(performance, 'now')
+    const pointer = (type: string, x: number) => {
+      const event = new PointerEvent(type, {
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+        clientX: x,
+        buttons: type === 'pointerup' ? 0 : 1,
+        bubbles: true,
+      })
+      act(() => {
+        thumb.dispatchEvent(event)
+        while (frames.length > 0) frames.shift()!(performance.now())
+      })
+    }
+    try {
+      clock.mockReturnValue(0)
+      pointer('pointerdown', 100)
+      pointer('pointermove', 280)
+      expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
+      expect(onSelectModelOption).not.toHaveBeenCalled()
+      expect(onSelectModelAndOptions).not.toHaveBeenCalled()
+      clock.mockReturnValue(1000)
+      pointer('pointerup', 280)
+      expect(onSelectModelOption).not.toHaveBeenCalled()
+      expect(onSelectModelAndOptions).toHaveBeenCalledTimes(1)
+      expect(onSelectModelAndOptions).toHaveBeenCalledWith(
+        astra,
+        expect.objectContaining({
+          reasoning: 'persistent',
+          reasoningBeforePersistent: 'high',
+        })
+      )
+      // Consume the slider's drag-trailing click suppressor before the next test clicks a button.
+      act(() => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2 }))
+      })
+    } finally {
+      raf.mockRestore()
+      clock.mockRestore()
+    }
+  })
+
+  it('clears drag preview on blur without letting stray release flush shadow keyboard changes', () => {
+    const onSelectModelOption = vi.fn()
+    function Harness() {
+      const [selection, setSelection] = useState<ModelOptions>({
+        reasoning: 'high',
+        modelSelection: 'model',
+      })
+      return (
+        <ModelSelector
+          translate={createCollaborationTranslator('en')}
+          isMobile={false}
+          persistentModeEnabled
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={selection}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onSelectModelAndOptions={(_, next) => setSelection(normalizeModelOptions(astra, next))}
+          onSelectModelOption={(key, value) => {
+            onSelectModelOption(key, value)
+            setSelection(current => normalizeModelOptions(astra, { ...current, [key]: value }))
+          }}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    }
+    act(() => root.render(<Harness />))
+    act(() => element('model-selector-button').click())
+    const thumb = element('model-control-reasoning-thumb')
+    const track = thumb.closest('[data-slot="slider-track"]')!
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 24))
+    vi.spyOn(thumb, 'getBoundingClientRect').mockReturnValue(new DOMRect(86, 0, 28, 28))
+    const pointer = (type: string, x: number) => {
+      act(() => {
+        thumb.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+            clientX: x,
+            buttons: type === 'pointerup' ? 0 : 1,
+            bubbles: true,
+          })
+        )
+      })
+    }
+    pointer('pointerdown', 100)
+    pointer('pointermove', 280)
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    pointer('pointerup', 280)
+    expect(onSelectModelOption).not.toHaveBeenCalled()
+    const input = element('model-control-reasoning-track')
+    expect(input.getAttribute('aria-valuetext')).toBe('High')
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+    expect(input.getAttribute('aria-valuetext')).toBe('Light')
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2 }))
+    })
+  })
+
   it('drops a stale persistent selection when the next model lacks support', () => {
     const options = normalizeModelOptions(model(), {
       reasoning: 'persistent',

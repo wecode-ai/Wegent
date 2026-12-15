@@ -24,10 +24,17 @@ interface Pull {
   stage: PullStage
 }
 
+export interface PersistentPullCallbacks {
+  onCommitDrag?: () => void
+  onCancelDrag?: () => void
+}
+
 export function usePersistentPull(
   mode: PersistentModeControl | undefined,
   model: ModelSelectorProps['selectedModel'],
-  reasoning: string | undefined
+  reasoning: string | undefined,
+  canPull = Boolean(mode),
+  callbacks?: PersistentPullCallbacks
 ) {
   const pull = useRef<Pull | null>(null)
   const lens = useRef<SVGPathElement>(null)
@@ -50,7 +57,7 @@ export function usePersistentPull(
     lens.current?.setAttribute('d', pullLensPath(gap))
   }
 
-  function reset() {
+  function reset(commit = false) {
     const drag = pull.current
     if (!drag) return
     drag.track.style.removeProperty('--drag-x')
@@ -60,12 +67,16 @@ export function usePersistentPull(
     transition(drag, 'idle')
     if (hasOrbit) setHasOrbit(false)
     pull.current = null
+    if (commit) callbacks?.onCommitDrag?.()
+    else callbacks?.onCancelDrag?.()
   }
 
   // The SDK captures the pointer even if the value is already at its maximum.
   // Keep the raw grab position independent of the SDK's rounded value changes.
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (mode?.active || !event.isPrimary || event.button !== 0) return
+    const pointerType: string = event.pointerType
+    const isSecondary = !event.isPrimary && pointerType !== 'mouse' && pointerType !== ''
+    if (mode?.active || isSecondary || event.button !== 0) return
     const target = event.target as HTMLElement
     const control = target.closest('[data-slot="slider-control"]')
     const track = control?.querySelector<HTMLElement>('[data-slot="slider-track"]')
@@ -117,29 +128,34 @@ export function usePersistentPull(
   function finish(event: Pick<PointerEvent, 'pointerId' | 'type' | 'clientX'>) {
     const drag = pull.current
     if (!drag || drag.pointerId !== event.pointerId) return
-    reset()
-    if (
+    const shouldActivatePersistent =
       event.type === 'pointerup' &&
-      mode &&
-      !mode.active &&
+      Boolean(mode) &&
+      !mode?.active &&
       drag.startedAt !== undefined &&
       (event.clientX - drag.end) * drag.direction > pullDistance - retreatDistance &&
       performance.now() - drag.startedAt >= persistentHoldMs
-    ) {
-      mode.toggle(isSameModelSelection(drag.model, model) ? drag.reasoning : undefined)
+    if (shouldActivatePersistent) {
+      reset(false)
+      mode!.toggle(isSameModelSelection(drag.model, model) ? drag.reasoning : undefined)
+      return
     }
+    reset(event.type === 'pointerup')
   }
 
   // The SDK flushes the last rounded value at document pointerup. Commit after
-  // that flush so it cannot overwrite Persistent when the drag started below Ultra.
-  const enabled = Boolean(mode && !mode.active)
+  // that flush so a persistent pull never persists an intermediate stop.
+  const enabled = Boolean((canPull || mode) && !mode?.active)
   useWindowEvent('pointerup', finish, { enabled })
-  useWindowEvent('blur', reset, { enabled })
+  useWindowEvent('blur', () => reset(false), { enabled })
 
   return {
     stage,
     hasOrbit,
     lens,
+    isDragging() {
+      return pull.current !== null
+    },
     onFilled() {
       const drag = pull.current
       if (drag?.startedAt === undefined) return

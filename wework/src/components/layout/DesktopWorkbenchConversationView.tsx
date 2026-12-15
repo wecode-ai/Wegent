@@ -41,6 +41,7 @@ import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { RuntimeTaskAddress } from '@/types/api'
 
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
+import { inlineGuidanceMessageIds } from '@/features/workbench/runtimePaneStatus'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
 
@@ -247,6 +248,13 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const paneInlineGuidanceIds = useMemo(
+    () =>
+      paneSession.status.isPersistentTurnActive
+        ? inlineGuidanceMessageIds(paneQueuedMessages, paneSession.turns.at(-1))
+        : undefined,
+    [paneQueuedMessages, paneSession.status.isPersistentTurnActive, paneSession.turns]
+  )
   const activeNewChatProvider = findRuntimeProvider(activeNewChatRuntime)
   const sequenceTask =
     currentRuntimeTask &&
@@ -700,6 +708,7 @@ function DesktopWorkbenchConversationSurface({
                                   allowContextHeaderCollapse
                                   isStreaming={paneIsBusy}
                                   isPersistentTurnActive={paneSession.status.isPersistentTurnActive}
+                                  inlineGuidanceMessageIds={paneInlineGuidanceIds}
                                   onPause={pauseCurrentResponse}
                                   onCompactContext={
                                     currentRuntimeProvider.conversationPolicy.compactMode !==
@@ -924,6 +933,7 @@ function DesktopWorkbenchConversationSurface({
                       onSelectCloudProject={handleSelectCloudProject}
                       isStreaming={paneIsBusy}
                       isPersistentTurnActive={paneSession.status.isPersistentTurnActive}
+                      inlineGuidanceMessageIds={paneInlineGuidanceIds}
                       onPause={pauseCurrentResponse}
                       onCompactContext={
                         activeNewChatProvider &&

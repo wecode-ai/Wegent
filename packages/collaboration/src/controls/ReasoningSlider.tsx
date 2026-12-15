@@ -10,6 +10,7 @@ interface ReasoningSliderProps {
   control: ModelControlConfig
   selectedModelOptions: ModelOptions
   onSelectOption: (optionId: string, value: string) => void
+  onPreviewOption?: (optionId: string, value: string) => void
   compact?: boolean
   clearSubmenuOnHover?: boolean
   onClearSubmenu?: () => void
@@ -17,6 +18,7 @@ interface ReasoningSliderProps {
   steps?: ReasoningSliderStep[]
   selectedStepValue?: string
   onSelectStep?: (value: string) => void
+  onPreviewStep?: (value: string) => void
   accentPulse?: boolean
   describedBy?: string
 }
@@ -33,6 +35,7 @@ export function ReasoningSlider({
   control,
   selectedModelOptions,
   onSelectOption,
+  onPreviewOption,
   compact = false,
   clearSubmenuOnHover = true,
   onClearSubmenu,
@@ -40,6 +43,7 @@ export function ReasoningSlider({
   steps: providedSteps,
   selectedStepValue,
   onSelectStep,
+  onPreviewStep,
   accentPulse = false,
   describedBy,
 }: ReasoningSliderProps) {
@@ -96,6 +100,16 @@ export function ReasoningSlider({
           const step = steps[next]
           if (step) choose(step.value)
         }}
+        onPreviewChange={
+          onPreviewStep || onPreviewOption
+            ? next => {
+                const step = steps[next]
+                if (!step) return
+                if (onPreviewStep) onPreviewStep(step.value)
+                else onPreviewOption?.(control.id, step.value)
+              }
+            : undefined
+        }
         onInteractionChange={onInteractionChange}
         progressClassName={
           current.ultra

@@ -25,6 +25,7 @@ interface ModelPowerSliderProps {
     options: ModelOptions,
   ) => void;
   onSelectModelOption: (optionId: string, value: string) => void;
+  onPreviewStep?: (settingId: string) => void;
   onInteractionChange?: (interacting: boolean) => void;
   compact?: boolean;
   accentPulse?: boolean;
@@ -39,6 +40,7 @@ export function ModelPowerSlider({
   onSelectModel,
   onSelectModelAndOptions,
   onSelectModelOption,
+  onPreviewStep,
   onInteractionChange,
   compact = false,
   accentPulse = false,
@@ -148,6 +150,7 @@ export function ModelPowerSlider({
       steps={steps.length > 0 ? steps : undefined}
       selectedStepValue={selectedPowerSetting?.id}
       onSelectStep={steps.length > 0 ? selectPowerSetting : undefined}
+      onPreviewStep={steps.length > 0 ? onPreviewStep : undefined}
       accentPulse={accentPulse}
       describedBy={describedBy}
     />

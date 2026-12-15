@@ -1,21 +1,28 @@
-import { useId, type Ref } from 'react'
+import { useId, useRef, useState, type Ref } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import type { ModelSelectorProps } from './model-selector-types'
 import {
+  getControlsForModel,
   getModelDisplayLabel,
   getSelectedReasoningOption,
   isSameModelSelection,
+  normalizeModelOptionValue,
   type ModelControlConfig,
 } from './model-ui'
 import {
   modelPowerOptions,
   type ModelPowerPreset,
+  type ModelPowerSetting,
   type desktopFastModeState,
 } from './model-selector-utils'
 import { ModelSelectorSummary } from './ModelSelectorSummary'
 import { ModelPowerSlider } from './ModelPowerSlider'
 import { ReasoningSlider } from './ReasoningSlider'
-import { PersistentModeButton, type PersistentModeControl } from './PersistentModeButton'
+import {
+  PersistentModeButton,
+  persistentModeControl,
+  type PersistentModeControl,
+} from './PersistentModeButton'
 import { PersistentModeTrack } from './PersistentModeTrack'
 import { usePersistentPull } from './usePersistentPull'
 import { usePersistentUnlock } from './usePersistentUnlock'
@@ -72,7 +79,74 @@ export function ModelSelectorSimplePanel({
   const descriptionId = useId()
   const powerSettings = preset?.settings ?? []
   const usePowerSlider = presetSelected && powerSettings.length >= 2
-  const pull = usePersistentPull(persistentMode, selectedModel, selectedModelOptions.reasoning)
+  const [dragPreview, setDragPreview] = useState<ModelPowerSetting>()
+  const dragPreviewRef = useRef<ModelPowerSetting | undefined>(undefined)
+  function updateDragPreview(next: ModelPowerSetting | undefined) {
+    dragPreviewRef.current = next
+    setDragPreview(next)
+  }
+  const activeDrag = !persistentMode?.active ? dragPreview : undefined
+  const effectivePersistentMode =
+    persistentModeEnabled && activeDrag && usePowerSlider
+      ? persistentModeControl(
+          activeDrag.model,
+          modelPowerOptions(activeDrag, selectedModelOptions),
+          getControlsForModel(activeDrag.model).find(candidate => candidate.id === 'reasoning'),
+          onSelectModelOption,
+          onSelectModelAndOptions
+        )
+      : persistentMode
+  const currentEffort =
+    normalizeModelOptionValue('reasoning', selectedModelOptions.reasoning) ??
+    getControlsForModel(selectedModel).find(candidate => candidate.id === 'reasoning')?.defaultValue
+  // A preset drag can reach a supported model even when its starting model lacks ∞.
+  const canPull = persistentModeEnabled && Boolean(effectivePersistentMode || usePowerSlider)
+  function commitSetting(target: ModelPowerSetting) {
+    if (
+      isSameModelSelection(target.model, selectedModel) &&
+      target.reasoningEffort !== undefined
+    ) {
+      const targetEffort = normalizeModelOptionValue('reasoning', target.reasoningEffort)
+      if (targetEffort === currentEffort) return
+      onSelectModelOption('reasoning', target.reasoningEffort)
+      return
+    }
+    if (
+      isSameModelSelection(target.model, selectedModel) &&
+      target.reasoningEffort === undefined &&
+      selectedModelOptions.reasoning === undefined
+    ) {
+      return
+    }
+    if (onSelectModelAndOptions) {
+      onSelectModelAndOptions(target.model, modelPowerOptions(target, selectedModelOptions))
+    } else {
+      if (
+        !isSameModelSelection(target.model, selectedModel) &&
+        onSelectModel(target.model) === false
+      )
+        return
+      if (target.reasoningEffort) onSelectModelOption('reasoning', target.reasoningEffort)
+    }
+  }
+  const pull = usePersistentPull(
+    effectivePersistentMode,
+    activeDrag?.model ?? selectedModel,
+    currentEffort,
+    canPull,
+    {
+      onCommitDrag() {
+        const pending = dragPreviewRef.current
+        updateDragPreview(undefined)
+        onInteractionChange(false)
+        if (pending) commitSetting(pending)
+      },
+      onCancelDrag() {
+        updateDragPreview(undefined)
+        onInteractionChange(false)
+      },
+    }
+  )
   const ready = pull.stage === 'ready'
   const steps = usePowerSlider ? powerSettings.length : (control?.options.length ?? 0)
   function unlockSetting(index: number) {
@@ -82,7 +156,7 @@ export function ModelSelectorSimplePanel({
       return { id: option.value, model: selectedModel, reasoningEffort: option.value }
     }
   }
-  const unlock = usePersistentUnlock(Boolean(persistentMode?.active), steps, index => {
+  const unlock = usePersistentUnlock(Boolean(effectivePersistentMode?.active), steps, index => {
     const target = unlockSetting(index)
     if (!target) return
     if (onSelectModelAndOptions) {
@@ -96,8 +170,8 @@ export function ModelSelectorSimplePanel({
       if (target.reasoningEffort) onSelectModelOption('reasoning', target.reasoningEffort)
     }
   })
-  const preview = unlock.preview === undefined ? undefined : unlockSetting(unlock.preview)
-  const active = persistentMode?.active && !preview
+  const preview = unlock.preview === undefined ? activeDrag : unlockSetting(unlock.preview)
+  const active = effectivePersistentMode?.active && unlock.preview === undefined
   const sliderOptions = preview
     ? modelPowerOptions(preview, selectedModelOptions)
     : selectedModelOptions
@@ -105,9 +179,7 @@ export function ModelSelectorSimplePanel({
   const previewLabel = previewReasoning?.labelKey
     ? t(previewReasoning.labelKey, previewReasoning.label)
     : previewReasoning?.label
-  // A preset drag can reach a supported model even when its starting model lacks ∞.
-  const pullHandlers =
-    persistentModeEnabled && (persistentMode || usePowerSlider) ? pull.handlers : undefined
+  const pullHandlers = canPull ? pull.handlers : undefined
   const presetLabel =
     presetSelected && preset
       ? preset.name === 'recommended'
@@ -152,17 +224,17 @@ export function ModelSelectorSimplePanel({
       />
       <div
         data-testid="model-advanced-panel"
-        className={persistentMode ? 'flex min-h-9 items-start pe-3' : 'min-h-9'}
+        className={effectivePersistentMode ? 'flex min-h-9 items-start pe-3' : 'min-h-9'}
       >
         <div
           className="relative min-w-0 flex-1"
           data-pull={active ? 'active' : pull.stage}
           {...pullHandlers}
         >
-          {(persistentMode?.active || pull.hasOrbit) && (
+          {(effectivePersistentMode?.active || pull.hasOrbit) && (
             <div
               className={
-                persistentMode?.active ? undefined : 'pointer-events-none absolute inset-0 z-20'
+                effectivePersistentMode?.active ? undefined : 'pointer-events-none absolute inset-0 z-20'
               }
             >
               <PersistentModeTrack steps={steps} fast={fastModeState.enabled} />
@@ -172,11 +244,11 @@ export function ModelSelectorSimplePanel({
             <div
               ref={unlock.slider}
               inert={unlock.pressed || undefined}
-              data-unlocking={preview ? '' : undefined}
+              data-unlocking={unlock.preview !== undefined ? '' : undefined}
               className={
                 active
                   ? `${styles.pullSlider} invisible absolute inset-0`
-                  : persistentMode
+                  : effectivePersistentMode
                     ? styles.pullSlider
                     : undefined
               }
@@ -191,6 +263,17 @@ export function ModelSelectorSimplePanel({
                   onSelectModel={onSelectModel}
                   onSelectModelAndOptions={onSelectModelAndOptions}
                   onSelectModelOption={onSelectModelOption}
+                  onPreviewStep={
+                    canPull
+                      ? settingId => {
+                          if (!pull.isDragging()) return
+                          const setting = powerSettings.find(
+                            candidate => candidate.id === settingId
+                          )
+                          if (setting) updateDragPreview(setting)
+                        }
+                      : undefined
+                  }
                   onInteractionChange={onInteractionChange}
                   accentPulse={fastModeState.enabled}
                   compact
@@ -202,6 +285,20 @@ export function ModelSelectorSimplePanel({
                   control={control}
                   selectedModelOptions={sliderOptions}
                   onSelectOption={onSelectModelOption}
+                  onPreviewOption={
+                    canPull
+                      ? (_id, value) => {
+                          if (!pull.isDragging()) return
+                          if (selectedModel) {
+                            updateDragPreview({
+                              id: value,
+                              model: selectedModel,
+                              reasoningEffort: value,
+                            })
+                          }
+                        }
+                      : undefined
+                  }
                   compact
                   clearSubmenuOnHover={false}
                   onInteractionChange={onInteractionChange}
@@ -211,10 +308,10 @@ export function ModelSelectorSimplePanel({
             </div>
           )}
         </div>
-        {persistentMode && (
+        {effectivePersistentMode && (
           <div className="relative z-20 flex h-11 w-7 shrink-0 items-center justify-center md:h-8">
             <PersistentModeButton
-              mode={persistentMode}
+              mode={effectivePersistentMode}
               translate={t}
               stage={pull.stage}
               lens={pull.lens}

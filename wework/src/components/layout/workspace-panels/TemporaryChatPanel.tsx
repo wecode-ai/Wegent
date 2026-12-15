@@ -99,6 +99,7 @@ import {
 import { PersistentWorkingTimer } from '@/components/chat/composer/PersistentWorkingTimer'
 import {
   deriveRuntimePaneStatus,
+  inlineGuidanceMessageIds,
   isRuntimeTaskBusyError,
   persistentTurnTiming,
 } from '@/features/workbench/runtimePaneStatus'
@@ -652,6 +653,13 @@ export function TemporaryChatPanel({
         : scopedHistory,
     [hideProcessing, scopedHistory]
   )
+  const visibleQueuedMessages = useMemo(
+    () =>
+      historySource
+        ? queuedMessages.filter(message => acceptedSourceMessageIds.includes(message.id))
+        : queuedMessages,
+    [acceptedSourceMessageIds, historySource, queuedMessages]
+  )
 
   const [goalDraftActive, setGoalDraftActive] = useState(false)
 
@@ -663,6 +671,13 @@ export function TemporaryChatPanel({
         lifecycle: taskLifecycle,
       }),
     [address, messages, taskLifecycle]
+  )
+  const inlineGuidanceIds = useMemo(
+    () =>
+      paneStatus.isPersistentTurnActive
+        ? inlineGuidanceMessageIds(visibleQueuedMessages, presentation.turns.at(-1))
+        : undefined,
+    [paneStatus.isPersistentTurnActive, presentation.turns, visibleQueuedMessages]
   )
   const busy = sending || paneStatus.isBusy
   const persistentTiming =
@@ -1358,18 +1373,13 @@ export function TemporaryChatPanel({
                     showProjectWorkBar={showProjectWorkBar}
                     projectWorkBarMiddleContext={projectWorkBarMiddleContext}
                     projectWorkBarTrailingContext={projectWorkBarTrailingContext}
-                    queuedMessages={
-                      historySource
-                        ? queuedMessages.filter(message =>
-                            acceptedSourceMessageIds.includes(message.id)
-                          )
-                        : queuedMessages
-                    }
+                    queuedMessages={visibleQueuedMessages}
                     onCancelQueuedMessage={cancelQueuedMessage}
                     onSendQueuedAsGuidance={guideQueuedMessage}
                     onEditQueuedMessage={editQueuedMessage}
                     isStreaming={busy}
                     isPersistentTurnActive={paneStatus.isPersistentTurnActive}
+                    inlineGuidanceMessageIds={inlineGuidanceIds}
                     showPauseButton={!isAssistantView || showAssistantWaiting}
                     onPause={pause}
                     goalDraftActive={goalDraftActive}
