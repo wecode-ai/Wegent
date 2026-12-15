@@ -193,7 +193,7 @@ export function RuntimeInteractionsPage({
   const loading = interactions?.loading || projectIssues?.loading
   const projectEntries = useMemo<PendingWorkRow[]>(
     () =>
-      Array.from(projectRows.values(), projectRow => {
+      projectRows.map(projectRow => {
         const { item, store, waitingSince } = projectRow
         return {
           id: projectItemId(projectRow),
@@ -473,7 +473,7 @@ export function RuntimeInteractionsPage({
                 </div>
               )
             })}
-            {!rows.length && (history || !projectEntries.length) && (
+            {!rows.length && (history || !projectRows.length) && (
               <p
                 data-testid={loading ? 'interactions-loading' : 'interactions-empty'}
                 className="px-3 py-8 text-sm text-text-secondary"

@@ -26,7 +26,7 @@ impl ManagerTools {
         let visible = if request.extra.get("enable_tools") == Some(&Value::Bool(false)) {
             Vec::new()
         } else {
-            mcp::visible_tools(&runtime, &context)
+            mcp::visible_tools(&context)
         };
         let tools = visible
             .into_iter()

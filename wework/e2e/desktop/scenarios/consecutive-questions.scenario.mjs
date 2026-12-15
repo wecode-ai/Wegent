@@ -21,6 +21,7 @@ import {
   responseCreated,
   selectTool,
 } from '../modules/response-protocol.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
   readPendingProjectCount,
@@ -51,14 +52,9 @@ export function createDesktopScenario({
   restartDesktopApp,
 }) {
   let active = false
-  let releaseFirst
-  const firstReady = new Promise(resolve => {
-    releaseFirst = resolve
-  })
-  let releaseSecond
-  const secondReady = new Promise(resolve => {
-    releaseSecond = resolve
-  })
+  const firstRequest = Promise.withResolvers()
+  const { promise: firstReady, resolve: releaseFirst } = Promise.withResolvers()
+  const { promise: secondReady, resolve: releaseSecond } = Promise.withResolvers()
   return {
     cleanup() {
       active = false
@@ -82,6 +78,7 @@ export function createDesktopScenario({
       const id = `consecutive-${Date.now()}`
       let events
       if (!requestContainsToolOutput(body, 'consecutive-first')) {
+        firstRequest.resolve()
         await firstReady
         const tool = selectTool(body, 'request_user_input_async', {
           questions: [{ title: FIRST }],
@@ -155,6 +152,12 @@ export function createDesktopScenario({
         const firstTaskId = address.taskId
         if (cloudProject) {
           assert.equal(address.deviceId, cloudProject.deviceId)
+          // The renderer publishes an optimistic address before runtime.tasks.create finishes.
+          await withTimeout(
+            firstRequest.promise,
+            workbenchReadyTimeoutMs,
+            'Cloud task did not reach the first question request'
+          )
           const { task } = await cloudProject.rpc('runtime.tasks.get', { address })
           assert.equal(task?.taskId, firstTaskId, 'Cloud Executor did not own the question task')
         }

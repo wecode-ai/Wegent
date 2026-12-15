@@ -2568,6 +2568,11 @@ fn persistent_codex_app_server_launch_config(
     launch_config
         .config_overrides
         .extend(codex_tool_orchestration_overrides());
+    // A yielded MCP call can still occupy the nested Code Mode dispatcher.
+    // Keep user questions on the independent, native model-tool path.
+    launch_config
+        .config_overrides
+        .push(r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned());
     launch_config
         .config_overrides
         .extend(codex_runtime_default_config_overrides());

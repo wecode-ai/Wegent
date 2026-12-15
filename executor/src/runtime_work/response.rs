@@ -980,22 +980,18 @@ fn runtime_task_sort_time(link: &RuntimeTaskLink) -> i64 {
 pub(crate) fn archived_conversations_response(
     mut links: Vec<RuntimeTaskLink>,
     device_id: &str,
+    worktrees: &super::worktrees::WorktreeManager,
 ) -> Value {
     links.sort_by_key(|link| Reverse(link.updated_at));
-    let items = links
-        .iter()
-        .map(|link| archived_conversation_item(link, device_id))
-        .collect::<Vec<_>>();
-    let total = items.len();
-
+    let mut items = Vec::with_capacity(links.len());
+    let archive_root = worktrees.archive_root_resolver();
     let mut groups = std::collections::HashMap::<String, (String, u64)>::new();
     for link in &links {
-        let project_key = archived_conversation_project_key(link);
-        let entry = groups
-            .entry(project_key.clone())
-            .or_insert_with(|| (workspace_label(&project_key), 0));
-        entry.1 += 1;
+        let (key, name) = archived_conversation_project(link, &archive_root);
+        items.push(archived_conversation_item(link, device_id, &key, &name));
+        groups.entry(key).or_insert((name, 0)).1 += 1;
     }
+    let total = items.len();
     let mut project_groups = groups
         .into_iter()
         .map(|(project_key, (project_name, count))| {
@@ -1186,9 +1182,12 @@ fn local_task_json_with_location(
     Value::Object(task)
 }
 
-fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
-    let project_key = archived_conversation_project_key(link);
-    let project_name = workspace_label(&project_key);
+fn archived_conversation_item(
+    link: &RuntimeTaskLink,
+    device_id: &str,
+    project_key: &str,
+    project_name: &str,
+) -> Value {
     let selection = link
         .runtime_handle
         .get("modelSelection")
@@ -1223,10 +1222,17 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
     })
 }
 
-fn archived_conversation_project_key(link: &RuntimeTaskLink) -> String {
-    link.group_workspace_path
+pub(super) fn archived_conversation_project(
+    link: &RuntimeTaskLink,
+    archive_root: impl FnOnce(&str) -> Option<String>,
+) -> (String, String) {
+    let key = link
+        .group_workspace_path
         .clone()
-        .unwrap_or_else(|| workspace_group_path(&link.workspace_path))
+        .or_else(|| archive_root(&link.workspace_path))
+        .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
+    let name = workspace_label(&key);
+    (key, name)
 }
 
 fn archived_cleanup_runtime_handle(link: &RuntimeTaskLink) -> Value {
@@ -1307,6 +1313,7 @@ fn apply_runtime_handle_identity(
     permissions: Option<crate::protocol::StandInTaskPermissions>,
 ) {
     use super::stand_in_task_permissions::TASK_PERMISSIONS;
+    super::issue_wakeups::export(runtime_handle);
     runtime_handle.remove(TASK_PERMISSIONS);
     if let Some(permissions) = permissions {
         runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));

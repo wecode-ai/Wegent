@@ -952,3 +952,99 @@ test('locks the selected target throughout installation and shutdown', async () 
   // Once shutdown starts the runtime may be partially stopped; keep the target locked.
   await expect(service.check('stable')).rejects.toThrow('operation is in progress')
 })
+
+test('completes update preparation when pruning an obsolete slot fails', async () => {
+  const { options, catalog, store } = await fixture()
+  const log = vi.fn()
+  const service = new AppUpdateService({ ...options, log })
+  const source = (await store.active())!
+  await mkdir(source.profileRoot, { recursive: true })
+  await writeFile(join(source.profileRoot, 'package.json'), '{}')
+  const profile = currentCoreProfile(options.dataDirectory)
+  await mkdir(profile, { recursive: true })
+  await writeFile(join(profile, 'package.json'), '{}')
+  await store.save({ ...source, id: 'locked-obsolete', version: '0.9.0' })
+  const lockedPath = store.slot('locked-obsolete')
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockImplementation(async path => {
+    if (path === lockedPath)
+      throw new Error(`Physical release remove failed for ${path}: EPERM: file in use`)
+  })
+  const target = catalog.releases[1]
+  target.sha256 = createHash('sha256').update('damaged').digest('hex')
+  catalog.edges[0].toSha256 = target.sha256
+  vi.spyOn(physicalRelease, 'extractPhysicalRelease').mockImplementation(async (_archive, host) => {
+    await writeFile(
+      join(host, 'wework-release.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: target.version,
+        sourceSha: target.sourceSha,
+        executable: 'host',
+        resources: 'resources',
+      })
+    )
+  })
+  vi.spyOn(releaseSignature, 'verifyReleaseSignature').mockResolvedValue(undefined)
+  vi.spyOn(
+    service as unknown as { prepareHostEnvironment: (release: DesktopRelease) => Promise<void> },
+    'prepareHostEnvironment'
+  ).mockImplementation(async release => {
+    await store.save(release)
+    await atomicReleaseWrite(
+      join(store.slot(release.id), 'prepared.json'),
+      JSON.stringify({ sourceRevision: await profileRevision(profile) })
+    )
+  })
+
+  await service.check('stable')
+  await service.download('stable')
+
+  expect(service.downloadProgress()).toMatchObject({ phase: 'ready' })
+  expect(log).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'release-prune-partial',
+      failureCount: 1,
+      failures: [
+        expect.objectContaining({
+          kind: 'release',
+          path: lockedPath,
+          reason: expect.stringContaining('EPERM: file in use'),
+        }),
+      ],
+    })
+  )
+})
+
+test('preserves the original preparation error when failed-slot cleanup also fails', async () => {
+  const { options, catalog, store } = await fixture()
+  const log = vi.fn()
+  const service = new AppUpdateService({ ...options, log })
+  const source = (await store.active())!
+  await mkdir(source.profileRoot, { recursive: true })
+  await writeFile(join(source.profileRoot, 'package.json'), '{}')
+  const target = catalog.releases[1]
+  target.sha256 = createHash('sha256').update('damaged').digest('hex')
+  catalog.edges[0].toSha256 = target.sha256
+  vi.spyOn(physicalRelease, 'extractPhysicalRelease').mockRejectedValueOnce(
+    new Error('Physical release extract failed: archive corrupt')
+  )
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockRejectedValue(
+    new Error('Physical release remove failed: EBUSY')
+  )
+
+  await service.check('stable')
+  await expect(service.download('stable')).rejects.toThrow('archive corrupt')
+  expect(service.downloadProgress()).toMatchObject({
+    phase: 'failed',
+    failure: {
+      stage: 'extract',
+      message: 'Physical release extract failed: archive corrupt',
+    },
+  })
+  expect(log).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'release-slot-cleanup-failed',
+      reason: 'Physical release remove failed: EBUSY',
+    })
+  )
+})

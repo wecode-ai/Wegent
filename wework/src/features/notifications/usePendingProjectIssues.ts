@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
-import { bulkLoad } from 'sorted-btree/extended/bulkLoad.js'
+import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
 import {
   issueAwaitsUser,
   issueWaitingSince,
@@ -9,7 +9,6 @@ import {
 } from '@wegent/collaboration'
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { ISSUE_ASSIGNMENTS_CHANGED } from '@/features/todo/issueAssignmentEvents'
-import { EMPTY_ISSUES, issueKey, runningIssuesFor, type IssueCounts } from './projectIssueIndex'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import {
@@ -27,37 +26,33 @@ export const projectItemId = ({ item, store }: PendingProjectIssue) =>
 export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
   `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
 
-type IssueRows = BTree<number, PendingProjectIssueWithAge>
-type IssuePosition = { index: number; row: PendingProjectIssueWithAge }
-
-// Keep source order across removals and restorations. Published trees are immutable.
-function createIssueFilter(positions: ReadonlyMap<string, IssuePosition>, visible: IssueRows) {
-  let lastQuestions = EMPTY_ISSUES
-  let lastListed = EMPTY_ISSUES
-  let lastExtra = EMPTY_ISSUES
-  return (
-    questions: IssueCounts,
-    listed: IssueCounts,
-    extra: IssueCounts
-  ): Pick<IssueRows, 'size' | 'values'> => {
-    let next: IssueRows | undefined
-    function update(key: string) {
-      const position = positions.get(key)
-      if (!position) return
-      const show = !questions.has(key) && !listed.has(key) && !extra.has(key)
-      if (show === (next ?? visible).has(position.index)) return
-      next ??= visible.clone()
-      if (show) next.set(position.index, position.row)
-      else next.delete(position.index)
+function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
+  let previousQuestions: ProjectIssueKeys | undefined
+  let previousRunning: ProjectIssueKeys | undefined
+  const positions = new Map<string, number>()
+  let visible: BTree<number, PendingProjectIssueWithAge> = EmptyBTree.clone()
+  candidates.forEach((row, index) => {
+    positions.set(issueKey(row.store, row.item.cloud_project_id, row.item.id), index)
+  })
+  return (questions: ProjectIssueKeys, running: ProjectIssueKeys) => {
+    const update = (key: string) => {
+      const index = positions.get(key)
+      if (index === undefined) return
+      const hidden = questions.has(key) || running.has(key)
+      if (hidden === visible.has(index))
+        visible = hidden ? visible.without(index) : visible.with(index, candidates[index])
     }
-    // Only zero-to-one and one-to-zero transitions affect visibility.
-    if (lastQuestions !== questions) lastQuestions.diffAgainst(questions, update, update)
-    if (lastListed !== listed) lastListed.diffAgainst(listed, update, update)
-    if (lastExtra !== extra) lastExtra.diffAgainst(extra, update, update)
-    lastQuestions = questions
-    lastListed = listed
-    lastExtra = extra
-    if (next) visible = next
+    if (!previousQuestions || !previousRunning) {
+      // A new work page supplies whole rows. Seed from those rows only.
+      for (const [key, index] of positions) {
+        if (!questions.has(key) && !running.has(key)) visible.set(index, candidates[index])
+      }
+    } else if (positions.size) {
+      if (questions !== previousQuestions) previousQuestions.diffAgainst(questions, update, update)
+      if (running !== previousRunning) previousRunning.diffAgainst(running, update, update)
+    }
+    previousQuestions = questions
+    previousRunning = running
     return visible
   }
 }
@@ -65,7 +60,7 @@ function createIssueFilter(positions: ReadonlyMap<string, IssuePosition>, visibl
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
   interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
-  questionIssues: IssueCounts
+  questionIssues: ProjectIssueKeys
 ) {
   const source = useNotificationTaskSource()
   const local = source?.services?.projectSpaceApis?.local
@@ -92,42 +87,45 @@ export function usePendingProjectIssues(
   useDOMEvent('window', ISSUE_ASSIGNMENTS_CHANGED, () => void store.refresh('backend'), {
     enabled: Boolean(cloud && userId != null),
   })
-  const { listed = EMPTY_ISSUES, extra = EMPTY_ISSUES } = source
-    ? runningIssuesFor(source.items)
-    : {}
+  const runningIssues = source?.runningProjectIssues ?? EMPTY_ISSUE_KEYS
   const { isDismissed, history } = interactions
-  const filterIssues = useMemo(() => {
+  const candidates = useMemo(() => {
     const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
     const rows: PendingProjectIssueWithAge[] = []
-    const order: number[] = []
-    const positions = new Map<string, IssuePosition>()
     for (const row of snapshot.items) {
       if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
         continue
       const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
       const id = projectDismissalId(candidate)
-      if (dismissed.has(id) || isDismissed?.(id)) continue
-      const index = rows.length
-      const key = issueKey(row.store, row.item.cloud_project_id, row.item.id)
-      positions.set(key, { index, row: candidate })
-      order.push(index)
-      rows.push(candidate)
+      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
     }
-    return createIssueFilter(
-      positions,
-      bulkLoad(order, rows, EmptyBTree.maxNodeSize, (a, b) => a - b)
-    )
+    return rows
   }, [snapshot.items, isDismissed, history])
-  const items = useMemo(
-    () => filterIssues(questionIssues, listed, extra),
-    [filterIssues, questionIssues, listed, extra]
+  const filterIssues = useMemo(() => createIssueFilter(candidates), [candidates])
+  const visible = useMemo(
+    () => filterIssues(questionIssues, runningIssues),
+    [filterIssues, questionIssues, runningIssues]
   )
+  const items = useMemo(() => {
+    let rows: PendingProjectIssueWithAge[] | undefined
+    return () => (rows ??= Array.from(visible.values()))
+  }, [visible])
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||
     (Boolean(cloud && userId != null) && snapshot.ready.backend)
   return useMemo(
-    () => ({ items, errors: snapshot.errors, loading, ready, supported, refresh: store.refresh }),
-    [items, snapshot.errors, loading, ready, supported, store]
+    () => ({
+      count: visible.size,
+      get items() {
+        return items()
+      },
+      errors: snapshot.errors,
+      loading,
+      ready,
+      supported,
+      refresh: store.refresh,
+    }),
+    [visible, items, snapshot.errors, loading, ready, supported, store]
   )
 }

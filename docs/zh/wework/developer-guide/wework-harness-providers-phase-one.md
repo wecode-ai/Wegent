@@ -230,6 +230,8 @@ Linux Core CI 的既有 OpenCode 检查点从共享构建准备独立安装，�
 
 ## Antigravity 真机检查点
 
+排查任务中断时，在 Executor 日志中按任务 ID 搜索 `Antigravity turn interrupted`，用 `session_id` 和时间戳关联 agy 的 ACP 日志。`NOT_FOUND_404` 表示回复末行是 agy 的 404 警告，`rpc_404` 表示 `session/prompt` 返回错误码 404，`approval_expired` 表示工具审批超时。即使 `stop_reason` 为 `end_turn`，前述警告和审批超时也会使任务失败。排查时请区分最后一次成功请求与失败请求的追踪 ID。
+
 此协议集成检查点使用真实的 Antigravity CLI、Electron、同包 Executor、Backend、MySQL 和 Redis。在 Wework 模型设置中保存本地模型，并从账号目录选用云端模型，检查 Antigravity 实际使用各自的 Chat Completions 接口。会话启动时，Executor 将原生 Antigravity 网关绑定到共享的本地模型代理端口，后者也处理 Responses 和 Messages。检查点验证重启续聊，并将模型请求转发到共享桌面 runner 的模拟上游。GitHub Linux Core 在 ACP 会话分片里运行检查点，无需 Google 账号。真供应商的兼容性仍未验证。
 
 ```bash

@@ -2746,6 +2746,7 @@ def _runtime_archive_response(
         accepted=bool(result.get("accepted", True)),
         taskId=str(result.get("taskId") or address.local_task_id),
         workspacePath=result.get("workspacePath") or address.workspace_path,
+        cleaned=result.get("cleaned"),
         cleanupError=result.get("cleanupError"),
         error=result.get("error"),
     )

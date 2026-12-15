@@ -19,9 +19,14 @@ interface PreservedOwner {
   snapshot: string
 }
 
+export interface ReleaseRemovalTarget {
+  slot: string
+  stage?: string
+}
+
 export interface ReleaseCleanupPlan {
   markers: string[]
-  releases: string[]
+  releases: ReleaseRemovalTarget[]
   snapshots: string[]
 }
 
@@ -231,11 +236,12 @@ async function releaseRemovalPaths(
   store: ReleaseStore,
   active: DesktopRelease,
   obsolete: string[]
-): Promise<string[]> {
-  const paths: string[] = []
+): Promise<ReleaseRemovalTarget[]> {
+  const targets: ReleaseRemovalTarget[] = []
   const installation = await optionalText(join(store.root, 'macos-application'))
   const physicalRoot = installation ? await realpath(store.root) : null
   for (const id of obsolete) {
+    let stage: string | undefined
     if (installation) {
       const executable = join(
         installation,
@@ -243,16 +249,16 @@ async function releaseRemovalPaths(
         'MacOS',
         active.executable.split(/[\\/]/).at(-1)!
       )
-      const stage = dirname(macosInstallationStage(executable, id))
-      const value = await optionalText(join(stage, 'release-owner.json'))
+      const candidate = dirname(macosInstallationStage(executable, id))
+      const value = await optionalText(join(candidate, 'release-owner.json'))
       if (value) {
         const owner = JSON.parse(value)
         if (owner.schemaVersion !== 1 || owner.storeRoot !== physicalRoot || owner.releaseId !== id)
           throw new Error('The macOS release cleanup owner does not match')
-        paths.push(stage)
+        stage = candidate
       }
     }
-    paths.push(store.slot(id))
+    targets.push({ slot: store.slot(id), ...(stage ? { stage } : {}) })
   }
-  return paths
+  return targets
 }

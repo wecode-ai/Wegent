@@ -38,6 +38,7 @@ interface OverviewObservation {
   openCreateChooser(): void
 }
 interface OverviewSnapshot {
+  entryRequestKey?: number
   roleId?: string
   profile: StandInOverviewProfile
   calendarRequest: number
@@ -67,6 +68,7 @@ export function createStandInOverviewSource(initial: {
   entryRequestKey?: number
 }) {
   let snapshot: OverviewSnapshot = {
+    entryRequestKey: initial.entryRequestKey,
     roleId: initial.roleId,
     profile: initial.profile,
     calendarRequest: initial.calendarRequest,
@@ -81,7 +83,6 @@ export function createStandInOverviewSource(initial: {
   const listeners = new Set<() => void>()
   let observation: OverviewObservation | undefined
   let settingsRequest: string | undefined
-  let entryRequest = initial.entryRequestKey
   let generation = 0
   let operation = 0
   let scopeRevision = 0
@@ -300,9 +301,9 @@ export function createStandInOverviewSource(initial: {
         }
       }
     }
-    if (owner.active && entryRequest !== owner.entryRequestKey) {
-      entryRequest = owner.entryRequestKey
-      if (entryRequest !== undefined) requestNavigation(owner.entryRoute)
+    if (owner.active && snapshot.entryRequestKey !== owner.entryRequestKey) {
+      if (owner.entryRequestKey !== undefined) requestNavigation(owner.entryRoute)
+      publish({ entryRequestKey: owner.entryRequestKey })
     }
   }
   const resolveProposal = async (

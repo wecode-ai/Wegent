@@ -56,7 +56,9 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** counts unread AI messages in primary and role conversations, not internal subagents or task completions. Counts above 99 display **99+**. Viewing a foreground conversation acknowledges its messages; hidden or background windows do not. A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. DingTalk follow-up results appear in the conversation of the assistant that handled the task. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
+The number beside **My assistants** in the sidebar shows the total number of unread AI messages. Open it to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+
+A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. DingTalk follow-up results appear in the conversation of the assistant that handled the task. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
 <a id="assistant-teams"></a>
 
@@ -318,6 +320,8 @@ After verifying a mailbox, select **Add a receive scope** and choose an inbox. N
 <a id="dingtalk-delegation"></a>
 
 ### Connect DingTalk
+
+When you stop a task triggered by a DingTalk message, the cancellation no longer prompts the assistant to continue the work or send an automatic reply. New messages can still trigger tasks while the connection remains enabled.
 
 Onboarding and both types of assistants share the DingTalk connection page. Select **Add a receive scope**, then choose **All messages**, **Groups**, or **Direct messages**. **All messages** includes every new message in accessible groups and new direct messages from all contacts. To receive all direct messages only, add **Direct messages → All direct messages**. Search appears after you choose **Specific groups** or **Specific contacts**. Return to the list to edit or remove a scope. For groups, choose **Every new message** or **Only mentions**. Direct messages trigger on each new message. Select **Discard** to drop the edits in the scope editor; going back with unsaved edits asks whether to discard them first. Select **Save scope** in the scope editor to return to the DingTalk scope list.
 

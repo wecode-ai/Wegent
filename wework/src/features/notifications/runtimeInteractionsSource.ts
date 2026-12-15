@@ -1,12 +1,12 @@
+import {
+  createQuestionIssueIndex,
+  EMPTY_ISSUE_KEYS,
+  issueKey,
+  type ProjectIssueKeys,
+} from './projectIssueMembership'
 import { createRuntimeInteractionSettlements } from './runtimeInteractionSettlements'
 import { createNativeInteractionReplies } from './nativeInteractionReplies'
 import { selectPendingRuntimeInteractions } from './runtimeInteractionsProjection'
-import {
-  createIssueProjection,
-  EMPTY_ISSUES,
-  questionIssueKey,
-  type IssueCounts,
-} from './projectIssueIndex'
 import { createRuntimeInteractionInboxState } from './runtimeInteractionInboxState'
 import type { SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
@@ -821,6 +821,8 @@ export function createRuntimeInteractionsSource(
     setSubmitted(submitted)
   }
 
+  const collectQuestionIssues = createQuestionIssueIndex()
+  let questionIssues = EMPTY_ISSUE_KEYS
   let pending: RuntimeInteraction[] = []
   let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
   const commandApprovalKey = (
@@ -848,8 +850,6 @@ export function createRuntimeInteractionsSource(
   }
   let pendingCommandApproval = findCommandApproval
   let pendingInputs: unknown[] = []
-  const projectQuestions = createIssueProjection(questionIssueKey)
-  let questionIssues = EMPTY_ISSUES
   let persistedPending: RuntimeInteraction[] | undefined
   let nativeItems: RuntimeInteraction[] = []
   let nativeInputs: unknown[] = []
@@ -886,10 +886,11 @@ export function createRuntimeInteractionsSource(
     ]
     if (changed(pendingInputs, nextPendingInputs)) {
       pendingInputs = nextPendingInputs
+      const questionIndex = collectQuestionIssues()
       const approvals = new Map<string, RuntimeInteraction>()
-      const questions = projectQuestions()
       const next = computePending(item => {
-        questions.visit(item.project)
+        const project = item.project
+        if (project) questionIndex.add(issueKey(project.store, project.projectId, project.issueId))
         if (
           item.answered ||
           item.cached ||
@@ -904,7 +905,7 @@ export function createRuntimeInteractionsSource(
         const first = approvals.get(key)
         if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
       })
-      questionIssues = questions.finish()
+      questionIssues = questionIndex.finish()
       if (changed(pending, next)) pending = next
       if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
         pendingCommandApprovals = approvals
@@ -960,6 +961,7 @@ export function createRuntimeInteractionsSource(
     const next = buildSnapshot()
     const snapshotChanged =
       next.value !== snapshot.value ||
+      next.questionIssues !== snapshot.questionIssues ||
       next.replyNotice !== snapshot.replyNotice ||
       next.nativeItems !== snapshot.nativeItems
     if (snapshotChanged) snapshot = next
@@ -1064,8 +1066,8 @@ export function createRuntimeInteractionsSource(
 }
 
 interface RuntimeInteractionSourceSnapshot {
+  questionIssues: ProjectIssueKeys
   value: InteractionSnapshot
-  questionIssues: IssueCounts
   replyNotice: string | null
   nativeItems: RuntimeInteraction[]
 }
