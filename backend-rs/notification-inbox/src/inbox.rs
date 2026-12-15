@@ -328,13 +328,13 @@ async fn list_notifications(
     #[auth] user: wegent_identity::auth::SessionUser,
     query: brz_http_server::Query<InboxQuery>,
 ) -> Result<InboxView, FastApiError> {
-    inbox(mysql, &user, &query).await
+    inbox(mysql, i64::from(user.id), &query).await
 }
 
 /// Handler body for `GET /api/v1/wework-notifications`.
 async fn inbox(
     mysql: &MysqlService,
-    user: &wegent_identity::auth::SessionUser,
+    user_id: i64,
     query: &InboxQuery,
 ) -> Result<InboxView, FastApiError> {
     let params = query.validated()?;
@@ -343,7 +343,6 @@ async fn inbox(
         limit,
         category,
     } = params;
-    let user_id = i64::from(user.id);
     let limit_plus_one = limit + 1;
 
     let rows: Vec<NotificationRow> = match mysql
@@ -364,14 +363,19 @@ async fn inbox(
         .map(notification_view)
         .collect();
 
-    let unread_row: Option<UnreadCountRow> = mysql
-        .fetch_optional(&unread_count_sql(user_id, category), ())
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "wework_notifications unread-count database failure");
-            FastApiError::internal()
-        })?;
-    let unread_count: i64 = unread_row.map(|row| row.count_1).unwrap_or(0);
+    // Only a complete first page covers the entire authenticated category.
+    let unread_count = if offset == 0 && !has_more {
+        rows.iter().filter(|row| row.is_read == 0).count() as i64
+    } else {
+        let unread_row: Option<UnreadCountRow> = mysql
+            .fetch_optional(&unread_count_sql(user_id, category), ())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "wework_notifications unread-count database failure");
+                FastApiError::internal()
+            })?;
+        unread_row.map(|row| row.count_1).unwrap_or(0)
+    };
 
     let next_offset = if has_more { Some(offset + limit) } else { None };
 
@@ -537,6 +541,46 @@ mod tests {
             .and_hms_opt(10, 50, 56)
             .unwrap();
         assert_eq!(pydantic_timestamp(dt), "2026-09-10T10:50:56+00:00");
+    }
+
+    #[tokio::test]
+    async fn unread_total_reuses_only_complete_first_pages() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value::*};
+        for (offset, size, total, reads) in [(0, 0, 0, 1), (0, 2, 1, 1), (0, 3, 3, 2), (2, 1, 3, 2)]
+        {
+            let db = MysqlRows::start_results(move |sql| {
+                if sql.starts_with("SELECT count") {
+                    let row = vec![("count_1", I64(3))];
+                    return (row.clone(), vec![row]);
+                }
+                let row = |id| {
+                    vec![
+                        ("wework_notifications_id", Text(format!("n{id}"))),
+                        ("wework_notifications_user_id", I32(151)),
+                        ("wework_notifications_actor_user_id", I32(0)),
+                        ("wework_notifications_kind", Text("message".into())),
+                        ("wework_notifications_title", Text("Title".into())),
+                        ("wework_notifications_body", Text("Body".into())),
+                        ("wework_notifications_url", Text(String::new())),
+                        ("wework_notifications_payload", Text("{}".into())),
+                        ("wework_notifications_created_at", DateTime),
+                        ("wework_notifications_is_read", I8((id == 1) as i8)),
+                        ("wework_notifications_read_status_changed_at", DateTime),
+                    ]
+                };
+                (row(0), (0..size).map(row).collect())
+            })
+            .await;
+            let query = InboxQuery {
+                offset: Some(offset),
+                limit: Some(2),
+                category: Some("general".into()),
+            };
+            let view = inbox(&db.mysql, 151, &query).await.unwrap();
+            assert_eq!(view.unread_count, total);
+            assert_eq!(view.next_offset, (size > 2).then_some(offset + 2));
+            assert_eq!(db.queries().len(), reads);
+        }
     }
 
     #[test]
