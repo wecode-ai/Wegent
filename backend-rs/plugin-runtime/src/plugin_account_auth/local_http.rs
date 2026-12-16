@@ -468,22 +468,46 @@ async fn write_transaction(
     let started = Instant::now();
     let mut transaction_end = None;
     timing.failure_stage = Some("auth_begin_mysql");
-    let outcome = lease
-        .within_budget(
-            app.mysql.with_transaction_options(
-                MysqlTransactionOptions::default()
-                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-                async |tx| {
-                    timing.transaction.begin_mysql_ms = Some(started.elapsed().as_millis() as u64);
-                    let result =
-                        apply_authorization_write(tx, principal, body, targets, lease, timing)
-                            .await;
-                    transaction_end = Some((Instant::now(), result.is_ok()));
-                    result
-                },
-            ),
-        )
-        .await;
+    // ER_CANT_CHANGE_TX_CHARACTERISTICS means SET TRANSACTION failed
+    // before BEGIN. brz-mysql discards that checkout. Acquire once more
+    // within the same lease deadline, never replaying an authorization write.
+    let mut replaced_checkout = false;
+    let outcome = loop {
+        let outcome = lease
+            .within_budget(
+                app.mysql.with_transaction_options(
+                    MysqlTransactionOptions::default()
+                        .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                    async |tx| {
+                        timing.transaction.begin_mysql_ms =
+                            Some(started.elapsed().as_millis() as u64);
+                        let result =
+                            apply_authorization_write(tx, principal, body, targets, lease, timing)
+                                .await;
+                        transaction_end = Some((Instant::now(), result.is_ok()));
+                        result
+                    },
+                ),
+            )
+            .await;
+        if !replaced_checkout
+            && timing.transaction.begin_mysql_ms.is_none()
+            && matches!(
+                &outcome,
+                Ok(Err(MysqlError::Database {
+                    code: Some(1568),
+                    ..
+                }))
+            )
+        {
+            replaced_checkout = true;
+            tracing::warn!(
+                "Discarded MySQL checkout with active transaction before native authorization"
+            );
+            continue;
+        }
+        break outcome;
+    };
     // The MySQL wrapper starts the transaction before the callback and
     // finalizes it after the callback returns.
     match transaction_end {
