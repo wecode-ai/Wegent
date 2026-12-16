@@ -18,7 +18,7 @@ import {
   type ProcessingSummaryTiming,
 } from './useProcessingSummaryDuration'
 
-export function ProcessingSummaryHeader({
+export const ProcessingSummaryHeader = memo(function ProcessingSummaryHeader({
   canToggle,
   timing,
   expanded,
@@ -97,7 +97,7 @@ export function ProcessingSummaryHeader({
       ) : null}
     </div>
   )
-}
+})
 
 function ToolActivityStats({
   stats,
