@@ -77,25 +77,26 @@ export function balanceLinuxCoreMatrix(
   const selectedCheckpoints = new Set(before)
   if (selectedCheckpoints.size !== before.length)
     throw new Error('Overlapping Linux Core checkpoints')
-  // This serial flow shares its source shard with plugin-write-coordination.
-  // Run 49729419397 hit 15 minutes with CPU >=95% in 55/60 samples.
-  // Use one of the slots transferred from Core only in the full matrix.
-  const assignment = 'stand-in-assignment-notifications'
-  const isolateAssignment = scope === 'cloud' && runnerScale === fullCloudRunnerScale &&
-    receivers.length > 1 && selectedCheckpoints.has(assignment)
+  // Both flows hit the 15-minute watchdog with CPU >=95% in at least
+  // 50/60 samples (runs 49729419397 and 49737318555). Reserve the two
+  // slots transferred from Core after collecting their original shards.
+  const dedicated = scope === 'cloud' && runnerScale === fullCloudRunnerScale
+    ? ['stand-in-assignment-notifications', 'stand-in-cloud-device']
+        .filter((checkpoint) => selectedCheckpoints.has(checkpoint))
+        .slice(0, receivers.length - 1)
+    : []
   const pending = include
     .filter((entry) => entry.segments.length)
     .flatMap((entry) => {
       const selected = checkpoints(entry)
       const pinned = pinnedCheckpoint(entry)
       if (pinned) entry.segments = pinned
-      if (!pinned && !isolateAssignment) return selected
       return selected.filter((checkpoint) =>
-        checkpoint !== pinned && !(isolateAssignment && checkpoint === assignment),
+        checkpoint !== pinned && !dedicated.includes(checkpoint),
       )
     })
     .sort((a, b) => a.localeCompare(b))
-  if (isolateAssignment) receivers.pop().segments = assignment
+  for (const checkpoint of dedicated) receivers.pop().segments = checkpoint
   const exclusiveFor = (checkpoint) => isResourceExclusiveCheckpoint(checkpoint, scope === 'core')
   // Place isolated prefixes before allocating any work to the parallel workers.
   const ordered = orderLinuxCheckpoints(pending, scope, seconds).sort(
