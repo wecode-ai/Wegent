@@ -9,7 +9,10 @@ import {
   runtimePermissionProfile,
   supportedRuntimeCommandApprovals,
 } from './runtimePermissionMode'
-import { antigravityCatalogModels } from './antigravityCatalogModels'
+import {
+  antigravityCatalogModels,
+  projectAntigravityCatalogModel,
+} from './antigravityCatalogModels'
 import { normalizeModelOptions } from '@/lib/model-ui'
 import type { UnifiedModel } from '@/types/api'
 
@@ -110,6 +113,15 @@ describe('runtimePermissionMode', () => {
       },
     ])
     expect(supportedRuntimeCommandApprovals(projected[0])).toEqual(['manual', 'automatic'])
+    const singleRestored = projectAntigravityCatalogModel(
+      {
+        name: 'cloud-openai-restored',
+        type: 'public',
+        config: { interfaceProtocols: ['openai-chat-completions'] },
+      },
+      ['manual', 'automatic']
+    )
+    expect(supportedRuntimeCommandApprovals(singleRestored)).toEqual(['manual', 'automatic'])
     expect(runtimeCommandApprovalAiHelp(projected[0], (_key, fallback) => fallback)).toBe(
       '由 AI 预审安全命令，高危操作由你确认'
     )

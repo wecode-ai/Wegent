@@ -699,6 +699,13 @@ pub(super) fn supported_command_approvals(
     capabilities: &Value,
 ) -> Vec<&'static str> {
     let auto_review = capabilities.get("autoReview").and_then(Value::as_bool);
+    supported_command_approvals_for(provider_kind, auto_review)
+}
+
+pub(super) fn supported_command_approvals_for(
+    provider_kind: &str,
+    auto_review: Option<bool>,
+) -> Vec<&'static str> {
     if provider_kind == ANTIGRAVITY_ID {
         if auto_review == Some(false) {
             vec!["manual", "automatic"]

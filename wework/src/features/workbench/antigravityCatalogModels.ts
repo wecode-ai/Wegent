@@ -4,45 +4,65 @@ import type { UnifiedModel } from '@/types/api'
 
 const protocol = 'openai-chat-completions'
 
-/** Project the same model identity into Antigravity's existing model picker. */
-export function antigravityCatalogModels(
-  models: UnifiedModel[],
-  sourceModels: readonly UnifiedModel[] = models
-): UnifiedModel[] {
-  const nativeApprovals = sourceModels.find(
-    candidate =>
+export function resolveAntigravityCommandApprovals(
+  models: readonly UnifiedModel[]
+): readonly unknown[] | undefined {
+  for (const candidate of models) {
+    if (
       candidate.runtime?.family === 'acp' &&
       candidate.runtime?.provider === 'antigravity' &&
       Array.isArray(candidate.config?.supportedCommandApprovals)
-  )?.config?.supportedCommandApprovals
+    ) {
+      return candidate.config.supportedCommandApprovals
+    }
+  }
+  return undefined
+}
 
-  return models.flatMap(model => {
-    if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
-      return []
-    const local = model.config?.weworkModelKind === 'model-interface'
-    const cloud = model.type === 'public' || model.type === 'user' || model.type === 'group'
-    if (!local && !cloud) return []
-    const primary = local ? model.config?.upstreamApiFormat : getCloudModelUpstreamApiFormat(model)
-    const interfaces = model.config?.interfaceProtocols
-    const matches = Array.isArray(interfaces) && interfaces.includes(protocol)
-    if (!(local && Array.isArray(interfaces) ? matches : primary === protocol || matches)) return []
-    const id = JSON.stringify([model.type, model.namespace, model.resourceUserId, model.name])
-    return [
-      {
-        ...model,
-        name: providerModelCatalogName('antigravity', id),
-        modelId: id,
-        runtime: { family: 'acp', provider: 'antigravity' },
-        config: {
-          ...model.config,
-          providerInstanceId: 'antigravity',
-          nativeModelId: id,
-          harnessProviderLabel: 'Antigravity',
-          weworkAntigravityModel: model.name,
-          ...(nativeApprovals ? { supportedCommandApprovals: nativeApprovals } : {}),
-          ui: { modelLabel: model.displayName ?? model.name },
-        },
-      },
-    ]
-  })
+/** Project one cloud or local OpenAI model into Antigravity's model picker in O(1). */
+export function projectAntigravityCatalogModel(
+  model: UnifiedModel,
+  supportedCommandApprovals?: readonly unknown[]
+): UnifiedModel | null {
+  if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
+    return null
+  const local = model.config?.weworkModelKind === 'model-interface'
+  const cloud = model.type === 'public' || model.type === 'user' || model.type === 'group'
+  if (!local && !cloud) return null
+  const primary = local ? model.config?.upstreamApiFormat : getCloudModelUpstreamApiFormat(model)
+  const interfaces = model.config?.interfaceProtocols
+  const matches = Array.isArray(interfaces) && interfaces.includes(protocol)
+  if (!(local && Array.isArray(interfaces) ? matches : primary === protocol || matches)) return null
+  const id = JSON.stringify([model.type, model.namespace, model.resourceUserId, model.name])
+  return {
+    ...model,
+    name: providerModelCatalogName('antigravity', id),
+    modelId: id,
+    runtime: { family: 'acp', provider: 'antigravity' },
+    config: {
+      ...model.config,
+      providerInstanceId: 'antigravity',
+      nativeModelId: id,
+      harnessProviderLabel: 'Antigravity',
+      weworkAntigravityModel: model.name,
+      ...(supportedCommandApprovals
+        ? { supportedCommandApprovals: [...supportedCommandApprovals] }
+        : {}),
+      ui: { modelLabel: model.displayName ?? model.name },
+    },
+  }
+}
+
+/** Project the same model identity into Antigravity's existing model picker. */
+export function antigravityCatalogModels(
+  models: UnifiedModel[],
+  supportedCommandApprovals?: readonly unknown[]
+): UnifiedModel[] {
+  const approvals = supportedCommandApprovals ?? resolveAntigravityCommandApprovals(models)
+  const projected: UnifiedModel[] = []
+  for (const model of models) {
+    const entry = projectAntigravityCatalogModel(model, approvals)
+    if (entry) projected.push(entry)
+  }
+  return projected
 }

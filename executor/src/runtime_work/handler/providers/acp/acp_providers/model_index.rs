@@ -28,6 +28,13 @@ const PINNED_INDEX_SCHEMA: &str = "
         ON provider_models(provider_id, model_id COLLATE BINARY, ordinal)
 ";
 
+const APPROVAL_CAPABILITIES_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS provider_approval_capabilities (
+        provider_id TEXT PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
+        auto_review INTEGER
+    ) WITHOUT ROWID
+";
+
 const SEARCH_SCHEMA: &str = "
     CREATE TABLE provider_model_search_keys (
         rowid INTEGER PRIMARY KEY,
@@ -70,18 +77,57 @@ fn initialize_pinned_index(db: &Connection) -> Result<(), AppIpcError> {
     Ok(())
 }
 
+fn initialize_approval_capabilities(db: &Connection) -> Result<(), AppIpcError> {
+    if table_exists(db, "provider_approval_capabilities").map_err(store_error)? {
+        return Ok(());
+    }
+    db.execute(APPROVAL_CAPABILITIES_SCHEMA, [])
+        .map_err(store_error)?;
+    let has_snapshot: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('providers') WHERE name = 'snapshot')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(store_error)?;
+    if has_snapshot {
+        db.execute(
+            "INSERT OR REPLACE INTO provider_approval_capabilities (provider_id, auto_review)
+             SELECT id,
+                 CASE json_extract(snapshot, '$.capabilities.autoReview')
+                     WHEN 1 THEN 1
+                     WHEN 0 THEN 0
+                     ELSE NULL
+                 END
+             FROM providers",
+            [],
+        )
+        .map_err(store_error)?;
+    }
+    Ok(())
+}
+
 pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
     db.pragma_update(None, "foreign_keys", true)
         .map_err(store_error)?;
     page::initialize(db)?;
     if table_exists(db, "provider_model_search").map_err(store_error)? {
-        return initialize_pinned_index(db);
+        initialize_pinned_index(db)?;
+        if !table_exists(db, "provider_approval_capabilities").map_err(store_error)? {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(store_error)?;
+            initialize_approval_capabilities(&tx)?;
+            tx.commit().map_err(store_error)?;
+        }
+        return Ok(());
     }
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
     if table_exists(&tx, "provider_model_search").map_err(store_error)? {
         initialize_pinned_index(&tx)?;
+        initialize_approval_capabilities(&tx)?;
         return tx.commit().map_err(store_error);
     }
     let has_models = table_exists(&tx, "provider_models").map_err(store_error)?;
@@ -89,6 +135,7 @@ pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
         tx.execute_batch(SCHEMA).map_err(store_error)?;
     }
     initialize_pinned_index(&tx)?;
+    initialize_approval_capabilities(&tx)?;
     tx.execute_batch(SEARCH_SCHEMA).map_err(store_error)?;
     if has_models {
         let mut statement = tx
@@ -133,6 +180,17 @@ pub(super) fn replace(
     provider: &AcpProvider,
     discovery: &Discovery,
 ) -> Result<(), AppIpcError> {
+    let auto_review = discovery
+        .capabilities
+        .get("autoReview")
+        .and_then(Value::as_bool)
+        .map(i64::from);
+    db.execute(
+        "INSERT OR REPLACE INTO provider_approval_capabilities (provider_id, auto_review)
+         VALUES (?1, ?2)",
+        params![provider.id, auto_review],
+    )
+    .map_err(store_error)?;
     db.execute(
         "DELETE FROM provider_models WHERE provider_id = ?1",
         [&provider.id],
@@ -244,9 +302,10 @@ const PINNED_MODEL_DETAIL_QUERY: &str = "
         json_extract(provider.config, '$.label'),
         model.is_default,
         COALESCE(json_extract(provider.config, '$.kind'), ''),
-        json_extract(provider.snapshot, '$.capabilities')
+        caps.auto_review
     FROM provider_models AS model INDEXED BY provider_models_pinned
     JOIN providers AS provider ON provider.id = model.provider_id
+    LEFT JOIN provider_approval_capabilities AS caps ON caps.provider_id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
     ORDER BY model.ordinal LIMIT 1
 ";
@@ -265,19 +324,16 @@ fn pinned_model_detail_from(
                 row.get::<_, String>(1)?,
                 row.get::<_, bool>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(4)?,
             ))
         },
     )
     .optional()
     .map_err(store_error)?
     .map(
-        |(label, provider_label, is_default, provider_kind, raw_capabilities)| {
-            let capabilities = raw_capabilities
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .unwrap_or(Value::Null);
-            let approvals = supported_command_approvals(&provider_kind, &capabilities);
+        |(label, provider_label, is_default, provider_kind, auto_review)| {
+            let approvals =
+                supported_command_approvals_for(&provider_kind, auto_review.map(|flag| flag != 0));
             Ok(json!({
                 "runtime": "acp", "provider": provider, "provider_instance_id": provider,
                 "model_id": model_id, "local_model_id": model_id, "label": label,
@@ -635,7 +691,7 @@ mod tests {
             "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
         )
         .unwrap();
-        initialize(&mut db).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
         db.execute_batch(
             r#"INSERT INTO providers VALUES
                ('agy-auto', '{"label":"Antigravity","kind":"antigravity"}', '{"capabilities":{"autoReview":true}}'),
@@ -645,6 +701,12 @@ mod tests {
                ('agy-auto', 0, 'm1', 'Model 1', TRUE, '{}'),
                ('agy-no-auto', 0, 'm1', 'Model 1', TRUE, '{}'),
                ('acp-opencode', 0, 'm1', 'Model 1', TRUE, '{}');"#,
+        )
+        .unwrap();
+        initialize(&mut db).unwrap();
+        db.execute(
+            "UPDATE providers SET snapshot = 'corrupted snapshot must not be parsed'",
+            [],
         )
         .unwrap();
 

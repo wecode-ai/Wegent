@@ -86,6 +86,13 @@ export function BrowserIssueCommentComposer({
     agent => agent.id === issue.assignee_agent_id && agent.status === 'active'
   )
   const selectedModel = draft.selection?.model ?? null
+  const effectiveModel = useMemo(
+    () => selectedModel ?? resolveAutomaticModel(execution.models),
+    [execution.models, selectedModel]
+  )
+  const supportedPermissionModes = restrictedRuntimePermissionModes(effectiveModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(effectiveModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(effectiveModel, t)
   const options = draft.selection?.options ?? {}
   const images = useMemo<AttachmentImageServices<Attachment>>(
     () => ({
@@ -331,12 +338,12 @@ export function BrowserIssueCommentComposer({
               <PermissionModeSelector
                 translate={t}
                 value={runtimePermissionMode(options)}
-                supportedModes={restrictedRuntimePermissionModes(selectedModel)}
-                supportedCommandApprovals={supportedRuntimeCommandApprovals(selectedModel)}
-                aiCommandApprovalHelp={runtimeCommandApprovalAiHelp(selectedModel, t)}
+                supportedModes={supportedPermissionModes}
+                supportedCommandApprovals={commandApprovals}
+                aiCommandApprovalHelp={aiCommandApprovalHelp}
                 commandApproval={runtimeCommandApprovalMode(options)}
                 onCommandApprovalChange={
-                  supportedRuntimeCommandApprovals(selectedModel)?.length === 0
+                  commandApprovals?.length === 0
                     ? undefined
                     : mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)
                 }
