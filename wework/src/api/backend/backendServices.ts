@@ -2,7 +2,10 @@ import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
 import { resolveRuntimeProviderExtension, type ProjectDevicePluginApi } from '@/providers'
-import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  requestRunnerSelection,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { getToken } from '@/api/auth'
 import { createAgentResourceApi } from '@/api/agentResources'
 import { createAttachmentApi } from '@/api/attachments'

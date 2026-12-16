@@ -71,6 +71,7 @@ jest.mock('next/navigation', () => ({
 }))
 
 jest.mock('@wegent/collaboration', () => ({
+  ...jest.requireActual('@wegent/collaboration'),
   CollaborationPlatformApp: ({
     api,
     host,

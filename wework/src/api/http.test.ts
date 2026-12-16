@@ -9,7 +9,7 @@ import {
   releaseRuntimeTransportGate,
   resetRuntimeTransportGates,
 } from '@/e2e/runtime-transport-gates'
-import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
+import { registerRunnerSelectionHandler } from '@wegent/collaboration/runner-selection'
 
 describe('createHttpClient', () => {
   const fetchMock = vi.fn()

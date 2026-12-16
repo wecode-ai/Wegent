@@ -13,12 +13,4 @@ export const acpRoutingPolicy: RuntimeProviderRoutingPolicy = {
   formatAgentModelLabel(model, selectedModel, fallbackName) {
     return `${selectedModel?.account_label || model.provider} · ${fallbackName}`
   },
-
-  formatAgentModelOptionPrefix(model) {
-    return `${model.account_label || model.provider} · `
-  },
-
-  filterEnvironmentAccountLabel() {
-    return undefined
-  },
 }

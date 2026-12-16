@@ -1,5 +1,9 @@
 """Authorized cloud model metadata for collaboration routing; no credentials."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator
+
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import Session
@@ -44,6 +48,36 @@ def cloud_model_catalog(db: Session, user_id: int) -> list[dict]:
         )
         if model["type"] in {"public", "user", "group"} and model.get("isActive", True)
     ]
+
+
+_catalogs: ContextVar[dict | None] = ContextVar("batch_cloud_catalogs", default=None)
+
+
+@contextmanager
+def batch_cloud_catalogs() -> Iterator[None]:
+    """Share visible identities only within one synchronous dispatch batch."""
+    token = _catalogs.set({})
+    try:
+        yield
+    finally:
+        _catalogs.reset(token)
+
+
+def _visible_model(db: Session, user_id: int, model: ModelIdentity) -> bool:
+    ref = model.cloud_model
+    key = (db, user_id)
+    catalogs = _catalogs.get()
+    identity = (ref.name, ref.type, ref.namespace, ref.resource_user_id)
+    if catalogs is not None and key in catalogs:
+        return identity in catalogs[key]
+    identities = (
+        (item["name"], item["type"], item.get("namespace"), item.get("resourceUserId"))
+        for item in cloud_model_catalog(db, user_id)
+    )
+    if catalogs is None:
+        return identity in identities
+    catalogs[key] = set(identities)
+    return identity in catalogs[key]
 
 
 def _persisted_cloud_model_kind(
@@ -122,13 +156,7 @@ def require_cloud_model(
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "Cloud model identity is unavailable"
         )
-    available = model_binding is None and any(
-        item["name"] == ref.name
-        and item["type"] == ref.type
-        and item.get("namespace") == ref.namespace
-        and item.get("resourceUserId") == ref.resource_user_id
-        for item in cloud_model_catalog(db, user_id)
-    )
+    available = model_binding is None and _visible_model(db, user_id, model)
     if not available and (
         (not allow_hidden and not model_binding)
         or _persisted_cloud_model_kind(db, user, model) is None

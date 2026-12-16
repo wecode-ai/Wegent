@@ -262,8 +262,8 @@ function mapProjectAgentDto(input: unknown): WorkspaceProjectAgent {
 
 export function createSharedWorkspaceHttpApi(
   transport: SharedWorkspaceHttpTransport,
+  cache = getClientRequestCache(transport),
 ): SharedWorkspaceHttpApi {
-  const cache = getClientRequestCache(transport);
   const invalidateExecutionEnvironments = () =>
     cache.invalidate("/v1/resources/execution-environments");
   const get = <T>(endpoint: string, maxAgeMs?: number) => {

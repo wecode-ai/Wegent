@@ -1,6 +1,7 @@
-import { useTranslation } from '@/hooks/useTranslation'
-import { SearchableSelect, type RunnerEnvironment } from '@wegent/collaboration'
-import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
+import { useRunnerUi } from './runnerUi'
+import { SearchableSelect } from '../controls/SearchableSelect'
+import type { RunnerEnvironment } from './runnerRouting'
+import { Checkbox } from '../controls/Checkbox'
 import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 
@@ -29,7 +30,7 @@ export function AgentEnvironmentPicker({
   open?: boolean
   onOpenChange?(open: boolean): void
 }) {
-  const { t } = useTranslation('common')
+  const { t } = useRunnerUi()
   const [showOffline, setShowOffline] = useState(false)
   const environment = environments.find(item => item.id === value)
   const environmentLabel = (item: RunnerEnvironment) =>

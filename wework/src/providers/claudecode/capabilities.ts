@@ -13,7 +13,6 @@ export const claudeCodeCapabilities: RuntimeProviderCapabilities = {
   requiresModelCatalogReady: false,
   usesProxyResolution: true,
   isInstanceBound: false,
-  showsAccountSources: true,
   supportsCloudModels: true,
   supportsBackgroundReview: false,
   supportsNativeCliFallback: true,
