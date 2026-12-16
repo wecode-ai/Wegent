@@ -653,7 +653,6 @@
     "harness_settings_description": "Configure conversation tools and terminal coding tools on this device.",
     "conversation_providers_heading": "Conversation tools",
     "conversation_tools_empty": "No conversation tools are ready",
-    "conversation_tool_no_models": "No available models",
     "conversation_tool_selection_required": "Choose an execution tool first",
     "conversation_tool_model_required": "This execution tool has no available model. Check Coding tools in Settings or choose another tool.",
     "conversation_provider_timed_out": "The tool did not respond. Check the command and sign in to the tool, then save again.",

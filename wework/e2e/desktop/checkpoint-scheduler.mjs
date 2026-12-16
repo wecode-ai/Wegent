@@ -18,6 +18,9 @@ export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
   // Three Backend starts competed with parallel Electron sessions in run 49239542849.
   // Recovery passed with only 2.5s left for teardown before the 900s watchdog.
   'cloud-model-recovery',
+  // Run 49729215734 hit the watchdog during teardown after 58 of 59 CPU samples
+  // reached 90% utilization on the four-worker Cloud runner.
+  'stand-in-assignment-notifications',
 ])
 
 export const LINUX_CORE_HISTORY_CHECKPOINT = 'running-conversation-history'

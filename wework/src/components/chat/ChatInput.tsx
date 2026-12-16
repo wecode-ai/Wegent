@@ -283,7 +283,6 @@ export interface ChatInputProps {
   hideDraftEditor?: boolean
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
-  renderConversationToolSelector?: (selectModel: (model: UnifiedModel) => boolean) => ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -436,7 +435,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     hideDraftEditor,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
-    renderConversationToolSelector,
     projectWorkBarMiddleContext,
     projectWorkBar,
     projectWorkBarTrailingContext,
@@ -1083,7 +1081,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
-    const conversationToolSelector = renderConversationToolSelector?.(requestModelSelection)
     const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
@@ -1253,7 +1250,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
-            conversationToolSelector={conversationToolSelector}
             messageSequenceAction={activeQueuedEdit ? undefined : messageSequence?.action}
           />
           {queueResumeDialog}
