@@ -476,6 +476,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               pluginPickerIconOnly={pluginPickerIconOnly}
               showExecutionTools={showExecutionTools}
               permissionControls={permissionControls}
+              showPermissionSummary={!projectWork?.currentRuntimeTask}
               showModelSelector={showModelSelector}
               models={models}
               selectedModel={selectedModel}
