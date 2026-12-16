@@ -39,6 +39,7 @@
   "allMatches": "在全部分类中查看 {{count}} 个结果",
   "resetSearch": "查看全部智能体",
   "matchCount": "{{count}} 个匹配结果",
+  "completed": "近 30 天完成 {{count}} 个任务",
   "showMore": "查看全部 {{count}} 个",
   "unnamed": "未命名智能体",
   "createdBy": "由 {{name}} 创建",

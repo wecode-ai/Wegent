@@ -162,9 +162,6 @@ export function createDesktopScenario({
         `Issues created together must use the same clock: personal ${homeDetail.created_at}, project ${homeProjectIssue.created_at}`
       )
     },
-    async prepareApp() {
-      actors.deviceOnlyAgent = await actors.prepareDeviceOnlyAgent(deviceEnvironment)
-    },
     async verify(control) {
       await ensureExperimentalFeaturesEnabled(control)
       await wait(control, '[data-testid="workspace-tab-select-fixed-board"]', {
@@ -177,6 +174,8 @@ export function createDesktopScenario({
         captureScreenshot,
         workbenchReadyTimeoutMs
       )
+      // Establish a fifth cloud Agent before opening discovery, independent of default provisioning.
+      const deviceAgent = await actors.createDeviceAgent(sharingDevice)
       await click(control, 'workspace-tab-select-fixed-board')
       const steps = sharingSteps(control, { click, wait, captureScreenshot })
       await verifyCatalogDelegation(control, {
@@ -189,8 +188,8 @@ export function createDesktopScenario({
         sharing: {
           ...actors.offers,
           ...steps,
+          deviceOnlyAgent: deviceAgent.id,
           modelOnlyAgent: actors.recipientStory.supplied,
-          deviceOnlyAgent: actors.deviceOnlyAgent.id,
           device: String(sharingDevice.id),
           uiTimeoutMs,
           participant,

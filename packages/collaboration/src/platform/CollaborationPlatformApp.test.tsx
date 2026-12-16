@@ -1721,8 +1721,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     await click(byTestId('save-cloud-agent'))
     expect(byTestId(`collaboration-agents-row-${cloud.id}`)).toBeTruthy()
-    await click(byTestId(`collaboration-agents-profile-${local.id}`))
-    await click(byTestId(`collaboration-agent-profile-manage-${local.id}`))
+    expect(container.querySelector(`[data-testid="collaboration-agents-row-${local.id}"]`)).toBeNull()
+    await click(byTestId('collaboration-agents-scope-mine'))
+    await click(byTestId(`collaboration-agents-manage-${local.id}`))
     expect(byTestId('agent-studio-local-access')).toBeTruthy()
   })
   it.each(['teams', 'devices'] as const)('requires cloud login before creating %s', async kind => {

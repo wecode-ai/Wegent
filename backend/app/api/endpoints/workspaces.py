@@ -103,6 +103,7 @@ async def list_personal_resources(
         None,
         description="Request only the authorized entries for a collaboration picker.",
     ),
+    include_activity: bool = Query(False),
     include_readiness: bool = Query(
         True,
         description=(
@@ -127,7 +128,7 @@ async def list_personal_resources(
         )
     if catalog == "agents":
         agents = await run_in_threadpool_with_cleanup(
-            list_agent_market, db, current_user.id, project_id
+            list_agent_market, db, current_user.id, project_id, include_activity
         )
         return PersonalResourcesResponse(agents=agents, execution_environments=[])
     return PersonalResourcesResponse.model_validate(
