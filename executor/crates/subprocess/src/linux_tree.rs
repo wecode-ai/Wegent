@@ -1,6 +1,6 @@
 use std::{
     collections::{HashSet, VecDeque},
-    fs,
+    fs, io,
     sync::OnceLock,
 };
 
@@ -84,16 +84,35 @@ pub(super) fn signal_verified_process(target: LinuxProcessIdentity) {
 
 fn child_index_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| match fs::File::open("/proc/thread-self/children") {
-        Ok(_) => true,
-        Err(error) => {
+    probe_child_index(
+        &AVAILABLE,
+        || fs::File::open("/proc/thread-self/children").map(drop),
+        |error| {
             wegent_runtime_logging::log_executor_event(
                 "Linux detached descendant cleanup needs readable procfs children lists (CONFIG_PROC_CHILDREN)",
                 &[("error", error.to_string())],
             );
+        },
+    )
+}
+
+fn probe_child_index(
+    available: &OnceLock<bool>,
+    probe: impl FnOnce() -> io::Result<()>,
+    report_missing: impl FnOnce(io::Error),
+) -> bool {
+    if let Some(&cached) = available.get() {
+        return cached;
+    }
+    match probe() {
+        Ok(()) => *available.get_or_init(|| true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => *available.get_or_init(|| {
+            report_missing(error);
             false
-        }
-    })
+        }),
+        // Resource errors such as EMFILE can clear before the next cancellation.
+        Err(_) => false,
+    }
 }
 
 fn read_direct_children(parent: u32) -> Vec<(LinuxProcessIdentity, bool)> {
@@ -198,7 +217,8 @@ fn parse_stat(stat: &str) -> Option<ProcStat> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_stat, read_direct_children, verified_descendants, LinuxProcessIdentity, ProcStat,
+        parse_stat, probe_child_index, read_direct_children, verified_descendants,
+        LinuxProcessIdentity, ProcStat,
     };
     use std::collections::HashMap;
 
@@ -294,6 +314,38 @@ mod tests {
         );
 
         assert_eq!(descendants, [stable]);
+    }
+
+    #[test]
+    fn child_index_probe_recovers_after_file_descriptor_exhaustion() {
+        let available = std::sync::OnceLock::new();
+        assert!(!probe_child_index(
+            &available,
+            || Err(std::io::Error::from_raw_os_error(libc::EMFILE)),
+            |_| panic!("a transient error does not mean the kernel lacks child lists"),
+        ));
+        assert!(available.get().is_none());
+        assert!(probe_child_index(&available, || Ok(()), |_| unreachable!()));
+        assert!(probe_child_index(
+            &available,
+            || panic!("a successful probe should be cached"),
+            |_| unreachable!(),
+        ));
+    }
+
+    #[test]
+    fn child_index_probe_remembers_missing_child_lists() {
+        let available = std::sync::OnceLock::new();
+        assert!(!probe_child_index(
+            &available,
+            || Err(std::io::ErrorKind::NotFound.into()),
+            |error| assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+        ));
+        assert!(!probe_child_index(
+            &available,
+            || panic!("missing child lists should be cached"),
+            |_| panic!("missing support should be reported only once"),
+        ));
     }
 
     #[test]
