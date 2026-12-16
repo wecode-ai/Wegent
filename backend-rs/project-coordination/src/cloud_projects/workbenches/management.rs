@@ -250,12 +250,54 @@ async fn grant(
     Ok(app.to_string())
 }
 
+fn valid_capabilities(value: &Value, required: bool) -> bool {
+    value.as_array().is_some_and(|caps| {
+        caps.len() <= 128
+            && caps.iter().all(|cap| {
+                cap.as_str().is_some_and(|name| {
+                    !name.is_empty()
+                        && name.len() <= 128
+                        && (!required || sessions::supported(name))
+                })
+            })
+    })
+}
+
+fn valid_settings_schema(schema: &Value) -> bool {
+    let properties = &schema["properties"];
+    schema["type"] == "object"
+        && schema.get("properties").is_none_or(|value| {
+            value.as_object().is_some_and(|map| {
+                map.values().all(|property| {
+                    matches!(
+                        property["type"].as_str(),
+                        Some("string" | "number" | "integer" | "boolean")
+                    )
+                })
+            })
+        })
+        && schema.get("required").is_none_or(|value| {
+            value.as_array().is_some_and(|keys| {
+                keys.iter().all(|key| {
+                    key.as_str()
+                        .is_some_and(|key| properties.get(key).is_some())
+                })
+            })
+        })
+}
+
 pub(super) fn validate(manifest: &Value, files: &Value) -> MysqlResult<()> {
     let version = required(manifest, "version")?;
     let entry = field(manifest, "entry", 255).map_err(|_| bad())?;
     let files = files.as_object().ok_or_else(bad)?;
     if manifest.to_string().len() > 65536
-        || !manifest["required"].is_array()
+        || !valid_capabilities(&manifest["required"], true)
+        || !manifest
+            .get("optional")
+            .is_none_or(|caps| valid_capabilities(caps, false))
+        || !manifest
+            .get("settingsSchema")
+            .is_none_or(valid_settings_schema)
         || manifest
             .get("dataSchemaVersion")
             .is_some_and(|v| v.as_u64().is_none_or(|n| n == 0))
@@ -294,47 +336,9 @@ pub(super) fn validate(manifest: &Value, files: &Value) -> MysqlResult<()> {
             return Err(bad());
         }
     }
-    if let Some(schema) = manifest.get("settingsSchema") {
-        if schema.get("required").is_some_and(|v| {
-            !v.as_array().is_some_and(|keys| {
-                keys.iter().all(|key| {
-                    key.as_str()
-                        .is_some_and(|key| schema["properties"].get(key).is_some())
-                })
-            })
-        }) || schema["type"] != "object"
-            || schema.get("properties").is_some_and(|p| {
-                !p.as_object().is_some_and(|map| {
-                    map.values().all(|v| {
-                        matches!(
-                            v["type"].as_str(),
-                            Some("string" | "number" | "integer" | "boolean")
-                        )
-                    })
-                })
-            })
-        {
-            return Err(bad());
-        }
-    }
-    for key in ["required", "optional"] {
-        if let Some(caps) = manifest.get(key) {
-            if !caps.as_array().is_some_and(|v| {
-                v.len() <= 128
-                    && v.iter().all(|c| {
-                        c.as_str().is_some_and(|s| {
-                            !s.is_empty()
-                                && s.len() <= 128
-                                && (key == "optional" || sessions::supported(s))
-                        })
-                    })
-            }) {
-                return Err(bad());
-            }
-        }
-    }
     Ok(())
 }
+
 // Project creation must never grant an existing same-name application's other releases.
 async fn create_for_project(state: &ProjectState, m: &Member, body: Value) -> Api<Value> {
     if !enabled() {
