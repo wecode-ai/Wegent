@@ -23,16 +23,23 @@ const PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS'
 const COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_DONE'
 const SECOND_PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND'
 const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND_DONE'
-// A rendered measurement, for example "~48 tok/s · 缓存命中 0%". The speed has to
-// be a real number so a broken delta path cannot pass on the cache label alone.
-// The compact summary prefixes the estimate with "~", while the popover uses
-// the localized "约"/"About" wording. Accept both so the check is
-// locale-independent, and require a real number either way.
+
+// The client publishes no speed until the first delta is at least 250ms old, so
+// the fixture streams for well over a second before completing. Ending earlier
+// would settle the turn before any sample existed, and the assertion would be
+// reading a state the implementation never promised to produce.
+const CHUNK_COUNT = 48
+const CHUNK_INTERVAL_MS = 30
+
+// A rendered measurement, for example "~48 tok/s · 缓存命中 0%". The compact
+// summary prefixes the estimate with "~", the popover uses the localized
+// "约"/"About" wording, so the check accepts both and still requires a number.
 const MEASURED_SPEED = /(?:~|约\s*|About\s*)\d+(?:\.\d+)? tok\/s/
 // The fixture reports 4,096 input tokens with no cached tokens, so the cache
 // rate must be exactly 0%. The label precedes the value in Chinese and in the
 // English popover, and follows it in the English compact summary.
 const COLD_CACHE = /(?:缓存命中\s*0%|0%\s*cache hit|cache hit\s*0%)/i
+
 const TRIGGER = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-token-metrics-trigger"]`
 const SUMMARY = `${TRIGGER} [data-testid^="runtime-token-summary"]`
 const POPOVER = '[data-testid="runtime-token-metrics-popover"]'
@@ -53,6 +60,23 @@ export function createRuntimeTokenMetricsChecks({
   const readSavedPreference = async () =>
     JSON.parse(await readFile(join(electronUserDataDirectory, 'app-preferences.json'), 'utf8'))
       .runtimeTokenMetricsEnabled
+
+  const submitPrompt = async (control, prompt) => {
+    await openNewChatWithE2EModel(control, uiTimeoutMs)
+    await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
+    // Model restoration can still be pending after the helper returns, and a
+    // disabled composer ignores Enter and silently drops the submit.
+    await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
+  }
+
+  const waitForMeasuredSummary = (control, message) =>
+    waitForValue(
+      () => control.command('getText', SUMMARY),
+      text => MEASURED_SPEED.test(text) && COLD_CACHE.test(text),
+      message,
+      uiTimeoutMs
+    )
+
   return {
     async handleModelRequest(body, response, id) {
       const prompt = latestModelInputText(body)
@@ -66,10 +90,10 @@ export function createRuntimeTokenMetricsChecks({
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       response.flushHeaders()
       response.write(sse(stream.start))
-      // Spread the deltas over time so the trailing speed window has real data.
-      for (const chunk of completion.match(/.{1,8}/g) ?? []) {
-        response.write(sse(textDeltaEvents(stream.itemId, chunk)))
-        await new Promise(resolve => setTimeout(resolve, 20))
+      const chunks = completion.match(/.{1,8}/g) ?? [completion]
+      for (let index = 0; index < CHUNK_COUNT; index += 1) {
+        response.write(sse(textDeltaEvents(stream.itemId, chunks[index % chunks.length])))
+        await new Promise(resolve => setTimeout(resolve, CHUNK_INTERVAL_MS))
       }
       response.end(
         sse([
@@ -79,24 +103,19 @@ export function createRuntimeTokenMetricsChecks({
       )
       return true
     },
+
     async verify(control) {
       await ensureRuntimeTokenMetricsEnabled(control)
-      await openNewChatWithE2EModel(control, uiTimeoutMs)
-      await control.command('fill', COMPOSER_SELECTOR, { value: PROMPT })
-      // Model restoration can still be pending after the helper returns, and a
-      // disabled composer ignores Enter and silently drops the submit.
-      await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
+      await submitPrompt(control, PROMPT)
       await waitForSnapshot(
         control,
         summaryVisible,
         'The runtime metrics indicator never appeared in the composer',
         uiTimeoutMs
       )
-      const summary = await waitForValue(
-        () => control.command('getText', SUMMARY),
-        text => MEASURED_SPEED.test(text) && COLD_CACHE.test(text),
-        'The runtime metrics indicator never rendered a measured speed and cache rate',
-        uiTimeoutMs
+      const summary = await waitForMeasuredSummary(
+        control,
+        'The runtime metrics indicator never rendered a measured speed and cache rate'
       )
       assert.match(summary, MEASURED_SPEED)
       assert.match(summary, COLD_CACHE, 'The reported cache rate was not the expected 0%')
@@ -124,10 +143,12 @@ export function createRuntimeTokenMetricsChecks({
         uiTimeoutMs
       )
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
-      // The settled snapshot must survive the popover interaction.
-      const settled = await control.command('getText', SUMMARY)
-      assert.match(settled, MEASURED_SPEED, 'The settled summary lost its speed')
-      assert.match(settled, COLD_CACHE, 'The settled summary lost its cache rate')
+      const settled = await waitForMeasuredSummary(
+        control,
+        'The settled summary lost its speed or cache rate'
+      )
+      assert.match(settled, MEASURED_SPEED)
+      assert.match(settled, COLD_CACHE)
 
       // The metric is the lowest-priority composer chrome: it hides in a narrow
       // composer and comes back once the window widens again.
@@ -169,7 +190,11 @@ export function createRuntimeTokenMetricsChecks({
         'Disabling the metric display did not persist to disk'
       )
 
-      // A device preference has to survive a real Electron restart.
+      // A device preference has to survive a real Electron restart. The switch
+      // can render its default (on, disabled) before the saved preference
+      // loads, so the state is asserted through the attribute until it settles
+      // and through the preference file, both of which are independent of
+      // whether the settings page happens to be scrolled to the row.
       await restartDesktopApp({ forceStop: true })
       await control.command('navigate', 'body', { value: '/settings/general' })
       await waitForSnapshot(
@@ -178,11 +203,11 @@ export function createRuntimeTokenMetricsChecks({
         'The settings page did not render after the restart',
         uiTimeoutMs
       )
-      await control.command('waitFor', TOGGLE, { visible: true, timeoutMs: uiTimeoutMs })
-      assert.equal(
-        await control.command('getAttribute', TOGGLE, { value: 'aria-checked' }),
-        'false',
-        'The restarted app did not restore the disabled metric preference'
+      await waitForValue(
+        () => control.command('getAttribute', TOGGLE, { value: 'aria-checked' }),
+        checked => checked === 'false',
+        'The restarted app did not restore the disabled metric preference',
+        uiTimeoutMs
       )
       assert.equal(
         await readSavedPreference(),
@@ -198,20 +223,16 @@ export function createRuntimeTokenMetricsChecks({
       )
       // Disabling cleared the snapshots, so restoration needs a fresh measured
       // turn before the indicator can render anything.
-      await openNewChatWithE2EModel(control, uiTimeoutMs)
-      await control.command('fill', COMPOSER_SELECTOR, { value: SECOND_PROMPT })
-      await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
+      await submitPrompt(control, SECOND_PROMPT)
       await waitForSnapshot(
         control,
         summaryVisible,
         'Re-enabling the preference did not restore the runtime metrics indicator',
         uiTimeoutMs
       )
-      const restored = await waitForValue(
-        () => control.command('getText', SUMMARY),
-        text => MEASURED_SPEED.test(text) && COLD_CACHE.test(text),
-        'The indicators did not measure again after the preference was re-enabled',
-        uiTimeoutMs
+      const restored = await waitForMeasuredSummary(
+        control,
+        'The indicators did not measure again after the preference was re-enabled'
       )
       assert.match(restored, MEASURED_SPEED)
       assert.match(restored, COLD_CACHE)

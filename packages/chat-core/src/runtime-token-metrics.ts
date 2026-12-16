@@ -284,6 +284,10 @@ function scheduleStreamingPublish(
   const previousTimer = pendingPublishTimers.get(taskKey);
   if (previousTimer !== undefined) clearTimeout(previousTimer);
   pendingPublishTimers.set(taskKey, timer);
+  // Recording the deadline is what lets the guard above reject a replacement
+  // that would publish no earlier than the pending one. Without it every delta
+  // tore down and rebuilt the timer.
+  pendingPublishDeadlines.set(taskKey, deadline);
 }
 
 function createTurn(turnId: string, now: number): TurnState {

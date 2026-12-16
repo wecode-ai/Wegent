@@ -419,6 +419,35 @@ describe("runtime token metrics", () => {
     stop();
   });
 
+  test("keeps a single pending publish across a burst of deltas", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    const snapshots: number[] = [];
+    const listener = vi.fn(() => {
+      const snapshot = getRuntimeTokenMetrics(address);
+      if (snapshot) snapshots.push(snapshot.updatedAt);
+    });
+    const stopExtra = subscribeRuntimeTokenMetrics(address, listener);
+    beginRuntimeTokenMetrics(identity, null, 0);
+
+    // A hundred deltas inside the first 100ms share the same 250ms first-sample
+    // deadline, so none of them may reschedule the pending publish.
+    for (let index = 0; index < 100; index += 1) {
+      vi.advanceTimersByTime(1);
+      recordRuntimeTokenOutput(
+        identity,
+        { text: "ab", reasoning: "" },
+        index + 1,
+      );
+    }
+    expect(vi.getTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(200);
+    expect(snapshots.length).toBeGreaterThan(0);
+    stopExtra();
+    stop();
+  });
+
   test("publishes the waiting state when a model call window resets", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
@@ -448,29 +477,28 @@ describe("runtime token metrics", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
-    vi.advanceTimersByTime(800);
-    // The first delta at 800ms opens the 750ms bucket, the second at 1_100ms
-    // opens the 1_000ms bucket. The publish that follows lands at 2_050ms, so
-    // the 1_000ms bucket has started but its interval still overlaps the
-    // trailing second.
+    vi.advanceTimersByTime(1_249);
+    // Two deltas: one opens the bucket at 1_000ms, the later one at 1_900ms
+    // opens the bucket at 1_750ms. The pending publish stays at 2_249ms.
     recordRuntimeTokenOutput(
       identity,
       { text: "a".repeat(40), reasoning: "" },
-      800,
+      1_249,
     );
-    vi.advanceTimersByTime(1_100 - 800);
+    vi.advanceTimersByTime(1_900 - 1_249);
     recordRuntimeTokenOutput(
       identity,
       { text: "a".repeat(40), reasoning: "" },
-      1_100,
+      1_900,
     );
-    vi.advanceTimersByTime(2_050 - 1_100);
+    vi.advanceTimersByTime(2_249 - 1_900);
 
     const snapshot = getRuntimeTokenMetrics(address);
-    expect(snapshot?.updatedAt).toBe(2_050);
-    // Pruning on the bucket start would discard the only live bucket and report
-    // an idle zero; the bucket overlaps the window, so its tokens still count.
-    expect(snapshot?.tokensPerSecond).toBe(10);
+    expect(snapshot?.updatedAt).toBe(2_249);
+    // At 2_249ms the window starts at 1_249ms, so the 1_000ms bucket has
+    // "started" but its 1_000-1_250ms interval still overlaps. Pruning on the
+    // bucket start alone drops its tokens and halves the reported rate.
+    expect(snapshot?.tokensPerSecond).toBe(20);
     stop();
   });
 

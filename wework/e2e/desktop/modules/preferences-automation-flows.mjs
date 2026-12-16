@@ -190,8 +190,15 @@ async function setRuntimeTokenMetricsEnabled(control, enabled) {
     visible: false,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await control.command('scrollIntoView', toggleSelector, { visible: true })
-  await control.command('waitFor', toggleSelector, { visible: true })
+  // The switch can mount before the saved preference loads and then render the
+  // default, disabled state. Wait for an enabled, settled switch before reading
+  // or clicking it; the click command does not depend on the row being visible.
+  await control.command('waitFor', toggleSelector, {
+    enabled: true,
+    stableMs: 300,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await control.command('scrollIntoView', toggleSelector)
   if (
     (await control.command('getAttribute', toggleSelector, { value: 'aria-checked' })) !==
     String(enabled)
