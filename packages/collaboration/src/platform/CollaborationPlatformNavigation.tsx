@@ -440,7 +440,6 @@ export function CollaborationPlatformNavigation({
     <aside
       className={`collaboration-platform-sidebar collaboration-platform-sidebar-${host.capabilities.sidebarPresentation ?? 'full'}${projectSettings ? ' collaboration-platform-sidebar-settings' : ''}${mobileNavigationOpen ? ' is-mobile-open' : ''}`}
       data-testid="collaboration-platform-sidebar"
-      data-workbench={workbench || undefined}
       data-navigation-expanded={mobileNavigationOpen}
     >
       {fullSidebar || projectSettings ? (
@@ -479,7 +478,7 @@ export function CollaborationPlatformNavigation({
               host={navigationHost}
               messages={messages}
               locale={locale}
-              workbench={workbench}
+              homeLabel={workbench ? navigationMessages[locale].myWork : messages.personalHome}
             />
           </>
         ) : null}
@@ -562,7 +561,7 @@ export function CollaborationPlatformNavigation({
               ) : null}
               <div className="collaboration-workspace-section-heading">
                 <span className="collaboration-workspace-section-title">
-                  {workbench ? messages.collaborationSpaces : messages.projects}
+                  {messages.collaborationSpaces}
                 </span>
                 <div className="collaboration-workspace-section-actions">
                   {createWorkspaceButton}
@@ -584,6 +583,7 @@ export function CollaborationPlatformNavigation({
         </div>
         {fullSidebar && !workbench ? (
           <CollaborationManagementNavigation
+            includeAgents={!projectFirst}
             domain={domain}
             host={navigationHost}
             messages={messages}

@@ -127,19 +127,14 @@ function PersonalIssueLinks({ host, domain, messages }: NavigationProps) {
   ))
 }
 
-function MyWorkNavigation({
-  host,
-  domain,
-  messages,
-  locale,
-}: NavigationProps & { locale: CollaborationLocale }) {
+function MyWorkNavigation({ host, domain, messages, locale, homeLabel }: PrimaryNavigationProps) {
   const labels = navigationMessages[locale]
   const menuId = useId()
   const view = currentRootView(host.location)
   const active = view === 'home' || Boolean(view?.startsWith('issues-'))
   const [expandedElsewhere, setExpandedElsewhere] = useState(false)
   if (active && expandedElsewhere) setExpandedElsewhere(false)
-  const home = { domain, host, view: 'home', label: labels.myWork, icon: Inbox } as const
+  const home = { domain, host, view: 'home', label: homeLabel, icon: Inbox } as const
   if (!host.renderIssueList) return <NavigationLink {...home} />
 
   const expanded = active || expandedElsewhere
@@ -173,31 +168,44 @@ function MyWorkNavigation({
   )
 }
 
-export function CollaborationPrimaryNavigation(
-  props: NavigationProps & { locale: CollaborationLocale; workbench: boolean }
-) {
-  const { domain, host, messages, workbench } = props
-  const personal = Boolean(host.renderPersonalHome || host.createIndependentIssue)
-  const CreateIcon = workbench ? Plus : FilePlus2
-  const createIssue = host.createIndependentIssue && (
-    <Button
-      variant={workbench ? 'primary' : 'unstyled'}
-      size="sm"
-      type="button"
-      className={workbench ? 'collaboration-create-issue' : undefined}
-      onClick={host.createIndependentIssue}
-      data-testid="collaboration-primary-create-issue"
-    >
-      <CreateIcon aria-hidden="true" />
-      <span className="truncate">{messages.createIndependentIssue}</span>
-    </Button>
+type PrimaryNavigationProps = NavigationProps & {
+  locale: CollaborationLocale
+  homeLabel: string
+}
+
+export function CollaborationPrimaryNavigation(props: PrimaryNavigationProps) {
+  const { domain, host, messages } = props
+  const personal = Boolean(
+    host.renderPersonalHome || host.createIndependentIssue || host.renderIssueList
   )
   return (
     <nav className="collaboration-primary-navigation" aria-label={messages.collaborationHome}>
-      {workbench ? (
+      {host.createIndependentIssue && (
+        <Button
+          variant="primary"
+          size="sm"
+          type="button"
+          className="collaboration-create-issue"
+          onClick={host.createIndependentIssue}
+          data-testid="collaboration-primary-create-issue"
+        >
+          <Plus aria-hidden="true" />
+          <span className="truncate">{messages.createIndependentIssue}</span>
+        </Button>
+      )}
+      {personal ? (
+        <MyWorkNavigation {...props} />
+      ) : (
+        <NavigationLink
+          domain={domain}
+          host={host}
+          view="home"
+          label={messages.home}
+          icon={FilePlus2}
+        />
+      )}
+      {host.capabilities.projectNavigation === 'projects' && (
         <>
-          {createIssue}
-          <MyWorkNavigation {...props} />
           <NavigationLink
             domain={domain}
             host={host}
@@ -213,24 +221,17 @@ export function CollaborationPrimaryNavigation(
             icon={Bot}
           />
         </>
-      ) : (
-        <>
-          <NavigationLink
-            domain={domain}
-            host={host}
-            view="home"
-            label={personal ? messages.personalHome : messages.home}
-            icon={personal ? CircleUserRound : FilePlus2}
-          />
-          {createIssue}
-          {host.renderIssueList && <PersonalIssueLinks {...props} />}
-        </>
       )}
     </nav>
   )
 }
 
-export function CollaborationManagementNavigation({ domain, host, messages }: NavigationProps) {
+export function CollaborationManagementNavigation({
+  domain,
+  host,
+  messages,
+  includeAgents,
+}: NavigationProps & { includeAgents: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const menuId = useId()
   const link = (view: CollaborationPlatformRootView, label: string, icon: typeof Bot) => (
@@ -258,7 +259,7 @@ export function CollaborationManagementNavigation({ domain, host, messages }: Na
         {host.templateStore && host.templateNavigation
           ? link('templates', messages.templates, LayoutTemplate)
           : null}
-        {link('agents', messages.agents, Bot)}
+        {includeAgents && link('agents', messages.agents, Bot)}
         {link('teams', messages.teams, UsersRound)}
       </div>
     </nav>
