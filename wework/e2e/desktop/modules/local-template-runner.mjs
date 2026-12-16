@@ -61,6 +61,7 @@ export async function verifyLocalTemplateRunner(control, content, timeoutMs) {
   await click('project-template-import')
   await click('template-details-product-lifecycle')
   await click('template-use')
+  await click('template-bindings-toggle')
   await control.command('waitFor', scoped('template-project-environment-select') + ':enabled', {
     visible: true,
     timeoutMs,
