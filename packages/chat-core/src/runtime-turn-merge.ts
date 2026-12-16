@@ -91,7 +91,7 @@ export function mergeRuntimeConversationTurn(
       snapshot.clientUserMessageId ?? local.clientUserMessageId,
     runtimeMessageIndex: earliestRuntimeMessageIndex(local, snapshot),
     itemMerge: undefined,
-    items: orderRuntimeConversationItems(items),
+    items,
     position:
       Math.min(local.position ?? Infinity, snapshot.position ?? Infinity) ===
       Infinity
@@ -197,7 +197,7 @@ function hasGeneratedImageArtifact(payload: object): boolean {
   );
 }
 
-export function prependRuntimeConversationItems(
+function prependRuntimeConversationItems(
   localItems: RuntimeConversationItem[],
   snapshotItems: RuntimeConversationItem[],
   preserveLocalTerminal: boolean,
@@ -224,11 +224,11 @@ export function prependRuntimeConversationItems(
   );
   const insertionIndex =
     leadingUserCount < 0 ? remainingLocalItems.length : leadingUserCount;
-  return [
+  return orderRuntimeConversationItems([
     ...remainingLocalItems.slice(0, insertionIndex),
     ...mergedSnapshotItems,
     ...remainingLocalItems.slice(insertionIndex),
-  ];
+  ]);
 }
 
 export function isTerminalTurnStatus(
@@ -373,11 +373,10 @@ export function mergeRuntimeConversationItems(
     mergedLocalItems,
     mergedSnapshotItems,
   );
-  const anchors = observedNativePositionAnchors(items, [
+  return orderRuntimeConversationItems(items, [
     canonicalLocalItems,
     snapshotItems,
   ]);
-  return orderRuntimeConversationItems(items, anchors);
 }
 
 function observedNativePositionAnchors<
@@ -412,13 +411,19 @@ function observedNativePositionAnchors<
 }
 
 /** Persisted positions are authoritative; items still in flight remain provisional. */
-export function orderRuntimeConversationItems(
+function orderRuntimeConversationItems(
   items: RuntimeConversationItem[],
-  observedAnchors?: ReadonlyMap<string, number>,
+  sources?: RuntimeConversationItem[][],
 ): RuntimeConversationItem[] {
-  const anchors = new Map(
-    observedAnchors ?? observedNativePositionAnchors(items, [items]),
-  );
+  // Native items already in order need neither provisional anchors nor sorting.
+  let previous = -Infinity
+  if (items.every(item => {
+    if (item.position === undefined || item.position < previous) return false
+    previous = item.position
+    return true
+  })) return items
+
+  const anchors = observedNativePositionAnchors(items, sources ?? [items])
   for (const item of items) {
     if (
       item.type === "user_message" &&
