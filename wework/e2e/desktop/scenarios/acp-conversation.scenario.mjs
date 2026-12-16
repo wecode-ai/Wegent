@@ -562,10 +562,6 @@ export async function createDesktopScenario({
         `${projectRow} ${testId('project-new-conversation-button')}`
       )
       await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
-      const toolPicker = testId('workbench-harness-selector')
-      await ensureExperimentalFeaturesDisabled(control)
-      await control.command('waitFor', testId('model-selector-button'), { visible: true })
-      await control.command('waitFor', toolPicker, { visible: true, timeoutMs: uiTimeoutMs })
       const customProviderId = await configureOpenCode(
         control,
         executablePath,
@@ -574,6 +570,10 @@ export async function createDesktopScenario({
         capture
       )
       assert.notEqual(customProviderId, OPENCODE_PRESET, 'Custom ACP has its own instance ID')
+      const toolPicker = testId('workbench-harness-selector')
+      await ensureExperimentalFeaturesDisabled(control)
+      await control.command('waitFor', testId('model-selector-button'), { visible: true })
+      await control.command('waitFor', toolPicker, { visible: true, timeoutMs: uiTimeoutMs })
       const providerId = OPENCODE_PRESET
       const openCodeTool = testId(`workbench-conversation-tool-acp:${providerId}`)
       if (process.env.WEWORK_E2E_WITHOUT_CODEX === '1') {
