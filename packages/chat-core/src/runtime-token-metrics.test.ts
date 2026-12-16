@@ -173,6 +173,37 @@ describe("runtime token metrics", () => {
     stop();
   });
 
+  test("does not retain completion timing from an earlier model call in the same turn", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(identity, { text: "abcdefgh", reasoning: "" }, 0);
+    vi.advanceTimersByTime(250);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "abcdefgh", reasoning: "", contentMode: "snapshot" },
+      300,
+    );
+    recordRuntimeTokenUsage(identity, usage({ output: 2 }), 310);
+
+    vi.setSystemTime(500);
+    resetRuntimeTokenMetricsOutputWindow(identity, 500);
+    recordRuntimeTokenOutput(identity, { text: "OK", reasoning: "" }, 600);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "OK", reasoning: "", contentMode: "snapshot" },
+      800,
+    );
+    recordRuntimeTokenUsage(identity, usage({ output: 2 }), 800);
+    settleRuntimeTokenMetrics(identity, 801);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      phase: "settled",
+      tokensPerSecond: 10,
+    });
+    stop();
+  });
+
   test("resets the speed window when a new model call starts", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();

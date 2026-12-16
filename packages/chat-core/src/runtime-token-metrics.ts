@@ -307,6 +307,9 @@ export function resetRuntimeTokenMetricsOutputWindow(
     turn.lastPublishAt = now - STREAMING_PUBLISH_INTERVAL_MS;
   }
   turn.firstDeltaAt = null;
+  turn.lastOutputCompletedAt = null;
+  turn.lastUsageAt = null;
+  turn.lastTokensPerSecond = null;
   turn.liveWindow = [];
   turn.outputStarted = false;
 }
