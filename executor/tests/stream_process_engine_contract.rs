@@ -478,6 +478,300 @@ async fn stream_process_engine_ignores_root_text_while_async_agent_is_running() 
 }
 
 #[tokio::test]
+async fn subscription_completion_preserves_the_agent_report_after_a_monitor_notice() {
+    assert_subscription_report_delivery().await;
+}
+
+#[tokio::test]
+async fn subscription_completion_preserves_the_report_across_a_retry() {
+    let report = "Playback normal.\n【静默】";
+    assert_report_after_optional_retry(report, Some("")).await;
+    assert_report_after_optional_retry(report, Some(report)).await;
+    assert_report_after_optional_retry(report, Some("Playback failures detected.")).await;
+}
+
+#[tokio::test]
+async fn subscription_completion_treats_deferred_marker_in_report_as_text() {
+    assert_report_after_optional_retry(
+        r#"{"__deferred_user_input__":true,"success":true,"status":"waiting_for_user_response"}"#,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn subscription_completion_displays_report_from_the_edit_fork() {
+    use wegent_executor::protocol::{ClaudeEditBoundary, ClaudeEditFork};
+
+    let source = "52d067be-b52e-46d4-9061-da8d9ecbe902";
+    let target = "8dd3069d-5f82-4355-9aea-f56f5bcce3fc";
+    let receipt = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":target,"structured_output":{"final_report":"Edited report"}});
+    let engine = StreamProcessEngine::new(
+        CommandSpec::new("sh")
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$1""#)
+            .arg("claude")
+            .arg(receipt.to_string()),
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                bound_claude_session_id: Some(source.into()),
+                claude_input_id: Some("3d94cc64-3453-4f6b-85d3-5d251a15d52f".into()),
+                claude_edit: Some(ClaudeEditFork {
+                    target_session_id: target.into(),
+                    replaced_user_id: "acdd0f7a-98ce-4ec6-a89e-9c6b4f4f629a".into(),
+                    boundary: ClaudeEditBoundary::After {
+                        parent_id: "1718b82c-2002-4f45-a6bd-836d5277affa".into(),
+                    },
+                }),
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..Default::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: events.clone(),
+            },
+            ResponsesEventBuilder::new("task", "subtask", "model"),
+        )
+        .await;
+    assert_eq!(
+        outcome,
+        ExecutionOutcome::Completed {
+            content: "Edited report".into()
+        }
+    );
+    assert!(events.lock().await.iter().any(|event| {
+        event.event_type == "response.output_text.delta" && event.data["delta"] == "Edited report"
+    }));
+}
+
+#[tokio::test]
+async fn subscription_completion_rejects_a_mismatched_explicit_resume() {
+    let receipt = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":"different","structured_output":{"final_report":"Unrelated report"}});
+    let spec = CommandSpec::new("sh")
+        .arg("-c")
+        .arg(r#"printf '%s\n' "$1""#)
+        .arg("claude")
+        .arg(receipt.to_string())
+        .arg("--resume")
+        .arg("/sessions/expected.jsonl");
+    let engine = StreamProcessEngine::new(
+        spec,
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..ExecutionRequest::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: Arc::clone(&events),
+            },
+            ResponsesEventBuilder::new("task", "subtask", "model"),
+        )
+        .await;
+    assert!(matches!(outcome, ExecutionOutcome::Failed { .. }));
+    assert!(!events.lock().await.iter().any(|event| {
+        event.event_type == "response.output_text.delta"
+            && event.data["delta"] == "Unrelated report"
+    }));
+}
+
+async fn assert_report_after_optional_retry(report: &str, retry_report: Option<&str>) {
+    let result = |structured_output| {
+        json!({"type":"result","subtype":"success","is_error":false,
+            "session_id":"report-session","result":"","structured_output":structured_output})
+    };
+    let mut initial = result(json!({"final_report":report})).to_string();
+    if retry_report.is_some() {
+        initial = format!(
+            "{}\n{initial}",
+            json!({"type":"error","message":"API Error: Cannot read properties of undefined"})
+        );
+    }
+    let spec = CommandSpec::new("sh")
+        .arg("-c")
+        .arg(
+            r#"initial=$1; retry=$2; shift 2
+for arg do
+    if [ "$arg" = --resume ]; then printf '%s\n' "$retry"; exit; fi
+done
+printf '%s\n' "$initial""#,
+        )
+        .arg("claude")
+        .arg(initial)
+        .arg(
+            result(match retry_report.filter(|text| !text.is_empty()) {
+                Some(text) => json!({"final_report":text}),
+                None => json!({}),
+            })
+            .to_string(),
+        );
+    let engine = StreamProcessEngine::new(
+        spec,
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let builder = ResponsesEventBuilder::new("task", "subtask", "model");
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..ExecutionRequest::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: events.clone(),
+            },
+            builder.clone(),
+        )
+        .await;
+    let ExecutionOutcome::Completed { content } = outcome else {
+        panic!("Expected a completed subscription, got {outcome:?}");
+    };
+    let events = events.lock().await;
+    let deltas: Vec<_> = events
+        .iter()
+        .filter(|event| event.event_type == "response.output_text.delta")
+        .collect();
+    let accepted_report = retry_report
+        .filter(|text| !text.is_empty())
+        .unwrap_or(report);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].data["delta"], accepted_report);
+    assert_eq!(content, accepted_report);
+    let completed = builder.response_completed(&content);
+    assert_eq!(completed.data["response"]["final_report"], accepted_report);
+}
+
+async fn assert_subscription_report_delivery() {
+    let report = "Playback normal.\n【静默】";
+    let follow_up = "The monitor expired.";
+    let assistant = |text: &str| {
+        json!({"type":"assistant", "message":{"role":"assistant",
+            "content":[{"type":"text", "text":text}]}})
+    };
+    let result = |text: &str, origin, structured_output| {
+        json!({"type":"result", "subtype":"success", "is_error":false,
+            "stop_reason":"end_turn", "result":text, "origin":origin,
+            "structured_output":structured_output})
+    };
+    let notification = json!({"kind":"task-notification"});
+    let mut child_result = result(
+        "",
+        notification.clone(),
+        json!({"final_report":"Child output"}),
+    );
+    child_result["parentToolUseId"] = json!("Agent_0");
+    let mut spec = CommandSpec::new("sh")
+        .arg("-c")
+        .arg(
+            r#"while [ "${1#--}" = "$1" ]; do printf '%s\n' "$1"; shift; done
+[ "$1" = "--append-system-prompt" ] && [ "$3" = "--json-schema" ]"#,
+        )
+        .arg("claude");
+    let mut frames = vec![
+        json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+            "task_id":"agent-1","tool_use_id":"Agent_0"}),
+        result(
+            "Preliminary output",
+            json!(null),
+            json!({"final_report":"Draft"}),
+        ),
+        json!({"type":"system","subtype":"task_notification","status":"completed",
+            "task_id":"agent-1","tool_use_id":"Agent_0"}),
+        child_result,
+        json!({"type":"system","subtype":"task_notification","status":"completed",
+            "task_id":"monitor-1","tool_use_id":"Monitor_0"}),
+    ];
+    frames.extend([
+        result("", notification.clone(), json!({"final_report":report})),
+        assistant(follow_up),
+        result(follow_up, notification, json!({})),
+    ]);
+    for frame in frames {
+        spec = spec.arg(frame.to_string());
+    }
+    let engine = StreamProcessEngine::new(
+        spec,
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let builder = ResponsesEventBuilder::new("task", "subtask", "model");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..ExecutionRequest::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: Arc::clone(&events),
+            },
+            builder.clone(),
+        )
+        .await;
+
+    let ExecutionOutcome::Completed { content } = outcome else {
+        panic!("Expected a completed subscription, got {outcome:?}");
+    };
+    assert_eq!(content, format!("{follow_up}\n\n{report}"));
+    let events = events.lock().await;
+    let visible_reports = events
+        .iter()
+        .filter(|event| match event.event_type.as_str() {
+            "response.block.created" => event.data["block"]["content"] == report,
+            "response.output_text.delta" => event.data["delta"] == report,
+            _ => false,
+        });
+    assert_eq!(visible_reports.count(), 1);
+    let mut output = events
+        .iter()
+        .filter(|event| event.event_type == "response.output_text.delta");
+    let monitor_delta = output.next().unwrap();
+    assert_eq!(monitor_delta.data["delta"], follow_up);
+    let report_delta = output.next().unwrap();
+    assert_eq!(report_delta.data["delta"], report);
+    assert_ne!(report_delta.data["item_id"], monitor_delta.data["item_id"]);
+    assert!(report_delta.data["offset"].as_u64() > monitor_delta.data["offset"].as_u64());
+    assert!(output.next().is_none());
+    let event = builder.response_completed(&content);
+    assert_eq!(event.data["response"]["final_report"], report);
+    assert_eq!(
+        event.data["response"]["output"][0]["content"][0]["text"],
+        content
+    );
+}
+
+#[tokio::test]
 async fn stream_process_engine_fails_when_claude_stdout_ends_without_result() {
     let engine = StreamProcessEngine::new(
         CommandSpec::new("sh").arg("-c").arg(
