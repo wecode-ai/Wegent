@@ -196,7 +196,6 @@ async function setRuntimeTokenMetricsEnabled(control, enabled) {
   await control.command('waitFor', toggleSelector, {
     enabled: true,
     stableMs: 300,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await control.command('scrollIntoView', toggleSelector)
   if (
