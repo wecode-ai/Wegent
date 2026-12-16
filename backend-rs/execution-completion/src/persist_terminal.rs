@@ -116,6 +116,12 @@ pub(super) async fn lock_subtask<T: MysqlTransaction>(
     mysql.fetch_optional(sql, (subtask_id,)).await
 }
 
+pub(super) struct SubtaskWrite {
+    pub(super) row: MysqlRow,
+    pub(super) result: Option<Value>,
+    pub(super) metrics_message: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     mysql: &mut T,
@@ -125,11 +131,12 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     status: &str,
     result: Option<&Arc<Value>>,
     reply_only: bool,
+    keep_result: bool,
     error: Option<&str>,
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
     device_attempt: Option<&super::DeviceAttempt<'_>>,
-) -> MysqlResult<Option<(MysqlRow, Option<String>)>> {
+) -> MysqlResult<Option<SubtaskWrite>> {
     let current_status = subtask_column::<String>(&row, "status");
     if matches!(
         current_status.as_deref(),
@@ -151,20 +158,20 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     // result, copying the incoming JSON, and encoding it can all be expensive.
     let result = result.cloned();
     let metrics_error = error.map(str::to_owned);
-    let (row, stored_json, metrics_message) = tokio::task::spawn_blocking(move || {
+    let (row, stored_json, stored, metrics_message) = tokio::task::spawn_blocking(move || {
         let existing = subtask_column::<Json<Value>>(&row, "result").map(|json| json.0);
-        let (stored_json, metrics_result) = if result.as_deref().is_some_and(Value::is_object) {
+        let (stored_json, stored) = if result.as_deref().is_some_and(Value::is_object) {
             let stored = stored_result(result.as_deref(), existing, reply_only);
             (stored.as_ref().map(python_dumps), stored)
         } else {
-            // A status-only write leaves the existing result visible to metrics.
+            // A status-only write leaves the existing result in place.
             (None, existing)
         };
         let message = wegent_execution_runtime::task_run_metrics::failure_message(
             metrics_error.as_deref(),
-            metrics_result.as_ref(),
+            stored.as_ref(),
         );
-        (row, stored_json, message)
+        (row, stored_json, stored.filter(|_| keep_result), message)
     })
     .await
     .expect("terminal result preparation failed");
@@ -288,7 +295,11 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     if outcome?.rows_affected == 0 {
         return Ok(None);
     }
-    Ok(Some((row, metrics_message)))
+    Ok(Some(SubtaskWrite {
+        row,
+        result: stored,
+        metrics_message,
+    }))
 }
 
 #[cfg(test)]

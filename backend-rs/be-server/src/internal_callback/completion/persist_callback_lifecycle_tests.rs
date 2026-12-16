@@ -38,7 +38,8 @@ pub(super) async fn verify_terminal_callbacks(writer: &MysqlService) -> anyhow::
     verify_device_dispatch_terminal_race(writer, &app).await?;
     verify_device_dispatch_retries_failed_terminal_read(writer, &app).await?;
     verify_device_dispatch_retries_failed_recovery_index(writer, &app).await?;
-    verify_terminal_callback_retry(writer, &app).await
+    verify_terminal_callback_retry(writer, &app).await?;
+    verify_size_retry_callback_replay(writer, &app).await
 }
 
 async fn verify_subscription_cancel_lifecycle(
@@ -805,6 +806,15 @@ async fn verify_terminal_callback_retry(
     app: &crate::state::AppState,
 ) -> anyhow::Result<()> {
     reset_callback_state(writer, "RUNNING").await?;
+    let redis = app.redis.as_ref().expect("Redis fixture");
+    redis
+        .del(wegent_execution_runtime::delivery::notification_key(
+            12, 43, "result",
+        ))
+        .await?;
+    let mut socketio = redis
+        .subscribe(crate::socketio_emit::SOCKETIO_CHANNEL)
+        .await?;
     writer
         .execute(
             "CREATE TRIGGER reject_terminal_status BEFORE UPDATE ON tasks FOR EACH ROW \
@@ -820,6 +830,13 @@ async fn verify_terminal_callback_retry(
         callback_statuses(writer).await?,
         ("RUNNING".into(), "RUNNING".into())
     );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), socketio.next_message())
+            .await
+            .is_err(),
+        "a rolled-back terminal write must not publish chat:done"
+    );
+    socketio.unsubscribe().await?;
     writer
         .execute("DROP TRIGGER reject_terminal_status", ())
         .await?;
@@ -850,5 +867,110 @@ async fn verify_terminal_callback_retry(
         task.0["spec"]["standaloneChatWorkspacePath"],
         "/workspace/replayed"
     );
+    Ok(())
+}
+
+async fn verify_size_retry_callback_replay(
+    writer: &MysqlService,
+    app: &crate::state::AppState,
+) -> anyhow::Result<()> {
+    use serde_json::{Value, json};
+    use wegent_execution_completion::delivery::Delivery;
+    use wegent_execution_runtime::delivery::notification_key;
+
+    reset_callback_state(writer, "RUNNING").await?;
+    let metadata = json!({
+        "blocks": [{"id": "guidance-1", "type": "guidance", "status": "completed", "content": "Fresh guidance"}],
+        "silent_exit": true,
+        "silent_exit_reason": "max_steps",
+        "_chat_metrics": {"shell": "Chat"},
+    });
+    writer
+        .execute(
+            "UPDATE subtasks SET result = ? WHERE id = 43",
+            (brz_mysql::Json(&metadata),),
+        )
+        .await?;
+    writer
+        .execute(
+            "CREATE TRIGGER reject_full_result BEFORE UPDATE ON subtasks FOR EACH ROW \
+             IF JSON_CONTAINS_PATH(NEW.result, 'one', '$.standalone_chat_workspace_path') THEN \
+             SIGNAL SQLSTATE '22001' SET MYSQL_ERRNO = 1406, MESSAGE_TEXT = 'reject full result'; END IF",
+            (),
+        )
+        .await?;
+    // Let the first terminal transaction commit and publish, but leave its delivery marker pending.
+    let marker = format!("$.metadata.labels.\"{}\"", Delivery::Callback.label(43));
+    writer
+        .execute(
+            format!(
+                "CREATE TRIGGER reject_delivery_ack BEFORE UPDATE ON tasks FOR EACH ROW \
+                 IF JSON_CONTAINS_PATH(OLD.json, 'one', '{marker}') AND \
+                 NOT JSON_CONTAINS_PATH(NEW.json, 'one', '{marker}') THEN \
+                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'reject callback delivery ack'; END IF",
+            ),
+            (),
+        )
+        .await?;
+
+    let redis = app.redis.as_ref().expect("Redis fixture");
+    let result_key = notification_key(12, 43, "result");
+    let guidance_key = notification_key(12, 43, "guidance:0");
+    redis.del_many([&result_key, &guidance_key]).await?;
+    let mut socketio = redis
+        .subscribe(crate::socketio_emit::SOCKETIO_CHANNEL)
+        .await?;
+    let error = terminal_callback(app, "done", "committed reply")
+        .await
+        .expect_err("the delivery acknowledgement should fail");
+    assert_eq!(error.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
+    let brz_mysql::Json(stored): brz_mysql::Json<Value> = writer
+        .fetch_one(
+            "SELECT result FROM subtasks WHERE id = 43 AND status = 'COMPLETED'",
+            (),
+        )
+        .await?;
+    assert_eq!(stored["value"], "committed reply");
+    assert!(stored.get("standalone_chat_workspace_path").is_none());
+    assert_eq!(stored["silent_exit"], metadata["silent_exit"]);
+    assert_eq!(stored["silent_exit_reason"], metadata["silent_exit_reason"]);
+    assert_eq!(stored["_chat_metrics"], metadata["_chat_metrics"]);
+
+    for delivery in ["initial delivery", "replay"] {
+        let (done, saw_guidance) = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut saw_guidance = false;
+            loop {
+                let message = socketio.next_message().await?.expect("Socket.IO message");
+                let frame: Value = serde_json::from_slice(&message.payload)?;
+                let payload = &frame["data"][0];
+                if payload["subtask_id"] != 43 {
+                    continue;
+                }
+                if frame["event"] == "chat:block_created" && payload["block"]["id"] == "guidance-1"
+                {
+                    saw_guidance = true;
+                }
+                if frame["event"] == "chat:done" {
+                    return Ok::<_, anyhow::Error>((payload.clone(), saw_guidance));
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{delivery} should publish chat:done"))?;
+        assert_eq!(done["result"], stored, "{delivery}");
+        assert_eq!(saw_guidance, delivery == "initial delivery", "{delivery}");
+
+        if delivery == "initial delivery" {
+            writer
+                .execute("DROP TRIGGER reject_delivery_ack", ())
+                .await?;
+            // Bypass the already-published frame's Redis deduplication so the replay is observable.
+            redis.del_many([&result_key, &guidance_key]).await?;
+            terminal_callback(app, "done", "uncommitted replay input")
+                .await
+                .unwrap();
+        }
+    }
+    socketio.unsubscribe().await?;
     Ok(())
 }

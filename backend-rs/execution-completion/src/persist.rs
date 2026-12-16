@@ -32,7 +32,7 @@ mod persist_terminal;
 use persist_status::read_status;
 use persist_status::update_task_status_on;
 use persist_status::{lock_task, update_locked_task_status};
-use persist_terminal::{lock_subtask, update_subtask_status_on};
+use persist_terminal::{SubtaskWrite, lock_subtask, update_subtask_status_on};
 
 /// `TaskStatus`'s field order (`app/schemas/kind.py`), used to render the task
 /// CRD's `status` object the way `model_dump(mode="json")` does.
@@ -207,12 +207,16 @@ pub async fn persist_completed_result<M: Mysql, R: Redis>(
     ))
     .await?
     .map(|transition| match transition {
-        Transition::Committed(task) | Transition::Replay { task, .. } => task.auto_advance,
+        Transition::Committed { task, .. } | Transition::Replay { task, .. } => task.auto_advance,
     }))
 }
 
 pub enum Transition {
-    Committed(CollaborationStatus),
+    Committed {
+        task: CollaborationStatus,
+        // The committed result when a replayable completion required a reply-only retry.
+        reduced_result: Option<Value>,
+    },
     Replay {
         task: CollaborationStatus,
         result: Option<Value>,
@@ -274,8 +278,7 @@ where
 
 enum PendingTransition {
     Written(
-        MysqlRow,
-        Option<String>,
+        SubtaskWrite,
         CollaborationStatus,
         crate::chat_metrics::RunLabels,
     ),
@@ -297,6 +300,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     delivery: Option<(Delivery<'_>, Option<&Value>)>,
 ) -> MysqlResult<Option<Transition>> {
     let normalized_status = status.to_uppercase();
+    let replayable_done = delivery.is_some() && normalized_status == "COMPLETED";
     let (task_table, subtask_table) =
         super::resolve_tables(ctx.task_store, ctx.tables, task_id).await?;
     let mysql = ctx
@@ -395,7 +399,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         {
             return Ok(None);
         }
-        let Some((row, metrics_message)) = update_subtask_status_on(
+        let Some(subtask) = update_subtask_status_on(
             transaction,
             &subtask_table,
             row,
@@ -403,6 +407,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             &normalized_status,
             result,
             reply_only,
+            reply_only && replayable_done,
             error,
             executor_name,
             executor_namespace,
@@ -412,7 +417,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         else {
             return Ok(None);
         };
-        let labels = super::metrics::labels(&row, &task);
+        let labels = super::metrics::labels(&subtask.row, &task);
         let task_status = update_locked_task_status(
             transaction,
             &task_table,
@@ -430,8 +435,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         .ok_or(MysqlError::RowNotFound)?;
         ready_to_commit.store(true, Ordering::Relaxed);
         Ok(Some(PendingTransition::Written(
-            row,
-            metrics_message,
+            subtask,
             task_status,
             labels,
         )))
@@ -440,13 +444,16 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     let committed =
         write_terminal_with_retry(&mysql, has_result, &ready_to_commit, &reply_only, operation)
             .await?;
-    let (row, metrics_message, task_status, labels) = match committed {
+    let (subtask, task_status, labels) = match committed {
         None => return Ok(None),
         Some(PendingTransition::Replay(transition)) => return Ok(Some(transition)),
-        Some(PendingTransition::Written(row, message, advance, labels)) => {
-            (row, message, advance, labels)
-        }
+        Some(PendingTransition::Written(subtask, task, labels)) => (subtask, task, labels),
     };
+    let SubtaskWrite {
+        row,
+        result: stored,
+        metrics_message,
+    } = subtask;
     super::metrics::record(
         &row,
         &normalized_status,
@@ -461,7 +468,10 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     {
         tracing::warn!(%failure, task_id, subtask_id, "callback streaming cleanup failed");
     }
-    Ok(Some(Transition::Committed(task_status)))
+    Ok(Some(Transition::Committed {
+        task: task_status,
+        reduced_result: stored,
+    }))
 }
 
 pub(super) async fn acknowledge_delivery<M: Mysql, R: Redis>(
@@ -558,6 +568,7 @@ pub async fn persist_executor_failure<M: Mysql>(
             "FAILED",
             result,
             reply_only,
+            false,
             Some(message),
             None,
             None,
@@ -567,7 +578,7 @@ pub async fn persist_executor_failure<M: Mysql>(
         else {
             return Ok(None);
         };
-        let labels = super::metrics::labels(&settled.0, &task);
+        let labels = super::metrics::labels(&settled.row, &task);
         update_locked_task_status(
             transaction,
             task_table,
@@ -584,7 +595,7 @@ pub async fn persist_executor_failure<M: Mysql>(
         .await?
         .ok_or(MysqlError::RowNotFound)?;
         ready_to_commit.store(true, Ordering::Relaxed);
-        Ok(Some((settled.0, settled.1, labels)))
+        Ok(Some((settled.row, settled.metrics_message, labels)))
     };
     write_terminal_with_retry(&mysql, has_result, &ready_to_commit, &reply_only, operation).await
 }

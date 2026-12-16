@@ -9,6 +9,13 @@ use serde_json::json;
 use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as Col};
 
 use super::*;
+use crate::delivery::DeviceStream;
+
+const DEVICE: Delivery<'static> = Delivery::Device(DeviceStream {
+    owner: 5,
+    devices: [Some("pr5443"), None, None],
+    attempt: "7",
+});
 
 // The SQL fixture has no run-metric timestamp. Stream cleanup is best effort
 // and can use the default unsupported arbitrary command without a Redis server.
@@ -68,6 +75,7 @@ fn projected_row(size: usize, fields: &[(usize, &'static str, Col)]) -> Row {
 }
 
 async fn exercise_retry(
+    delivery: Delivery<'_>,
     subtask_errors: &[u16],
     parent_errors: &[u16],
     existing_result: Option<Value>,
@@ -83,7 +91,10 @@ async fn exercise_retry(
         existing_result.map_or(Col::Null, |result| Col::Text(python_dumps(&result)));
     let subtask_writes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let parent_writes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let replay = Arc::new(AtomicBool::new(false));
+    let read_replay = replay.clone();
     let last_result = subtask_writes.clone();
+    let last_parent = parent_writes.clone();
     let captured_subtasks = subtask_writes.clone();
     let captured_parents = parent_writes.clone();
     let fixture = MysqlRows::start_with_update_hook(
@@ -91,12 +102,13 @@ async fn exercise_retry(
             if sql.starts_with("UPDATE ") {
                 (vec![], vec![])
             } else if sql.contains("FROM subtasks") {
-                let (status, result) = if sql.ends_with("FOR UPDATE") {
-                    ("RUNNING", existing_result.clone())
-                } else {
-                    let writes = last_result.lock().unwrap();
-                    ("COMPLETED", Col::Text(python_dumps(writes.last().unwrap())))
-                };
+                let (status, result) =
+                    if sql.ends_with("FOR UPDATE") && !read_replay.load(Ordering::Relaxed) {
+                        ("RUNNING", existing_result.clone())
+                    } else {
+                        let writes = last_result.lock().unwrap();
+                        ("COMPLETED", Col::Text(python_dumps(writes.last().unwrap())))
+                    };
                 one_row(projected_row(
                     23,
                     &[
@@ -104,6 +116,16 @@ async fn exercise_retry(
                         (2, "task_id", Col::I64(91)),
                         (13, "status", Col::Text(status.into())),
                         (15, "result", result),
+                        (
+                            subtask_column_index("executor_name").unwrap(),
+                            "executor_name",
+                            Col::Text("device-pr5443".into()),
+                        ),
+                        (
+                            subtask_column_index("executor_namespace").unwrap(),
+                            "executor_namespace",
+                            Col::Text("user-5".into()),
+                        ),
                     ],
                 ))
             } else {
@@ -111,16 +133,17 @@ async fn exercise_retry(
                     sql.contains("FROM tasks") || sql.contains("FROM `tasks`"),
                     "{sql}"
                 );
+                let task = if read_replay.load(Ordering::Relaxed) {
+                    python_dumps(last_parent.lock().unwrap().last().unwrap())
+                } else {
+                    r#"{"status":{"status":"RUNNING"}}"#.into()
+                };
                 one_row(projected_row(
                     12,
                     &[
                         (1, "user_id", Col::I64(5)),
                         (6, "is_active", Col::I64(1)),
-                        (
-                            5,
-                            "json",
-                            Col::Text(r#"{"status":{"status":"RUNNING"}}"#.into()),
-                        ),
+                        (5, "json", Col::Text(task)),
                     ],
                 ))
             }
@@ -153,8 +176,7 @@ async fn exercise_retry(
         task_store: None,
     };
     let result = Arc::new(full_reply());
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+    let persist = || {
         persist_terminal_transition(
             &ctx,
             91,
@@ -166,11 +188,12 @@ async fn exercise_retry(
             None,
             None,
             None,
-            Some((Delivery::Callback, None)),
-        ),
-    )
-    .await
-    .expect("terminal write should not hang");
+            Some((delivery, None)),
+        )
+    };
+    let outcome = tokio::time::timeout(Duration::from_secs(5), persist())
+        .await
+        .expect("terminal write should not hang");
     let controls = fixture
         .requests()
         .into_iter()
@@ -179,6 +202,21 @@ async fn exercise_retry(
         .collect();
     let subtasks = subtask_writes.lock().unwrap().clone();
     let parents = parent_writes.lock().unwrap().clone();
+    if let Ok(Some(Transition::Committed {
+        reduced_result: Some(expected),
+        ..
+    })) = &outcome
+    {
+        replay.store(true, Ordering::Relaxed);
+        let Ok(Some(Transition::Replay { result, .. })) =
+            tokio::time::timeout(Duration::from_secs(5), persist())
+                .await
+                .expect("terminal replay should not hang")
+        else {
+            panic!("pending terminal delivery should replay the committed result");
+        };
+        assert_eq!(result.as_ref(), Some(expected));
+    }
     (outcome, controls, subtasks, parents)
 }
 
@@ -199,8 +237,15 @@ fn full_reply() -> Value {
 
 #[tokio::test]
 async fn deadlock_retries_the_full_result_and_commits() {
-    let (outcome, controls, subtasks, parents) = exercise_retry(&[1213], &[], None).await;
-    assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    let (outcome, controls, subtasks, parents) =
+        exercise_retry(Delivery::Callback, &[1213], &[], None).await;
+    assert!(matches!(
+        outcome,
+        Ok(Some(Transition::Committed {
+            reduced_result: None,
+            ..
+        }))
+    ));
     assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
     assert_eq!(subtasks, [full_reply(), full_reply()]);
     assert_eq!(parents[0]["status"]["result"], full_reply());
@@ -212,9 +257,16 @@ async fn deadlock_retries_the_full_result_and_commits() {
 
 #[tokio::test]
 async fn packet_rejection_on_either_write_retries_with_only_reply_text() {
-    for (subtask, parent) in [(&[1153][..], &[][..]), (&[][..], &[1406][..])] {
-        let (outcome, controls, subtasks, parents) = exercise_retry(subtask, parent, None).await;
-        assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    for (delivery, subtask, parent) in [
+        (Delivery::Callback, &[1153][..], &[][..]),
+        (DEVICE, &[][..], &[1406][..]),
+    ] {
+        let (outcome, controls, subtasks, parents) =
+            exercise_retry(delivery, subtask, parent, None).await;
+        let Ok(Some(Transition::Committed { reduced_result, .. })) = outcome else {
+            panic!("reduced terminal transaction should commit");
+        };
+        assert_eq!(reduced_result.as_ref(), subtasks.last());
         assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
         assert_eq!(subtasks, [full_reply(), minimal_reply()]);
         let parent = parents.last().unwrap();
@@ -223,10 +275,7 @@ async fn packet_rejection_on_either_write_retries_with_only_reply_text() {
             parent["spec"]["standaloneChatWorkspacePath"],
             "/workspace/chats/task-91"
         );
-        assert_eq!(
-            parent["metadata"]["labels"][Delivery::Callback.label(7)],
-            "notify"
-        );
+        assert_eq!(parent["metadata"]["labels"][delivery.label(7)], "notify");
     }
 }
 
@@ -238,8 +287,12 @@ async fn size_retry_preserves_running_subtask_metadata() {
         "_chat_metrics": {"shell": "Chat"},
         "sources": ["discarded"],
     });
-    let (outcome, controls, subtasks, _) = exercise_retry(&[], &[1406], Some(existing)).await;
-    assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    let (outcome, controls, subtasks, _) =
+        exercise_retry(DEVICE, &[], &[1406], Some(existing)).await;
+    let Ok(Some(Transition::Committed { reduced_result, .. })) = outcome else {
+        panic!("reduced terminal transaction should commit");
+    };
+    assert_eq!(reduced_result.as_ref(), subtasks.last());
     assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
     assert_eq!(
         subtasks[1],
@@ -255,8 +308,9 @@ async fn size_retry_preserves_running_subtask_metadata() {
 
 #[tokio::test]
 async fn deadlock_after_size_rejection_retries_the_reduced_write() {
-    let (outcome, controls, subtasks, parents) = exercise_retry(&[], &[1406, 1213], None).await;
-    assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    let (outcome, controls, subtasks, parents) =
+        exercise_retry(Delivery::Callback, &[], &[1406, 1213], None).await;
+    assert!(matches!(outcome, Ok(Some(Transition::Committed { .. }))));
     assert_eq!(
         controls,
         ["BEGIN", "ROLLBACK", "BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]
@@ -269,7 +323,8 @@ async fn deadlock_after_size_rejection_retries_the_reduced_write() {
 
 #[tokio::test]
 async fn repeated_size_failure_rolls_back_and_returns_the_last_mysql_error() {
-    let (outcome, controls, subtasks, _) = exercise_retry(&[1213], &[1153, 1406], None).await;
+    let (outcome, controls, subtasks, _) =
+        exercise_retry(DEVICE, &[1213], &[1153, 1406], None).await;
     assert!(matches!(outcome, Err(error) if error.database_code() == Some(1406)));
     assert_eq!(
         controls,

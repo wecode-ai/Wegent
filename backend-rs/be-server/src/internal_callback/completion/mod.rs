@@ -214,6 +214,7 @@ pub(crate) use wegent_execution_events::event::terminal_status;
 /// A terminal state that was committed and can be delivered to callers.
 pub(crate) struct TerminalCompletion {
     pub(crate) result: Option<Value>,
+    pub(crate) guidance: Option<Vec<Value>>,
     pub(crate) user_id: Option<i64>,
     pub(crate) task: CollaborationStatus,
     pub(crate) replay_error: Option<Option<String>>,
@@ -370,7 +371,7 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
     device_attempt: Option<&DeviceAttempt<'_>>,
     delivery: Option<(Delivery<'_>, Option<&Value>)>,
 ) -> MysqlResult<Option<TerminalCompletion>> {
-    let final_result = collect::collect_completed_result(
+    let collected_result = collect::collect_completed_result(
         &ctx.storage(),
         task_id,
         subtask_id,
@@ -387,7 +388,7 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
         task_id,
         subtask_id,
         status,
-        final_result.as_ref(),
+        collected_result.as_ref(),
         error,
         error_code,
         executor_name,
@@ -409,31 +410,48 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
         return Ok(None);
     };
 
-    let (task, final_result, replay_error, replay_source) = match transition {
-        persist::Transition::Committed(task) => {
-            (task, final_result.map(Arc::unwrap_or_clone), None, None)
+    let (task, final_result, guidance, replay_error, replay_source) = match transition {
+        persist::Transition::Committed {
+            task,
+            reduced_result,
+        } => {
+            events::publish_task_completed(
+                ctx,
+                task_id,
+                subtask_id,
+                status,
+                collected_result.as_deref(),
+                error,
+            )
+            .await;
+            if let Some(result) = reduced_result {
+                // Preserve fresh guidance frames separately from the reduced chat:done result.
+                let guidance = collected_result.as_deref().map(|result| {
+                    wegent_execution_emission::emitter::guidance_created_payloads(
+                        task_id, subtask_id, result,
+                    )
+                });
+                (task, Some(result), guidance, None, None)
+            } else {
+                (
+                    task,
+                    collected_result.map(Arc::unwrap_or_clone),
+                    None,
+                    None,
+                    None,
+                )
+            }
         }
         persist::Transition::Replay {
             task,
             result,
             error,
             source,
-        } => (task, result, Some(error), source),
+        } => (task, result, None, Some(error), source),
     };
-    if replay_error.is_none() {
-        events::publish_task_completed(
-            ctx,
-            task_id,
-            subtask_id,
-            status,
-            final_result.as_ref(),
-            error,
-        )
-        .await;
-    }
-
     Ok(Some(TerminalCompletion {
         result: final_result,
+        guidance,
         user_id: None,
         task,
         replay_error,

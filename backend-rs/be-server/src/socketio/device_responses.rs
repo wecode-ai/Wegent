@@ -381,6 +381,7 @@ async fn deliver_remote_terminal(
         &committed.task,
         contexts.as_ref(),
         Some(stream.attempt),
+        committed.guidance,
     )
     .await
     .map_err(|error| error.to_string())?;
