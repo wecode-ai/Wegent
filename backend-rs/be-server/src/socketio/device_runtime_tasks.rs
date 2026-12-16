@@ -340,8 +340,11 @@ async fn project_terminal_update(
         return;
     };
     match runtime_projection::project(state, runtime, user_id, device_id, &identity).await {
-        Ok(Some(projected)) => emit_project_message(state, runtime, &projected.message).await,
-        Ok(None) => {}
+        Ok(result) => {
+            if let Some(projected) = result.projected {
+                emit_project_message(state, runtime, &projected.message).await;
+            }
+        }
         Err(error) => {
             tracing::error!(%error, device_id, "runtime task terminal projection failed");
         }
