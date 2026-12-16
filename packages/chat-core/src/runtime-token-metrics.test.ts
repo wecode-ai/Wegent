@@ -152,6 +152,27 @@ describe("runtime token metrics", () => {
     stop();
   });
 
+  test("estimates settled speed when a short model call ends before the first live sample", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(identity, { text: "OK", reasoning: "" }, 10);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "OK", reasoning: "", contentMode: "snapshot" },
+      50,
+    );
+    recordRuntimeTokenUsage(identity, usage({ output: 2 }), 51);
+
+    settleRuntimeTokenMetrics(identity, 52);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      phase: "settled",
+      tokensPerSecond: 50,
+    });
+    stop();
+  });
+
   test("resets the speed window when a new model call starts", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();

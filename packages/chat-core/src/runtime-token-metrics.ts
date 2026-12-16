@@ -35,6 +35,8 @@ interface TurnState {
   turnId: string;
   firstDeltaAt: number | null;
   lastDeltaAt: number | null;
+  lastOutputCompletedAt: number | null;
+  lastUsageAt: number | null;
   outputStarted: boolean;
   lastTokensPerSecond: number | null;
   liveWindow: OutputBucket[];
@@ -253,6 +255,8 @@ function createTurn(turnId: string, now: number): TurnState {
     turnId,
     firstDeltaAt: null,
     lastDeltaAt: null,
+    lastOutputCompletedAt: null,
+    lastUsageAt: null,
     outputStarted: false,
     lastTokensPerSecond: null,
     liveWindow: [],
@@ -333,6 +337,21 @@ function observeTokensPerSecond(turn: TurnState, now: number): number | null {
   return turn.lastTokensPerSecond;
 }
 
+function settledTokensPerSecond(turn: TurnState): number | null {
+  if (turn.lastTokensPerSecond !== null) return turn.lastTokensPerSecond;
+  if (!turn.outputStarted || turn.firstDeltaAt === null) return null;
+  const outputTokens = turn.cacheUsage?.outputTokens;
+  if (!validTokenCount(outputTokens) || outputTokens <= 0) return null;
+  const completedAt =
+    turn.lastOutputCompletedAt ?? turn.lastUsageAt ?? turn.lastDeltaAt;
+  if (completedAt === null) return null;
+  const elapsedMs = Math.max(1, completedAt - turn.firstDeltaAt);
+  return Math.min(
+    MAX_TOKENS_PER_SECOND,
+    outputTokens / (elapsedMs / 1_000),
+  );
+}
+
 function validTokenCount(value: number | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -379,7 +398,7 @@ function buildSnapshot(
     outputStarted: turn.outputStarted,
     tokensPerSecond:
       phase === "settled"
-        ? turn.lastTokensPerSecond
+        ? settledTokensPerSecond(turn)
         : observeTokensPerSecond(turn, now),
     cacheHitPercent: cacheHitPercent(turn.cacheUsage),
     cachedInputTokens: turn.cacheUsage?.cachedInputTokens ?? null,
@@ -416,7 +435,11 @@ export function recordRuntimeTokenOutput(
   if (!hasListeners(taskKey)) return;
   // Completed snapshots repeat already streamed content. Counting them would
   // inflate the estimate and create a false burst near the end of a turn.
-  if (output.contentMode === "snapshot") return;
+  if (output.contentMode === "snapshot") {
+    const turn = turnsByTask.get(taskKey);
+    if (turn?.turnId === identity.turnId) turn.lastOutputCompletedAt = now;
+    return;
+  }
   const turn = ensureTurn(identity, now);
   const tokens =
     estimateTextTokens(output.text) + estimateTextTokens(output.reasoning);
@@ -446,6 +469,7 @@ export function recordRuntimeTokenUsage(
   const turn = turnsByTask.get(taskKey);
   if (!turn || turn.turnId !== identity.turnId) return;
   turn.cacheUsage = cacheUsage;
+  turn.lastUsageAt = now;
   scheduleStreamingPublish(identity, turn, now);
 }
 
