@@ -94,9 +94,13 @@ fn initialize_approval_capabilities(db: &Connection) -> Result<(), AppIpcError> 
         db.execute(
             "INSERT OR REPLACE INTO provider_approval_capabilities (provider_id, auto_review)
              SELECT id,
-                 CASE json_extract(snapshot, '$.capabilities.autoReview')
-                     WHEN 1 THEN 1
-                     WHEN 0 THEN 0
+                 CASE
+                     WHEN json_valid(snapshot) THEN
+                         CASE json_type(snapshot, '$.capabilities.autoReview')
+                             WHEN 'true' THEN 1
+                             WHEN 'false' THEN 0
+                             ELSE NULL
+                         END
                      ELSE NULL
                  END
              FROM providers",
@@ -742,6 +746,77 @@ mod tests {
             plan.contains("USING INDEX provider_models_pinned (provider_id=? AND model_id=?)")
                 && !plan.contains("TEMP B-TREE"),
             "{plan}"
+        );
+    }
+
+    #[test]
+    fn approval_capabilities_migration_isolates_corrupted_snapshots() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
+        )
+        .unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(SEARCH_SCHEMA).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO providers VALUES
+               ('agy-corrupt', '{"label":"Antigravity","kind":"antigravity"}', '{not valid json'),
+               ('agy-empty', '{"label":"Antigravity","kind":"antigravity"}', ''),
+               ('agy-nonbool', '{"label":"Antigravity","kind":"antigravity"}', '{"capabilities":{"autoReview":1}}'),
+               ('agy-healthy', '{"label":"Antigravity","kind":"antigravity"}', '{"capabilities":{"autoReview":true}}'),
+               ('agy-no-auto', '{"label":"Antigravity","kind":"antigravity"}', '{"capabilities":{"autoReview":false}}'),
+               ('acp-opencode', '{"label":"OpenCode","kind":"opencode"}', '{also corrupt');
+               INSERT INTO provider_models VALUES
+               ('agy-corrupt', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('agy-empty', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('agy-nonbool', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('agy-healthy', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('agy-no-auto', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('acp-opencode', 0, 'm1', 'Model 1', TRUE, '{}');"#,
+        )
+        .unwrap();
+
+        initialize(&mut db).unwrap();
+
+        let stored_auto_review = |provider_id: &str| -> Option<i64> {
+            db.query_row(
+                "SELECT auto_review FROM provider_approval_capabilities WHERE provider_id = ?1",
+                [provider_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(stored_auto_review("agy-healthy"), Some(1));
+        assert_eq!(stored_auto_review("agy-no-auto"), Some(0));
+        for isolated_provider in ["agy-corrupt", "agy-empty", "agy-nonbool", "acp-opencode"] {
+            assert_eq!(stored_auto_review(isolated_provider), None);
+        }
+
+        assert_eq!(
+            pinned_model_detail_from(&db, "agy-healthy", "m1")
+                .unwrap()
+                .unwrap()["supported_command_approvals"],
+            json!(["manual", "ai", "automatic"])
+        );
+        assert_eq!(
+            pinned_model_detail_from(&db, "agy-no-auto", "m1")
+                .unwrap()
+                .unwrap()["supported_command_approvals"],
+            json!(["manual", "automatic"])
+        );
+        for fallback_provider in ["agy-corrupt", "agy-empty", "agy-nonbool"] {
+            assert_eq!(
+                pinned_model_detail_from(&db, fallback_provider, "m1")
+                    .unwrap()
+                    .unwrap()["supported_command_approvals"],
+                json!(["manual", "ai", "automatic"])
+            );
+        }
+        assert_eq!(
+            pinned_model_detail_from(&db, "acp-opencode", "m1")
+                .unwrap()
+                .unwrap()["supported_command_approvals"],
+            json!([])
         );
     }
 
