@@ -12,6 +12,7 @@ export interface TemplateModelConfiguration {
   host: ProjectAgentConfigurationHost
   location: 'local' | 'cloud'
   projectId?: string
+  workspaceEnvironment?: import('../types').CollaborationExecutionEnvironment
   environmentId?: string
 }
 
@@ -39,12 +40,13 @@ export function TemplateModelSelection({
   showRefresh?: boolean
 }) {
   const m = templateMessages[locale]
-  const { host, projectId, environmentId, location } = configuration
+  const { host, projectId, environmentId, location, workspaceEnvironment } = configuration
   const source = useMemo(
     () =>
       createTemplateModelCatalog(
         sources ??
           createTemplateModelSources(runtime, {
+            workspaceEnvironment,
             host,
             projectId,
             environmentId,
@@ -52,7 +54,7 @@ export function TemplateModelSelection({
           }),
         runtime === 'acp'
       ),
-    [runtime, host, projectId, environmentId, location, sources]
+    [runtime, workspaceEnvironment, host, projectId, environmentId, location, sources]
   )
   const subscribe = useCallback(
     (notify: () => void) => source.subscribe(notify, onChange),
@@ -122,4 +124,54 @@ export function TemplateModelSelection({
       )}
     </section>
   )
+}
+
+export function createTemplateModelScope(configuration: TemplateModelConfiguration) {
+  const sources = new Map(
+    (['codex', 'claude_code', 'acp'] as const).map(
+      runtime => [runtime, createTemplateModelSources(runtime, configuration)] as const
+    )
+  )
+  return {
+    configuration,
+    sources,
+    models: new Map<string, RunnerModelIdentity>(),
+  }
+}
+
+export function TemplateModelFields({
+  scope,
+  targets,
+  locale,
+  disabled,
+  onSelected,
+}: {
+  scope: ReturnType<typeof createTemplateModelScope>
+  targets: [string, TemplateAgent][]
+  locale: CollaborationLocale
+  disabled: boolean
+  onSelected?(): void
+}) {
+  let lastAcp: string | undefined
+  for (const [key, agent] of targets) if (agent.runtime === 'acp') lastAcp = key
+  return targets.map(([key, agent]) => (
+    <TemplateModelSelection
+      key={key}
+      runtime={agent.runtime}
+      selectionKey={key}
+      agentName={agent.runtime === 'acp' ? agent.name : undefined}
+      showRuntime={targets.length > 1}
+      showRefresh={agent.runtime !== 'acp' || key === lastAcp}
+      configuration={scope.configuration}
+      sources={scope.sources.get(agent.runtime)}
+      locale={locale}
+      disabled={disabled}
+      onChange={model => {
+        if (model) {
+          scope.models.set(key, model)
+          onSelected?.()
+        } else scope.models.delete(key)
+      }}
+    />
+  ))
 }

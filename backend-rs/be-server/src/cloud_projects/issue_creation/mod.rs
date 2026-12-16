@@ -624,7 +624,12 @@ async fn response_body(
     if let Some(notice) = saved.assignment_notice.take() {
         crate::issue_notification::deliver(state, vec![notice]);
     }
-    let item = crate::issue_assignment::refresh_on(&mut &state.mysql, &saved.id)
+    // Project the assignment just committed by inline automation on the writer.
+    let item = state
+        .mysql
+        .with_transaction(async |tx| {
+            crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.id).await
+        })
         .await
         .map_err(HttpError::internal)?;
     if let Some(Issued {
