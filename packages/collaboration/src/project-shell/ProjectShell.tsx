@@ -153,6 +153,10 @@ export function ProjectShell({
   const placement = workbench ? 'below-header' : viewSwitcherPlacement
   const separateNavigation = placement === 'below-header'
   const compactIdentity = !workbench && level >= 2
+  const headerSwitcher = separateNavigation
+    ? null
+    : renderViewSwitcher({ compact: level >= 2, containerRef: viewSwitcherRef })
+  const hasHeaderSwitcher = Boolean(headerSwitcher)
 
   useLayoutEffect(() => {
     if (boardView && headerRef.current) return registerBoardCursorPolicy(headerRef.current)
@@ -164,13 +168,12 @@ export function ProjectShell({
     if (!header || !titleElement) return
 
     const compute = () => {
-      if (header.clientWidth <= 0) return
-      setNavigationCompact(header.clientWidth < (workbench ? 640 : 720))
+      const width = header.clientWidth
+      if (width <= 0) return
+      setNavigationCompact(width < (workbench ? 640 : 720))
       const style = getComputedStyle(header)
       const availableWidth =
-        header.clientWidth -
-        (parseFloat(style.paddingLeft) || 0) -
-        (parseFloat(style.paddingRight) || 0)
+        width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
       const rememberWidth = (
         key: keyof typeof naturalWidthsRef.current,
         element: HTMLElement | null
@@ -216,10 +219,25 @@ export function ProjectShell({
     compute()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(compute)
+    // Issue updates do not change header geometry. Measure only layout inputs.
     observer.observe(header)
+    observer.observe(titleElement)
     if (rightActionsRef.current) observer.observe(rightActionsRef.current)
+    if (assistantRef.current) observer.observe(assistantRef.current)
+    if (hasHeaderSwitcher && viewSwitcherRef.current) observer.observe(viewSwitcherRef.current)
     return () => observer.disconnect()
-  })
+  }, [
+    assistantAction?.label,
+    assistantOpen,
+    boardView,
+    embedded,
+    hasCreateAction,
+    hasHeaderSwitcher,
+    level,
+    placement,
+    sidebarCollapsed,
+    workbench,
+  ])
 
   const assistantButton =
     assistantAction && !assistantOpen && level < 2 ? (
@@ -274,11 +292,7 @@ export function ProjectShell({
             {compactIdentity && compactTitle ? compactTitle : title}
           </span>
         </div>
-        {!separateNavigation &&
-          renderViewSwitcher({
-            compact: level >= 2,
-            containerRef: viewSwitcherRef,
-          })}
+        {headerSwitcher}
         <span className="flex-1" />
         {assistantAction?.renderTooltip && assistantButton
           ? assistantAction.renderTooltip(assistantButton, assistantAction.label)

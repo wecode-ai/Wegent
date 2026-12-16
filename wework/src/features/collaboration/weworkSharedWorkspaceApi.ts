@@ -403,11 +403,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
         return (await deliveryApi.listCloudProjects()).items.map(toProject)
       },
       async get(projectId) {
-        const project = (await deliveryApi.listCloudProjects()).items.find(
-          candidate => String(candidate.id) === String(projectId)
-        )
-        if (!project) throw new Error(`Project ${projectId} was not found`)
-        return toProject(project)
+        return toProject(await deliveryApi.getCloudProject(projectId))
       },
       create(input) {
         return deliveryApi

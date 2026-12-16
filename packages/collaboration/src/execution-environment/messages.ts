@@ -46,6 +46,8 @@ export const executionEnvironmentMessages: Record<
     'common:workbench.git_access_git_unavailable':
       '目标设备无法启动 Git，请安装或修复 Git 后重试。',
     'common:workbench.git_access_invalid_url': '请使用不含凭据或查询参数的合法仓库地址。',
+    'todo.runner_model_unavailable':
+      '所选模型在已授权的设备上不可用。请重新选择设备和模型，或检查智能体的模型配置。',
     'todo.runner_environment_not_authorized':
       '任务未启动。没有符合要求且获项目授权的运行设备。请到项目设置 → 运行安排添加或授权设备，并检查智能体的设备选择后重试。',
     'todo.device_catalog_local_failed': '本地设备加载失败',
@@ -197,6 +199,8 @@ export const executionEnvironmentMessages: Record<
       'Git cannot start on the selected device. Install or repair Git and retry.',
     'common:workbench.git_access_invalid_url':
       'Use a valid repository URL without credentials or query parameters.',
+    'todo.runner_model_unavailable':
+      'The selected model is unavailable on authorized devices. Choose a device and model again or check the agent’s model settings.',
     'todo.runner_environment_not_authorized':
       'The task could not start. No device authorized for this project matches the agent’s requirements. Add or authorize a device in Project settings → Run settings, check the agent’s device selection, then retry.',
     'todo.device_catalog_local_failed': 'Failed to load local devices',

@@ -677,7 +677,20 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       // Human ownership must be part of creation so task.created automation
       // cannot start AI work before a follow-up assignment reaches the server.
       if (progress.syncAssignee && target !== issueAssigneeTarget(created)) {
-        created = await assigneeController.persistAssignee(created, target, notifyAssignee)
+        try {
+          created = await assigneeController.persistAssignee(created, target, notifyAssignee)
+        } catch (cause) {
+          if (!(cause instanceof Error && cause.name === 'RunnerSelectionCancelled')) throw cause
+          if (collections.isActive()) {
+            setSaveError(
+              t(
+                'todo.created_assignment_cancelled',
+                '任务已创建，已取消指派。重新提交可继续指派同一任务。'
+              )
+            )
+          }
+          return created
+        }
       }
       if (!collections.isActive()) return created
       await creation.upload(created.id, pendingFiles)

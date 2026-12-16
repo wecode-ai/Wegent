@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ArrowRightLeft, CalendarClock, Sparkles, Tag, Webhook } from 'lucide-react'
+import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import { issueAgentChoices } from '../platform/issueAgentChoices'
 import type { CollaborationAgent, CollaborationGroup, CollaborationMember } from '../types'
 import type { AutomationEventType } from '../automation/types'
@@ -17,7 +18,8 @@ export type TriggerKind = 'created' | 'tag_added' | 'status_changed' | 'external
 export type TargetKind = 'human' | 'agent' | 'collaboration_group'
 
 export function automaticProcessingSaveError(error: unknown, translate: CollaborationTranslate) {
-  const message = error instanceof Error ? error.message : ''
+  const message =
+    runnerEnvironmentError(error, translate) ?? (error instanceof Error ? error.message : '')
   // These messages are emitted by the executor's Cron validation contract.
   const cronInvalid = /(?:^|:\s)(?:invalid cron expression\b|cron expression must contain\b)/i.test(
     message

@@ -98,7 +98,7 @@ pub(super) async fn compile_request(
     let continuing = context["comment_continue_task_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
-    let manager_execution_id = if group_dispatch {
+    let manager_dispatch_id = if group_dispatch {
         Some(row.id)
     } else if continuing && context["dispatch_role"] == "manager" {
         Some(
@@ -123,16 +123,14 @@ pub(super) async fn compile_request(
         request,
         prepared,
         &offer,
-        if group_dispatch
-            || wegent_project_coordination::project_execution::is_group_execution(&context)
-        {
-            ExecutionIdentity::Group {
-                actor,
-                manager_execution_id,
-            }
-        } else {
-            ExecutionIdentity::Personal { actor }
-        },
+        execution_identity(
+            &context,
+            group_dispatch,
+            manager_dispatch_id,
+            actor,
+            row.assigner_user_id,
+            row.id,
+        ),
     )
     .await?;
     if group_dispatch {
@@ -142,7 +140,7 @@ pub(super) async fn compile_request(
             "managerRuntimeRequest": payload, "memberRuntimeProfiles": members
         }));
     }
-    if let Some(dispatch_id) = manager_execution_id {
+    if let Some(dispatch_id) = manager_dispatch_id {
         let dispatch: QueueExecutionRow = app
             .mysql
             .fetch_optional(
@@ -156,7 +154,18 @@ pub(super) async fn compile_request(
             original.selection()["executor_kind"] == "collaboration_group_dispatch"
                 && dispatch.cloud_project_id == row.cloud_project_id
                 && dispatch.loop_item_id == row.loop_item_id
+                && dispatch.executor_owner_user_id == command.owner_user_id
+                && original.context()["manager_agent_id"] == row.agent_id
                 && original.context()["dispatch_id"] == context["dispatch_id"]
+                && !dispatch.runtime_device_id.is_empty()
+                && (dispatch.runtime_device_id == command.runtime_device_id
+                    || same_runtime_device(
+                        app,
+                        command.owner_user_id,
+                        &dispatch.runtime_device_id,
+                        command.runtime_device_id,
+                    )
+                    .await?)
                 && !dispatch.runtime_task_id.is_empty()
                 && crate::background_jobs::robot::authority::authorized(app, &original).await?,
             "The collaboration manager dispatch is unavailable"
@@ -179,6 +188,33 @@ enum ExecutionIdentity {
         actor: i64,
         manager_execution_id: Option<i64>,
     },
+}
+
+fn execution_identity(
+    context: &Value,
+    group_dispatch: bool,
+    manager_dispatch_id: Option<i64>,
+    actor: i64,
+    assigner: i64,
+    execution_id: i64,
+) -> ExecutionIdentity {
+    if !group_dispatch
+        && !wegent_project_coordination::project_execution::is_group_execution(context)
+    {
+        return ExecutionIdentity::Personal { actor };
+    }
+    // Bind a v2 reply to the admitted queue turn and its actual commenter.
+    if !group_dispatch && manager_dispatch_id.is_some() && context["dispatch_protocol_version"] == 2
+    {
+        return ExecutionIdentity::Group {
+            actor: assigner,
+            manager_execution_id: Some(execution_id),
+        };
+    }
+    ExecutionIdentity::Group {
+        actor,
+        manager_execution_id: manager_dispatch_id,
+    }
 }
 
 async fn compile_wire(
@@ -625,6 +661,21 @@ pub(super) fn wire_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_reply_uses_commenter_and_current_execution_only_for_v2() {
+        for (version, expected) in [(1, (17, 41)), (2, (23, 52))] {
+            let context = json!({"dispatch_protocol_version":version, "collaboration_dispatch_execution_id":41});
+            let ExecutionIdentity::Group {
+                actor,
+                manager_execution_id: Some(id),
+            } = execution_identity(&context, false, Some(41), 17, 23, 52)
+            else {
+                panic!("expected manager identity")
+            };
+            assert_eq!((actor, id), expected);
+        }
+    }
 
     #[test]
     fn offered_device_permissions_never_allow_bypass_or_upgrade_read_only() {

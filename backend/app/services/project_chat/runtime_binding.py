@@ -63,6 +63,18 @@ def collaboration_manager_task_id(
     )
 
     initial = execution_conversation_task_id(dispatch)
+    # Protocol v2 reuses the original session. Only historical session IDs
+    # require reconstructing the chain of manager-after-round identities.
+    if (
+        dispatch.runtime_origin_context.get("dispatch_protocol_version") == 2
+        and (
+            activity.runtime_task_id
+            or activity.metadata_json.get("manager_runtime_task_id")
+        )
+        == initial
+        and activity.metadata_json.get("manager_runtime_task_id") in {None, "", initial}
+    ):
+        return initial
     current = initial
     known_ids = {initial}
     dispatch_id = dispatch.runtime_origin_context.get("dispatch_id")

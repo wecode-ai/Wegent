@@ -133,7 +133,7 @@ pub(crate) async fn visible_environment(
             format!(
                 "SELECT id FROM kinds WHERE id={id} AND kind='Device' AND namespace='default' AND \
          ((user_id={user} AND is_active=1) OR EXISTS (SELECT 1 FROM resource_members g \
-         JOIN ({workspaces}) w ON g.entity_id=CAST(w.id AS CHAR) WHERE g.resource_type='Device' \
+         JOIN ({workspaces}) w ON g.entity_id=CAST(w.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci WHERE g.resource_type='Device' \
          AND g.resource_id={id} AND g.entity_type='workspace' AND g.status='approved' \
          AND g.`role` IN ('Owner','Maintainer','Developer')))"
             ),

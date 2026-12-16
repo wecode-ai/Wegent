@@ -436,11 +436,7 @@ export function ProjectAutomaticProcessing({
       await reloadAfterMutation()
     } catch (toggleError) {
       if (!optionsResource.hasSubscribers()) return
-      setError(
-        toggleError instanceof Error
-          ? toggleError.message
-          : translate('todo.automatic_processing_save_failed', '保存自动处理失败')
-      )
+      setError(automaticProcessingSaveError(toggleError, translate).message)
     } finally {
       setSaving(false)
     }

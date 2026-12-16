@@ -841,6 +841,25 @@ def validate_agent_policies(
             )
 
 
+def group_member_selection(config: dict, selection: dict | None) -> dict:
+    """Only apply shared dispatch choices to policies that allow user selection."""
+    return {
+        key: value
+        for key, value in (selection or {}).items()
+        if (
+            key == "recovery_from_environment_id"
+            or (
+                key == "execution_policy"
+                and config["execution_policy"]["mode"] == "user_select"
+            )
+            or (
+                key == "model"
+                and (config.get("model_policy") or {}).get("mode") == "user_select"
+            )
+        )
+    }
+
+
 def resolve_group_routing(
     db: Session,
     *,
@@ -887,18 +906,7 @@ def resolve_group_routing(
         config = compiled_bot_config(db, agent, execution_user_id=user_id)
         if not config.get("execution_policy"):
             continue
-        choices = {
-            key: value
-            for key, value in (selection or {}).items()
-            if (
-                key == "recovery_from_environment_id"
-                or (
-                    key == "execution_policy"
-                    and config["execution_policy"]["mode"] == "user_select"
-                )
-                or (key == "model" and config["model_policy"]["mode"] == "user_select")
-            )
-        }
+        choices = group_member_selection(config, selection)
         try:
             route = resolve_routing(
                 db,

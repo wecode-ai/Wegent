@@ -856,6 +856,22 @@ export function createLocalLoopItemExecutionApi(request: LocalRequest) {
   }
 }
 
+export async function localCommentContext(
+  request: LocalRequest,
+  projectId: string,
+  taskId: string,
+  agentId: string
+) {
+  const record = await request<
+    LocalLoopItemRecord & { comment_model?: RunnerSelection['model'] | null }
+  >('todos.get', {
+    project_id: projectId,
+    task_id: taskId,
+    comment_agent_id: agentId,
+  })
+  return { task: localTask(record), model: record.comment_model }
+}
+
 function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLoopItem {
   const role = project?.access_role ?? 'Owner'
   const storedTags = stringList(record.metadata.tags)

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createDeliveryApi } from './deliveries'
+import { createProjectAutomationApi } from './projectAutomations'
 import { createDeviceApi } from './devices'
 import { ApiError, createHttpClient } from './http'
 import {
@@ -128,6 +129,42 @@ describe('createHttpClient', () => {
         version: 1,
         runner_selection: selection,
       })
+    } finally {
+      unregister()
+    }
+  })
+
+  test('reopens authorized choices once for a stale automation model, preserving the edit', async () => {
+    const model = { runtime: 'codex' as const, provider: 'removed', model_id: 'same-name' }
+    const input = { version: 4, enabled: true, name: 'Edited', runnerSelection: { model } }
+    const selection = { model: { ...model, provider: 'replacement' } }
+    const choose = vi.fn(async () => selection)
+    const unregister = registerRunnerSelectionHandler(choose)
+    const rejected = (error_code: string, request?: object) =>
+      new Response(JSON.stringify({ detail: { error_code, runner_selection_request: request } }), {
+        status: 422,
+      })
+    const choices = { automatic: true, environments: [{ id: '66' }] }
+    fetchMock
+      .mockResolvedValueOnce(rejected('RUNNER_MODEL_UNAVAILABLE'))
+      .mockResolvedValueOnce(rejected('RUNNER_MODEL_REQUIRED', choices))
+      .mockResolvedValueOnce(rejected('RUNNER_MODEL_UNAVAILABLE'))
+      .mockResolvedValueOnce(rejected('RUNNER_ENVIRONMENT_UNAVAILABLE'))
+    try {
+      const api = createProjectAutomationApi(createHttpClient({ baseUrl: '/api' }))
+      await expect(api.update('project', 'rule', input)).rejects.toMatchObject({
+        errorCode: 'RUNNER_MODEL_UNAVAILABLE',
+      })
+      expect(choose).toHaveBeenCalledExactlyOnceWith(choices)
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+        input,
+        { ...input, runnerSelection: null },
+        { version: 4, enabled: true, name: 'Edited', runner_selection: selection },
+      ])
+      await expect(api.update('project', 'rule', input)).rejects.toMatchObject({
+        errorCode: 'RUNNER_ENVIRONMENT_UNAVAILABLE',
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(4)
     } finally {
       unregister()
     }
