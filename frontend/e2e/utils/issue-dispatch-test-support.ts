@@ -65,7 +65,8 @@ export async function createIssueDispatchMockModel(
         kind: 'Model',
         metadata: { name: modelName, namespace: 'default' },
         spec: {
-          ...(protocol ? { protocol } : {}),
+          protocol: protocol ?? 'openai',
+          isWeworkAvailable: true,
           modelConfig: {
             env: {
               model: 'openai',
@@ -151,7 +152,7 @@ export async function createProjectFixture(
   return { issueId, projectId, projectPath, workspaceId }
 }
 
-export async function initializeProjectExecutionEnvironment(page: Page): Promise<void> {
+export async function initializeProjectExecutionEnvironment(page: Page): Promise<string> {
   const deviceId =
     process.env.E2E_DEVICE_ID ||
     (process.env.E2E_SHARD_INDEX
@@ -183,6 +184,22 @@ export async function initializeProjectExecutionEnvironment(page: Page): Promise
     'ready'
   )
   await selectCollaborationProjectView(page, 'board')
+  return String(device!.id)
+}
+
+export async function confirmDispatchRunner(page: Page, deviceId: string, modelName: string) {
+  const dialog = page.getByTestId('runner-selection-dialog')
+  await expect(dialog, 'Dispatch should request the missing environment and model').toBeVisible({
+    timeout: 10000,
+  })
+  await dialog.getByTestId('runner-selection-environment').click()
+  await page.getByTestId('runner-selection-environment-option-' + deviceId).click()
+  const model = dialog.getByTestId('runner-selection-model')
+  await expect(model).toBeEnabled()
+  await chooseCollaborationOption(page, model, { label: modelName + ' · Cloud' })
+  await expect(model).toContainText(modelName)
+  await dialog.getByTestId('runner-selection-confirm').click()
+  await expect(dialog).toBeHidden()
 }
 
 export async function addProjectMember(page: Page, userName: string): Promise<string> {
@@ -210,11 +227,7 @@ export async function addProjectMember(page: Page, userName: string): Promise<st
   return userId
 }
 
-export async function createProjectAgent(
-  page: Page,
-  name: string,
-  modelName: string
-): Promise<ProjectAgent> {
+export async function createProjectAgent(page: Page, name: string): Promise<ProjectAgent> {
   const issueDetail = page.getByTestId('collaboration-issue-detail')
   if ((await issueDetail.count()) > 0) {
     const closeButton = page.getByTestId('cloud-todo-detail-close')
@@ -229,7 +242,7 @@ export async function createProjectAgent(
   await page.getByTestId('project-agent-mode-create').click()
   await expect(page.getByTestId('web-agent-resource-creator')).toBeVisible()
   await page.getByTestId('web-agent-display-name').fill(name)
-  await chooseCollaborationOption(page, page.getByTestId('web-agent-model'), { label: modelName })
+  await expect(page.getByTestId('web-agent-model')).toHaveCount(0)
   await page
     .getByTestId('web-agent-system-prompt')
     .fill('Execute only the assigned dispatch task and submit evidence through Delivery.')
@@ -246,17 +259,22 @@ export async function createProjectAgent(
   await expect(
     page.locator('[data-testid^="project-agent-row-"]').filter({ hasText: name })
   ).toBeVisible()
-  const agents = await page.evaluate(async () => {
-    const projectId = new URL(window.location.href).pathname.split('/projects/')[1]?.split('/')[0]
-    const response = await fetch(
-      `/api/v1/cloud-projects/${encodeURIComponent(projectId || '')}/chat-agents`,
-      { cache: 'no-store' }
-    )
-    if (!response.ok) throw new Error(`Unable to read created project agent: ${response.status}`)
-    return (await response.json()) as ProjectAgent[]
-  })
+  const agents = await webApi<ProjectAgent[]>(
+    page,
+    `/api/v1/cloud-projects/${encoded(projectId)}/chat-agents`
+  )
   const agent = agents.find(candidate => candidate.name === name)
   if (!agent) throw new Error(`Created project agent ${name} was not returned by the project API`)
+  // Project bindings inherit routing from the team unless the project overrides it.
+  expect(agent).toMatchObject({ executionPolicy: null, modelPolicy: null })
+  const team = await webApi<{ bots: Array<{ bot: unknown }> }>(
+    page,
+    `/api/teams/${agent.wegentTeamId}`
+  )
+  expect(team.bots[0].bot).toMatchObject({
+    execution_policy: { mode: 'user_select' },
+    model_policy: { mode: 'user_select' },
+  })
   return agent
 }
 

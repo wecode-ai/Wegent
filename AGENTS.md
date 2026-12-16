@@ -25,6 +25,10 @@ Use `docs/en/` and `docs/zh/` for detailed architecture and guides. Keep this fi
 - Before modifying `backend-rs/**`, read and follow [`backend-rs/AGENTS.md`](backend-rs/AGENTS.md). It defines API ownership during the Rust migration and Rust-specific verification.
 - Add module-specific instructions beside a module only when they cannot be expressed as a repository-wide rule.
 
+## Shared collaboration behavior
+
+Web and Wework must use one collaboration implementation in `packages/collaboration/`. When behavior differs, use Wework as the reference and move its flow into the shared package. Keep host adapters limited to platform services, transport and presentation integration. Remove superseded Web paths. Share defaults, validation, routing, capability selection and persistence. New reusable agents defer device and model selection to delegation. Preserve explicit bindings when editing existing resources.
+
 ## Backend migration ownership
 
 `backend-rs/` is the default implementation for new Backend APIs. Add new API

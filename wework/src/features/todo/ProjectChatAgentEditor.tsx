@@ -1,10 +1,4 @@
 import { formatOperationError } from '@/lib/operation-error'
-import { createAgentResourceSaveOperation } from '@/features/collaboration/agentResourceSaveOperation'
-import {
-  AgentEnvironmentFields,
-  AgentModelFields,
-} from '@/features/collaboration/AgentRoutingFields'
-import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { useAgentRuntimeSettings } from '@/features/collaboration/useAgentRuntimeSettings'
 import {
   createAsyncResource,
@@ -12,6 +6,10 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import {
+  createAgentResourceSaveOperation,
+  AgentEnvironmentFields,
+  AgentModelFields,
+  useAgentRouting,
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,

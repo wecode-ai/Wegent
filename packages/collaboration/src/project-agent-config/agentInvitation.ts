@@ -27,6 +27,15 @@ export function canShareWithProject(role: Destination['workspace_access_role']) 
 
 // Project management is checked by the caller. A personal grant never authorizes
 // re-sharing. An existing workspace binding only applies inside its own workspace.
+export function canRequestAgreement(agent: CollaborationOwnedAgent) {
+  return (
+    agent.location !== 'local' &&
+    agent.canDelegate === true &&
+    agent.shared === true &&
+    !!agent.team_id &&
+    isSelectableAgentResource(agent)
+  )
+}
 export function canInviteAgent(
   agent: CollaborationOwnedAgent,
   project: Destination,

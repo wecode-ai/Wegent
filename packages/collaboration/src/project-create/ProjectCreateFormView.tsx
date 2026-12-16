@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { useId, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { DialogForm } from '../controls/DialogForm'
+import { TemplateModelFields } from '../templates/TemplateModelSelection'
 import { TemplateCreateSection } from '../templates/TemplateCreateSection'
 import type { TemplatePageNavigation } from '../templates/templatePageNavigation'
 import { TemplateEnvironmentSelection } from '../templates/TemplateEnvironmentSelection'
@@ -565,6 +566,14 @@ export function ProjectCreateFormView({
           />
         )}
 
+        {state.templateModels && (
+          <TemplateModelFields
+            scope={state.templateModels}
+            targets={state.templateModels.targets}
+            locale={labels.locale}
+            disabled={state.saving || Boolean(state.createdProject)}
+          />
+        )}
         <section className="collaboration-project-create-advanced">
           <ControlButton
             variant="unstyled"

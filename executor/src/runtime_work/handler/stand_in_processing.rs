@@ -584,8 +584,11 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         state: &mut Value,
-    ) -> Result<(), AppIpcError> {
-        let mut observed = state["observed"].as_object().cloned().unwrap_or_default();
+    ) -> Result<bool, AppIpcError> {
+        let mut changed = !state["observed"].is_object();
+        if changed {
+            state["observed"] = json!({});
+        }
         let work_states = self.store.list_filtered_task_values(
             false,
             |link| stand_in_owns_work(link, user),
@@ -599,16 +602,20 @@ impl RuntimeWorkRpcHandler {
             },
         );
         for (task_id, changed_at, signature, role_id) in work_states {
+            if state["observed"].get(&task_id) == Some(&signature) {
+                continue;
+            }
             if stand_in_work_needs_review(state, &task_id, changed_at, &signature) {
                 store.enqueue_stand_in_event(user, json!(["work-state",task_id,signature]), json!({"kind":"work_state","taskId":task_id,"state":signature,"roleIds":[role_id]})).map_err(settings_error)?;
             }
-            observed.insert(task_id, signature);
+            state["observed"][task_id] = signature;
+            changed = true;
         }
-        state["observed"] = json!(observed);
         if !state["observedSince"].is_i64() {
+            changed = true;
             state["observedSince"] = json!(chrono::Utc::now().timestamp_millis());
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub(super) async fn execute_coordinator_actions(

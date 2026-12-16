@@ -1,3 +1,6 @@
+import { canRequestAgreement } from './agentInvitation'
+import { AgreementListView } from '../platform/AgreementCenter'
+import { AgreementReview } from '../platform/AgreementTerms'
 import { canDelegateIssueInProject } from '../permissions'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Button as ControlButton } from '../markdown/Button'
@@ -80,6 +83,7 @@ export function ProjectAgentConfiguration({
   const platform = useContext(ProjectAgentPageContext)
   const pages = scope === 'project' ? platform : null
   const testId = 'project-agent'
+  const [review, setReview] = useState<number>()
   const [search, setSearch] = useState<string>()
   const workspaceId = project.workspace_id
   const projectId = project.id
@@ -134,6 +138,7 @@ export function ProjectAgentConfiguration({
   const {
     agents,
     agentRevision,
+    candidates,
     workspaceAgents,
     selectedTeamId,
     mode,
@@ -393,28 +398,59 @@ export function ProjectAgentConfiguration({
     }
     const creator = renderCustomAgentCreator()
     if (creator) return subpage(creator)
-    const picker = (
-      <ProjectAgentPicker
-        agents={workspaceAgents}
-        addedTeamIds={addedTeamIds}
-        selectedId={selectedTeamId}
-        loading={candidateLoading}
-        loadError={candidateError}
-        error={error}
-        busy={busy}
-        scope={scope}
-        localProject={scope === 'project' && projectStore === 'local'}
-        translate={translate}
-        onSelect={resource.selectTeam}
-        onRetry={resource.retryCandidates}
-        onCreate={supportsAgentCreation ? resource.createAgent : undefined}
-        onCreateExternal={
-          externalCreator ? () => setExternalComposerVersion(composerVersion) : undefined
-        }
-        onClose={() => resource.closeComposer(composerVersion)}
-        onAdd={() => void resource.addExistingAgent(composerVersion)}
-      />
-    )
+    const agreements = api.resources?.agentAccess?.agreements
+    const chosen = candidates.get(selectedTeamId)
+    const request =
+      scope === 'project' &&
+      projectStore !== 'local' &&
+      agreements &&
+      chosen &&
+      canRequestAgreement(chosen) &&
+      chosen.team_id
+    const zh = (platform?.locale ?? translate.locale) !== 'en'
+    const picker =
+      request && chosen && agreements && review === composerVersion ? (
+        <AgreementReview
+          api={agreements}
+          team={request}
+          agentName={chosen.name}
+          project={projectId}
+          projectName={project.name ?? projectId}
+          zh={zh}
+          onBack={() => setReview(undefined)}
+          onDone={joined => {
+            if (joined)
+              void resource
+                .finishProjectAgentCreation(composerVersion)
+                .catch(() => resource.closeComposer(composerVersion))
+            else resource.closeComposer(composerVersion)
+          }}
+        />
+      ) : (
+        <ProjectAgentPicker
+          agents={workspaceAgents}
+          addedTeamIds={addedTeamIds}
+          selectedId={selectedTeamId}
+          loading={candidateLoading}
+          loadError={candidateError}
+          error={error}
+          busy={busy}
+          scope={scope}
+          localProject={scope === 'project' && projectStore === 'local'}
+          translate={translate}
+          onSelect={resource.selectTeam}
+          onRetry={resource.retryCandidates}
+          onCreate={supportsAgentCreation ? resource.createAgent : undefined}
+          onCreateExternal={
+            externalCreator ? () => setExternalComposerVersion(composerVersion) : undefined
+          }
+          onClose={() => resource.closeComposer(composerVersion)}
+          reviewLabel={request ? (zh ? '核对邀请' : 'Review invitation') : undefined}
+          onAdd={() =>
+            request ? setReview(composerVersion) : void resource.addExistingAgent(composerVersion)
+          }
+        />
+      )
     if (scope === 'workspace') return renderDialog(picker)
     const page = (
       <AgentInvitationPage
@@ -547,6 +583,17 @@ export function ProjectAgentConfiguration({
                 translate={translate}
               />
             )}
+          {canManage && scope === 'project' && projectStore !== 'local' && !composerOpen && (
+            <AgreementListView
+              key={composerVersion}
+              view="project"
+              project={projectId}
+              onReapply={team => {
+                resource.openComposer()
+                resource.selectTeam(String(team))
+              }}
+            />
+          )}
           <ProjectAgentList
             leaderId={project.leader_agent_id}
             localRoster={projectStore === 'local' ? project.collaboration_groups : undefined}

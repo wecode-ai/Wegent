@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementListView } from './AgreementCenter'
 import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
@@ -123,6 +124,7 @@ function LocalAgentAccess({ host, locale }: Props) {
 }
 
 function AgentProjects({ form: { agent }, locale, host, workspaces, onInvite }: Props) {
+  const [revision, refreshJoined] = useState(0)
   const copy = messages[locale]
   if (!agent) return <p className="py-4 text-sm text-text-secondary">{copy.saveFirst}</p>
   const ids = new Set(agent.workspaceIds)
@@ -130,7 +132,7 @@ function AgentProjects({ form: { agent }, locale, host, workspaces, onInvite }: 
   return (
     <section className="space-y-4 py-4" data-testid="agent-studio-projects">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-medium">{copy.groups}</h3>
+        <h3 className="font-medium">{locale === 'zh-CN' ? '项目管理' : 'Projects'}</h3>
         {onInvite && marketPermissions(agent, host.currentUser?.id).invite && (
           <Button
             type="button"
@@ -143,6 +145,20 @@ function AgentProjects({ form: { agent }, locale, host, workspaces, onInvite }: 
           </Button>
         )}
       </div>
+      {agent.team_id &&
+      agent.location !== 'local' &&
+      agent.owner_type === 'user' &&
+      agent.owner_id === String(host.currentUser?.id) ? (
+        <>
+          <AgreementListView
+            onAccepted={() => refreshJoined(v => v + 1)}
+            view="team"
+            team={agent.team_id}
+          />
+          <AgreementListView key={revision} view="joined" team={agent.team_id} />
+        </>
+      ) : null}
+      <h3 className="font-medium">{copy.groups}</h3>
       {groups.length ? (
         <ul className="divide-y divide-border">
           {groups.map(group => (
@@ -169,6 +185,8 @@ export function PlatformAgentForm(props: Props) {
   const { project } = props
   const { agent } = form
   const [tab, select] = useState<StudioTab>(form.invitedProject ? 'access' : 'basics')
+  const [dirtyPolicy, setDirtyPolicy] = useState(false)
+  const [savingPolicy, setSavingPolicy] = useState(false)
   const [dirtyAccess, setDirtyAccess] = useState(false)
   const [discard, setDiscard] = useState(false)
   const [projectAgentId, setProjectAgentId] = useState(project?.editor?.id)
@@ -227,8 +245,8 @@ export function PlatformAgentForm(props: Props) {
   const summary = first ? (locale === 'zh-CN' ? '、' : ', ') + first.display_name : ''
   if ((!configuration && !project?.editor) || (permissions && !permissions.manage)) return null
   const close = () => {
-    if (savingAccess) return
-    if (dirtyAccess) setDiscard(true)
+    if (savingAccess || savingPolicy) return
+    if (dirtyAccess || dirtyPolicy) setDiscard(true)
     else onClose()
   }
 
@@ -307,8 +325,8 @@ export function PlatformAgentForm(props: Props) {
     creating,
     projectName: project?.name,
     backLabel: project?.editor?.backLabel,
-    dirtyAccess,
-    savingAccess,
+    dirtyAccess: dirtyAccess || dirtyPolicy,
+    savingAccess: savingAccess || savingPolicy,
     ownerType: agent?.owner_type,
     maintainer: project?.editor ? project.name : ownerName + summary + more,
     delegate:
@@ -340,7 +358,8 @@ export function PlatformAgentForm(props: Props) {
               onSaved={onRefresh}
             />
           ),
-    projects: shared || project ? undefined : <AgentProjects {...props} />,
+    projects:
+      shared || project ? undefined : <>{tab === 'projects' && <AgentProjects {...props} />}</>,
     onNamespaceChange: () => setScopeRevision(value => value + 1),
     access:
       local && !creating && !project
@@ -362,6 +381,8 @@ export function PlatformAgentForm(props: Props) {
                 </div>
               ) : (
                 <AgentAccessPanel
+                  onPolicyDirty={setDirtyPolicy}
+                  onPolicySaving={setSavingPolicy}
                   invitedProject={form.invitedProject}
                   grants={grants}
                   namespace={namespace}
@@ -385,7 +406,7 @@ export function PlatformAgentForm(props: Props) {
           : undefined,
   }
   const saved = async () => {
-    if (!dirtyAccess) return onSaved()
+    if (!dirtyAccess && !dirtyPolicy) return onSaved()
     select('access')
     await onRefresh()
   }

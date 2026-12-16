@@ -1,3 +1,4 @@
+import { AgreementCenter } from './AgreementCenter'
 import { Button as ControlButton } from '../markdown/Button'
 import { PlatformInvitedIssueAccess } from './PlatformInvitedIssueAccess'
 import { useInvitedIssueRoute } from './useInvitedIssueRoute'
@@ -57,7 +58,12 @@ export function CollaborationPlatformApp(
       key={props.host.accountScope}
       value={props.host.templateStore ?? null}
     >
-      <CollaborationPlatformAppContent {...props} />
+      <AgreementCenter
+        api={props.host.currentUser?.id ? props.api.resources?.agentAccess?.agreements : undefined}
+        locale={props.locale ?? 'zh-CN'}
+      >
+        <CollaborationPlatformAppContent {...props} />
+      </AgreementCenter>
     </CollaborationTemplateContext.Provider>
   )
 }

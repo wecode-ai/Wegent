@@ -1,5 +1,5 @@
-import type { RunnerSelection } from '@wegent/collaboration'
-import { registerRunnerSelectionHandler, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import type { RunnerSelection } from './runnerRouting'
+import { registerRunnerSelectionHandler, type RunnerSelectionRequest } from '../runner-selection'
 
 export interface PendingRunnerSelection {
   id: number
@@ -10,16 +10,16 @@ export interface PendingRunnerSelection {
 
 /** The native selection handler publishes its actual unresolved dialog queue. */
 export function createRunnerSelectionSource() {
-  let queue: PendingRunnerSelection[] = []
+  const queue = new Map<number, PendingRunnerSelection>()
+  const current = () => queue.values().next().value
   let sequence = 0
   let unregister: (() => void) | undefined
   const listeners = new Set<() => void>()
   const publish = () => listeners.forEach(listener => listener())
   return {
-    getSnapshot: () => queue,
+    getSnapshot: current,
     close(pending: PendingRunnerSelection) {
-      queue = queue.filter(item => item !== pending)
-      publish()
+      if (current() === pending && queue.delete(pending.id)) publish()
     },
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -31,8 +31,9 @@ export function createRunnerSelectionSource() {
                 reject(new Error('Runner selection dialog closed'))
                 return
               }
-              queue = [...queue, { request, resolve, reject, id: ++sequence }]
-              publish()
+              const id = ++sequence
+              queue.set(id, { request, resolve, reject, id })
+              if (queue.size === 1) publish()
             })
         )
       return () => {
@@ -40,9 +41,8 @@ export function createRunnerSelectionSource() {
         if (listeners.size) return
         unregister?.()
         unregister = undefined
-        const pending = queue
-        queue = []
-        for (const item of pending) item.reject(new Error('Runner selection dialog closed'))
+        for (const item of queue.values()) item.reject(new Error('Runner selection dialog closed'))
+        queue.clear()
       }
     },
   }
