@@ -482,6 +482,7 @@ def _build_cloud_gateway_model_config(
     namespace: Optional[str] = None,
     resource_user_id: Optional[int] = None,
     project_group_execution: bool = False,
+    model_binding: tuple[int, int] | None = None,
 ) -> Optional[Dict[str, Any]]:
     """Build the backend LLM gateway config for an authorized cloud model.
 
@@ -518,6 +519,7 @@ def _build_cloud_gateway_model_config(
             model_type,
             namespace,
             resource_user_id,
+            model_binding=model_binding,
         )
         kind = (
             db.query(Kind)
@@ -555,6 +557,10 @@ def _build_cloud_gateway_model_config(
     if not backend_base:
         return None
     claims = {"sub": creator.user_name, "user_id": creator.id}
+    if model_binding is not None:
+        if not project_group_execution or model_binding[0] != kind.id:
+            raise HTTPException(403, "Cloud model access denied")
+        claims["project_model_grant"] = model_binding[1]
     if project_group_execution:
         claims["scope"] = MODEL_INFERENCE_SCOPE
         claims["model_kind_id"] = kind.id

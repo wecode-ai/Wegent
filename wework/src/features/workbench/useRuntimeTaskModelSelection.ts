@@ -1,3 +1,4 @@
+import { localModelIdFromModelName } from '@/features/model-settings/localModelSettings'
 import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
 import { useCallback, useMemo } from 'react'
 import { modelSelectionKey } from '@/lib/model-ui'
@@ -106,7 +107,17 @@ export function useRuntimeTaskModelSelection({
         }
       }
       const catalogTaskModel = modelIndex.selection.find(taskSelection)
-      const taskModel = catalogTaskModel ?? modelFromTaskSnapshot(taskSelection)
+      const snapshot = catalogTaskModel ? null : modelFromTaskSnapshot(taskSelection)
+      // The runner qualifies a local model with its device provider ID. The UI
+      // catalog uses "local". Borrow only the label, never routing or readiness.
+      const localId = snapshot?.type === 'runtime' && localModelIdFromModelName(snapshot.name)
+      const label =
+        localId && taskSelection?.options?.runnerModelProvider === `local-${localId}`
+          ? modelIndex.selection.find({ modelName: snapshot.name, modelType: 'runtime' })
+              ?.displayName
+          : null
+      const taskModel =
+        catalogTaskModel ?? (snapshot && label ? { ...snapshot, displayName: label } : snapshot)
       const scopeKey = runtimeTaskModelScopeKey(userId, address)
       // Read the ref-backed value, not the last rendered state: a retry sent
       // immediately after picking a model must use that model. An entry with no

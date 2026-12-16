@@ -162,7 +162,7 @@ function createStatusAutomation({ uiTimeoutMs, workbenchReadyTimeoutMs, modelRes
       projectId = (await rpc('projects.list')).find(candidate => candidate.name === PROJECT)?.id
       assert.ok(projectId, 'The scenario must create its own local project')
       await selectCollaborationProjectView(control, CONTENT, 'manage')
-      await click('collaboration-project-settings-agents')
+      await click('collaboration-project-settings-members')
       await openProjectAgentCreator(control, scoped('project-agent-add'), uiTimeoutMs)
       await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
         value: AGENT,

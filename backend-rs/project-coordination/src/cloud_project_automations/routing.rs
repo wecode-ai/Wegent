@@ -81,10 +81,16 @@ async fn compiled_config(
         .await
         .map_err(internal_error)?
         .and_then(|p| p.workspace_id);
-    let team = require_project_team(mysql, &project.to_string(), workspace, team_id)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| invalid("Team is not available in this Project"))?;
+    let team = require_project_team(
+        mysql,
+        &project.to_string(),
+        workspace,
+        team_id,
+        config["authorization_version"] == 3,
+    )
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(|| invalid("Team is not available in this Project"))?;
     if !validate_team_execution_readiness(mysql, state.redis.as_ref(), &team, user)
         .await
         .map_err(internal_error)?

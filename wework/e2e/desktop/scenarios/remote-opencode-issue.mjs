@@ -5,11 +5,7 @@ import { join } from 'node:path'
 import { requestFixtureExecutor } from '../modules/fixture-executor-stdio.mjs'
 import { createRemoteIssueDispatch } from '../modules/remote-issue-dispatch.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
-import {
-  selectAgentEnvironment,
-  selectWhenOptionAvailable,
-  setAgentRuntimeExpanded,
-} from '../modules/workspace-flows.mjs'
+import { selectAgentEnvironment, setAgentRuntimeExpanded } from '../modules/workspace-flows.mjs'
 import {
   ACP_PROBE_SETTLE_MS,
   OPEN_CODE_MODEL,
@@ -24,7 +20,11 @@ async function selectOpenCodeModel(control, environmentId, timeoutMs, providerId
   const dialog = 'wework-agent-resource-creator'
   const model = '[data-testid="wework-agent-model"]'
   await setAgentRuntimeExpanded(control, dialog, true, timeoutMs)
-  await selectWhenOptionAvailable(control, '[data-testid="wework-agent-runtime"]', 'ACP', timeoutMs)
+  assert.equal(
+    await control.command('getValue', '[data-testid="wework-agent-runtime"]'),
+    'ACP',
+    'The definition must preserve the OpenCode runtime'
+  )
   await selectAgentEnvironment(
     control,
     'wework-agent-environment',

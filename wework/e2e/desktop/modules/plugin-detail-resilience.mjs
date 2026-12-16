@@ -421,7 +421,7 @@ export async function verifyPluginDetailResilience({
     const name = `Detail isolation ${entry.name} ${process.pid}`
     await control.command('click', testId('workspace-tab-select-fixed-board'))
     await selectCollaborationProjectView(control, CONTENT, 'manage')
-    await control.command('click', scoped(testId('collaboration-project-settings-agents')))
+    await control.command('click', scoped(testId('collaboration-project-settings-members')))
     await openProjectAgentCreator(control, scoped(testId('project-agent-add')), 10_000)
     await control.command('fill', testId(`${PREFIX}-display-name`), { value: name })
     await selectProjectRunnerModel(control, 10_000)

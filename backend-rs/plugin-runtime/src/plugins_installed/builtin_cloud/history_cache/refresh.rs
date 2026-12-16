@@ -51,9 +51,11 @@ pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
     // MySQL 8.0.25 sorts the full range for parameterized equality prefixes.
     // Only typed i64 index-prefix values are literals; the cursor stays bound.
     // Candidate tests are projections, never residual filters before LIMIT.
+    // MySQL can scan other accounts via PRIMARY on dense pages. Unlike FORCE INDEX,
+    // the optimizer hint is ignored if the account index is missing.
     (
         format!(
-            "SELECT id,COALESCE(name IN ({names}) OR JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.pluginKey')) IN ({keys}) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId')) AS SIGNED) IN ({plugins}),false) AS candidate FROM kinds FORCE INDEX(ix_kinds_user_kind_ns_active) WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {active_filter} AND id>? ORDER BY id LIMIT {PAGE_SIZE}"
+            "SELECT /*+ INDEX(kinds ix_kinds_user_kind_ns_active) */ id,COALESCE(name IN ({names}) OR JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.pluginKey')) IN ({keys}) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId')) AS SIGNED) IN ({plugins}),false) AS candidate FROM kinds WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {active_filter} AND id>? ORDER BY id LIMIT {PAGE_SIZE}"
         ),
         args,
     )
@@ -120,7 +122,7 @@ pub(in crate::plugins_installed::builtin_cloud) async fn scan<Q: MysqlQuery, R: 
             None => ("is_active IS NOT NULL", Vec::new()),
         };
         let partitions: Vec<ActivePartition> = bounded(query, lease, (format!(
-            "SELECT CAST(is_active AS SIGNED) AS value FROM kinds FORCE INDEX(ix_kinds_user_kind_ns_active) WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {filter} ORDER BY is_active LIMIT 1"
+            "SELECT CAST(is_active AS SIGNED) AS value FROM kinds WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {filter} ORDER BY is_active LIMIT 1"
         ),args)).await?;
         let Some(next) = partitions.first() else {
             break;

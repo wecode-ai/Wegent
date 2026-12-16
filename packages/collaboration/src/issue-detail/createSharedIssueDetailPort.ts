@@ -74,6 +74,8 @@ export interface SharedIssueDetailDeliveryAsset {
 }
 
 export interface SharedIssueDetailDelivery {
+  has_notes?: boolean;
+  message_count?: number;
   title?: string;
   version?: number;
   source_task_snapshot?: Record<string, unknown> | null;
@@ -282,6 +284,8 @@ function toDelivery(
   return {
     id: delivery.id,
     title: delivery.title,
+    has_notes: delivery.hasNotes,
+    message_count: delivery.messageCount,
     version: delivery.version,
     source_task_snapshot: delivery.sourceTaskSnapshot,
     created_by_user_id: delivery.createdByUserId,

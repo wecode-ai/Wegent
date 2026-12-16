@@ -61,6 +61,7 @@ function fixture(host?: ProjectAgentConfigurationHost) {
   }
   collaboration.groups = [group]
   const project = { id: 'project', access_role: 'Owner', tags: [], version: 1 }
+  const createdAgents: { id: string }[] = []
   const api = {
     projects: {
       get: vi.fn(async () => project),
@@ -76,8 +77,12 @@ function fixture(host?: ProjectAgentConfigurationHost) {
     },
     members: { list: vi.fn(async () => [{ user_id: 7, user_name: 'Owner' }]) },
     agents: {
-      list: vi.fn(async () => []),
-      create: vi.fn(async () => ({ id: crypto.randomUUID() })),
+      list: vi.fn(async () => createdAgents),
+      create: vi.fn(async () => {
+        const created = { id: crypto.randomUUID() }
+        createdAgents.push(created)
+        return created
+      }),
     },
     automations: { list: vi.fn(async () => []), create: vi.fn() },
   }
@@ -257,7 +262,9 @@ it('lets each ACP Agent select its own instance using one device catalog', async
   const antigravity = nativeModel('antigravity-configured', 'Antigravity')
   const openCode = nativeModel('opencode-configured', 'OpenCode')
   const list = vi.fn<NonNullable<ProjectAgentConfigurationHost['listTemplateAgentModels']>>(
-    async runtime => ({ models: runtime === 'acp' ? [antigravity, openCode] : [selectableModel] })
+    async runtime => ({
+      models: runtime === 'acp' ? [antigravity, openCode] : [selectableModel],
+    })
   )
   const { template, render, api, applied } = fixture({
     renderDialog: () => null,
@@ -700,7 +707,10 @@ it('does not apply the previous host environment while the new host catalog is p
   const pending = new Promise<CollaborationExecutionEnvironment[]>(done => {
     resolve = done
   })
-  const second = { ...environmentHost(), listTemplateAgentEnvironments: vi.fn(() => pending) }
+  const second = {
+    ...environmentHost(),
+    listTemplateAgentEnvironments: vi.fn(() => pending),
+  }
   await render(second, false)
   expect(
     container.querySelector<HTMLSelectElement>(

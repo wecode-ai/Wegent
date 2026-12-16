@@ -143,7 +143,7 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
       await click('workspace-tab-select-fixed-board')
       await control.command('openWeworkScheme', 'body', { value: `wework://boards/${project.id}` })
       await selectCollaborationProjectView(control, CONTENT, 'manage', UI_STEP_MS)
-      await click('collaboration-project-settings-agents')
+      await click('collaboration-project-settings-members')
 
       await openConfiguration('部署 Hook')
       await fill('external-agent-hook-url', `${origin}/tasks`)

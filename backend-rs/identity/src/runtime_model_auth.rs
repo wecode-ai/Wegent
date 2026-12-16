@@ -30,6 +30,23 @@ pub enum RuntimeModelIdentity {
 /// Model requests accept user sessions and personal device API keys.
 pub struct RuntimeModelUser<const INFERENCE: bool = false>(pub UserRow, pub Option<i64>);
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueModelRun {
+    pub run: String,
+    pub issue: String,
+    pub actor: i32,
+    pub team: i64,
+    pub device_grant: Option<i64>,
+    pub model_grant: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum InferenceGrant {
+    Project(i64),
+    Issue(IssueModelRun),
+}
+
 /// Runtime-model credential whose database verification runs on the
 /// handler's request transaction.
 ///
@@ -44,8 +61,8 @@ pub struct RuntimeModelUser<const INFERENCE: bool = false>(pub UserRow, pub Opti
 /// and owner lookup.
 pub enum TransactionRuntimeModelUser {
     Session(String),
-    /// A model-inference token bound to one Model Kind row.
-    Inference(String, i64),
+    /// A model-inference token bound to one Model Kind and optionally one live resource grant.
+    Inference(String, i64, Option<InferenceGrant>),
     PersonalKeyHash(String),
 }
 
@@ -68,7 +85,7 @@ impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenti
         let (name, model_kind_id) = runtime_model_jwt(&self.state().auth, token)
             .map_err(crate::auth::session_auth_failure)?;
         Ok(match model_kind_id {
-            Some(id) => TransactionRuntimeModelUser::Inference(name, id),
+            Some((id, grant)) => TransactionRuntimeModelUser::Inference(name, id, grant),
             None => TransactionRuntimeModelUser::Session(name),
         })
     }
@@ -79,7 +96,7 @@ impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenti
     ) -> Option<&'a dyn std::fmt::Display> {
         match principal {
             TransactionRuntimeModelUser::Session(user_name)
-            | TransactionRuntimeModelUser::Inference(user_name, _) => Some(user_name),
+            | TransactionRuntimeModelUser::Inference(user_name, ..) => Some(user_name),
             TransactionRuntimeModelUser::PersonalKeyHash(_) => None,
         }
     }
@@ -168,30 +185,54 @@ pub async fn verify_runtime_model_token(
     }
     let (name, model_kind_id) = runtime_model_jwt(config, token)?;
     Ok(match model_kind_id {
-        Some(id) => RuntimeModelIdentity::Inference(name, id),
+        Some((id, None)) => RuntimeModelIdentity::Inference(name, id),
+        // Resource offers require a live grant check on the gateway transaction.
+        Some((_, Some(_))) => return Err(AuthFailure::InvalidCredentials),
         None => RuntimeModelIdentity::Session(name),
     })
 }
 
+type InferenceBinding = (i64, Option<InferenceGrant>);
+
 fn runtime_model_jwt(
     config: &AuthConfig,
     token: &str,
-) -> Result<(String, Option<i64>), AuthFailure> {
+) -> Result<(String, Option<InferenceBinding>), AuthFailure> {
     #[derive(serde::Deserialize)]
     struct ModelClaims {
         #[serde(flatten)]
         session: crate::auth::SessionClaims,
         model_kind_id: Option<i64>,
+        project_model_grant: Option<i64>,
+        issue_model_run: Option<IssueModelRun>,
     }
     let ModelClaims {
         session: claims,
         model_kind_id,
+        project_model_grant,
+        issue_model_run,
     } = crate::jwt_compat::decode_jose(
         token,
         crate::auth::decoding_keys(config),
         crate::auth::algorithm(config).ok_or(AuthFailure::InvalidCredentials)?,
     )
     .ok_or(AuthFailure::InvalidCredentials)?;
+    let binding = match (project_model_grant, issue_model_run) {
+        (None, None) => None,
+        (Some(id), None) if id > 0 => Some(InferenceGrant::Project(id)),
+        (None, Some(run))
+            if run.actor > 0
+                && run.team > 0
+                && !run.issue.is_empty()
+                && !run.run.is_empty()
+                && run.model_grant.or(run.device_grant).is_some()
+                && run.model_grant.is_none_or(|id| id > 0)
+                && run.device_grant.is_none_or(|id| id > 0) =>
+        {
+            Some(InferenceGrant::Issue(run))
+        }
+        _ => return Err(AuthFailure::InvalidCredentials),
+    };
     if claims.scope.as_ref().and_then(serde_json::Value::as_str) == Some(MODEL_INFERENCE_SCOPE)
         && claims.token_use.is_none()
     {
@@ -201,8 +242,11 @@ fn runtime_model_jwt(
         return claims
             .sub
             .filter(|name| !name.is_empty())
-            .map(|name| (name, Some(id)))
+            .map(|name| (name, Some((id, binding))))
             .ok_or(AuthFailure::InvalidCredentials);
+    }
+    if binding.is_some() {
+        return Err(AuthFailure::InvalidCredentials);
     }
     claims
         .username()
@@ -242,7 +286,7 @@ where
                 .map_err(crate::auth::session_auth_error)?,
             None,
         )),
-        TransactionRuntimeModelUser::Inference(user_name, model_kind_id) => Ok((
+        TransactionRuntimeModelUser::Inference(user_name, model_kind_id, _) => Ok((
             crate::auth::session_user_in_transaction(transaction, &user_name)
                 .await
                 .map_err(crate::auth::session_auth_error)?,
@@ -309,6 +353,59 @@ mod tests {
             ));
         }
         assert!(crate::auth::verify_token(&config(), "wg-valid-device-key").is_err());
+    }
+
+    #[tokio::test]
+    async fn issue_model_run_cannot_be_used_as_a_project_or_unscoped_token() {
+        let config = config();
+        let mut claims = serde_json::json!({"sub":"grantor","scope":MODEL_INFERENCE_SCOPE,"model_kind_id":7,
+            "issue_model_run":{"issue":"123","team":1,"run":"abc","actor":9,"device_grant":4,"model_grant":6}});
+        let sign = |claims| {
+            crate::wework_auth_tokens::create_token(&config.jwt_key, &config.algorithm, claims)
+                .unwrap()
+        };
+        let token = sign(claims.clone());
+        assert!(matches!(
+            runtime_model_jwt(&config, &token).unwrap().1,
+            Some((7, Some(InferenceGrant::Issue(_))))
+        ));
+        assert!(
+            verify_runtime_model_token(&config, &Keys, &token)
+                .await
+                .is_err()
+        );
+        assert!(crate::auth::verify_token(&config, &token).is_err());
+        claims["project_model_grant"] = serde_json::json!(6);
+        assert!(runtime_model_jwt(&config, &sign(claims.clone())).is_err());
+        claims["project_model_grant"] = serde_json::Value::Null;
+        claims["issue_model_run"]["actor"] = serde_json::json!(0);
+        assert!(runtime_model_jwt(&config, &sign(claims)).is_err());
+    }
+
+    #[tokio::test]
+    async fn project_grant_is_not_a_general_inference_credential() {
+        let config = config();
+        for grant in [0, -1, 44] {
+            let token = crate::wework_auth_tokens::create_token(
+                &config.jwt_key,
+                &config.algorithm,
+                serde_json::json!({"sub":"grantor","scope":MODEL_INFERENCE_SCOPE,"model_kind_id":7,"project_model_grant":grant}),
+            ).unwrap();
+            assert!(crate::auth::verify_token(&config, &token).is_err());
+            assert!(
+                verify_runtime_model_token(&config, &Keys, &token)
+                    .await
+                    .is_err()
+            );
+            if grant > 0 {
+                assert_eq!(
+                    runtime_model_jwt(&config, &token).unwrap().1,
+                    Some((7, Some(InferenceGrant::Project(grant))))
+                );
+            } else {
+                assert!(runtime_model_jwt(&config, &token).is_err());
+            }
+        }
     }
 
     #[tokio::test]

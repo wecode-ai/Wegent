@@ -297,8 +297,13 @@ export function WeworkSharedProject({
                 session.closeConversation()
                 setLocation(current => ({
                   ...current,
-                  projectView: 'manage',
-                  projectSettingsSection: 'groups',
+                  projectView: 'board',
+                  projectId: null,
+                  workspaceId: null,
+                  workspaceView: 'home',
+                  projectSettingsSection: null,
+                  rootView: 'agents',
+                  agentTeamProjectId: currentProject.id,
                   issueId: null,
                 }))
                 if (focusedItemId) onFocusedItemHandled?.()
@@ -893,6 +898,7 @@ export function WeworkSharedProject({
                 return (
                   <div className="w-full" data-testid={collaborationTestIds.issue(issue.id)}>
                     <CloudTodoBoardCard
+                      className="project-workbench-card"
                       projectStore={project.project_store}
                       metadata={metadata}
                       childrenAction={childrenAction}

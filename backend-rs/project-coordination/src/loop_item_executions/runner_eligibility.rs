@@ -15,8 +15,8 @@ use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 use super::executions::QueueExecution;
 use super::runner_annotation::{
-    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, candidates, execution_environment_ids, integer,
-    invalid_query, truthy,
+    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, RunnerContext, candidates,
+    execution_environment_ids, integer, invalid_query, truthy,
 };
 use crate::board_snapshot::permissions::{project_agent_grant, team_binding_exists, team_grant};
 use crate::board_snapshot::repository::{
@@ -31,9 +31,12 @@ pub(super) async fn eligible_runner<M: Mysql>(
     cloud_models: &dyn crate::RunnerCloudModels,
     execution: &QueueExecution,
     device: &KindRow,
-    issues: Option<&HashMap<String, IssueMeta>>,
-    viewer: Option<&wegent_identity::auth::UserRow>,
+    context: RunnerContext<'_>,
 ) -> MysqlResult<bool> {
+    let (issues, viewer) = match context {
+        RunnerContext::Annotation { viewer, issues } => (Some(issues), Some(viewer)),
+        RunnerContext::Discovery(_) => (None, None),
+    };
     if execution_denial(mysql, redis, execution, issues, viewer.map(|v| v.id), None)
         .await?
         .is_some()
@@ -72,19 +75,18 @@ pub(super) async fn eligible_runner<M: Mysql>(
     let primary = (execution.agent_id.as_deref().unwrap_or_default(), route);
     let automatic = execution.automatic();
     for (agent_id, route) in std::iter::once(primary).chain(groups) {
-        let policy = &route["execution_policy"];
         let model = &route["model"];
         let Ok(project_id) = execution.cloud_project_id.parse::<i64>() else {
             return Ok(false);
         };
-        let members = match candidates(
+        let (members, model_offer) = match candidates(
             mysql,
             project_id,
-            policy,
+            route,
             execution.assigner_user_id,
             agent_id,
             automatic,
-            viewer.map(|v| v.id),
+            context,
         )
         .await
         {
@@ -98,7 +100,14 @@ pub(super) async fn eligible_runner<M: Mysql>(
             // checks still run. A routing denial is the Source's `HTTPException`
             // and drops the candidate; a dependency failure interrupts the read.
             match cloud_models
-                .require_cloud_model(execution.assigner_user_id, model, viewer)
+                .require_cloud_model(
+                    model_offer
+                        .as_ref()
+                        .map_or(execution.assigner_user_id, |m| m.grantor),
+                    model,
+                    viewer,
+                    model_offer.map(|m| m.resource),
+                )
                 .await
             {
                 Ok(()) => {}
@@ -225,14 +234,22 @@ pub(super) async fn check_execution<M: Mysql>(
     {
         return Ok(Some("issue_or_resource_unavailable"));
     }
+    let id = execution.agent_id.as_deref().unwrap_or("");
+    let agent = if id.is_empty() {
+        None
+    } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
+        Some(agent.clone())
+    } else {
+        chat_agent_by_id(mysql, id).await?
+    };
     if !require_agent_use(
         mysql,
         redis,
         execution,
         read_access.workspace_id,
-        execution.agent_id.as_deref().unwrap_or(""),
+        id,
         execution.team_id,
-        retained_agent,
+        agent.as_ref(),
     )
     .await?
     {
@@ -252,13 +269,8 @@ pub(super) async fn check_execution<M: Mysql>(
     if device_id.is_empty() {
         return Ok(None);
     }
-    let Some(device) =
-        resolve_owned_device_alias(mysql, execution.executor_owner_user_id, device_id).await?
-    else {
-        return Ok(Some("device_authorization_revoked"));
-    };
     Ok(
-        (!execution_device_authorized(mysql, execution, device.id, read_access.workspace_id)
+        (!execution_device_authorized(mysql, execution, device_id, read_access.workspace_id)
             .await?)
             .then_some("device_authorization_revoked"),
     )
@@ -303,16 +315,14 @@ pub(super) async fn require_agent_use<M: Mysql>(
     workspace_id: Option<i64>,
     agent_id: &str,
     mut team_id: Option<i64>,
-    retained_agent: Option<&ChatAgentRow>,
+    resolved: Option<&ChatAgentRow>,
 ) -> MysqlResult<bool> {
-    if agent_id.is_empty() {
-        // Assignments may reference a Team directly.
-    } else if let Some(agent) = resolve_agent(mysql, agent_id, retained_agent).await? {
-        let Some(agent) = require_project_agent(
+    let team = if let Some(agent) = resolved {
+        let Some(authorized) = require_project_agent(
             mysql,
             &execution.cloud_project_id,
             workspace_id,
-            &agent,
+            agent,
             execution.assigner_user_id,
         )
         .await?
@@ -320,7 +330,6 @@ pub(super) async fn require_agent_use<M: Mysql>(
             return Ok(false);
         };
         let metadata = agent.metadata();
-        team_id = integer(&metadata["wegent_team_id"]);
         let profile = execution.selection["runtime_profile_id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -335,23 +344,31 @@ pub(super) async fn require_agent_use<M: Mysql>(
         {
             return Ok(false);
         }
-    } else if let Ok(value) = agent_id.parse::<i64>() {
-        team_id = Some(value);
+        authorized.team
     } else {
-        return Ok(false);
-    }
-    if let Some(team_id) = team_id.filter(|id| *id != 0) {
+        if !agent_id.is_empty() {
+            let Ok(value) = agent_id.parse::<i64>() else {
+                return Ok(false);
+            };
+            team_id = Some(value);
+        }
+        let Some(id) = team_id.filter(|id| *id != 0) else {
+            return Ok(true);
+        };
         let Some(team) =
-            require_project_team(mysql, &execution.cloud_project_id, workspace_id, team_id).await?
+            require_project_team(mysql, &execution.cloud_project_id, workspace_id, id, false)
+                .await?
         else {
             return Ok(false);
         };
-        if !execution.assignment_pending()
-            && !validate_team_execution_readiness(mysql, redis, &team, execution.assigner_user_id)
-                .await?
-        {
-            return Ok(false);
-        }
+        Some(team)
+    };
+    if let Some(team) = team
+        && !execution.assignment_pending()
+        && !validate_team_execution_readiness(mysql, redis, &team, execution.assigner_user_id)
+            .await?
+    {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -377,17 +394,53 @@ async fn active_runtime_profile(mysql: &impl Mysql, id: &str) -> MysqlResult<boo
     Ok(profile.is_some_and(|row| row.status == "active" && datetime_is_unset(row.deleted_at)))
 }
 
-/// Reuse the agent currently locked and edited by the caller, as the ORM
-/// identity map would. Its current grants are always checked independently.
-pub(super) async fn resolve_agent(
+/// Exact project Agent ids take precedence, even for disabled Agents.
+/// Older group snapshots can instead contain numeric Team ids. Resolve
+/// those in one project lookup, never once per participant.
+pub(crate) async fn resolve_agents(
     mysql: &impl Mysql,
-    id: &str,
+    project_id: &str,
+    mut ids: BTreeSet<String>,
     retained: Option<&ChatAgentRow>,
-) -> MysqlResult<Option<ChatAgentRow>> {
-    if let Some(agent) = retained.filter(|a| a.id == id) {
-        return Ok(Some(agent.clone()));
+) -> MysqlResult<HashMap<String, ChatAgentRow>> {
+    let mut agents = HashMap::new();
+    if let Some(agent) = retained.filter(|agent| ids.remove(&agent.id)) {
+        agents.insert(agent.id.clone(), agent.clone());
     }
-    chat_agent_by_id(mysql, id).await
+    if ids.is_empty() {
+        return Ok(agents);
+    }
+    let slots = vec!["?"; ids.len()].join(",");
+    let exact: Vec<ChatAgentRow> = mysql.fetch_all(format!(
+        "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND id IN ({slots})"
+    ), ids.iter().cloned().collect::<Vec<_>>()).await?;
+    for agent in exact {
+        ids.remove(&agent.id);
+        agents.insert(agent.id.clone(), agent);
+    }
+    ids.retain(|id| id.parse::<i64>().is_ok_and(|team| team > 0));
+    if !ids.is_empty() {
+        let live = crate::project_store::LIVE;
+        let slots = vec!["?"; ids.len()].join(",");
+        let params = std::iter::once(project_id.to_owned())
+            .chain(ids)
+            .collect::<Vec<_>>();
+        let bindings: Vec<ChatAgentRow> = mysql.fetch_all(format!(
+            "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE cloud_project_id=? AND resource_type='chat_agent'
+             AND status='active' AND {live} AND metadata->'$.authorization_version'=3
+             AND metadata->>'$.wegent_team_id' IN ({slots}) ORDER BY id"
+        ), params).await?;
+        for agent in bindings {
+            if let Some(team) = agent
+                .metadata
+                .as_ref()
+                .and_then(|m| integer(&m.0["wegent_team_id"]))
+            {
+                agents.entry(team.to_string()).or_insert(agent);
+            }
+        }
+    }
+    Ok(agents)
 }
 
 /// `ProjectChatAgent.get`: the labeled `chat_agent` entity read.
@@ -403,6 +456,10 @@ pub(crate) async fn chat_agent_by_id<M: Mysql>(
     mysql.fetch_optional(sql, ()).await
 }
 
+pub(crate) struct AuthorizedAgent {
+    team: Option<KindRow>,
+}
+
 /// `require_project_agent`: the agent row is enabled in the project and its
 /// team binding is authorized.
 pub(crate) async fn require_project_agent(
@@ -411,7 +468,7 @@ pub(crate) async fn require_project_agent(
     workspace_id: Option<i64>,
     agent: &ChatAgentRow,
     user_id: i32,
-) -> MysqlResult<Option<ChatAgentRow>> {
+) -> MysqlResult<Option<AuthorizedAgent>> {
     if agent.cloud_project_id != project_id
         || agent.status != ACTIVE_AGENT_STATUS
         || !datetime_is_unset(agent.deleted_at)
@@ -424,12 +481,18 @@ pub(crate) async fn require_project_agent(
         return Ok(None);
     }
     if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|id| *id != 0) {
-        if require_project_team(mysql, project_id, workspace_id, team_id)
-            .await?
-            .is_none()
-        {
+        let Some(team) = require_project_team(
+            mysql,
+            project_id,
+            workspace_id,
+            team_id,
+            metadata["authorization_version"] == 3,
+        )
+        .await?
+        else {
             return Ok(None);
-        }
+        };
+        return Ok(Some(AuthorizedAgent { team: Some(team) }));
     } else {
         let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
             return Ok(None);
@@ -449,7 +512,7 @@ pub(crate) async fn require_project_agent(
             return Ok(None);
         }
     }
-    Ok(Some(agent.clone()))
+    Ok(Some(AuthorizedAgent { team: None }))
 }
 
 /// `require_project_team`: the parent workspace, the Team grant, the active
@@ -459,6 +522,7 @@ pub(crate) async fn require_project_team(
     project_id: &str,
     workspace_id: Option<i64>,
     team_id: i64,
+    project_only: bool,
 ) -> MysqlResult<Option<KindRow>> {
     let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
         return Ok(None);
@@ -469,7 +533,11 @@ pub(crate) async fn require_project_team(
     let Some(workspace_id) = workspace_id else {
         return Ok(None);
     };
-    let grant = team_grant(mysql, team_id, workspace_id).await?;
+    let grant = if project_only {
+        crate::board_snapshot::permissions::project_team_grant(mysql, team_id, project_id).await?
+    } else {
+        team_grant(mysql, team_id, workspace_id).await?
+    };
     let Some(team) = kind_by_id(mysql, team_id).await? else {
         return Ok(None);
     };
@@ -478,6 +546,7 @@ pub(crate) async fn require_project_team(
     }
     let use_roles = ["Owner", "Maintainer", "Developer"];
     match grant.as_ref() {
+        None if project_only => return Ok(None),
         None => {
             if !legacy_team_binding(mysql, project_id, team_id, &team).await? {
                 return Ok(None);
@@ -489,7 +558,7 @@ pub(crate) async fn require_project_team(
             }
         }
     }
-    if !team_binding_exists(mysql, project_id, team_id).await? {
+    if !project_only && !team_binding_exists(mysql, project_id, team_id).await? {
         return Ok(None);
     }
     Ok(Some(team))
@@ -834,9 +903,30 @@ async fn recovery_available(
 async fn execution_device_authorized(
     mysql: &impl Mysql,
     execution: &QueueExecution,
-    device_id: i64,
+    device_id: &str,
     workspace_id: Option<i64>,
 ) -> MysqlResult<bool> {
+    let route = &execution.selection["runner_routing"];
+    let Some(offers) = super::agent_offer::checked_on(
+        &mut &*mysql,
+        &execution.cloud_project_id,
+        execution.agent_id.as_deref().unwrap_or_default(),
+        route,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if let Some(device) = offers.device {
+        return device
+            .bound_on(&mut &*mysql, execution.executor_owner_user_id, device_id)
+            .await;
+    }
+    let Some(device) =
+        resolve_owned_device_alias(mysql, execution.executor_owner_user_id, device_id).await?
+    else {
+        return Ok(false);
+    };
     let authorized = execution_environment_ids(
         mysql,
         execution.cloud_project_id.parse().unwrap_or_default(),
@@ -846,7 +936,7 @@ async fn execution_device_authorized(
         execution.agent_id.as_deref().unwrap_or(""),
     )
     .await?;
-    Ok(authorized.contains(&device_id))
+    Ok(authorized.contains(&device.id))
 }
 
 /// `supports_model`: a native model must match the device catalog; a cloud

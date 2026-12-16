@@ -190,7 +190,7 @@ export interface ProjectBoardBodyProps<TItem> extends ProjectBoardTransferEvents
   renderBoardSettingsAction?(): ReactNode
   filterAction?: ReactNode
   toolbarAction?: ReactNode
-  rootLabel: string
+  rootLabel?: string
   rootUnitLabel: string
   translate: CollaborationTranslate
   searchPlaceholder: string
@@ -298,6 +298,7 @@ export function ProjectBoardBody<TItem>({
       other: otherCount,
     },
   )
+  const rootSummary = parentSummary ?? `${layerCount} ${rootUnitLabel}`
   const columnHeaderActions = (
     column: ProjectBoardColumn,
     items: readonly TItem[],
@@ -594,10 +595,12 @@ export function ProjectBoardBody<TItem>({
           </>
         ) : (
           <div className="flex items-baseline gap-3 px-2 pb-3.5 pt-1.5">
-            <h1 className="text-heading-sm font-semibold">{rootLabel}</h1>
-            <span className="text-xs text-text-muted">
-              {parentSummary ?? `${layerCount} ${rootUnitLabel}`}
-            </span>
+            <h1 className="text-heading-sm font-semibold">
+              {rootLabel ?? rootSummary}
+            </h1>
+            {rootLabel && (
+              <span className="text-xs text-text-muted">{rootSummary}</span>
+            )}
           </div>
         )}
       </nav>

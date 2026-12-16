@@ -42,6 +42,7 @@ async fn project_agent(mysql: &impl Mysql, project: i64, id: &str) -> ApiResult<
     runner_eligibility::require_project_agent(mysql, &project.to_string(), workspace, &agent, owner)
         .await
         .map_err(internal_error)?
+        .map(|_| agent)
         .ok_or_else(|| invalid("Agent resource authorization is revoked or unavailable"))
 }
 

@@ -718,6 +718,10 @@ methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id"
 
 [[routes]]
+methods = ["PUT"]
+path = "/api/v1/cloud-projects/:project_id/leader-agent"
+
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/executions"
 
@@ -1328,6 +1332,29 @@ path = "/api/v1/assistant-shares/owner-sync"
 methods = ["POST"]
 path = "/api/v1/assistant-shares/:owner/:kind/:source/copied"
 
+# Only the Team owner can manage collaboration-specific grants.
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/collaboration-agents/access-groups"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/collaboration-agents/resource-options"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/collaboration-agents/:team_id/resource-options"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/collaboration-agents/:team_id/project-options"
+[[routes]]
+methods = ["GET", "PATCH"]
+path = "/api/v1/collaboration-agents/:team_id/access"
+[[routes]]
+methods = ["GET", "PATCH"]
+path = "/api/v1/collaboration-agents/:team_id/profile"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/collaboration-agents/:team_id/routing"
+
 # First-class independent Issues have no project or space.
 [[routes]]
 methods = ["GET", "POST"]
@@ -1370,6 +1397,12 @@ path = "/api/v1/cloud-projects/:project_id/import-local"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/personal-issues/:issue_id/resources/:kind/:resource_id"
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/personal-issues/:issue_id/agents/:team_id/runs"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/personal-issues/:issue_id/agents/:team_id/runs/:run_id"
 
 [[routes]]
 methods = ["POST"]

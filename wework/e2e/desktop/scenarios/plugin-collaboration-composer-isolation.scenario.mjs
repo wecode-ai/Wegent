@@ -1,3 +1,4 @@
+import { waitForIssueIdentity } from '../modules/collaboration-project-navigation.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import { inputUserMessageTexts, requestContainsSkillLocator } from '../modules/desktop-server.mjs'
@@ -162,11 +163,12 @@ export async function createDesktopScenario({
     await control.command('openWeworkScheme', 'body', {
       value: `wework://boards/${project.id}/issues/${issue.id}`,
     })
-    await control.command('waitFor', `${CONTENT} ${testId('collaboration-issue-detail')}`, {
-      text: issue.id,
-      visible: true,
-      timeoutMs: issueReadyTimeoutMs,
-    })
+    await waitForIssueIdentity(
+      control,
+      `${CONTENT} ${testId('collaboration-issue-detail')}`,
+      issue.id,
+      issueReadyTimeoutMs
+    )
     await openIssueLinkedTasks(control)
     const bindingButton = `${CONTENT} ${testId(`cloud-todo-open-task-conversation-${boundTask.id}`)}`
     await control.command('waitFor', bindingButton, {

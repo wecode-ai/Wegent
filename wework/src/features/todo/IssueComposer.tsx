@@ -165,7 +165,7 @@ export function IssueComposer({
   const isPersonalTaskBoard = isDefaultWorkItemProject(selectedWorkItemProject)
   const newLightweightItemLabel = isPersonalTaskBoard
     ? t('todo.new_task', '新建任务')
-    : t('todo.new_issue', '新建 Issue')
+    : t('todo.new_issue', '新建事项')
   const createLightweightItemLabel = isPersonalTaskBoard
     ? t('todo.add_task', '添加任务')
     : t('todo.create_issue', '创建 Issue')

@@ -263,7 +263,7 @@ projectTest(
     await page.goto(path)
     await dragIssueToLane(page, created.id, 'inbox', 'in_progress')
     await expect(page.getByTestId('collaboration-board').getByRole('alert')).toContainText(
-      /项目设置 → 执行环境|Project settings → Execution environments/
+      /项目设置 → 运行安排|Project settings → Run settings/
     )
     await expect(
       page.getByTestId('cloud-todo-column-inbox').getByTestId(`cloud-todo-card-${created.id}`)
@@ -285,7 +285,7 @@ projectTest(
       value: 'in_progress',
     })
     await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
-      /项目授权|project-authorized/
+      /获项目授权的运行设备|device authorized for this project/
     )
     await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
       'data-value',
@@ -315,11 +315,18 @@ projectTest(
     const list = section.getByTestId('cloud-todo-task-list')
     const toggle = section.getByTestId('cloud-todo-toggle-tasks')
     await expect(section.getByTestId('cloud-todo-execution-task-count')).toHaveText('9')
-    await expect(list.getByRole('button')).toHaveCount(2)
+    const rows = list.getByTestId(/^cloud-todo-open-task-conversation-/)
+    const showAll = section.getByTestId('cloud-todo-toggle-tasks-show-all')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(list).toBeHidden()
+    await expect(rows).toHaveCount(0)
     await toggle.click()
-    await expect(list.getByRole('button')).toHaveCount(9)
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(rows).toHaveCount(2)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'false')
+    await showAll.click()
+    await expect(rows).toHaveCount(9)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'true')
 
     const geometry = () =>
       list.evaluate(element => ({
@@ -331,7 +338,7 @@ projectTest(
     expect(before.height).toBeGreaterThan(0)
     expect(before.height).toBeLessThanOrEqual(280)
     expect(before.contentHeight).toBeGreaterThan(before.height)
-    const last = list.getByRole('button').last()
+    const last = rows.last()
     await list.hover()
     await page.mouse.wheel(0, before.contentHeight)
     await expect.poll(async () => (await geometry()).scrollTop).toBeGreaterThan(0)
@@ -339,9 +346,11 @@ projectTest(
     expect((await geometry()).height).toBe(before.height)
     await expect(toggle).toBeInViewport()
 
-    await toggle.click()
-    await expect(list.getByRole('button')).toHaveCount(2)
-    await toggle.click()
+    await showAll.click()
+    await expect(rows).toHaveCount(2)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'false')
+    await showAll.click()
+    await expect(rows).toHaveCount(9)
     expect((await geometry()).scrollTop).toBe(0)
   }
 )

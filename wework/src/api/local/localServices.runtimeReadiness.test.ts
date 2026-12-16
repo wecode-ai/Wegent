@@ -1,3 +1,5 @@
+import { registerRunnerSelectionHandler, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import { createAssignmentRouting } from './assignmentRouting'
 import { createDefaultLocalModelCatalogEntry } from '@/features/model-settings/localModelCatalog'
 import {
   clearLocalModelConfigs,
@@ -237,6 +239,59 @@ describe('local transcript startup ordering', () => {
       ['runtime.runner.catalog', { runtimesOnly: true }],
       ['runtime.runner.catalog', { runtimesOnly: true }],
     ])
+  })
+
+  test('cancelling a group selection cancels every pending policy but not a new assignment', async () => {
+    const request: RunnerSelectionRequest = {
+      runtime: 'codex',
+      execution_policy: { mode: 'user_select' },
+      model_policy: { mode: 'user_select' },
+      cloud_only: false,
+      environments: [],
+      cloud_models: [],
+    }
+    const cancelled = new Error('Cancelled')
+    const choose = vi.fn().mockRejectedValueOnce(cancelled).mockResolvedValue({})
+    const unregister = registerRunnerSelectionHandler(choose)
+    try {
+      const group = createAssignmentRouting(async () => [])
+      const pending = await Promise.allSettled([
+        group.select(request),
+        group.select({ ...request }),
+        group.select({ ...request, runtime: 'claude_code' }),
+      ])
+      expect(pending).toEqual(Array(3).fill({ status: 'rejected', reason: cancelled }))
+      expect(choose).toHaveBeenCalledOnce()
+      const next = createAssignmentRouting(async () => [])
+      await expect(next.select(request)).resolves.toEqual({})
+    } finally {
+      unregister()
+    }
+  })
+
+  test('recognizes only local project runners before the first directory preparation', async () => {
+    const request = vi.fn(async (method: string, input?: { project_id: string }) => {
+      if (method === 'runtime.runner.catalog') return { models: [], runtimes: ['codex'] }
+      if (method === 'projects.get' && input?.project_id === 'local-project')
+        return { id: input.project_id, metadata: {} }
+      if (method === 'projects.get' && input?.project_id === 'cloud-project')
+        return { id: input.project_id, metadata: { project_store: 'backend' } }
+      throw new Error('Project was not found')
+    })
+    const agents = createLocalAppServices({
+      available: async () => status,
+      request,
+      subscribe: vi.fn(),
+    }).localProjectChatAgentApi!
+
+    await expect(agents.listRunnerEnvironments('local-project')).resolves.toMatchObject([
+      { id: status.deviceId, project_authorized: true },
+    ])
+    await expect(agents.listEnvironments()).resolves.toMatchObject([{ project_authorized: false }])
+    await expect(agents.listRunnerEnvironments('cloud-project')).rejects.toThrow(
+      'Project was not found'
+    )
+    await expect(agents.listRunnerEnvironments('missing')).rejects.toThrow('Project was not found')
   })
 
   test('uses the stateless gateway for cloud text without starting Codex', async () => {

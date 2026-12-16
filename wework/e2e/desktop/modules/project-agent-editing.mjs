@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import {
+  projectAgentAction,
+  selectCollaborationProjectView,
+} from './collaboration-project-navigation.mjs'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
 
 async function openProjectAgentEditor(control, content, agent) {
-  await control.command(
-    'clickWhenEnabled',
-    `${content} [data-testid="project-agent-edit-${agent.id}"]`
-  )
+  await projectAgentAction(control, content, agent.id, 'edit')
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]')
   await waitForBoardValue(
     () => control.command('getValue', '[data-testid="cloud-project-chat-agent-display-name"]'),
@@ -22,7 +22,7 @@ export async function verifyProjectAgentEditing(control, content, project, agent
   const name = `${agent.name}（已编辑）`
   const prompt = 'Edited project Agent prompt: keep the original execution policy.'
   await selectCollaborationProjectView(control, content, 'manage')
-  await control.command('click', scoped('collaboration-project-settings-agents'))
+  await control.command('click', scoped('collaboration-project-settings-members'))
   await openProjectAgentEditor(control, content, agent)
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
     value: 'Cancelled draft',
@@ -79,7 +79,7 @@ export async function verifyProjectAgentEditing(control, content, project, agent
 
 async function verifyArchivedAgentEditing(control, content, project, agent, request) {
   const scoped = testId => `${content} [data-testid="${testId}"]`
-  await control.command('clickWhenEnabled', scoped(`project-agent-archive-${agent.id}`))
+  await projectAgentAction(control, content, agent.id, 'archive')
   await control.command('waitFor', scoped(`project-agent-unavailable-${agent.id}`), {
     text: '已停用',
   })

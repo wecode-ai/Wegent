@@ -75,14 +75,17 @@ function restoredIssueControl({
           inboxOpen = false
         })
       } else if (action === 'waitFor' && selector === issue) {
-        if (options.visible === false) assert.equal(issueVisible, false)
-        else {
-          assert.equal(options.text, 'PRJ261E6109-1')
-          if (!issueMounted)
-            throw new Error(
-              `Timed out waiting for selector "${issue}" containing "${options.text}"; matches=[]`
-            )
-        }
+        assert.equal(options.visible, false)
+        assert.equal(issueVisible, false)
+      } else if (
+        action === 'waitFor' &&
+        selector === `${issue} header span[title="PRJ261E6109-1"]`
+      ) {
+        assert.equal(options.visible, true)
+        assert.ok(
+          issueMounted && issueVisible,
+          'The expected Issue must be visible before dismissal'
+        )
       } else if (
         action === 'clickWhenEnabled' &&
         selector.endsWith('[data-testid="cloud-todo-detail-close"]')

@@ -347,6 +347,58 @@ it('updates only affected group views on page append and keeps earlier snapshots
   }
 })
 
+it('partitions mixed pages and rechecks pinned items after a status change on My work', () => {
+  const local = { id: 'local', project_store: 'local' } as CollaborationProject
+  const cloud = { id: 'cloud', current_user_id: 8 } as CollaborationProject
+  const mine = {
+    ...issue('mine'),
+    cloud_project_id: local.id,
+    assignee_user_id: 7,
+  }
+  const followed = {
+    ...issue('followed'),
+    cloud_project_id: cloud.id,
+    assignee_user_id: 7,
+  }
+  const unlinked = { ...issue('unlinked'), assignee_user_id: 8 }
+  const done = { ...issue('done'), status: 'completed' }
+  const pages = [[mine, followed, unlinked, done, { ...issue('cancelled'), status: 'cancelled' }]]
+  const create = (workbenchScope: 'assigned' | 'participating' | 'completed') =>
+    new PersonalHomeGroupStore({
+      projects: [local, cloud],
+      userId: 0,
+      localUserIds: [0, '7'],
+      unassignedUserId: 8,
+      workbenchScope,
+      assignedOnly: workbenchScope === 'assigned',
+      showCompleted: workbenchScope === 'completed',
+      order: 'attention',
+    })
+  const reset = { kind: 'reset' } as const
+  const assigned = create('assigned').sync(pages, reset)
+  expect(assigned.visibleCount).toBe(2)
+  expect(assigned.groups.getAt(0)?.getAt(0)).toBe(unlinked)
+  expect(assigned.groups.getAt(1)?.getAt(0)).toBe(mine)
+  const following = create('participating').sync(pages, reset)
+  expect(following.visibleCount).toBe(1)
+  expect(following.groups.getAt(0)?.getAt(0)).toBe(followed)
+  const completed = create('completed')
+  const first = completed.sync(pages, reset, mine)
+  expect(first.visibleCount).toBe(1)
+  expect(first.groups.getAt(0)?.getAt(0)).toBe(done)
+  const change = {
+    kind: 'upsert' as const,
+    prev: reset,
+    items: [
+      { ...mine, status: 'completed' },
+      { ...done, status: 'pending' },
+    ],
+  }
+  const updated = completed.sync(pages, change, mine)
+  expect(updated.visibleCount).toBe(1)
+  expect(updated.groups.getAt(0)?.getAt(0)).toBe(change.items[0])
+})
+
 it('indexes changed project pages in source order without changing earlier snapshots', () => {
   const a = { ...issue('a'), cloud_project_id: 'one' }
   const b = { ...issue('b'), cloud_project_id: 'two' }
