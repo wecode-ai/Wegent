@@ -1,4 +1,10 @@
 {
+  "projectWorkbench": {
+    "issue": "Issue 详情",
+    "settings": "工作台",
+    "action": "管理工作台",
+    "members": "选择项目成员"
+  },
   "workbench": {
     "agent_creator_acp_requires_device": "请选择已配置所需 ACP 工具的执行设备。",
     "agent_creator_model": "模型",

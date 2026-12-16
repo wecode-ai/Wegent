@@ -19,6 +19,7 @@ mod admission;
 mod chat;
 mod device;
 mod runtime;
+pub(crate) use runtime::WorkbenchEvents;
 mod terminal;
 
 use admission::AuthenticatedUser;
@@ -96,7 +97,7 @@ mod tests {
                 ("/chat", 10),
                 ("/local-executor", 30),
                 ("/terminal", 5),
-                ("/wework-runtime", 8),
+                ("/wework-runtime", 10),
                 ("/wework-runtime-read", 1),
                 ("/wework-worker", 3),
             ])

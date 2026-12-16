@@ -4,7 +4,7 @@
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
-import { Bot, ChevronRight, Layers, Monitor, Trash2 } from 'lucide-react'
+import { Bot, Layers, Monitor, Trash2 } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
@@ -29,7 +29,7 @@ interface AgentProps {
   actions: MarketActions
 }
 
-export function MarketAvatar({ item }: Pick<AgentProps, 'item'>) {
+function MarketAvatar({ item }: Pick<AgentProps, 'item'>) {
   return <AgentAvatar name={item.name} ownerType={item.agent.owner_type} />
 }
 
@@ -170,8 +170,19 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
       >
         <MarketAvatar item={item} />
         <span className={styles.summary}>
-          <strong>{name}</strong>
-          {item.description && <span className={styles.description}>{item.description}</span>}
+          <span className={styles.headline}>
+            <strong title={name}>{name}</strong>
+            {scope === 'all' && agent.completedTasks30d != null && (
+              <span className={styles.activity}>
+                {copy.completed.replace('{{count}}', String(agent.completedTasks30d))}
+              </span>
+            )}
+          </span>
+          {item.description && (
+            <span className={styles.description} title={item.description}>
+              {item.description}
+            </span>
+          )}
           <span className={styles.attribution}>
             <span>
               {version}
@@ -181,11 +192,13 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
             <ResourceFlags item={item} copy={copy} />
           </span>
         </span>
-        <ChevronRight
+        <span
           className={styles.cardAction}
           aria-hidden="true"
           data-testid={manage ? `collaboration-agents-manage-${agent.id}` : undefined}
-        />
+        >
+          {action}
+        </span>
       </Button>
     </article>
   )

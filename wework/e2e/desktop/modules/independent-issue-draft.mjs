@@ -249,21 +249,31 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
   const section = discovery + ' [data-testid^="collaboration-agents-section-"]'
   await wait(control, section + ' h2', { visible: true })
   await wait(control, section + ' [data-testid^="collaboration-agents-row-"]', { visible: true })
-  const cards = async () =>
-    JSON.parse(await control.command('getTestIdOrder', discovery)).filter(id =>
+  const cards = async (scope = discovery) =>
+    JSON.parse(await control.command('getTestIdOrder', scope)).filter(id =>
       id.startsWith('collaboration-agents-row-')
     )
-  const deviceOnly = 'collaboration-agents-row-' + sharing.deviceOnlyAgent
-  await wait(control, section + ' ' + testId(deviceOnly), { visible: true })
-  await capture('market')
-  // The account's default assistant can appear independently of this scenario.
-  await control.command('fill', search, { value: 'review-' })
-  await wait(control, section + ' h2', { visible: false })
-  const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
-  await wait(control, testId(supplied), { visible: true })
   const allCards = await cards()
-  assert.equal(allCards.length, 3)
-  assert.ok(allCards.includes(deviceOnly) && allCards.includes(supplied))
+  const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
+  await capture('market')
+  // A visitor can expand a category, find a lower-ranked cloud Agent, then return.
+  const other = testId('collaboration-agents-section-other')
+  const preview = await cards(other)
+  assert.equal(preview.length, 4)
+  assert.ok(!preview.includes(supplied))
+  await click(control, 'collaboration-agents-more-other')
+  await wait(control, other + ' ' + testId(supplied), { visible: true, timeoutMs: 5000 })
+  const expanded = await cards(other)
+  assert.ok(expanded.includes(supplied))
+  assert.deepEqual(expanded.slice(0, 4), preview)
+  const catalog = await sharing.request('/api/v1/resources?catalog=agents&include_activity=true')
+  const cloud = new Map(catalog.agents.map(row => ['collaboration-agents-row-' + row.team_id, row]))
+  const activity = expanded.map(id => cloud.get(id)?.completed_tasks_30d)
+  assert.ok(activity.every(Number.isInteger), 'Only authorized cloud Agents have market counts')
+  assert.deepEqual(activity, [...activity].sort((a, b) => b - a))
+  await click(control, 'collaboration-agents-category-all')
+  await wait(control, testId('collaboration-agents-more-other'), { visible: true, timeoutMs: 5000 })
+  assert.deepEqual(await cards(), allCards)
   for (const [key, pressed] of [
     ['device', true],
     ['model', true],
@@ -275,14 +285,14 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     await wait(control, testId(id) + `[aria-pressed="${pressed}"]`, { visible: true })
     const filtered = await cards()
     if (key === 'device' && pressed) {
-      assert.deepEqual(filtered, [deviceOnly])
+      assert.ok(filtered.includes('collaboration-agents-row-' + sharing.deviceOnlyAgent))
+      assert.ok(!filtered.includes(supplied))
+      assert.deepEqual(filtered, expanded.filter(id => cloud.get(id).has_fixed_device))
     } else if (key === 'model' && pressed) assert.deepEqual(filtered, [])
     else if (key === 'device') assert.deepEqual(filtered, [supplied])
     else assert.deepEqual(filtered, allCards)
     await capture('toggle-' + key)
   }
-  await click(control, 'collaboration-agents-clear-search')
-  await wait(control, section + ' h2', { visible: true })
   await openEditor('collaboration-agents-create')
   await capture('new-agent')
   await click(control, 'agent-studio-tab-team')

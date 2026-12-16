@@ -237,6 +237,7 @@ export interface WorkbenchServices {
     >['createDockerRemoteDeviceCommand']
   }
   deliveryApi?: DeliveryApi
+  projectWorkbenchRequest?: <T>(path: string, init?: RequestInit) => Promise<T>
   sharedWorkspaceApi?: SharedWorkspaceApi
   workspaceRuntimePort?: WeworkWorkspaceRuntimePort
   aitableApi?: AITableApi

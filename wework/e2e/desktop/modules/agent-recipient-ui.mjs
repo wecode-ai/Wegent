@@ -421,9 +421,9 @@ export async function prepareIssueActors(request, cloud) {
     agent,
     owner,
     recipientStory,
-    async createDeviceOnlyAgent(device) {
-      const name = 'review-with-device-' + process.pid
-      const deviceBot = await request(
+    async createDeviceAgent(device) {
+      const name = `personal-device-reviewer-${process.pid}`
+      const worker = await request(
         '/api/bots',
         'POST',
         {
@@ -433,12 +433,12 @@ export async function prepareIssueActors(request, cloud) {
           execution_policy: { mode: 'fixed', environment_id: String(device.id) },
           model_policy: { mode: 'user_select' },
           agent_config: {},
-          system_prompt: 'Review the Issue on the designated device.',
+          system_prompt: 'Review a task on the selected device.',
         },
         cloud.authToken,
         201
       )
-      return createAgent(name, deviceBot.id)
+      return createAgent(name, worker.id)
     },
     leader,
   }

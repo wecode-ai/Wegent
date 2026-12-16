@@ -1,4 +1,10 @@
 {
+  "projectWorkbench": {
+    "issue": "Issue details",
+    "settings": "Workbenches",
+    "action": "Manage workbenches",
+    "members": "Select a project member"
+  },
   "workbench": {
     "agent_creator_acp_requires_device": "Choose the device that has the ACP tool you want to use.",
     "agent_creator_model": "Model",

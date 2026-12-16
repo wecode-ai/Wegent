@@ -157,7 +157,9 @@ async function parseError(response: Response): Promise<ApiError> {
   return new ApiError(message, response.status, errorCode, detail)
 }
 
-export function createHttpClient(options: HttpClientOptions): HttpClient {
+export function createHttpClient(options: HttpClientOptions): HttpClient & {
+  requestJson<T>(endpoint: string, init?: RequestInit): Promise<T>
+} {
   const getToken = options.getToken ?? defaultGetToken
   let cacheToken: string | null | undefined
   let cacheScope = 0
@@ -188,21 +190,25 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
         )
       }
     }
+    const diagnosticPath = endpoint.replace(
+      /^\/v1\/workbench-sessions\/[^/]+/,
+      '/v1/workbench-sessions/:session'
+    )
     const logContext = {
       requestId,
       method,
       baseUrl: options.baseUrl,
-      endpoint,
+      endpoint: diagnosticPath,
       startedAt,
     }
     const slowTimer = window.setTimeout(() => {
       console.warn(
-        `[Wework] HTTP ${method} ${endpoint} is still pending after ${SLOW_HTTP_REQUEST_MS}ms.`,
+        `[Wework] HTTP ${method} ${diagnosticPath} is still pending after ${SLOW_HTTP_REQUEST_MS}ms.`,
         requestLogFields(logContext, { phase: 'waiting_for_response' })
       )
     }, SLOW_HTTP_REQUEST_MS)
     console.debug(
-      `[Wework] HTTP ${method} ${endpoint} started.`,
+      `[Wework] HTTP ${method} ${diagnosticPath} started.`,
       requestLogFields(logContext, { phase: 'request_started' })
     )
     let response: Response
@@ -227,7 +233,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
       window.clearTimeout(slowTimer)
       const report = signal?.aborted ? console.debug : console.warn
       report(
-        `[Wework] HTTP ${method} ${endpoint} ${signal?.aborted ? 'cancelled' : 'failed'}.`,
+        `[Wework] HTTP ${method} ${diagnosticPath} ${signal?.aborted ? 'cancelled' : 'failed'}.`,
         requestLogFields(logContext, {
           phase: 'transport',
           error: errorDetails(error),
@@ -239,7 +245,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
     const elapsedMs = Math.round(nowMs() - startedAt)
     const backendRequestId = response.headers?.get?.('X-Request-ID') || null
     console.debug(
-      `[Wework] HTTP ${method} ${endpoint} completed in ${elapsedMs}ms.`,
+      `[Wework] HTTP ${method} ${diagnosticPath} completed in ${elapsedMs}ms.`,
       requestLogFields(logContext, {
         phase: 'response_received',
         status: response.status,
@@ -248,7 +254,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
     )
     if (elapsedMs >= SLOW_HTTP_REQUEST_MS) {
       console.warn(
-        `[Wework] HTTP ${method} ${endpoint} completed slowly in ${elapsedMs}ms.`,
+        `[Wework] HTTP ${method} ${diagnosticPath} completed slowly in ${elapsedMs}ms.`,
         requestLogFields(logContext, {
           phase: 'response_received',
           status: response.status,
@@ -357,6 +363,8 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
   }
 
   return {
+    requestJson: (endpoint, init = {}) =>
+      request(endpoint, init, { signal: init.signal ?? undefined }),
     getCacheScope() {
       const token = getToken()
       if (cacheToken !== token) {
