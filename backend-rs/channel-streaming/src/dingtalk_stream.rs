@@ -16,8 +16,8 @@
 //! 3. `_may_update_display` takes the 500 ms `:display-lock`, and the lease is
 //!    released with the lock's Lua script;
 //! 4. the terminal event repeats the lease, saves the final answer and the
-//!    terminal marker, deletes the per-card streaming keys, then the base
-//!    service removes the shared key and the callback info.
+//!    terminal marker, deletes the per-card streaming keys, then removes
+//!    the shared key and callback info if they still belong to this turn.
 //!
 //! The card HTTP transport ([`super::dingtalk_card`]) writes the rendered
 //! content through the DingTalk OpenAPI while the writer lease is held, in
@@ -29,6 +29,7 @@ use std::time::Duration;
 use brz_redis::{Redis, RedisBytes, SetExpiration, SetOptions};
 use serde_json::{Map, Value, json};
 
+use super::channel::parse_callback_document;
 use super::dingtalk_card::{BuiltinCardRef, CardRef, CardStream};
 use super::dingtalk_card_inbox::{CARD_BINDING_TTL_SECONDS, binding_key};
 use wegent_backend_persistence::redis_lock::{RELEASE_SCRIPT, RELEASE_SHA};
@@ -174,7 +175,27 @@ pub(crate) async fn finish<R: Redis, C: CardStream>(
         }
         return true;
     }
-    let _ = read_truthy(redis, &keys.terminal).await;
+    // EVAL reads the writer. A read replica could still miss the previous
+    // holder's terminal marker after this caller acquires the writer lease.
+    match redis
+        .eval::<_, _, _, i64>(
+            "return redis.call('EXISTS', KEYS[1])",
+            [keys.terminal.as_str()],
+            [] as [&str; 0],
+        )
+        .await
+    {
+        Ok(0) => {}
+        outcome => {
+            if let Err(error) = outcome {
+                tracing::warn!(%error, "DingTalk terminal marker read failed");
+            } else {
+                clear_finished_callback(redis, task_key, &keys.base, callback_info).await;
+            }
+            release_writer(redis, &keys.writer, &token).await;
+            return false;
+        }
+    }
     let content = final_content(result, status, error);
     // `_save_final_answer`: SET the authoritative answer, then refresh its TTL.
     let _ = redis.set(keys.answer.as_str(), content.as_str()).await;
@@ -203,13 +224,41 @@ pub(crate) async fn finish<R: Redis, C: CardStream>(
         ])
         .await;
     release_writer(redis, &keys.writer, &token).await;
-    // `_remove_emitter` deletes the base shared streaming key, not the
-    // per-card key derived from it.
-    let _ = redis.del_many([keys.base.as_str()]).await;
-    // `delete_callback_info`.
-    let callback_key = format!("channel:task_callback:dingtalk:{task_key}");
-    let _ = redis.del_many([callback_key.as_str()]).await;
+    clear_finished_callback(redis, task_key, &keys.base, callback_info).await;
     true
+}
+
+async fn clear_finished_callback<R: Redis>(
+    redis: &R,
+    task_key: &str,
+    base_key: &str,
+    finished: &Value,
+) {
+    let callback_key = format!("channel:task_callback:dingtalk:{task_key}");
+    let Ok(Some(raw)) = redis.get::<_, String>(callback_key.as_str()).await else {
+        return;
+    };
+    let Some(current) = parse_callback_document(raw.as_bytes()) else {
+        return;
+    };
+    if current["card_instance_id"] != finished["card_instance_id"]
+        || current["card_subtask_id"] != finished["card_subtask_id"]
+        || current["text_only"] == true
+    {
+        return;
+    }
+    // A new round can register during the card HTTP calls or after the read
+    // above. Compare the raw Redis value atomically before clearing either key.
+    let result: brz_redis::RedisResult<i64> = redis
+        .eval(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1], KEYS[2]) end return 0",
+            [callback_key.as_str(), base_key],
+            [raw],
+        )
+        .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "DingTalk callback cleanup failed");
+    }
 }
 
 /// `_call_card("update")` then `finish`/`fail`, logging delivery failures the
@@ -329,17 +378,15 @@ async fn flush_answer<R: Redis>(redis: &R, keys: &CardKeys, content: &str) -> Op
         return None;
     }
     let _ = redis.expire(keys.answer.as_str(), STATE_TTL_SECONDS).await;
+    if !allow_display(redis, keys).await {
+        return None;
+    }
     // `_redis_get_answer`.
     let answer = redis
         .get::<_, RedisBytes>(keys.answer.as_str())
         .await
         .ok()
         .flatten();
-    // `_may_update_display`.
-    let allowed = allow_display(redis, keys).await;
-    if !allowed {
-        return None;
-    }
     let display = answer
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .filter(|value| !value.is_empty())
@@ -700,6 +747,23 @@ mod tests {
             R::from_redis_value(&RedisValue::Int(1))
         }
 
+        async fn eval<S, K, A, R>(&self, script: S, _keys: K, _args: A) -> RedisResult<R>
+        where
+            S: EncodeRedisArg + Send,
+            K: EncodeRedisArgs + Send,
+            A: EncodeRedisArgs + Send,
+            R: FromRedisValue + Send,
+        {
+            let mut command = cmd("EVAL");
+            command.arg_encoded(script)?;
+            assert_eq!(
+                command.arg_at(1),
+                Some(b"return redis.call('EXISTS', KEYS[1])".as_slice())
+            );
+            self.record("EVAL");
+            R::from_redis_value(&RedisValue::Int(0))
+        }
+
         async fn command<R>(&self, command: Cmd) -> RedisResult<R>
         where
             R: FromRedisValue + Send,
@@ -801,7 +865,7 @@ mod tests {
         assert_eq!(
             redis.ops(),
             vec![
-                "GET", "SET", "GET", "GET", "SET", "APPEND", "EXPIRE", "GET", "SET", "EVALSHA"
+                "GET", "SET", "GET", "GET", "SET", "APPEND", "EXPIRE", "SET", "GET", "EVALSHA"
             ]
         );
         // `_flush_pending` writes the displayed content while the lease is held.
@@ -828,17 +892,15 @@ mod tests {
         assert_eq!(
             redis.ops(),
             vec![
-                "SET", "GET", "SET", "EXPIRE", "GET", "SET", "DEL", "EVALSHA", "DEL", "DEL"
+                "SET", "EVAL", "SET", "EXPIRE", "GET", "SET", "DEL", "EVALSHA", "GET"
             ]
         );
         // `_finish_card` updates then finishes the card, then `mark_card_ready`
         // reads the binding before the terminal marker is written.
         assert_eq!(card.calls(), vec!["update", "finish"]);
-        // The first DEL clears the per-card state; `_remove_emitter` then
-        // deletes the BASE shared key, and `delete_callback_info` removes the
-        // registry entry.
+        // A missing callback leaves the shared key alone.
         let deleted = redis.deleted.lock().unwrap().clone();
-        assert_eq!(deleted.len(), 3);
+        assert_eq!(deleted.len(), 1);
         assert_eq!(
             deleted[0],
             vec![
@@ -849,14 +911,101 @@ mod tests {
                     .to_string(),
             ]
         );
-        assert_eq!(
-            deleted[1],
-            vec!["channel:streaming_content:runtime:dev:local".to_string()]
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit disposable WEGENT_TEST_REDIS_ADDRESS"]
+    async fn a_finishing_card_preserves_the_next_turn_registered_during_delivery()
+    -> anyhow::Result<()> {
+        use brz_redis::RedisService;
+
+        struct ReplacingCard<'a> {
+            redis: &'a RedisService,
+            callback_key: &'a str,
+            next_callback: &'a str,
+        }
+
+        impl CardStream for ReplacingCard<'_> {
+            async fn update(&self, _: &CardRef<'_>, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn finish(&self, _: &CardRef<'_>, _: &str) -> Result<(), String> {
+                self.redis
+                    .set(self.callback_key, self.next_callback)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+
+            async fn fail(&self, _: &CardRef<'_>, _: &str) -> Result<(), String> {
+                panic!("expected successful completion")
+            }
+        }
+
+        let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
+        assert!(address.ip().is_loopback());
+        let redis = RedisService::single(address.to_string()).await?;
+        let task_key = random_token();
+        let callback_key = format!("channel:task_callback:dingtalk:{task_key}");
+        let base_key = format!("channel:streaming_content:{task_key}");
+        let mut finished = card_info();
+        finished["card_subtask_id"] = json!(9_007_199_254_740_992_i64);
+        let mut next = finished.clone();
+        next["card_instance_id"] = json!("card-test-2");
+        next["card_subtask_id"] = json!(9_007_199_254_740_993_i64);
+        let stored_next = json!(serde_json::to_string(&next)?).to_string();
+        redis.set(&callback_key, finished.to_string()).await?;
+        redis.set(&base_key, "ongoing").await?;
+
+        let transport = ReplacingCard {
+            redis: &redis,
+            callback_key: &callback_key,
+            next_callback: &stored_next,
+        };
+        assert!(
+            finish(
+                &redis,
+                &transport,
+                &task_key,
+                &finished,
+                "COMPLETED",
+                None,
+                None
+            )
+            .await
         );
         assert_eq!(
-            deleted[2],
-            vec!["channel:task_callback:dingtalk:runtime:dev:local".to_string()]
+            redis.get::<_, String>(&callback_key).await?.as_deref(),
+            Some(stored_next.as_str())
         );
+        assert_eq!(
+            redis.get::<_, String>(&base_key).await?.as_deref(),
+            Some("ongoing")
+        );
+
+        let duplicate = RecordingCard::default();
+        assert!(
+            !finish(
+                &redis,
+                &duplicate,
+                &task_key,
+                &finished,
+                "COMPLETED",
+                None,
+                None
+            )
+            .await
+        );
+        assert!(duplicate.calls().is_empty());
+        assert_eq!(
+            redis.get::<_, String>(&callback_key).await?,
+            Some(stored_next)
+        );
+
+        clear_finished_callback(&redis, &task_key, &base_key, &next).await;
+        assert_eq!(redis.get::<_, String>(&callback_key).await?, None);
+        assert_eq!(redis.get::<_, String>(&base_key).await?, None);
+        Ok(())
     }
 
     #[tokio::test]

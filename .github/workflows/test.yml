@@ -249,6 +249,7 @@ jobs:
           set -o pipefail
           cargo test --locked --test device_heartbeat_redis -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/device-heartbeat-redis.log
           cargo test --locked --lib im_callback_redis_tests -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/im-callback-redis.log
+          cargo test --locked -p wegent-channel-streaming --lib a_finishing_card_preserves_the_next_turn_registered_during_delivery -- --ignored
 
       - name: Verify streaming activity recovery with Redis
         working-directory: backend-rs
