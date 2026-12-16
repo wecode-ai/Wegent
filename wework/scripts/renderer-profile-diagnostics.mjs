@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { SourceMap } from 'node:module'
-import { availableParallelism, loadavg } from 'node:os'
+import { availableParallelism, cpus, freemem, loadavg } from 'node:os'
 import { execFile } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
@@ -270,7 +270,13 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
 }
 
 export async function readRendererCpuDiagnostics(command) {
-  const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
+  // Compare cumulative counters at phase boundaries. Load averages span earlier build work.
+  const system = {
+    availableParallelism: availableParallelism(),
+    loadAverage: loadavg(),
+    freeMemoryBytes: freemem(),
+    cpuTimesMs: cpus().map(cpu => cpu.times),
+  }
   try {
     const { metrics } = await withTimeout(
       command('Performance.getMetrics'),
