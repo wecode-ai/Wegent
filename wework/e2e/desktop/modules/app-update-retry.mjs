@@ -4,6 +4,17 @@ import { DEFAULT_STEP_TIMEOUT_MS, resultDir as defaultResultDir } from './shared
 import { waitForUpdatePreparation } from './update-preparation-progress.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
+async function openSidebarAccountMenu(control) {
+  const sidebar = '[data-testid="desktop-sidebar"]'
+  await control.command('waitFor', `${sidebar}[aria-hidden]`)
+  if ((await control.command('getAttribute', sidebar, { value: 'aria-hidden' })) === 'true') {
+    await control.command('clickWhenEnabled', '[data-testid="expand-sidebar-button"]', {
+      visible: true,
+    })
+  }
+  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', { visible: true })
+}
+
 async function withMainRendererDevtools(directory, timeoutMs, run) {
   let client
   let target
@@ -116,14 +127,7 @@ export async function verifyAppUpdateRetry(
     /Release download failed: HTTP 503/
   )
   await control.command('navigate', 'body', { value: '/' })
-  const sidebar = '[data-testid="desktop-sidebar"]'
-  await control.command('waitFor', `${sidebar}[aria-hidden]`)
-  if ((await control.command('getAttribute', sidebar, { value: 'aria-hidden' })) === 'true') {
-    await control.command('clickWhenEnabled', '[data-testid="expand-sidebar-button"]', {
-      visible: true,
-    })
-  }
-  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', { visible: true })
+  await openSidebarAccountMenu(control)
   await control.command('clickWhenEnabled', '[data-testid="app-update-error-details-button"]')
   const dialog = '[data-testid="app-update-error-dialog"]'
   const copyButton = '[data-testid="app-update-error-copy"]'
@@ -333,7 +337,8 @@ export async function verifyAppUpdateRetry(
   } finally {
     await control.command('setMainWindowSize', 'body', { value: previousSize })
   }
-  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', { visible: true })
+  // Restoring a narrow window can auto-collapse the sidebar again.
+  await openSidebarAccountMenu(control)
   await control.command('clickWhenEnabled', '[data-testid="about-menu-button"]', { visible: true })
   await control.command('waitFor', button, { visible: true, enabled: true })
   const requestCount = requests.length
