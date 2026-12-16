@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models.delivery import LoopItem, ProjectChatAgent, loop_datetime_is_unset
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
+from app.models.user import User
 from app.schemas.project_chat import LoopItemExecutionManagerStatus
 from app.services.collaboration_human_assignments import (
     collaboration_human_assignment_status,
@@ -130,6 +131,8 @@ def project_collaboration_manager_activity(
         ):
             raise HTTPException(409, "Manager round is no longer active")
         reply = require_manager_reply(db, dispatch, reply_id)
+        if reply.status not in {"claimed", "running", "completed"}:
+            raise HTTPException(409, "Manager reply is no longer resumable")
     if values.refresh_runtime_profiles:
         if not last_batch and any(
             row.id > previous.id
@@ -207,12 +210,20 @@ def _refresh_runtime_profiles(
         ) from exc
     manager = payload if batch_id else payload["managerRuntimeRequest"]
     request = manager["executionRequest"]
+    # The device supplies runtime credentials, but a resumed comment still
+    # acts as the admitted commenter, matching the initial device pull.
+    actor_id, actor_name = request["user_id"], request["user_name"]
+    if batch_id and actor_id != dispatch.assigner_user_id:
+        commenter = db.get(User, dispatch.assigner_user_id)
+        if not commenter:
+            raise HTTPException(403, "Manager reply author is unavailable")
+        actor_id, actor_name = commenter.id, commenter.user_name
     return {
         "manager_callback_token": create_task_token(
             task_id=0,
             subtask_id=batch_id,
-            user_id=request["user_id"],
-            user_name=request["user_name"],
+            user_id=actor_id,
+            user_name=actor_name,
             project_group_execution=True,
             device_manager_execution_id=dispatch.id,
         ),

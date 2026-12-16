@@ -12,7 +12,7 @@ import logging
 import tempfile
 import uuid
 from datetime import datetime, timezone
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 from fastapi import HTTPException, status
 from sqlalchemy import (
@@ -2777,6 +2777,7 @@ class LoopItemService:
         values: LoopItemAssign,
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        on_agent_enqueued: Callable[[Session], None] | None = None,
         assignment_comment_id: str | None = None,
         commit: bool = True,
     ) -> LoopItem:
@@ -2915,6 +2916,7 @@ class LoopItemService:
                     automation_context=effective_automation_context,
                     instruction=instruction,
                     cancel_existing=False,
+                    on_agent_enqueued=on_agent_enqueued,
                 )
                 if assignment_created or automation_run_requested
                 else []
@@ -4448,6 +4450,7 @@ class LoopItemService:
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
         cancel_existing: bool = True,
+        on_agent_enqueued: Callable[[Session], None] | None = None,
     ) -> list:
         """Synchronize execution records for one assignment.
 
@@ -4500,6 +4503,8 @@ class LoopItemService:
                 automation_context=automation_context,
                 instruction=instruction,
             )
+            if on_agent_enqueued:
+                on_agent_enqueued(db)
         elif target_type == "team" and team is not None:
             loop_item_execution_service.create_for_team_assignment(
                 db,

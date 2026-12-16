@@ -645,8 +645,8 @@ def _verify_reply_handoff(s, reply, root, monkeypatch, handoff: str) -> None:
         "build_executor_runtime_payload",
         lambda *args, **kwargs: {
             "executionRequest": {
-                "user_id": s.member.id,
-                "user_name": s.member.user_name,
+                "user_id": s.owner.id,
+                "user_name": s.owner.user_name,
             },
             "runtimeHandle": {"collaborationMemberRuntimeProfiles": []},
         },
@@ -660,12 +660,29 @@ def _verify_reply_handoff(s, reply, root, monkeypatch, handoff: str) -> None:
         runtime_task_id=reply.runtime_task_id,
         refresh_runtime_profiles=True,
     )
+    if handoff == "batch":
+        for status in ("failed", "cancelled"):
+            reply.status = status
+            s.db.flush()
+            with pytest.raises(HTTPException) as rejected:
+                project_collaboration_manager_activity(
+                    s.db,
+                    project_id=s.project.id,
+                    user_id=s.owner.id,
+                    values=values.model_copy(
+                        update={"refresh_runtime_profiles": False}
+                    ),
+                )
+            assert rejected.value.status_code == 409
+        reply.status = "completed"
+        s.db.flush()
     planning, created, profiles = project_collaboration_manager_activity(
         s.db, project_id=s.project.id, user_id=s.owner.id, values=values
     )
     assert created
     callback = verify_task_token(profiles["manager_callback_token"])
     assert callback.user_id == s.member.id
+    assert callback.user_name == s.member.user_name
     assert callback.device_manager_execution_id == reply.id
     assert callback.subtask_id == batch.id
 

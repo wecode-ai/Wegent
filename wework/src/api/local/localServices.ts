@@ -3952,9 +3952,9 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
   ) => {
     // A fresh discussion has no conversation to resume. Never substitute the
     // device default for an Issue's user-selected model.
-    if (comment?.model && !runnerSelection && agent.modelPolicy?.mode === 'user_select') {
-      runnerSelection = { model: comment.model }
-    }
+    const inheritedModel =
+      !runnerSelection && agent.modelPolicy?.mode === 'user_select' ? comment?.model : undefined
+    if (inheritedModel) runnerSelection = { model: inheritedModel }
     const environments = agent.executionPolicy ? await assignment.environments() : []
     const catalog =
       agent.executionPolicy && requiresCloudModelCatalog(agent.modelPolicy, runnerSelection)
@@ -3977,12 +3977,14 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           throw new Error('RUNNER_MODEL_REQUIRED: select a model for this discussion')
         routing = resolveRunnerSelection(input)
       } catch (error) {
+        if (!(error instanceof Error)) throw error
+        const staleModel = inheritedModel && error.message.startsWith('RUNNER_MODEL_UNAVAILABLE:')
         if (
-          runnerSelection ||
-          !(error instanceof Error) ||
-          !/^(RUNNER_SELECTION_REQUIRED|RUNNER_MODEL_REQUIRED|ISSUE_RUNNER_CONFLICT):/.test(
-            error.message
-          )
+          !staleModel &&
+          (runnerSelection ||
+            !/^(RUNNER_SELECTION_REQUIRED|RUNNER_MODEL_REQUIRED|ISSUE_RUNNER_CONFLICT):/.test(
+              error.message
+            ))
         )
           throw error
         const recovery = error.message.startsWith('ISSUE_RUNNER_CONFLICT:')

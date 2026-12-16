@@ -1,3 +1,4 @@
+import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
@@ -2297,6 +2298,71 @@ describe('Wework collaboration workspace API', () => {
         execution_environment: executionEnvironment,
       })
     )
+  })
+
+  it('reselects a removed local model only when updating the saved automation choice', async () => {
+    const model = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'available',
+    } as const
+    const rule = {
+      id: 'rule',
+      version: 1,
+      targetKind: 'agent',
+      targetId: 'agent',
+      enabled: false,
+      runnerSelection: { model: { ...model, model_id: 'removed' } },
+    }
+    const project = {
+      id: 'local-project',
+      name: 'Local',
+      project_store: 'local',
+      version: 1,
+      automatic_processing_rules: [rule],
+    }
+    const updateCloudProject = vi.fn(async () => ({ ...project, version: 2 }))
+    const delivery = {
+      getCloudProject: async () => project,
+      updateCloudProject,
+    } as unknown as DeliveryApi
+    const details = {
+      localProjectChatAgentApi: {
+        list: async () => [
+          {
+            id: 'agent',
+            runtime: 'codex',
+            executionPolicy: { mode: 'fixed', environment_id: 'device' },
+            modelPolicy: { mode: 'user_select' },
+          },
+        ],
+        listRunnerEnvironments: async () => [
+          { id: 'device', project_authorized: true, status: 'online', models: [model] },
+        ],
+      },
+    } as unknown as ProjectSpaceDetailServices
+    const api = createLocalWorkspaceApi(delivery, 1, 'admin', null, details)!.automations!
+    const choose = vi.fn(async () => ({ model }))
+    const unregister = registerRunnerSelectionHandler(choose)
+    try {
+      await expect(
+        api.update(project.id, rule.id, {
+          version: 1,
+          enabled: true,
+          runnerSelection: { model: { ...model, model_id: 'invalid' } },
+        })
+      ).rejects.toThrow('RUNNER_MODEL_UNAVAILABLE')
+      expect(choose).not.toHaveBeenCalled()
+      expect(updateCloudProject).not.toHaveBeenCalled()
+      await expect(
+        api.update(project.id, rule.id, { version: 1, enabled: true })
+      ).resolves.toMatchObject({ enabled: true, runnerSelection: { model } })
+      expect(choose).toHaveBeenCalledOnce()
+      expect(updateCloudProject).toHaveBeenCalledOnce()
+    } finally {
+      unregister()
+    }
   })
 
   it('routes local automatic processing CRUD through the combined platform API', async () => {

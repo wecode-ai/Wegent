@@ -2,6 +2,7 @@ import {
   cloudRunnerModels,
   requiresCloudModelCatalog,
   resolveRunnerSelection,
+  runnerModelKey,
 } from '@wegent/collaboration'
 import { isKnownRuntimeProviderId } from '@/providers'
 import { requestRunnerSelection } from '@/lib/runner-selection'
@@ -410,7 +411,8 @@ export function createLocalWorkspaceApi(
   }
   const validateRunnerSelections = async (
     project: CollaborationProject,
-    rules: WorkspaceAutomationRule[]
+    rules: WorkspaceAutomationRule[],
+    previous?: WorkspaceAutomationRule
   ) => {
     if (!projectAgentApi) return
     const projectId = project.id
@@ -474,8 +476,17 @@ export function createLocalWorkspaceApi(
         try {
           resolveRunnerSelection({ ...input, selection: selection() })
         } catch (error) {
+          if (!(error instanceof Error)) throw error
+          const staleModel =
+            error.message.startsWith('RUNNER_MODEL_UNAVAILABLE:') &&
+            agent.modelPolicy.mode === 'user_select' &&
+            previous?.id === rule.id &&
+            previous.runnerSelection?.model &&
+            rule.runnerSelection?.model &&
+            runnerModelKey(previous.runnerSelection.model) ===
+              runnerModelKey(rule.runnerSelection.model)
           if (
-            !(error instanceof Error) ||
+            !staleModel &&
             !/^(AUTOMATION_RUNNER_REQUIRED|RUNNER_MODEL_REQUIRED):/.test(error.message)
           )
             throw error
@@ -519,10 +530,11 @@ export function createLocalWorkspaceApi(
   }
   const persistProjectAutomaticProcessingRules = async (
     project: CollaborationProject,
-    rules: WorkspaceAutomationRule[]
+    rules: WorkspaceAutomationRule[],
+    previous?: WorkspaceAutomationRule
   ) => {
     const projectId = project.id
-    await validateRunnerSelections(project, rules)
+    await validateRunnerSelections(project, rules, previous)
     const updated = await delivery.projects.update(projectId, {
       version: project.version,
       automaticProcessingRules: rules,
@@ -602,7 +614,8 @@ export function createLocalWorkspaceApi(
       }
       await persistProjectAutomaticProcessingRules(
         project,
-        rules.map(rule => (rule.id === automationId ? updated : rule))
+        rules.map(rule => (rule.id === automationId ? updated : rule)),
+        current
       )
       return updated
     },

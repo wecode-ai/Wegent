@@ -605,7 +605,7 @@ async def assign_board_item(
         project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
         resolved_item_id = _item_id(db, token_info, item_id)
         current = _read_item(db, project, resolved_item_id, token_info.user_id)
-        runner, completed = (
+        runner, handoff = (
             prepare_manager_handoff(
                 db, token_info, project.id, resolved_item_id, assignee_id
             )
@@ -620,9 +620,14 @@ async def assign_board_item(
             notify_assignee=notify_assignee,
             notify_self=True,
         )
+        hooks = {"on_agent_enqueued": handoff} if handoff else {}
         if project.task_provider in {"github", "gitlab"}:
             external_loop_item_provider.assign(
-                db, resolved_item_id, token_info.user_id, values
+                db,
+                resolved_item_id,
+                token_info.user_id,
+                values,
+                **hooks,
             )
         else:
             loop_item_service.assign(
@@ -631,13 +636,16 @@ async def assign_board_item(
                 item_id=resolved_item_id,
                 user_id=token_info.user_id,
                 values=values,
+                **hooks,
             )
-        if completed:
+        if handoff and handoff.completed:
             from app.services.loop_item_executions.service import (
                 loop_item_execution_service,
             )
 
-            loop_item_execution_service.publish_terminal_projection(db, completed)
+            loop_item_execution_service.publish_terminal_projection(
+                db, handoff.completed
+            )
         return _read_item(db, project, resolved_item_id, token_info.user_id)
 
 

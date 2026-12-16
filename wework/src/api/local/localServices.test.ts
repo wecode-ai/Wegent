@@ -1,3 +1,4 @@
+import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'
@@ -247,6 +248,12 @@ describe('createLocalAppServices', () => {
     { prepared: false, source: undefined, pendingModel: false },
     { prepared: true, source: undefined, pendingModel: true },
   ])('snapshots local assignment runtimes with %j', async ({ prepared, source, pendingModel }) => {
+    const removed = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'removed',
+    } as const
     const assignmentModelName = pendingModel ? 'local-model:assignment-pending' : 'gpt-5.6-sol'
     if (pendingModel) {
       saveLocalModelConfig({
@@ -392,7 +399,20 @@ describe('createLocalAppServices', () => {
       if (method === 'runtime.codex.catalog.custom.write') return {}
       if (method === 'runtime.codex.app_server.restart') return { restarted: true }
       if (method === 'projects.get') return project
-      if (method === 'todos.get') return task
+      if (method === 'todos.get')
+        return params?.comment_agent_id ? { ...task, comment_model: removed } : task
+      if (method === 'todos.comment.list')
+        return params?.after_sequence === 0
+          ? [
+              {
+                message_id: 'trigger',
+                sequence_number: 1,
+                content: 'Review',
+                metadata: { mentions: [{ type: 'agent', id: 'reviewer' }] },
+              },
+            ]
+          : []
+      if (method === 'executions.enqueue') return {}
       if (method === 'runtime.runner.catalog') {
         return {
           runtimes: ['codex'],
@@ -410,6 +430,11 @@ describe('createLocalAppServices', () => {
       if (method === 'chat_agents.list') {
         return params?.project_id === 'project-1'
           ? [
+              {
+                ...agent('reviewer', 'Reviewer', 'reviewer-mcp'),
+                execution_policy: { mode: 'fixed', environment_id: 'local-device' },
+                model_policy: { mode: 'user_select' },
+              },
               agent('worker', 'Worker', 'worker-mcp', 'project-1', [
                 { name: assignmentModelName, type: 'runtime', namespace: 'default' },
                 { name: 'gpt-5.6-luna', type: 'runtime', namespace: 'default' },
@@ -589,6 +614,37 @@ describe('createLocalAppServices', () => {
         runnerSelection: { recovery_from_environment_id: 'local-device' },
       },
     })
+    if (source === 'native') {
+      const choose = vi.fn(async () => ({ model: { ...removed, model_id: assignmentModelName } }))
+      const unregister = registerRunnerSelectionHandler(choose)
+      try {
+        const input = {
+          projectId: 'project-1',
+          taskId: 'LOCAL-1',
+          triggerMessageId: 'trigger',
+          attachmentIds: [],
+        }
+        const execute = services.localProjectChatClient!.executeTaskComment!
+        await expect(execute({ ...input, runnerSelection: { model: removed } })).rejects.toThrow(
+          'RUNNER_MODEL_UNAVAILABLE'
+        )
+        expect(choose).not.toHaveBeenCalled()
+        await execute(input)
+        expect(choose).toHaveBeenCalledOnce()
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({ model_id: assignmentModelName }),
+              }),
+            }),
+          })
+        )
+      } finally {
+        unregister()
+      }
+    }
   })
 
   test('resolves a hidden cloud assignment model for its execution fields', async () => {

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Select a runner for ordinary assignments made by a device manager."""
+from dataclasses import dataclass, field
+
 from sqlalchemy.orm import Session
 
 from app.mcp_server.auth import MCPAuthInfo
@@ -15,17 +17,44 @@ from app.services.collaboration_group_execution import (
 )
 from app.services.collaboration_revocation import execution_authorized
 from app.services.issue_coordination import (
+    authorize_manager_turn,
     coordination_activity,
-    require_manager_reply,
+    manager_round_turn,
 )
+from app.services.loop_item_executions.runtime_identity import execution_runtime_turn_id
 from app.services.loop_item_executions.service import loop_item_execution_service
 from app.services.project_chat.service import compiled_bot_config
 from app.services.runner_routing import group_member_selection
 
 
+@dataclass
+class ManagerHandoff:
+    """Release the initial dispatch after enqueue, publish only after commit."""
+
+    dispatch: LoopItemExecution
+    root: ProjectChatMessage | None
+    completed: LoopItemExecution | None = field(default=None, init=False)
+
+    def __call__(self, db: Session) -> None:
+        dispatch, root = self.dispatch, self.root
+        completed = loop_item_execution_service.complete(
+            db,
+            execution_id=dispatch.id,
+            expected_status=dispatch.status,
+            expected_version=dispatch.version,
+            commit=False,
+            termination_reason="manager_assignment",
+        )
+        if not completed or completed.status != "completed":
+            raise ValueError("Manager dispatch changed during assignment")
+        if root:
+            root.status = "completed"
+        self.completed = completed
+
+
 def prepare_manager_handoff(
     db: Session, auth: MCPAuthInfo, project_id: int, item_id: str, agent_id: str
-) -> tuple[RunnerSelection | None, LoopItemExecution | None]:
+) -> tuple[RunnerSelection | None, ManagerHandoff | None]:
     """Retain choices for the signed manager's own group on an ordinary handoff."""
     if auth.auth_type != "task" or not auth.device_manager_execution_id:
         return None, None
@@ -60,6 +89,14 @@ def prepare_manager_handoff(
     if context.get("dispatch_protocol_version") != 2:
         return None, None
     group = collaboration_group_snapshot_for_dispatch(item=item, execution=dispatch)
+    root = _require_active_manager(db, auth, item, dispatch, execution)
+    # Ordinary assignments share the project_robot scope, even for agents
+    # outside the group. Only group members may inherit the runner.
+    handoff = (
+        None
+        if parent_id or dispatch.execution_environment == "wegent"
+        else ManagerHandoff(dispatch, root)
+    )
     agent = db.get(ProjectChatAgent, agent_id)
     if (
         not agent
@@ -69,32 +106,14 @@ def prepare_manager_handoff(
             for ref in group.get("members", [])
         )
     ):
-        return None, None
-    root = _require_active_manager(db, auth, item, dispatch, execution)
+        return None, handoff
     config = compiled_bot_config(db, agent, execution_user_id=auth.user_id)
     runner = (
         RunnerSelection.model_validate(group_member_selection(config, selection))
         if selection and config.get("execution_policy")
         else None
     )
-    # Ordinary assignments share the Issue's project_robot scope. Release it
-    # in the same transaction that enqueues the successor. Comment continuations
-    # have their own scope and are finalized by their runtime.
-    if parent_id or dispatch.execution_environment == "wegent":
-        return runner, None
-    completed = loop_item_execution_service.complete(
-        db,
-        execution_id=dispatch.id,
-        expected_status=dispatch.status,
-        expected_version=dispatch.version,
-        commit=False,
-        termination_reason="manager_assignment",
-    )
-    if not completed or completed.status != "completed":
-        raise ValueError("Manager dispatch changed during assignment")
-    if root:
-        root.status = "completed"
-    return runner, completed
+    return runner, handoff
 
 
 def _require_active_manager(
@@ -106,44 +125,46 @@ def _require_active_manager(
 ) -> ProjectChatMessage | None:
     if not execution_authorized(db, dispatch):
         raise ValueError("Manager dispatch authority revoked")
-    reply = (
-        require_manager_reply(db, dispatch, execution.id)
-        if execution.id != dispatch.id
-        else None
-    )
     root = coordination_activity(
         db, item, dispatch.runtime_origin_context["dispatch_id"], for_update=True
     )
-    if root and root.status != "active":
-        raise ValueError("Manager dispatch has finished")
-    active_reply = (
-        root.metadata_json.get("manager_reply_execution_id") if root else None
-    )
-    if reply is None:
+    if execution.id == dispatch.id:
         if (
             dispatch.executor_owner_user_id != auth.user_id
             or dispatch.status not in {"claimed", "running"}
-            or active_reply
+            or (
+                root
+                and (
+                    root.status != "active"
+                    or root.metadata_json.get("manager_reply_execution_id")
+                )
+            )
         ):
             raise ValueError("Manager execution is no longer current")
         return root
-    if not root or active_reply != reply.id or auth.user_id != reply.assigner_user_id:
-        raise ValueError("Manager reply is no longer current")
-    if not auth.subtask_id:
-        if reply.status not in {"claimed", "running"}:
-            raise ValueError("Manager reply is no longer active")
-        return root
-    batch = db.get(
-        ProjectChatMessage,
-        auth.subtask_id,
-        populate_existing=True,
-        with_for_update=True,
+
+    if not root or auth.task_id != 0 or dispatch.execution_environment == "wegent":
+        raise ValueError("Manager reply is unavailable")
+    # The signed task binds a reply execution and optionally a specific batch.
+    # Admit the first write through the same comment-order checks as batch creation.
+    turn = execution_runtime_turn_id(execution)
+    if auth.subtask_id:
+        batch = db.get(ProjectChatMessage, auth.subtask_id)
+        if not batch or root.status != "active":
+            raise ValueError("Manager round is no longer current")
+        turn = manager_round_turn(batch)
+    authorize_manager_turn(
+        db,
+        root,
+        item,
+        dispatch,
+        user_id=auth.user_id,
+        task_id=auth.task_id,
+        subtask_id=auth.subtask_id,
+        device_execution_id=execution.id,
+        runtime_task=execution.runtime_task_id,
+        turn=turn,
     )
-    if (
-        not batch
-        or root.metadata_json.get("last_batch") != batch.message_id
-        or batch.metadata_json.get("manager_reply_execution_id") != reply.id
-        or reply.status not in {"claimed", "running", "completed"}
-    ):
-        raise ValueError("Manager round is no longer current")
+    if root.status != "active":
+        raise ValueError("Manager dispatch has finished")
     return root
