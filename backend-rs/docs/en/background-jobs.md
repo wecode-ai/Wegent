@@ -43,6 +43,12 @@ This table groups execution families. Exact kinds are defined by the public and 
 
 The Python source has no reachable server consumer for managed Team queue entries. This migration preserves that boundary. Managed execution of an existing Task continues through its original task entry point.
 
+## Troubleshooting unclaimed executions
+
+Check the startup event `Runtime queue refresh configuration`. Devices pull work from Redis ready queues. Cross-process enqueue and redispatch require a scheduler and worker running `robot_queue.refresh_ready` or the refresh performed by `app.tasks.robot_queue_tasks.scan_robot_queue`. For explicit job lists, check the instances responsible for refresh.
+
+Correlate `Runtime dispatch ready` and `Queued Runtime execution claimed` by `execution_id`. The first event records a change of target after insertion into the ready queue. Enable DEBUG for the `robot::wake` and `socketio::device_pull` modules to see reasons for repeated dispatch blocks and skipped pulls. Empty pulls can only be correlated by device.
+
 ## Data and failure contracts
 
 Business tables, Task/Subtask JSON, document generations, existing cursors, cancellation markers and complete business lock keys remain compatible. Native Rust job storage uses the separate `wegent:rs:schedule:v1` namespace. Python tasks continue to use their existing Celery queues. Rust workers neither consume those queues nor parse Celery messages, and Celery workers do not consume the native Rust job store.
