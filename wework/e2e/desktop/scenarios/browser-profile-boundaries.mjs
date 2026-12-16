@@ -222,6 +222,10 @@ export async function verifyBrowserBoundariesAndBookmarks({
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-browse"]', visible)
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-browse-inherit"]', visible)
   await control.command('waitFor', '[data-testid="browser-rule-browse"]:not(:disabled)', visible)
+  // Pre-allow camera in the same dialog session so step 3f can acquire and then revoke a live stream.
+  await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera"]', visible)
+  await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera-allow"]', visible)
+  await control.command('waitFor', '[data-testid="browser-rule-camera"]:not(:disabled)', visible)
   await control.command('click', '[data-testid="browser-permissions-dialog-close"]')
   await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', {
     visible: false,
@@ -515,26 +519,19 @@ export async function verifyBrowserBoundariesAndBookmarks({
     ),
     `Expected BFCache-restored tab to be retained as unsaved_input: ${JSON.stringify(bfProtected)}`
   )
-  await run('browser_navigate', { tabId: bfTab.tabId, url: bfcacheUrlB, timeoutMs: 8_000 })
-  const bfFinished = await run('browser_finish_tabs', { keep: [] })
-  assert.ok(bfFinished.closed.includes(bfTab.tabId))
-
   // 3e. Subframe (same-origin iframe) form draft must also protect temporary tabs from AI cleanup.
+  // Reuse bfTab across 3e and 3f to avoid spawning extra Chromium webview processes during E2E.
   const iframeDraftUrl = `${originUrl}${IFRAME_DRAFT_PATH}`
-  const iframeTab = await run('browser_new_tab', {
-    url: iframeDraftUrl,
-    temporary: true,
-    timeoutMs: 8_000,
-  })
-  await run('browser_select_tab', { tabId: iframeTab.tabId })
+  await run('browser_select_tab', { tabId: bfTab.tabId })
+  await run('browser_navigate', { tabId: bfTab.tabId, url: iframeDraftUrl, timeoutMs: 8_000 })
   await waitForInputValue(
     control,
     iframeDraftUrl,
     timeoutMs,
-    'Temporary iframe draft tab did not become active'
+    'Temporary tab did not navigate to iframe draft fixture'
   )
   const iframeInspect = await run('browser_inspect', {
-    tabId: iframeTab.tabId,
+    tabId: bfTab.tabId,
     interactiveOnly: true,
   })
   const focusIframeButton = iframeInspect.nodes.find(
@@ -542,17 +539,13 @@ export async function verifyBrowserBoundariesAndBookmarks({
   )
   assert.ok(focusIframeButton, 'Expected Focus iframe button on iframe draft fixture')
   await run('browser_click', {
-    tabId: iframeTab.tabId,
+    tabId: bfTab.tabId,
     documentId: iframeInspect.documentId,
     ref: focusIframeButton.ref,
   })
-  const iframeLogicalLabel = await control.command('getAttribute', ACTIVE_BROWSER_PANEL, {
-    value: 'data-embedded-browser-label',
-  })
-  assert.ok(iframeLogicalLabel, 'Expected iframe draft panel to expose its logical label')
-  await control.command('pressWindowKey', 'body', { key: '9', value: iframeLogicalLabel })
+  await control.command('pressWindowKey', 'body', { key: '9', value: bfLogicalLabel })
   await waitForValue(
-    () => run('browser_tab', { tabId: iframeTab.tabId }),
+    () => run('browser_tab', { tabId: bfTab.tabId }),
     tab => tab?.title === 'Iframe:9',
     'Trusted keystroke did not reach same-origin iframe input',
     timeoutMs
@@ -567,43 +560,25 @@ export async function verifyBrowserBoundariesAndBookmarks({
   const iframeProtected = await run('browser_finish_tabs', { keep: [] })
   assert.ok(
     iframeProtected.retained?.some(
-      entry => entry.tabId === iframeTab.tabId && entry.reason === 'unsaved_input'
+      entry => entry.tabId === bfTab.tabId && entry.reason === 'unsaved_input'
     ),
     `Expected temporary tab with iframe draft to be retained as unsaved_input: ${JSON.stringify(iframeProtected)}`
   )
-  await run('browser_navigate', { tabId: iframeTab.tabId, url: bookmarkUrlB, timeoutMs: 8_000 })
-  const iframeFinished = await run('browser_finish_tabs', { keep: [] })
-  assert.ok(iframeFinished.closed.includes(iframeTab.tabId))
 
-  // 3f. Live media revocation: granting camera allows capture (protecting the tab as 'media'),
-  // and revoking camera via Permissions UI immediately stops the active track and clears protection.
+  // 3f. Live media revocation: camera was allowed in step 1, so getUserMedia enters live state
+  // (protecting the tab as 'media'); revoking camera via Permissions UI immediately stops the track,
+  // rejects re-acquisition, and clears media protection.
   const mediaCaptureUrl = `${originUrl}${MEDIA_CAPTURE_PATH}`
-  await control.command('click', MORE_BUTTON)
-  await control.command('clickWhenEnabled', '[data-testid="workspace-browser-site-item"]', visible)
-  await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', visible)
-  await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera"]', visible)
-  await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera-allow"]', visible)
-  await control.command('waitFor', '[data-testid="browser-rule-camera"]:not(:disabled)', visible)
-  await control.command('click', '[data-testid="browser-permissions-dialog-close"]')
-  await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', {
-    visible: false,
-    timeoutMs,
-  })
-
-  const mediaTab = await run('browser_new_tab', {
-    url: mediaCaptureUrl,
-    temporary: true,
-    timeoutMs: 8_000,
-  })
-  await run('browser_select_tab', { tabId: mediaTab.tabId })
+  await run('browser_select_tab', { tabId: bfTab.tabId })
+  await run('browser_navigate', { tabId: bfTab.tabId, url: mediaCaptureUrl, timeoutMs: 8_000 })
   await waitForInputValue(
     control,
     mediaCaptureUrl,
     timeoutMs,
-    'Temporary media capture tab did not become active'
+    'Temporary tab did not navigate to media capture fixture'
   )
   const mediaInspect = await run('browser_inspect', {
-    tabId: mediaTab.tabId,
+    tabId: bfTab.tabId,
     interactiveOnly: true,
   })
   const startCameraButton = mediaInspect.nodes.find(
@@ -611,12 +586,12 @@ export async function verifyBrowserBoundariesAndBookmarks({
   )
   assert.ok(startCameraButton, 'Expected Start camera button on media capture fixture')
   await run('browser_click', {
-    tabId: mediaTab.tabId,
+    tabId: bfTab.tabId,
     documentId: mediaInspect.documentId,
     ref: startCameraButton.ref,
   })
   await waitForValue(
-    () => run('browser_tab', { tabId: mediaTab.tabId }),
+    () => run('browser_tab', { tabId: bfTab.tabId }),
     tab => tab?.title === 'Media:live',
     'Camera getUserMedia track did not enter live state after allow rule',
     timeoutMs
@@ -630,76 +605,37 @@ export async function verifyBrowserBoundariesAndBookmarks({
   )
   const mediaProtected = await run('browser_finish_tabs', { keep: [] })
   assert.ok(
-    mediaProtected.retained?.some(
-      entry => entry.tabId === mediaTab.tabId && entry.reason === 'media'
-    ),
+    mediaProtected.retained?.some(entry => entry.tabId === bfTab.tabId && entry.reason === 'media'),
     `Expected temporary tab with active camera stream to be retained as media: ${JSON.stringify(mediaProtected)}`
   )
 
-  // Revoke camera permission from the Permissions UI on the foreground tab (same origin).
+  // Revoke camera permission from the Permissions UI on the foreground tab (same origin),
+  // verify active track stops and re-acquisition is rejected, then restore camera rule to inherit.
   await control.command('click', MORE_BUTTON)
   await control.command('clickWhenEnabled', '[data-testid="workspace-browser-site-item"]', visible)
   await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', visible)
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera"]', visible)
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera-block"]', visible)
   await control.command('waitFor', '[data-testid="browser-rule-camera"]:not(:disabled)', visible)
-  await control.command('click', '[data-testid="browser-permissions-dialog-close"]')
-  await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', {
-    visible: false,
-    timeoutMs,
-  })
 
   await waitForValue(
-    () => run('browser_tab', { tabId: mediaTab.tabId }),
+    () => run('browser_tab', { tabId: bfTab.tabId }),
     tab => tab?.title === 'Media:ended',
     'Active camera track did not stop after revoking camera permission',
     timeoutMs
   )
-  const mediaFinished = await run('browser_finish_tabs', { keep: [] })
-  assert.ok(
-    mediaFinished.closed.includes(mediaTab.tabId),
-    `Expected revoked media tab to lose media protection and close: ${JSON.stringify(mediaFinished)}`
-  )
-
-  // Confirm subsequent camera acquisition is denied while blocked, then restore camera rule to inherit.
-  const blockedMediaTab = await run('browser_new_tab', {
-    url: mediaCaptureUrl,
-    temporary: true,
-    background: true,
-    timeoutMs: 8_000,
-  })
-  const blockedMediaInspect = await run('browser_inspect', {
-    tabId: blockedMediaTab.tabId,
-    interactiveOnly: true,
-  })
-  const blockedCameraButton = blockedMediaInspect.nodes.find(
-    node => node.role === 'button' && node.name === 'Start camera' && node.ref
-  )
-  assert.ok(blockedCameraButton, 'Expected Start camera button on blocked media tab')
   await run('browser_click', {
-    tabId: blockedMediaTab.tabId,
-    documentId: blockedMediaInspect.documentId,
-    ref: blockedCameraButton.ref,
+    tabId: bfTab.tabId,
+    documentId: mediaInspect.documentId,
+    ref: startCameraButton.ref,
   })
   await waitForValue(
-    () => run('browser_tab', { tabId: blockedMediaTab.tabId }),
+    () => run('browser_tab', { tabId: bfTab.tabId }),
     tab => typeof tab?.title === 'string' && tab.title.startsWith('Media:denied:'),
     'Blocked camera rule did not reject subsequent getUserMedia call',
     timeoutMs
   )
-  await run('browser_select_tab', { tabId: foreground.tabId })
-  await waitForInputValue(
-    control,
-    fixtureUrl,
-    timeoutMs,
-    'Foreground tab did not stay active before blocked-media tab cleanup'
-  )
-  const blockedMediaFinished = await run('browser_finish_tabs', { keep: [] })
-  assert.ok(blockedMediaFinished.closed.includes(blockedMediaTab.tabId))
 
-  await control.command('click', MORE_BUTTON)
-  await control.command('clickWhenEnabled', '[data-testid="workspace-browser-site-item"]', visible)
-  await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', visible)
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera"]', visible)
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-camera-inherit"]', visible)
   await control.command('waitFor', '[data-testid="browser-rule-camera"]:not(:disabled)', visible)
@@ -708,6 +644,12 @@ export async function verifyBrowserBoundariesAndBookmarks({
     visible: false,
     timeoutMs,
   })
+
+  const mediaFinished = await run('browser_finish_tabs', { keep: [] })
+  assert.ok(
+    mediaFinished.closed.includes(bfTab.tabId),
+    `Expected revoked media tab to lose media protection and close: ${JSON.stringify(mediaFinished)}`
+  )
 
   // 4. Seed a real MV3 extension so restartBrowser() verifies load + toggle + remove.
   const extensionKey = await seedPersistedExtension(electronUserDataDirectory)
