@@ -26,7 +26,7 @@ from app.models.delivery import (
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
-from app.schemas.delivery import LoopItemUpdate
+from app.schemas.delivery import LoopItemUpdate, MyWorkItemResponse
 from app.services.auth.task_token import create_task_token
 from app.services.cloud_projects.access import IssueAction, require_cloud_project_role
 from app.services.delivery.service import delivery_service
@@ -930,6 +930,67 @@ def test_cp14_invitee_can_manage_people_but_not_project_execution(
             ),
         )
     assert denied.value.status_code == 403
+
+
+@pytest.mark.parametrize("provider", ["gitlab", "github"])
+def test_cp14_provider_invitation_is_scoped_and_revocable(
+    test_db: Session,
+    test_user: User,
+    delivery_project: CloudProject,
+    outsider: User,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    from app.services.loop_items.external_provider import (
+        external_loop_item_provider as remote,
+    )
+    from tests.services.test_external_loop_item_execution import _mock_issue
+
+    _mock_issue(monkeypatch)
+    delivery_project.metadata_json = {"task_provider": provider}
+    test_db.commit()
+    issue = f"{delivery_project.project_key}-1"
+    sibling = f"{delivery_project.project_key}-2"
+    assert loop_item_service.list_collaborators(test_db, issue, test_user.id) == []
+    assert test_db.get(LoopItem, issue) is None
+    loop_item_service.add_collaborator(test_db, issue, outsider.id, test_user.id)
+    page, _ = loop_item_service.list_my_work_page(test_db, outsider.id)
+    assert [MyWorkItemResponse.model_validate(row).id for row in page] == [issue]
+    detail = remote.get(test_db, issue, outsider.id)
+    assert detail["invited_only"] and detail["can_edit"]
+    assert not detail["permissions"]["execute"]
+    if provider == "gitlab":
+        with pytest.raises(HTTPException) as command:
+            remote.add_comment(test_db, issue, outsider.id, "/move other/project")
+        assert command.value.status_code == 403
+    edited = remote.update(
+        test_db,
+        issue,
+        outsider.id,
+        LoopItemUpdate(version=detail["version"], title="Shared"),
+    )
+    assert edited["title"] == "Shared"
+    for read in (
+        lambda: require_cloud_project_role(test_db, delivery_project.id, outsider.id),
+        lambda: remote.get(test_db, sibling, outsider.id),
+        lambda: remote.list_comments(test_db, sibling, outsider.id),
+    ):
+        with pytest.raises(HTTPException) as denied:
+            read()
+        assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as denied:
+        remote.update(
+            test_db,
+            issue,
+            outsider.id,
+            LoopItemUpdate(version=edited["version"], assignee_agent_id="123"),
+        )
+    assert denied.value.status_code == 403
+    revoke_invitation_fixture(test_db, issue, outsider.id)
+    assert loop_item_service.list_my_work_page(test_db, outsider.id)[0] == []
+    with pytest.raises(HTTPException) as denied:
+        remote.get(test_db, issue, outsider.id)
+    assert denied.value.status_code == 404
 
 
 def test_external_provider_does_not_receive_native_issue_invitations(

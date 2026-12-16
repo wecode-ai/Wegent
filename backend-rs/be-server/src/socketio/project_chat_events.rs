@@ -174,7 +174,6 @@ async fn require_comment_scope(
         Ok((mut access, external_issue)) => {
             if let Some(issue_id) = task_id
                 && access.role == "Viewer"
-                && access.project.task_provider() == "local"
                 && crate::loop_tasks::issue_invitation::permits_read(
                     &state.mysql,
                     issue_id,

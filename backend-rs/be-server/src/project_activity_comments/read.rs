@@ -262,7 +262,7 @@ async fn authorize(
     let role = viewer_role(access.priority)?;
     if !members::has_permission(role, "Developer")
         && user.is_active != 0
-        && super::read_repository::viewer_invited(query, &item.project_id, item_id, user.id)
+        && permits_read_on(query, item_id, user.id)
             .await
             .map_err(internal_error)?
     {

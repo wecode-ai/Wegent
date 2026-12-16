@@ -284,7 +284,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     setAssigneeQuery,
     outsideTargetUser,
     confirmOutsideTarget,
-    searchIssueUsers,
     outsideAssignee,
     resolveOutsideAssignee,
     tags,
@@ -939,7 +938,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ))}
     </div>
   )
-  const searchParticipants = editorPort.collaborators.searchUsers ?? searchIssueUsers
+  const searchParticipants = editorPort.collaborators.searchUsers ?? editorPort.members.searchUsers
   const collaboratorPickerProps = {
     members: projectMembers,
     projectMemberIds,

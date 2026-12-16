@@ -35,6 +35,7 @@ from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
 from app.schemas.project_chat import LoopItemApproval, LoopItemAssign
 from app.services.cloud_project_visibility import project_participant_ids
 from app.services.cloud_projects.access import (
+    ISSUE_ASSIGNMENT_FIELDS,
     CloudProjectAccess,
     IssueAction,
     issue_update_actions,
@@ -48,7 +49,11 @@ from app.services.loop_item_executions.service import (
     execution_display_state,
     loop_item_execution_service,
 )
-from app.services.loop_items.access import default_issue_security, is_related_item
+from app.services.loop_items.access import (
+    default_issue_security,
+    is_related_item,
+    require_issue_access,
+)
 from app.services.loop_items.assignment_notification import (
     notify_project_task_assignee,
 )
@@ -109,7 +114,7 @@ class ExternalLoopItemProvider:
         self._http_client.close()
 
     def is_external_item(self, db: Session, item_id: str) -> bool:
-        return self._find_project(db, item_id) is not None
+        return self.find_project(db, item_id) is not None
 
     def list(
         self,
@@ -254,11 +259,25 @@ class ExternalLoopItemProvider:
         project, issue, _ = self._visible_issue(db, item_id, user_id)
         return self._notification_target(project, issue, item_id)
 
+    def participant_detail(
+        self, db: Session, project: CloudProject, number: int, user_id: int
+    ) -> dict[str, object]:
+        """Check live visibility without loading executions, badges or project resources."""
+        item_id = f"{project.project_key}-{number}"
+        access = require_issue_access(db, project.id, item_id, user_id)
+        issue = self._get_issue(project, number)
+        detail = self._base_response(
+            db, project, issue, access, user_id, resolve_names=False
+        )
+        if detail["id"] != item_id or not detail["can_view_detail"]:
+            raise HTTPException(404, "TODO not found")
+        return detail
+
     def _visible_issue(
         self, db: Session, item_id: str, user_id: int
     ) -> tuple[CloudProject, dict[str, Any], dict[str, object]]:
         project, number = self._resolve_project(db, item_id)
-        access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
+        access = require_issue_access(db, project.id, item_id, user_id)
         issue = self._get_issue(project, number)
         response = self._response(db, project, issue, access, user_id)
         if not response["can_view_detail"]:
@@ -452,7 +471,9 @@ class ExternalLoopItemProvider:
         project, number = self._resolve_project(db, item_id)
         if project.task_provider != "gitlab":
             return None
-        access = require_cloud_project_role(db, project.id, user_id, BaseRole.Developer)
+        access = require_issue_access(db, project.id, item_id, user_id)
+        if access.is_viewer:
+            raise HTTPException(403, "Insufficient permission")
         issue = self._get_issue(project, number)
         if not self._response(db, project, issue, access, user_id)["can_view_detail"]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
@@ -543,16 +564,13 @@ class ExternalLoopItemProvider:
     def list_attachments(
         self, db: Session, item_id: str, user_id: int
     ) -> list[dict[str, object]]:
-        project, number = self._resolve_project(db, item_id)
+        project, issue, _ = self._visible_issue(db, item_id, user_id)
         if project.task_provider != "gitlab":
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Attachments are not supported by this Issue provider",
             )
-        self.get(db, item_id, user_id)
-        return self._gitlab_attachments(
-            project, item_id, self._get_issue(project, number)
-        )
+        return self._gitlab_attachments(project, item_id, issue)
 
     def add_attachment(
         self,
@@ -611,7 +629,7 @@ class ExternalLoopItemProvider:
     def delete_attachment(self, db: Session, attachment_id: str, user_id: int) -> None:
         item_id, url = self._decode_attachment_id(attachment_id)
         project, number = self._resolve_project(db, item_id)
-        access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
+        access = require_issue_access(db, project.id, item_id, user_id)
         issue = self._get_issue(project, number)
         response = self._response(db, project, issue, access, user_id)
         if not response["can_edit"]:
@@ -741,7 +759,7 @@ class ExternalLoopItemProvider:
         values: LoopItemUpdate,
     ) -> dict[str, object]:
         project, number = self._resolve_project(db, item_id)
-        access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
+        access = require_issue_access(db, project.id, item_id, user_id)
         if values.position is not None:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -757,6 +775,16 @@ class ExternalLoopItemProvider:
         current_response = self._response(db, project, current, access, user_id)
         if not current_response["can_view_detail"]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
+        if access.invited_only:
+            if values.model_fields_set & (ISSUE_ASSIGNMENT_FIELDS | {"parent_id"}):
+                raise HTTPException(403, "Insufficient permission")
+            self._check_guest_content(project, values.description or "")
+            if any(
+                tag.startswith("wegent:")
+                or (project.task_provider == "gitlab" and "," in tag)
+                for tag in values.tags or []
+            ):
+                raise HTTPException(422, "Invalid provider label")
         if "security_level" in values.model_fields_set:
             require_cloud_project_role(db, project.id, user_id, BaseRole.Maintainer)
         for action in issue_update_actions(values.model_fields_set) or [
@@ -795,12 +823,7 @@ class ExternalLoopItemProvider:
             payload[self._body_key(project)] = self._with_parent(
                 description or "", parent_id
             )
-        assignee_change = {
-            "assignee_user_id",
-            "assignee_agent_id",
-            "assignee_team_id",
-            "assignee_group_id",
-        } & dumped.keys()
+        assignee_change = ISSUE_ASSIGNMENT_FIELDS & dumped.keys()
         label_change = {"tags", "priority", "status", "security_level"} & dumped.keys()
         if label_change or assignee_change:
             tags = (
@@ -1867,22 +1890,19 @@ class ExternalLoopItemProvider:
         return normalized
 
     def ensure_shadow(self, db: Session, item_id: str, user_id: int) -> LoopItem:
-        """Create a local LoopItem row for legacy binding/delivery flows.
-
-        Kept only for task bindings and feedback deliveries that still expect a
-        local row; the execution/queue flow never creates one.
-        """
-
-        if not self.is_external_item(db, item_id):
-            existing = db.get(LoopItem, item_id)
-            if existing is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
-            return existing
+        """Create the local row required by bindings and deliveries."""
         existing = db.get(LoopItem, item_id)
         if existing is not None:
             return existing
-        values = self.get(db, item_id, user_id)
-        item = LoopItem(
+        item = self.shadow_row(self.get(db, item_id, user_id))
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+        return item
+
+    @staticmethod
+    def shadow_row(values: dict[str, Any]) -> LoopItem:
+        return LoopItem(
             id=str(values["id"]),
             cloud_project_id=str(values["cloud_project_id"]),
             parent_id=values["parent_id"],
@@ -1897,16 +1917,27 @@ class ExternalLoopItemProvider:
             metadata_json={"tags": values["tags"], "external_shadow": True},
             version=int(values["version"]),
         )
-        db.add(item)
-        db.commit()
-        db.refresh(item)
-        return item
+
+    @staticmethod
+    def _check_guest_content(project: CloudProject, text: str) -> None:
+        # Provider quick actions would run with the project's credentials.
+        if any(
+            line.strip().startswith(PARENT_MARKER)
+            or (
+                project.task_provider == "gitlab"
+                and re.match(r"/[a-zA-Z]", line.lstrip())
+            )
+            for line in text.splitlines()
+        ):
+            raise HTTPException(
+                403, "Provider commands are not available to Issue guests"
+            )
 
     def add_comment(
         self, db: Session, item_id: str, user_id: int, body: str
     ) -> dict[str, object]:
         project, number = self._resolve_project(db, item_id)
-        access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
+        access = require_issue_access(db, project.id, item_id, user_id)
         issue = self._get_issue(project, number)
         if not self._response(db, project, issue, access, user_id)["can_view_detail"]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
@@ -1916,6 +1947,8 @@ class ExternalLoopItemProvider:
             issue_creator_user_id=self._creator_id(self._labels(issue)),
             user_id=user_id,
         )
+        if access.invited_only:
+            self._check_guest_content(project, body)
         comment = self._create_comment(project, number, body)
         row = persist_external_badge_source(
             db,
@@ -1936,12 +1969,8 @@ class ExternalLoopItemProvider:
     def list_comments(
         self, db: Session, item_id: str, user_id: int
     ) -> list[dict[str, object]]:
-        project, number = self._resolve_project(db, item_id)
-        access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
-        issue = self._get_issue(project, number)
-        if not self._response(db, project, issue, access, user_id)["can_view_detail"]:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
-        return self._list_comments(project, number)
+        project, issue, _ = self._visible_issue(db, item_id, user_id)
+        return self._list_comments(project, self._number(issue))
 
     def _response(
         self,
@@ -1964,6 +1993,8 @@ class ExternalLoopItemProvider:
             user_id,
             include_description=include_description,
         )
+        if access.invited_only:
+            return values
         response = self._with_execution_state(db, values, user_id)
         return self._attach_badges(db, [response])[0] if include_badges else response
 
@@ -2008,6 +2039,7 @@ class ExternalLoopItemProvider:
         user_id: int,
         *,
         include_description: bool = True,
+        resolve_names: bool = True,
     ) -> dict[str, object]:
         labels = self._labels(issue)
         creator_id = self._creator_id(labels)
@@ -2016,20 +2048,28 @@ class ExternalLoopItemProvider:
         number = self._number(issue)
         item_id = f"{project.project_key}-{number}"
         assignee = self._assignee_from_labels(labels)
-        related = security_level == "related" and (
-            creator_id == user_id
-            or (
-                assignee is not None
-                and assignee["type"] == "user"
-                and assignee["id"] == str(user_id)
+        related = (
+            not access.invited_only
+            and security_level == "related"
+            and (
+                creator_id == user_id
+                or (
+                    assignee is not None
+                    and assignee["type"] == "user"
+                    and assignee["id"] == str(user_id)
+                )
+                or is_related_item(db, item_id, user_id)
             )
-            or is_related_item(db, item_id, user_id)
         )
         can_view = (
             has_permission(access.role, BaseRole.Maintainer)
             or security_level == "open"
             or related
         )
+        if access.invited_only:
+            can_view = any(
+                source.get("issue_id") == item_id for source in access.sources
+            )
         can_edit = can_view and has_permission(access.role, BaseRole.Developer)
         description = str(issue.get(self._body_key(project)) or "")
         parent_id = self._parent_id(project, description)
@@ -2050,7 +2090,7 @@ class ExternalLoopItemProvider:
         assignee_team_name: str | None = None
         assignee_group_id: str | None = None
         assignee_group_name: str | None = None
-        if assignee is not None:
+        if assignee is not None and resolve_names:
             if assignee["type"] == "user":
                 try:
                     assignee_user_id = int(assignee["id"])
@@ -2077,7 +2117,7 @@ class ExternalLoopItemProvider:
                 if assignee_team_name is None and assignee_team_id is not None:
                     team = db.get(Kind, assignee_team_id)
                     assignee_team_name = team.name if team is not None else None
-            elif assignee["type"] == "group":
+            elif assignee["type"] == "group" and not access.invited_only:
                 assignee_group_id = assignee["id"]
                 from app.services.workspaces.service import workspace_service
 
@@ -2115,6 +2155,13 @@ class ExternalLoopItemProvider:
             "tags": self._public_tags(labels),
             "created_by_user_id": creator_id,
             "created_by_user_name": creator_name,
+            "invited_only": access.invited_only,
+            "permissions": {
+                "edit_content": can_edit,
+                "comment": can_edit,
+                "assign": can_edit and not access.invited_only,
+                "execute": can_edit and not access.invited_only,
+            },
             "can_view_detail": can_view,
             "can_edit": can_edit,
             "security_level": security_level,
@@ -2204,7 +2251,7 @@ class ExternalLoopItemProvider:
         return view
 
     def _resolve_project(self, db: Session, item_id: str) -> tuple[CloudProject, int]:
-        resolved = self._find_project(db, item_id)
+        resolved = self.find_project(db, item_id)
         if resolved is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
         return resolved
@@ -2218,7 +2265,7 @@ class ExternalLoopItemProvider:
         return int(raw_number) if raw_number.isdigit() else None
 
     @staticmethod
-    def _find_project(db: Session, item_id: str) -> tuple[CloudProject, int] | None:
+    def find_project(db: Session, item_id: str) -> tuple[CloudProject, int] | None:
         key, separator, raw_number = item_id.rpartition("-")
         if not separator or not raw_number.isdigit():
             return None

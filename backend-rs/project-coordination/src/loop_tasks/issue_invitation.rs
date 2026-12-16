@@ -25,7 +25,7 @@ pub fn collaborator_people(issue_sql: &str, direct_only: bool) -> String {
     )
 }
 
-/// Current explicit invitations grant only native Issue reads, never project access.
+/// Current explicit invitations grant only individual Issue reads, never project access.
 pub async fn permits_read<M: Mysql>(mysql: &M, item_id: &str, user_id: i32) -> MysqlResult<bool> {
     permits_read_on(&mut &*mysql, item_id, user_id).await
 }
@@ -47,7 +47,7 @@ pub struct Invitation {
     pub id: String,
 }
 
-// The native Issue, project, workspace parent and active recipient predicates
+// The Issue, project, workspace parent and active recipient predicates
 // are identical for point reads, batch reads and participant discovery.
 macro_rules! invitation_scope {
     ($select:literal, $from:literal, $identity:literal, $grant:literal, $suffix:literal) => {
@@ -63,7 +63,7 @@ macro_rules! invitation_scope {
          AND (issue.deleted_at IS NULL OR issue.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND project.resource_type = 'project' AND project.status = 'active' \
          AND (project.deleted_at IS NULL OR project.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local' AND ",
+         AND ",
             $grant, $suffix,
         )
     };
@@ -73,9 +73,9 @@ pub const INVITATION_SQL: &str = invitation_scope!(
     "SELECT issue.id",
     "loop_items issue",
     "issue.id = ?",
-    "(issue.assignee_user_id = ? OR EXISTS (SELECT 1 FROM loop_items invitation \
+    "((issue.assignee_user_id = ? AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local') OR EXISTS (SELECT 1 FROM loop_items invitation \
          WHERE invitation.resource_type = 'collaborator' AND invitation.loop_item_id = issue.id \
-         AND invitation.user_id = ?))",
+         AND invitation.user_id = ? AND (invitation.source='manual' OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local')))",
     " LIMIT 1"
 );
 
@@ -83,7 +83,7 @@ pub const PARTICIPATING_ISSUES_SQL: &str = invitation_scope!(
     "SELECT DISTINCT issue.id, issue.cloud_project_id AS project_id, NULL AS status_history, TRUE AS participant",
     "loop_items invitation JOIN loop_items issue ON issue.id=invitation.loop_item_id",
     "invitation.user_id=? AND invitation.resource_type='collaborator' AND invitation.loop_item_id>?",
-    "invitation.loop_item_id=issue.id",
+    "(invitation.source='manual' OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local')",
     " ORDER BY issue.id LIMIT ?"
 );
 
@@ -93,7 +93,7 @@ pub const ACTIVE_ASSIGNED_ISSUES_SQL: &str = invitation_scope!(
     "SELECT issue.id, issue.cloud_project_id AS project_id, JSON_EXTRACT(issue.metadata,'$.status_history') AS status_history, EXISTS (SELECT 1 FROM loop_items invitation WHERE invitation.resource_type='collaborator' AND invitation.loop_item_id=issue.id AND invitation.user_id=recipient.id) AS participant",
     "loop_items issue",
     "issue.assignee_user_id=? AND issue.id>?",
-    "COALESCE(issue.status,'') NOT IN ('completed','cancelled')",
+    "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local' AND COALESCE(issue.status,'') NOT IN ('completed','cancelled')",
     " ORDER BY issue.id LIMIT ?"
 );
 
