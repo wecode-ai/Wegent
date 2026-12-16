@@ -145,6 +145,8 @@ struct PendingLoginState {
     probes: HashMap<LocalTarget, watch::Sender<()>>,
     unbound: BTreeMap<Target, Instant>,
     processing: HashSet<Target>,
+    // A cancelled batch still owns its slot until finish/drop releases it.
+    cancelled: HashSet<Target>,
     actions: HashMap<u64, Weak<ActionState>>,
     registered: BTreeMap<Target, Instant>,
     registered_expiry: BTreeSet<(Instant, Target)>,
@@ -199,6 +201,11 @@ struct PendingLogin {
 }
 
 impl PendingLoginState {
+    fn registering(&self, key: &Target) -> bool {
+        self.entries.contains_key(key)
+            || (self.processing.contains(key) && !self.cancelled.contains(key))
+    }
+
     fn occupies_installation(&self, key: &Target) -> bool {
         self.processing.contains(key) || self.entries.get(key).is_some_and(|entry| entry.reserved)
     }
@@ -265,6 +272,7 @@ impl PendingLoginState {
         let changed = if processing {
             self.processing.insert(key.clone())
         } else {
+            self.cancelled.remove(key);
             self.processing.remove(key)
         };
         if changed {
@@ -305,6 +313,7 @@ impl PendingLoginState {
         self.probes.clear();
         self.unbound.clear();
         self.processing.clear();
+        self.cancelled.clear();
         self.actions.clear();
         self.registered.clear();
         self.registered_expiry.clear();
@@ -353,7 +362,7 @@ impl PendingLoginBatch {
             return;
         }
         // A newer login already queued for this target takes precedence.
-        if !state.entries.contains_key(key) {
+        if !state.entries.contains_key(key) && !state.cancelled.contains(key) {
             let now = Instant::now();
             match outcome {
                 LoginOutcome::Finished => {}
@@ -502,8 +511,26 @@ impl PendingLogins {
 
     pub(in crate::plugin_account_auth) fn registering(&self, id: u64, slug: &str) -> bool {
         let state = self.state.lock().expect("pending plugin logins");
-        let key = (id, slug.to_owned());
-        state.entries.contains_key(&key) || state.processing.contains(&key)
+        state.registering(&(id, slug.to_owned()))
+    }
+
+    pub(in crate::plugin_account_auth) fn disconnect(&self, revision: u64, key: Target) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision {
+            return;
+        }
+        state.remove_entry(&key);
+        state.remove_registered(&key);
+        state.unbound.remove(&key);
+        state.notify_completed(&key);
+        if state.processing.contains(&key) {
+            state.cancelled.insert(key);
+        }
+    }
+
+    pub(super) fn registration_cancelled(&self, key: &Target) -> bool {
+        let state = self.state.lock().expect("pending plugin logins");
+        state.cancelled.contains(key)
     }
 
     pub(in crate::plugin_account_auth) fn submit(&self, installed_id: u64, connector_slug: String) {
@@ -593,7 +620,7 @@ impl PendingLogins {
                 {
                     return Ok(());
                 }
-                if !state.entries.contains_key(key) && !state.processing.contains(key) {
+                if !state.registering(key) {
                     return Err(super::super::AuthError("plugin_auth_reconnect_required"));
                 }
                 if !state.processing.contains(key)

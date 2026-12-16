@@ -192,7 +192,9 @@ async function verifyScopedQrLogin({
   assert.equal(managedResult.managedState, 'ready')
   assert.equal(await readFile(join(homePath, 'scoped-qr-exported'), 'utf8'), 'exported')
   await call('logout', 'managed')
-  assert.equal((await call('health', 'managed')).managedState, 'disabled')
+  const loggedOut = await call('health', 'managed')
+  assert.equal(loggedOut.managedState, 'disabled')
+  assert.notEqual(loggedOut.localSyncPending, true, 'Logout retained the failed export retry')
   await verifyLogoutDuringQrPoll(control, target, homePath, call)
 }
 

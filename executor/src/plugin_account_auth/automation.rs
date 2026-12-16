@@ -619,6 +619,13 @@ impl RegistrationLane {
             (permit, installation)
         };
         self.check(id)?;
+        if self.foreground
+            && self
+                .pending_logins
+                .registration_cancelled(&(id, package.connector_slug.clone()))
+        {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
+        }
         if !self.foreground
             && self
                 .pending_logins

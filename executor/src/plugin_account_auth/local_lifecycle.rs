@@ -163,7 +163,12 @@ async fn dispatch<T: super::PluginAuthTransport>(
     }
     let scoped = transport.for_plugin(id, true);
     let action = payload["action"].as_str();
-    let logout = action == Some("logout");
+    let logout = (action == Some("logout")).then(|| {
+        (
+            pending_logins.revision(),
+            payload["connector_slug"].as_str().map(str::to_owned),
+        )
+    });
     let read_only = action == Some("status");
     // Native login publishes registration while holding the write reservation.
     let login = (action == Some("login") && !scoped.uses_native_http())
@@ -193,7 +198,10 @@ async fn dispatch<T: super::PluginAuthTransport>(
         if let Some(slug) = login {
             pending_logins.submit(id, slug);
         }
-        if logout {
+        if let Some((revision, slug)) = logout {
+            if let Some(slug) = slug {
+                pending_logins.disconnect(revision, (id, slug));
+            }
             let _ = reconcile.try_send(ReconciliationRequest::Target(id));
         }
     }
