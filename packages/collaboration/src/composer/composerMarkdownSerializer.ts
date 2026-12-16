@@ -230,6 +230,10 @@ class MarkdownWriter {
         );
         break;
       case "code_block": {
+        if (!node.attrs.fenced) {
+          this.literal(node.textContent, position + 1)
+          break
+        }
         const fence = "`".repeat(
           Math.max(
             3,

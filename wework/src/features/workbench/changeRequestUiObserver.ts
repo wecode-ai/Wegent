@@ -120,10 +120,6 @@ export class ChangeRequestUiObserver {
     }
   }
 
-  has(target: TaskChangeRequestTarget): boolean {
-    return this.activations.has(changeRequestObserverKey(target))
-  }
-
   activationIdentity(target: TaskChangeRequestTarget): object | undefined {
     return this.activations.get(changeRequestObserverKey(target))
   }

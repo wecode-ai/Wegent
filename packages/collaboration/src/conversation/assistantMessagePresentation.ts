@@ -7,6 +7,11 @@ import {
   projectWorkbenchSubagentActivity,
   settleWorkbenchProcessingBlock,
 } from "@wegent/chat-core";
+import {
+  isRequestUserInputBlock,
+  hasRequestUserInputResponse,
+  type RequestUserInputBlock,
+} from "@wegent/chat-core/runtime-user-input";
 import type {
   WorkbenchMessage,
   ProcessingBlock,
@@ -321,10 +326,24 @@ export function splitProcessingBlocks(
   return segments;
 }
 
+export function isAnsweredQuestion(block: ProcessingBlock): block is RequestUserInputBlock {
+  if (!isRequestUserInputBlock(block)) return false;
+  const payload = block.renderPayload;
+  const kind = payload.interactionKind ?? payload.interaction_kind;
+  return (
+    hasRequestUserInputResponse(payload) &&
+    block.status !== "error" &&
+    (!kind || kind === "question") &&
+    payload.interactionStatus !== "cancelled" &&
+    payload.interactionStatus !== "expired"
+  );
+}
+
 export function isCollapsibleToolBlock(block: ProcessingBlock): boolean {
   if (block.type === "file_changes") return true;
   if (block.type !== "tool") return false;
   return (
+    !isAnsweredQuestion(block) &&
     !isGuidanceToolName(block.toolName) &&
     !isContextCompactionToolName(block.toolName)
   );

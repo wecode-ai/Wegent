@@ -93,6 +93,7 @@ pub(super) fn insert_chat_agent(
         "model_namespace": input.model_namespace.unwrap_or_else(|| "default".to_owned()),
         "allowed_models": allowed_models,
         "capability_description": input.capability_description.unwrap_or_default(),
+        "category": input.category,
         "capability_mode": capability_mode,
         "system_prompt": input.system_prompt.unwrap_or_default(),
         "visibility": input.visibility.unwrap_or_else(|| "creator_admin".to_owned()),

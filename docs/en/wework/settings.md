@@ -31,7 +31,11 @@ In a Codex conversation, select **Full access** in the permission menu. Choose h
 - **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
-Wework remembers your last choice and uses it for Full access in new standalone conversations.
+In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually** or **Run risky commands automatically**. Confirm each time you switch to automatic execution. A saved Codex AI review setting uses manual confirmation in Antigravity.
+
+In a personal conversation with **Full access**, Antigravity and Codex can use native file tools to read, search, create, and edit local files without confirmation. This includes attachments and files outside the workspace that you have not uploaded. Terminal commands still follow your risky command setting. MCP tools follow their own permissions. The built-in browser also checks its browser control settings.
+
+Wework remembers your last choice and uses it for Full access in new standalone conversations when the execution tool supports it.
 
 Under **Settings → General → General**, choose the Wework feature mode:
 
@@ -198,9 +202,11 @@ updated environment.
 
 If a version-notice card appears in the sidebar after an upgrade, open its version/new-features action to read **Wework release notes** and links. Close the dialog, press Esc or click its outside overlay to return. Dismissing the card neither uninstalls/rolls back the update nor performs an update check.
 
+<a id="account-menu-quota-details"></a>
+
 ### Account-menu quota details
 
-Open the **bottom-left account menu** and expand **Codex remaining usage** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
+Open the **bottom-left account menu** and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; **Antigravity quota remaining** appears only when an official Antigravity account profile is signed in under **Settings → Coding → Coding tools** without an enabled custom gateway, showing 5-hour and 7-day remaining percentages and reset times grouped under **Gemini** and **Claude / GPT**; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
 
 <!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
@@ -257,7 +263,25 @@ Common macOS shortcuts include:
 
 ## Local harnesses
 
+<a id="local-coding-harnesses"></a>
+
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
+
+Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
+are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
+not on your PATH, select **Configure**, choose the installed executable, and sign in from
+the form. Wework opens your system browser. After you sign in, paste the displayed authorization
+code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
+conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
+saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+
+If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
+
+For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one
+default argument per line, then save. The executable receives those arguments directly. If the tool
+requires sign-in, complete it with the tool and save the configuration again to recheck availability.
+Use the model picker when starting a local conversation to choose the available instance and model. The permission menu shows which modes the tool can enforce.
+Select **Edit** to change an instance or choose **Remove** and confirm. Conversation history remains readable after removal.
 
 | Field             | Steps and effect                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -267,7 +291,9 @@ Common macOS shortcuts include:
 | Environment       | Enter one NAME=VALUE per line; saved on this device, not in chat                                                  |
 
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
-harness. Under **Settings → Coding → Coding tools** (experimental), you can:
+harness. These switches apply to terminal sessions. For example, turning off Claude Code here
+still allows you to use a configured Claude Code instance in the conversation model picker.
+Under **Settings → Coding → Coding tools → Terminal coding tools** (experimental), you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.

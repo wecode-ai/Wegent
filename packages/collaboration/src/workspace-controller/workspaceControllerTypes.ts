@@ -16,7 +16,6 @@ import type {
 } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationAssignment,
-  CollaborationAttachment,
   CollaborationAgent,
   CollaborationComment,
   CollaborationExecution,
@@ -44,7 +43,6 @@ export interface CollaborationWorkspaceControllerState extends IssueReadProjecti
   boardLoadRevision: number
   selectedIssue: CollaborationIssue | null
   selectedIssueLoad: { issueId: string; status: 'loading' | 'failed' } | null
-  attachments: CollaborationAttachment[]
   comments: CollaborationComment[]
   assignments: CollaborationAssignment[]
   executions: CollaborationExecution[]
@@ -69,6 +67,8 @@ export interface CollaborationWorkspaceControllerOptions {
   pollIntervalMs?: number
   loadProjectOnLocation?: boolean
   preloadHomeSnapshots?: boolean
+  /** Custom detail hosts load their own attachments, comments and executions. */
+  loadDefaultIssueCollections?: boolean
   externalBoard?: {
     parentId: string | null
     pageSize: number
@@ -125,11 +125,10 @@ export interface CollaborationWorkspaceControllerCommands {
   ): Promise<CollaborationIssue | null>
   archiveIssue(issueId: string, options?: { throwOnError?: boolean }): Promise<boolean>
   refreshSelectedIssue(): Promise<void>
-  refreshProjectAgents(projectId: string): Promise<void>
+  refreshProjectAgents(projectId: string, roster?: CollaborationAgent[]): Promise<void>
   replaceProject(project: CollaborationProject): void
   appendIssue(issue: CollaborationIssue): void
   replaceIssue(issue: CollaborationIssue): void
-  replaceAttachments(issueId: string, attachments: CollaborationAttachment[]): void
   replaceComments(issueId: string, comments: CollaborationComment[]): void
   replaceAssignments(issueId: string, assignments: CollaborationAssignment[]): void
   reportError(message: string): void
@@ -190,11 +189,9 @@ export type CollaborationWorkspaceControllerAction =
   | {
       type: 'issue-collections-loaded'
       issueId: string
-      attachments: CollaborationAttachment[]
       comments: CollaborationComment[]
       assignments: CollaborationAssignment[]
       executions: CollaborationExecution[]
-      preserveAttachments?: boolean
       preserveComments?: boolean
       preserveAssignments?: boolean
     }
@@ -219,7 +216,6 @@ export type CollaborationWorkspaceControllerAction =
     }
   | { type: 'issue-read'; issue: CollaborationIssue }
   | { type: 'remove-issue'; issueId: string }
-  | { type: 'replace-attachments'; attachments: CollaborationAttachment[] }
   | { type: 'replace-comments'; comments: CollaborationComment[] }
   | {
       type: 'replace-assignments'

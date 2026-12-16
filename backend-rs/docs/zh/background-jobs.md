@@ -65,3 +65,9 @@ allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。P
 通用库通过共享 provider 契约、内存 provider、真实 Redis、运行时并发/退出和 Cron 测试。Wegent 的纯业务测试可运行 `cargo test --lib background_jobs`；隔离 MySQL 事务测试由 CI 显式运行，验证竞争 claim、generation、回滚、快照与项目 run 投影。内部测试由 `backend-rs-intra` 的单元测试执行。
 
 这些检查覆盖调度和持久化契约；真实 SMTP、IM、视频 provider、知识运行时、Kubernetes 和内部设备服务仍需按上表使用测试账号手工验证。本次切换不自动启用任何生产任务。
+
+## 钉钉 Stream
+
+混合部署由 Rust 网关启动钉钉 Stream。设置 `WEGENT_DINGTALK_STREAM_ENABLED=false` 后重启网关即可停用，未设置或设为 `true` 时默认开启。Python 保留钉钉实现，启动和管理端重启都不会拉起消费者。关闭 Rust 后也不会回切 Python。此开关独立于调度任务白名单、定时通知和频道的 AI 卡片设置。
+
+启动前确认 Redis 和 MySQL 可用。网关只启动已启用的钉钉频道，每 30 秒检查频道配置，停用频道后应不再重连。验证时可发送一条私聊命令，检查只有一次回复，然后关闭开关并重启，确认两个进程均不再消费。其他 IM 渠道仍由 Python 管理。

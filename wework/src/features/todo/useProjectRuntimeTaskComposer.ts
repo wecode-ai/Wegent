@@ -1,3 +1,4 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import { useMemo } from 'react'
 
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
@@ -10,13 +11,13 @@ import type {
 } from '@/types/api'
 
 export interface UseProjectRuntimeTaskComposerOptions {
-  resolveDeviceId?: () => Promise<string>
+  resolveDeviceId?: () => Promise<string | undefined>
   resolveTaskInput?: (message: string) => Promise<{ message: string; wegentTeamId?: number }>
   project: ProjectWithTasks | null
   deviceWorkspaceId?: number | null
   workspaceExecution?: RuntimeTaskCreateRequest['execution'] | null
   workspaceSource?: RuntimeTaskAddress | null
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   runtimeContext: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   prepareTask?: (
     address: RuntimeTaskAddress,
@@ -62,7 +63,6 @@ export function createProjectRuntimeTaskComposer(
       ...(workspaceExecution !== undefined ? { workspaceExecution } : {}),
       workspaceSource,
       ...(taskRequest !== undefined ? { taskRequest } : {}),
-      runtime: 'codex',
       attachments: options.attachments,
       ...(options.initialGoal ? { initialGoal: options.initialGoal } : {}),
       optimisticUserMessage: options.optimisticUserMessage,

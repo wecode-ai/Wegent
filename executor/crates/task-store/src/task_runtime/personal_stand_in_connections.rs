@@ -106,6 +106,12 @@ pub fn stand_in_connection<'a>(identity: &'a Value, source: &Value) -> Option<&'
     })
 }
 
+pub fn connection_excludes_resource(connection: &Value, source_id: &Value) -> bool {
+    connection["excludedResources"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| &row["id"] == source_id))
+}
+
 /// Intake must still belong to the currently configured collection partition.
 pub fn stand_in_collection_connection<'a>(
     identity: &'a Value,
@@ -113,9 +119,7 @@ pub fn stand_in_collection_connection<'a>(
 ) -> Option<&'a Value> {
     stand_in_connection(identity, source).filter(|connection| {
         connection.get("collectionKey") == source.get("collectionKey")
-            && !connection["excludedResources"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["id"] == source["id"]))
+            && !connection_excludes_resource(connection, &source["id"])
     })
 }
 

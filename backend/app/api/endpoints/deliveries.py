@@ -70,6 +70,7 @@ from app.schemas.delivery import (
     LoopItemListResponse,
     LoopItemPageResponse,
     LoopItemRead,
+    LoopItemReadResponse,
     LoopItemReorder,
     LoopItemResponse,
     LoopItemRestoreResponse,
@@ -118,6 +119,7 @@ from app.services.project_change_request_bindings import (
 from app.services.project_incoming_hooks import project_incoming_hook_service
 
 router = APIRouter()
+reference_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -182,16 +184,20 @@ def _selected_event_automation_id(
 
 
 def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
-    metadata = delivery.metadata_json
+    metadata = (
+        delivery.metadata_json if isinstance(delivery.metadata_json, dict) else {}
+    )
     correlation_id = (
         metadata.get("delivery_correlation_id")
-        if delivery.status == "delivered" and isinstance(metadata, dict)
+        if delivery.status == "delivered"
         else None
     )
     return DeliveryResponse.model_validate(
         {
             "id": delivery.id,
             "title": delivery.title or "",
+            "has_notes": metadata.get("has_notes"),
+            "message_count": metadata.get("message_count"),
             "version": delivery.version,
             "loop_item_id": delivery.loop_item_id,
             "created_by_user_id": delivery.created_by_user_id,
@@ -316,7 +322,8 @@ def unbind_runtime_task_cloud_context(
     loop_item_service.unbind_cloud_context(db, values, account.user.id)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemListResponse,
 )
@@ -339,7 +346,8 @@ def list_loop_items(
     return LoopItemListResponse(items=items)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/loop-item-pages')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/loop-item-pages",
     response_model=LoopItemPageResponse,
 )
@@ -377,7 +385,8 @@ def list_loop_item_page(
     )
 
 
-@router.post(
+# @router.post('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
+@reference_router.post(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemResponse,
     status_code=status.HTTP_201_CREATED,
@@ -549,26 +558,31 @@ def get_loop_item(
     return response
 
 
-@router.post("/loop-items/{item_id}/read", response_model=LoopItemResponse)
+@router.post("/loop-items/{item_id}/read", response_model=LoopItemReadResponse)
 def mark_loop_item_read(
     item_id: str,
     values: LoopItemRead | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
+) -> LoopItemReadResponse:
     if external_loop_item_provider.is_external_item(db, item_id):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "External provider tasks do not support Wegent read state",
         )
-    item = loop_item_service.mark_read(
+    item, notifications_marked_read = loop_item_service.mark_read(
         db,
         item_id,
         current_user.id,
         activity_sequence=values.activity_sequence if values else None,
         observed_content_revision=values.content_revision if values else None,
     )
-    return _loop_item_response(db, item, current_user)
+    return LoopItemReadResponse.model_validate(
+        {
+            **loop_item_service.response_values(db, item, current_user.id),
+            "notifications_marked_read": notifications_marked_read,
+        }
+    )
 
 
 @router.patch(
@@ -851,7 +865,8 @@ def archive_loop_item(
         background_tasks.add_task(emit_issue_assignments_changed, item.assignee_user_id)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/archived-loop-items')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/archived-loop-items",
     response_model=ArchivedLoopItemPageResponse,
 )

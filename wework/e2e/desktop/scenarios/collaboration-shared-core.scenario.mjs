@@ -5,7 +5,8 @@ import {
 } from '../modules/collaboration-board-issue.mjs'
 import {
   inCollaborationSidebar,
-  revealCollaborationSidebarElement,
+  openCollaborationCatalog,
+  revealCollaborationCatalogLink,
 } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
@@ -147,8 +148,20 @@ async function verifySharedDesktopLayout(control) {
     )
   const resize = async (sidebar, handle, width) => {
     const bounds = await metrics(handle)
-    const startX = Math.floor(bounds.left + bounds.width / 2)
-    await control.command('dragBy', handle, { value: JSON.stringify({ x: width - startX, y: 0 }) })
+    const x = Math.floor(bounds.left + bounds.width / 2)
+    const y = Math.floor(bounds.top + bounds.height / 2)
+    // A synthetic pointerdown does not hold the real mouse button. Chromium can
+    // deliver an idle mouse move between synthetic events and end the drag.
+    await withProjectRenderer(async (client, target) => {
+      const send = params =>
+        client({ action: 'command', target, method: 'Input.dispatchMouseEvent', params })
+      await send({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+      try {
+        await send({ type: 'mouseMoved', x: width, y, button: 'none', buttons: 1 })
+      } finally {
+        await send({ type: 'mouseReleased', x: width, y, button: 'left', clickCount: 1 })
+      }
+    })
     await waitForWidth(sidebar, width)
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
@@ -703,11 +716,7 @@ export function createDesktopScenario({
         await projectOnlyNavigation.verify(control, scoped)
         await capture(control, 'collaboration-shared-core-project-only-navigation.png')
 
-        await revealCollaborationSidebarElement(
-          control,
-          scoped('[data-testid="collaboration-primary-devices"]')
-        )
-        await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+        await openCollaborationCatalog(control, 'devices')
         const deviceRow = scoped(`[data-testid="collaboration-devices-row-${remoteDevice.id}"]`)
         await control.command('waitFor', deviceRow, { visible: true, timeoutMs: uiTimeoutMs })
         const currentDeviceRows = scoped(
@@ -723,13 +732,10 @@ export function createDesktopScenario({
           'Only the active local runtime may be labelled as the current device'
         )
         await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-        await control.command(
-          'clickThenMacrotask',
-          scoped('[data-testid="collaboration-primary-devices"]'),
-          {
-            target: scoped('[data-testid="collaboration-devices-scope-all"]'),
-          }
-        )
+        const devicesLink = await revealCollaborationCatalogLink(control, 'devices')
+        await control.command('clickThenMacrotask', devicesLink, {
+          target: scoped('[data-testid="collaboration-devices-scope-all"]'),
+        })
         assert.equal(
           Number(await control.command('getElementCount', deviceRow)),
           1,

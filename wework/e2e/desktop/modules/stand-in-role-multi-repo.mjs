@@ -8,6 +8,7 @@ import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { assistantMessage, requestContainsToolOutput } from './response-protocol.mjs'
 import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
 import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
+import { withTimeout } from './wait.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -24,6 +25,7 @@ const SPECIALIST_RESULT = '多仓工作树开发完成。'
 const FINAL_RESULT = '多仓联动任务已完成。'
 const DIRECTORY_CALL = 'multi-repo-directory'
 const OUTSIDE_REJECT_CALL = 'multi-repo-outside-reject'
+const OUTSIDE_TITLE = '越界仓库拒绝测试'
 const DELEGATE_CALL = 'multi-repo-delegate'
 const CONTINUE_REJECT_CALL = 'multi-repo-continue-reject'
 const PROBE_CALL = 'multi-repo-worktree-probe'
@@ -142,7 +144,17 @@ export async function grantMultiRepoRoleWritePermission(cloud, token, executionD
   )
 }
 
-export function createMultiRepoDelegationStory({ tool, reply }) {
+function assertOutsideRejection(body) {
+  const outsideError = readMcpToolOutput(body, OUTSIDE_REJECT_CALL)
+  assert.match(
+    outsideError,
+    /workspace_unavailable:.*does not belong to the assistant's bound local project/i,
+    `Expected outside repository delegation to be rejected, got: ${outsideError}`
+  )
+}
+
+export function createMultiRepoDelegationStory({ tool, reply, modelResponseTimeoutMs }) {
+  const probeCompleted = Promise.withResolvers()
   let primaryRepo
   let secondaryRepo
   let outsideRepo
@@ -159,6 +171,10 @@ export function createMultiRepoDelegationStory({ tool, reply }) {
       if (!taskId || child !== taskId) return false
       if (results[0]?.item?.role === 'assistant') {
         assert.ok(latest.includes('status=done,'), `Expected done result, got: ${latest}`)
+        assert.ok(
+          results[0].item.content.some(part => part.text?.includes(SPECIALIST_RESULT)),
+          'The parent must read the dual-worktree result from the specialist'
+        )
         if (!requestContainsToolOutput(body, CONTINUE_REJECT_CALL)) {
           reply(
             response,
@@ -186,6 +202,18 @@ export function createMultiRepoDelegationStory({ tool, reply }) {
     },
 
     handleRequest(body, response, latest) {
+      // A rejected local dispatch also reports its failure to the parent asynchronously.
+      if (latest.startsWith('A specialist task could not start.')) {
+        assertOutsideRejection(body)
+        const failure = JSON.parse(latest.trimEnd().split('\n').at(-1))
+        assert.equal(failure.roleId, multiRepoRole.id)
+        assert.equal(failure.title, OUTSIDE_TITLE, 'Unexpected specialist dispatch failure')
+        assert.equal(failure.status, 'failed')
+        assert.equal(failure.errorCode, 'workspace_unavailable')
+        assert.ok(failure.taskId && failure.taskId !== taskId)
+        reply(response, [])
+        return true
+      }
       if (latest.includes(BRIEF)) {
         const result = accountCommandResult(body.input, PROBE_CALL)
         if (!result) {
@@ -197,6 +225,7 @@ export function createMultiRepoDelegationStory({ tool, reply }) {
             result.output.includes('PRIMARY_DEVELOP_OK|SECONDARY_MAIN_OK|WROTE_BOTH'),
             `Expected dual-worktree probe output, got: ${result.output}`
           )
+          probeCompleted.resolve()
           reply(response, [assistantMessage(SPECIALIST_RESULT)])
         }
         return true
@@ -226,19 +255,14 @@ export function createMultiRepoDelegationStory({ tool, reply }) {
           tool(body, 'delegate_role_task', OUTSIDE_REJECT_CALL, {
             roleId: multiRepoRole.id,
             requestId: OUTSIDE_REJECT_CALL,
-            title: '越界仓库拒绝测试',
+            title: OUTSIDE_TITLE,
             message: '不应允许访问未绑定项目的仓库',
             repositories: [{ path: outsideRepo, branch: 'main' }],
           })
         )
         return true
       }
-      const outsideError = readMcpToolOutput(body, OUTSIDE_REJECT_CALL)
-      assert.match(
-        outsideError,
-        /does not belong to the assistant's bound local project/i,
-        `Expected outside repository delegation to be rejected, got: ${outsideError}`
-      )
+      assertOutsideRejection(body)
 
       if (!requestContainsToolOutput(body, DELEGATE_CALL)) {
         reply(
@@ -275,6 +299,12 @@ export function createMultiRepoDelegationStory({ tool, reply }) {
       await control.command('clickWhenEnabled', primarySelector)
       await control.command('waitFor', editorSelector, { visible: true, timeoutMs: uiTimeoutMs })
       await send(REQUEST)
+      // The parent reads the specialist's result and checks continuation in a separate turn.
+      await withTimeout(
+        control.guard(probeCompleted.promise),
+        modelResponseTimeoutMs,
+        'The specialist did not verify both worktree baselines and writes'
+      )
       await waitForReply(FINAL_RESULT)
       assert.ok(taskId, 'Multi-repo delegation must record its taskId')
 

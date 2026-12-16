@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ProjectionActivities;
 use crate::device_identity::{
-    DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, record_id_from_route,
-    unambiguous_device_identity_ids,
+    DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, kinds_device_query,
+    record_id_from_route, unambiguous_device_identity_ids,
 };
 use crate::project_chat_message::Message;
 use crate::sql_support::StatementArg;
@@ -76,6 +76,18 @@ const COMPLETED_STATUSES: [&str; 5] = ["completed", "done", "succeeded", "succes
 const FAILED_STATUSES: [&str; 3] = ["failed", "failure", "error"];
 /// `PROJECT_CHAT_CANCELLED_STATUSES`.
 const CANCELLED_STATUSES: [&str; 2] = ["cancelled", "canceled"];
+
+fn apply_delta(message: &mut Message, delta: &str) {
+    // A continuation can deliver text before its start event reaches the activity.
+    if message.status == "pending" {
+        "streaming".clone_into(&mut message.status);
+    }
+    message.content.push_str(delta);
+    if !message.metadata.0.is_object() {
+        message.metadata.0 = json!({});
+    }
+    message.metadata.0["run_status"] = json!("running");
+}
 
 /// `json.dumps(envelope)` for the live channel and `json.dumps([view])` for the
 /// adapter message both keep Python's separators and key order.
@@ -153,10 +165,7 @@ pub fn error_text(value: &Value) -> String {
 /// `_project_chat_final_text`.
 fn final_text(payload: &Value) -> Option<String> {
     let data = event_data(payload);
-    for source in [data, payload.get("data").and_then(Value::as_object)]
-        .into_iter()
-        .flatten()
-    {
+    for source in [data, payload.as_object()].into_iter().flatten() {
         for key in ["value", "text", "content", "output_text"] {
             if let Some(value) = source.get(key).and_then(Value::as_str)
                 && !value.is_empty()
@@ -174,7 +183,19 @@ fn final_text(payload: &Value) -> Option<String> {
             }
         }
     }
-    None
+    let output = data?.get("response")?.get("output")?.as_array()?;
+    let mut parts = output
+        .iter()
+        .filter(|item| item["type"] == "message" && item["role"] == "assistant")
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter(|part| part["type"] == "output_text")
+        .filter_map(|part| part["text"].as_str());
+    let mut text = parts.next()?.to_owned();
+    for part in parts {
+        text.push_str(part);
+    }
+    Some(text)
 }
 
 /// `payload.get("eventSeq", payload.get("event_seq"))` coerced like `int()`.
@@ -200,6 +221,10 @@ pub struct RuntimeIdentity<'a> {
 }
 
 impl<'a> RuntimeIdentity<'a> {
+    pub fn is_private_discussion(&self) -> bool {
+        self.payload["conversationContext"] == "private_discussion"
+    }
+
     // A manager's successful planning turn leaves its dispatch active for member work.
     // Stopping that same conversation during planning ends the dispatch.
     fn cancels_initial_manager(&self) -> bool {
@@ -234,6 +259,23 @@ fn execution_intent(row: &ExecutionRow) -> Value {
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Map::new()))
+}
+
+pub fn is_collaboration_member(row: &ExecutionRow) -> bool {
+    execution_intent(row)["origin_context"]["dispatch_role"] == "member"
+}
+
+pub(crate) async fn record_member_result(
+    tx: &mut impl MysqlTransaction,
+    execution_id: i64,
+    result: &str,
+) -> MysqlResult<()> {
+    tx.execute(
+        "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) WHERE id=?",
+        (result, execution_id),
+    )
+    .await?;
+    Ok(())
 }
 
 /// `LoopItemExecution.runtime_selection`.
@@ -346,7 +388,7 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
         return Ok(record_route_aliases(&device, submitted));
     }
     let devices: Vec<DeviceKindRow> = transaction
-        .fetch_all(KINDS_DEVICE_QUERY, (user_id,))
+        .fetch_all(&kinds_device_query(user_id), ())
         .await?;
     Ok(unambiguous_device_identity_ids(&devices, submitted))
 }
@@ -575,16 +617,8 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     if updated != 1 {
         return Ok(None);
     }
-    if status == "completed"
-        && let Some(result) = note.as_deref()
-        && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
-    {
-        transaction
-            .execute(
-                "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) WHERE id=?",
-                (result, row.id),
-            )
-            .await?;
+    if status == "completed" && is_collaboration_member(row) {
+        record_member_result(transaction, row.id, note.as_deref().unwrap_or_default()).await?;
     }
     let run_status = match status {
         "completed" => "succeeded",
@@ -609,6 +643,12 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
         ..row.clone()
     }))
 }
+
+mod public_reply;
+#[cfg(feature = "test-support")]
+mod public_reply_mysql;
+#[cfg(feature = "test-support")]
+pub use public_reply_mysql::verify_public_reply;
 
 /// The message view `_forward_runtime_event` emits, plus its mode.
 pub struct Projected {
@@ -744,41 +784,42 @@ async fn project_runtime_event<T: MysqlTransaction>(
     }
     let terminal = terminal_status(identity.event_name, identity.payload);
     let now = Utc::now().naive_utc();
+    if matches!(
+        identity.event_name,
+        "response.output_text.delta" | "response.refusal.delta"
+    ) {
+        let Some(delta) = data
+            .and_then(|data| data.get("delta"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        apply_delta(&mut message, delta);
+        message.updated_at = crate::project_chat_message::database_timestamp(now);
+        transaction
+            .execute(
+                "UPDATE project_chat_messages SET content=?, status=?, metadata=?, updated_at=? WHERE id=?",
+                (
+                    message.content.as_str(),
+                    message.status.as_str(),
+                    brz_mysql::Json(message.metadata.0.clone()),
+                    message.updated_at,
+                    message.id,
+                ),
+            )
+            .await?;
+        // The delta emission carries only this chunk, like the source's
+        // `model_copy(update={"content": delta, ...})`.
+        let view = projected_delta_view(&message, delta);
+        return Ok(Some(Projected {
+            message: view,
+            delta: true,
+            terminal_activity: None,
+        }));
+    }
     let mut metadata = message.metadata.0.as_object().cloned().unwrap_or_default();
     let (content, status, message_type) = match identity.event_name {
-        "response.output_text.delta" | "response.refusal.delta" => {
-            let Some(delta) = data
-                .and_then(|data| data.get("delta"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-            else {
-                return Ok(None);
-            };
-            let content = format!("{}{delta}", message.content);
-            metadata.insert("run_status".into(), json!("running"));
-            message.content = content.clone();
-            message.metadata = brz_mysql::Json(Value::Object(metadata));
-            message.updated_at = crate::project_chat_message::database_timestamp(now);
-            transaction
-                .execute(
-                    "UPDATE project_chat_messages SET content=?, metadata=?, updated_at=? WHERE id=?",
-                    (
-                        message.content.as_str(),
-                        brz_mysql::Json(message.metadata.0.clone()),
-                        message.updated_at,
-                        message.id,
-                    ),
-                )
-                .await?;
-            // The delta emission carries only this chunk, like the source's
-            // `model_copy(update={"content": delta, ...})`.
-            let view = projected_delta_view(&message, delta);
-            return Ok(Some(Projected {
-                message: view,
-                delta: true,
-                terminal_activity: None,
-            }));
-        }
         "response.output_text.done" => {
             let snapshot = data
                 .and_then(|data| {
@@ -888,6 +929,9 @@ pub async fn project(
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<(Option<Projected>, lifecycle::Effects)> {
+    if identity.is_private_discussion() {
+        return Ok((None, lifecycle::Effects::default()));
+    }
     let device_id = device_id.to_owned();
     mysql
         .with_transaction(async |transaction| {
@@ -945,10 +989,17 @@ async fn project_in_transaction<T: MysqlTransaction>(
             },
         ));
     }
-    let projected =
+    let mut projected =
         if !non_binding && let (Some(execution), None) = (execution.as_ref(), matched.as_ref()) {
             if event_name == "response.completed" {
-                activity::restore_reconciled_completion(transaction, execution, identity).await?
+                activity::restore_reconciled_completion(
+                    transaction,
+                    user_id,
+                    device_id,
+                    execution,
+                    identity,
+                )
+                .await?
             } else {
                 tracing::info!(
                     user_id,
@@ -974,6 +1025,17 @@ async fn project_in_transaction<T: MysqlTransaction>(
             )
             .await?
         };
+    if let (Some(execution), Some(projected)) = (matched.as_ref(), projected.as_mut()) {
+        public_reply::record(
+            transaction,
+            user_id,
+            device_id,
+            execution,
+            identity,
+            projected,
+        )
+        .await?;
+    }
     if let Some(projected) = projected.as_ref().filter(|projected| !projected.delta) {
         messages.retain(|message| projected.message["messageId"] != message.message_id);
     }
@@ -1013,6 +1075,7 @@ async fn lifecycle_effects(
 }
 
 mod activity;
+pub(crate) use activity::execution_runtime_turn_id;
 mod execution_lookup;
 pub use execution_lookup::execution_for_runtime;
 #[cfg(test)]

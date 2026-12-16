@@ -21,6 +21,7 @@ interface ModelSelectorTriggerProps {
   buttonClassName?: string
   buttonTestId?: string
   maxClosedWidth?: number
+  openWidth?: number
   onToggle: () => void
 }
 
@@ -54,6 +55,7 @@ export function ModelSelectorTrigger({
   buttonClassName,
   buttonTestId = 'model-selector-button',
   maxClosedWidth,
+  openWidth,
   onToggle,
 }: ModelSelectorTriggerProps) {
   const setButton = useCallback(
@@ -78,9 +80,10 @@ export function ModelSelectorTrigger({
         data-model-provider-id={modelProviderId}
         onClick={onToggle}
         disabled={disabled}
-        style={
-          maxClosedWidth === undefined ? undefined : { maxWidth: `min(100%, ${maxClosedWidth}px)` }
-        }
+        style={{
+          width: openWidth,
+          maxWidth: maxClosedWidth === undefined ? undefined : `min(100%, ${maxClosedWidth}px)`,
+        }}
         className={cn(
           'flex h-11 min-w-11 max-w-full items-center gap-1 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-w-8',
           !isMobile &&

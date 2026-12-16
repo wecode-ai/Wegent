@@ -1,19 +1,20 @@
-import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
-import { Checkbox } from '../controls/Checkbox'
-import { TextField as ControlInput } from '../controls/TextField'
-import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
-//
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoaderCircle, Plus, Search, X } from 'lucide-react'
+import { LoaderCircle, Search } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
 import { ComposerPluginIcon } from '../composer/ComposerPluginIcon'
-import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
+import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
+import { Checkbox } from '../controls/Checkbox'
+import { TextField as ControlInput } from '../controls/TextField'
+import { Popover, PopoverContent } from '../controls/Popover'
+import { Button as ControlButton } from '../markdown/Button'
+import { CapabilityHeader, CapabilityItem } from './CapabilityList'
 import type { UnifiedAgentPluginRef } from './types'
 
 export interface AgentCapabilitySkill {
+  description?: string
   displayName?: string
   id: number
   name: string
@@ -47,6 +48,8 @@ export function AgentCapabilitiesSelector({
   loadingSkills,
   onPluginChange,
   onSkillChange,
+  retry,
+  skillHint,
   pluginError,
   plugins,
   pluginsEnabled = true,
@@ -67,6 +70,8 @@ export function AgentCapabilitiesSelector({
   loadingSkills: boolean
   onPluginChange(pluginId: string, selected: boolean): void
   onSkillChange(skill: AgentCapabilitySkill, selected: boolean): void
+  retry?: { label: string; skills(): void; plugins?(): void }
+  skillHint?: ReactNode
   pluginError?: string | null
   plugins: UnifiedAgentPluginRef[]
   pluginsEnabled?: boolean
@@ -80,17 +85,43 @@ export function AgentCapabilitiesSelector({
   title?: string
   testIdPrefix: string
 }) {
-  const selectedSkills = skills.filter(skill => selectedSkillKeys.has(skillKey(skill)))
-  const selectedPlugins = plugins.filter(plugin => selectedPluginIds.has(plugin.id))
+  const selectedSkills = useMemo(
+    () => skills.filter(skill => selectedSkillKeys.has(skillKey(skill))),
+    [skills, selectedSkillKeys, skillKey]
+  )
+  const selectedPlugins = useMemo(
+    () => plugins.filter(plugin => selectedPluginIds.has(plugin.id)),
+    [plugins, selectedPluginIds]
+  )
 
   const content = (
-    <div
-      className={
-        collapsible
-          ? 'divide-y divide-border overflow-visible'
-          : 'divide-y divide-border overflow-visible rounded-xl border border-border'
-      }
-    >
+    <div className="divide-y divide-border">
+      <CapabilityPicker
+        addLabel={labels.add}
+        busy={busy}
+        emptyLabel={labels.noSkills}
+        error={skillError}
+        hint={skillHint}
+        retryLabel={retry?.label}
+        onRetry={retry?.skills}
+        getKey={skillKey}
+        getLabel={skill => skill.displayName || skill.name}
+        getMeta={skill => skill.namespace || 'default'}
+        getDescription={skill => skill.description || skill.name}
+        loading={loadingSkills}
+        loadingLabel={labels.loadingSkills}
+        noneSelectedLabel={labels.noneSelected}
+        onChange={onSkillChange}
+        options={skills}
+        removeLabel={labels.remove}
+        searchPlaceholder={labels.searchSkills}
+        selected={selectedSkills}
+        requiredKeys={requiredSkillKeys}
+        requiredLabel={labels.fromPrompt}
+        title={labels.skills}
+        testId={`${testIdPrefix}-skills`}
+        testOptionId={skill => `${testIdPrefix}-skill-${skill.id}`}
+      />
       <CapabilityPicker
         addLabel={labels.add}
         busy={busy}
@@ -98,6 +129,8 @@ export function AgentCapabilitiesSelector({
         disabledLabel={labels.pluginsUnavailable}
         emptyLabel={labels.noPlugins}
         error={pluginsEnabled ? pluginError : null}
+        retryLabel={retry?.label}
+        onRetry={retry?.plugins}
         getKey={plugin => plugin.id}
         getLabel={plugin => plugin.displayName || plugin.pluginName}
         getMeta={plugin => plugin.marketplaceId}
@@ -126,29 +159,6 @@ export function AgentCapabilitiesSelector({
         testId={`${testIdPrefix}-plugins`}
         testOptionId={plugin => `${testIdPrefix}-plugin-${plugin.id}`}
       />
-
-      <CapabilityPicker
-        addLabel={labels.add}
-        busy={busy}
-        emptyLabel={labels.noSkills}
-        error={skillError}
-        getKey={skillKey}
-        getLabel={skill => skill.displayName || skill.name}
-        getMeta={skill => skill.namespace || 'default'}
-        loading={loadingSkills}
-        loadingLabel={labels.loadingSkills}
-        noneSelectedLabel={labels.noneSelected}
-        onChange={onSkillChange}
-        options={skills}
-        removeLabel={labels.remove}
-        searchPlaceholder={labels.searchSkills}
-        selected={selectedSkills}
-        requiredKeys={requiredSkillKeys}
-        requiredLabel={labels.fromPrompt}
-        title={labels.skills}
-        testId={`${testIdPrefix}-skills`}
-        testOptionId={skill => `${testIdPrefix}-skill-${skill.id}`}
-      />
     </div>
   )
 
@@ -174,7 +184,7 @@ export function AgentCapabilitiesSelector({
   }
 
   return (
-    <section className="space-y-3">
+    <section>
       <SectionHeading>{title}</SectionHeading>
       {content}
     </section>
@@ -197,6 +207,9 @@ function CapabilityPicker<T>({
   disabledLabel,
   emptyLabel,
   error,
+  hint,
+  onRetry,
+  retryLabel,
   getKey,
   getLabel,
   getMeta,
@@ -223,6 +236,9 @@ function CapabilityPicker<T>({
   disabledLabel?: string
   emptyLabel: string
   error?: string | null
+  hint?: ReactNode
+  onRetry?(): void
+  retryLabel?: string
   getKey(item: T): string
   getLabel(item: T): string
   getMeta(item: T): string
@@ -271,58 +287,38 @@ function CapabilityPicker<T>({
         else close()
       }}
     >
-      <div className="min-w-0 px-3 py-2.5" data-testid={testId}>
-        <div className="grid min-h-8 grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-3">
-          <span className="text-sm text-text-secondary">{title}</span>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {disabled ? (
-              <span className="truncate text-sm text-text-muted">{disabledLabel}</span>
-            ) : loading ? (
-              <span className="flex items-center gap-2 text-sm text-text-muted">
-                <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
-                {loadingLabel}
-              </span>
-            ) : selected.length ? (
-              selected.map(item => (
-                <span
-                  className="inline-flex h-7 max-w-full items-center gap-1 rounded-md bg-muted px-2 text-sm text-text-primary"
-                  key={getKey(item)}
-                >
-                  <span className="truncate">{getLabel(item)}</span>
-                  {requiredKeys.has(getKey(item)) ? (
-                    <span className="shrink-0 text-[11px] text-text-muted">{requiredLabel}</span>
-                  ) : (
-                    <ControlButton
-                      variant="unstyled"
-                      aria-label={`${removeLabel} ${getLabel(item)}`}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-muted hover:bg-background hover:text-text-primary"
-                      disabled={busy}
-                      onClick={() => onChange(item, false)}
-                      type="button"
-                    >
-                      <X aria-hidden="true" className="h-3 w-3" />
-                    </ControlButton>
-                  )}
-                </span>
-              ))
-            ) : (
-              <span className="text-sm text-text-muted">{noneSelectedLabel}</span>
-            )}
-          </div>
-          <PopoverTrigger
-            render={
-              <ControlButton
-                variant="unstyled"
-                className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-sm text-text-secondary hover:bg-muted hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
-                data-testid={`${testId}-add`}
-                disabled={busy || disabled || loading}
-                type="button"
+      <div className="min-w-0 py-3" data-testid={testId}>
+        <CapabilityHeader
+          title={title}
+          count={disabled ? 0 : selected.length}
+          addLabel={`${addLabel} ${title}`}
+          disabled={disabled || busy || loading || Boolean(error && !options.length)}
+          testId={testId}
+        />
+        <div className="mt-1 space-y-1 text-sm text-text-secondary">
+          {disabled ? (
+            <span>{disabledLabel}</span>
+          ) : loading ? (
+            <span className="flex items-center gap-2" role="status">
+              <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+              {loadingLabel}
+            </span>
+          ) : selected.length ? (
+            selected.map(item => (
+              <CapabilityItem
+                key={getKey(item)}
+                label={getLabel(item)}
+                testId={testOptionId(item)}
+                requiredLabel={requiredKeys.has(getKey(item)) ? requiredLabel : undefined}
+                removeLabel={removeLabel}
+                disabled={busy}
+                onRemove={() => onChange(item, false)}
               />
-            }
-          >
-            <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-            {addLabel}
-          </PopoverTrigger>
+            ))
+          ) : !error && !hint ? (
+            <span>{noneSelectedLabel}</span>
+          ) : null}
+          {hint}
         </div>
 
         {open && !disabled ? (
@@ -349,17 +345,21 @@ function CapabilityPicker<T>({
                 visibleOptions.map(item => {
                   const key = getKey(item)
                   const checked = selectedKeys.has(key)
+                  const label = getLabel(item)
+                  const description = getDescription?.(item)
+                  const subtitle = [getSourceLabel?.(item), description !== label && description]
+                    .filter(Boolean)
+                    .join(' · ')
                   return (
                     <label
                       className={[
-                        'grid min-h-10 cursor-pointer items-center gap-2 rounded-lg px-2 transition-colors',
+                        'grid min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 transition-colors hover:bg-muted md:min-h-10',
                         getIconLabel
-                          ? 'grid-cols-[22px_auto_minmax(0,1fr)_16px]'
-                          : 'grid-cols-[16px_minmax(0,1fr)_auto]',
-                        checked ? 'bg-muted' : 'hover:bg-muted',
+                          ? 'grid-cols-[22px_minmax(0,1fr)_auto]'
+                          : 'grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)]',
                       ].join(' ')}
                       key={key}
-                      title={getDescription?.(item) || undefined}
+                      title={description || undefined}
                     >
                       {getIconLabel ? (
                         <ComposerPluginIcon
@@ -372,16 +372,16 @@ function CapabilityPicker<T>({
                           name={getIconLabel(item)}
                         />
                       ) : null}
-                      <span className="min-w-0 truncate text-base leading-5 text-text-primary">
-                        {getLabel(item)}
-                      </span>
-                      {getIconLabel ? (
-                        <span className="min-w-0 truncate text-sm leading-5 text-text-muted">
-                          {[getSourceLabel?.(item), getDescription?.(item)]
-                            .filter(Boolean)
-                            .join(' · ')}
+                      <span className="min-w-0 py-1">
+                        <span className="block truncate text-base leading-5 text-text-primary">
+                          {label}
                         </span>
-                      ) : null}
+                        {subtitle ? (
+                          <span className="block truncate text-sm leading-5 text-text-secondary">
+                            {subtitle}
+                          </span>
+                        ) : null}
+                      </span>
                       <Checkbox
                         checked={checked}
                         className={[
@@ -419,11 +419,23 @@ function CapabilityPicker<T>({
 
         {error ? (
           <div
-            className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-500"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm text-destructive"
             data-testid={`${testId}-load-error`}
             role="alert"
           >
             {error}
+            {onRetry && retryLabel ? (
+              <ControlButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid={`${testId}-retry`}
+                disabled={busy || loading}
+                onClick={onRetry}
+              >
+                {retryLabel}
+              </ControlButton>
+            ) : null}
           </div>
         ) : null}
       </div>

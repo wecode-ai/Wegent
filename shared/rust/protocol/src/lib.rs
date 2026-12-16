@@ -26,9 +26,10 @@ mod status;
 pub mod workday_calendar;
 
 pub use execution::{
-    project_group_task_labels, AgentKind, ExecutionRequest, KnowledgeBaseScope,
-    StandInChannelTaskPolicy, StandInChannelTaskRestriction, StandInCommandApproval,
-    StandInPermissionMode, StandInTaskPermissions, FULL_KB_TOOL_ACCESS_MODE,
+    project_group_task_labels, AgentKind, ClaudeEditBoundary, ClaudeEditFork, ExecutionRequest,
+    KnowledgeBaseScope, StandInChannelTaskPolicy, StandInChannelTaskRestriction,
+    StandInCommandApproval, StandInPermissionMode, StandInTaskPermissions,
+    FULL_KB_TOOL_ACCESS_MODE,
 };
 pub use openai::{
     map_request_model, OpenAIResponsesRequest, ProtocolError, LEGACY_SESSION_FALLBACK,

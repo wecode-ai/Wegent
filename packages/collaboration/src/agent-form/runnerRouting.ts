@@ -6,7 +6,7 @@ export type AgentExecutionPolicy =
   | { mode: 'fixed'; environment_id: string }
 
 export interface RunnerModelIdentity {
-  runtime: 'codex' | 'claude_code'
+  runtime: 'codex' | 'claude_code' | 'acp'
   provider: string
   model_id: string
   source?: 'native' | 'cloud' | null
@@ -41,12 +41,20 @@ export function agentDefinitionRouting(
 }
 
 export interface RunnerModel extends RunnerModelIdentity {
+  provider_instance_id?: string
+  provider_model_aliases?: string[]
+  model_family?: {
+    id: string
+    label: string
+    effort: { id: string; label: string; order: number }
+  }
   label: string
   local_model_id: string
   account_label: string
   is_default: boolean
   default_reasoning_effort?: string | null
   supported_reasoning_efforts?: string[] | null
+  supported_permission_modes?: string[]
 }
 
 export interface RunnerEnvironment {
@@ -104,6 +112,7 @@ export function cloudRunnerModelIdentity(
 ): RunnerModelIdentity | null {
   const protocol = getCloudModelUpstreamApiFormat(model)
   if (
+    runtime === 'acp' ||
     model.type === 'runtime' ||
     model.isActive === false ||
     model.compatibilityDisabled ||
@@ -152,10 +161,10 @@ export function runnerSupportsModel(
   model: RunnerModelIdentity
 ): boolean {
   if (model.source === 'cloud')
-    return [
-      ...(environment.runtimes ?? []),
-      ...environment.models.map(item => item.runtime),
-    ].includes(model.runtime)
+    return Boolean(
+      environment.runtimes?.includes(model.runtime) ||
+      environment.models.some(candidate => candidate.runtime === model.runtime)
+    )
   return environment.models.some(candidate => runnerModelKey(candidate) === runnerModelKey(model))
 }
 
@@ -182,10 +191,15 @@ export function policyModels(
   if (!policy) return []
   if (policy.mode === 'fixed')
     environments = environments.filter(item => item.id === policy.environment_id)
+  const cloudRuntimeAvailable =
+    policy.mode !== 'fixed' ||
+    environments.some(
+      environment =>
+        environment.runtimes?.includes(runtime) ||
+        environment.models.some(model => model.runtime === runtime)
+    )
   for (const model of cloudModels) {
-    if (model.runtime !== runtime) continue
-    if (policy.mode === 'fixed' && !environments.some(item => runnerSupportsModel(item, model)))
-      continue
+    if (model.runtime !== runtime || !cloudRuntimeAvailable) continue
     models.set(runnerModelKey(model), { ...model, environments: [] })
   }
   if (policy.mode !== 'fixed' || cloudOnly) return [...models.values()]
@@ -232,7 +246,7 @@ function isPersistedCloudReference(
 /** Resolve a local execution using the same rules as the server queue. */
 export function resolveRunnerSelection(input: {
   environments: RunnerEnvironment[]
-  cloudModels?: RunnerModel[]
+  cloudModels?: RunnerModel[] | ReadonlyMap<string, unknown>
   executionPolicy: AgentExecutionPolicy
   modelPolicy: AgentModelPolicy
   runtime: RunnerModelIdentity['runtime']
@@ -303,17 +317,16 @@ export function resolveRunnerSelection(input: {
   const selectedModel = runnerModelIdentity(model)
   if (model.source === 'native' && policy.mode !== 'fixed')
     throw new Error('RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment')
-  const catalogCloudModel = (input.cloudModels ?? []).some(
-    item => runnerModelKey(item) === runnerModelKey(model!)
-  )
-  if (
-    model.source === 'cloud' &&
-    !catalogCloudModel &&
-    !isPersistedCloudReference(input.modelPolicy, model)
-  )
-    throw new Error(
-      'RUNNER_MODEL_UNAVAILABLE: the cloud model is unavailable or no longer authorized'
-    )
+  if (model.source === 'cloud' && !isPersistedCloudReference(input.modelPolicy, model)) {
+    const key = runnerModelKey(model)
+    const available = Array.isArray(input.cloudModels)
+      ? input.cloudModels.some(item => runnerModelKey(item) === key)
+      : input.cloudModels?.has(key)
+    if (!available)
+      throw new Error(
+        'RUNNER_MODEL_UNAVAILABLE: the cloud model is unavailable or no longer authorized'
+      )
+  }
   candidates = candidates.filter(item => runnerSupportsModel(item, selectedModel))
   if (!candidates.length)
     throw new Error('RUNNER_MODEL_UNAVAILABLE: no authorized environment supports this model')

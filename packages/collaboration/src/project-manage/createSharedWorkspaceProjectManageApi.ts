@@ -46,6 +46,8 @@ export function createSharedWorkspaceProjectManageApi(
     updateProject: (projectId, values) =>
       api.projects.update(projectId, {
         version: values.version,
+        name: values.name,
+        description: values.description,
         tagChange: values.tag_change,
         tags: values.tags,
         visibility: values.visibility,

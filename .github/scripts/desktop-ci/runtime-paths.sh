@@ -356,7 +356,7 @@ classify_path() {
       executor/src/agents/runtime_capabilities.rs | \
       executor/src/runtime_work/events.rs | \
       executor/src/runtime_work/handler.rs | \
-      executor/src/runtime_work/handler/claude_turns.rs | \
+      executor/src/runtime_work/handler/providers/claude/claude_turns.rs | \
       executor/src/runtime_work/util.rs | \
       executor/src/services/skill_deployer.rs | \
       executor/src/task_runtime/model.rs | \

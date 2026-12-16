@@ -27,8 +27,11 @@ test('maps the typed desktop service to narrow Electron capabilities', async () 
   await generation.service.preferences.update({ appearanceMode: 'dark' })
   await generation.service.deviceDiagnostics.microphone()
   await generation.service.deviceDiagnostics.microphone({ inputDeviceKind: 'external' })
+  await generation.service.weworkSync.accountScope({ apiBaseUrl: 'https://cloud.example.com/api' })
+  await generation.service.weworkSync.createPersonalTask({ createParams: { taskId: 'task-a' } })
   await generation.service.weworkSync.request({
     apiBaseUrl: 'https://cloud.example.com/api',
+    accountScope: 'example-scope',
     path: '/wework-transcripts',
     method: 'GET',
   })
@@ -46,9 +49,18 @@ test('maps the typed desktop service to narrow Electron capabilities', async () 
     { capability: 'deviceDiagnostics.microphone', params: {} },
     { capability: 'deviceDiagnostics.microphone', params: { inputDeviceKind: 'external' } },
     {
+      capability: 'weworkSync.accountScope',
+      params: { apiBaseUrl: 'https://cloud.example.com/api' },
+    },
+    {
+      capability: 'weworkSync.createPersonalTask',
+      params: { createParams: { taskId: 'task-a' } },
+    },
+    {
       capability: 'weworkSync.request',
       params: {
         apiBaseUrl: 'https://cloud.example.com/api',
+        accountScope: 'example-scope',
         path: '/wework-transcripts',
         method: 'GET',
       },

@@ -33,7 +33,6 @@ export const initialCollaborationWorkspaceControllerState: CollaborationWorkspac
   boardLoadRevision: 0,
   selectedIssue: null,
   selectedIssueLoad: null,
-  attachments: [],
   comments: [],
   assignments: [],
   executions: [],
@@ -300,7 +299,6 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue: action.summary,
         selectedIssueLoad: loading,
-        attachments: [],
         comments: [],
         assignments: [],
         executions: [],
@@ -317,7 +315,6 @@ function reduceWorkspaceState(
       if (state.selectedIssue?.id !== action.issueId) return state
       return {
         ...state,
-        attachments: action.preserveAttachments ? state.attachments : action.attachments,
         comments: action.preserveComments ? state.comments : action.comments,
         assignments: action.preserveAssignments ? state.assignments : action.assignments,
         executions: action.executions,
@@ -335,7 +332,6 @@ function reduceWorkspaceState(
         externalPageLoading: {},
         selectedIssue: null,
         selectedIssueLoad: null,
-        attachments: [],
         comments: [],
         assignments: [],
         executions: [],
@@ -345,7 +341,6 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue: null,
         selectedIssueLoad: null,
-        attachments: [],
         comments: [],
         assignments: [],
         executions: [],
@@ -438,8 +433,6 @@ function reduceWorkspaceState(
         ),
       }
     }
-    case 'replace-attachments':
-      return { ...state, attachments: action.attachments }
     case 'replace-comments':
       return { ...state, comments: action.comments }
     case 'replace-assignments':

@@ -54,6 +54,8 @@ from tests.utils.collaboration import (
     authorize_resource,
 )
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 class FakeDeliveryStorage:
     def __init__(self) -> None:
@@ -935,7 +937,14 @@ def test_delivery_flow_creates_immutable_snapshot(
         headers=_auth(test_token),
         json={
             "markdown": "# Handoff\nContinue from here.",
-            "chat": {"scope": "conversation", "messages": [{"role": "user"}]},
+            "chat": {
+                "scope": "conversation",
+                "messages": [
+                    {"role": "user", "content": "question"},
+                    {"sender": {"type": "agent"}, "content": "reply"},
+                    {"role": "user"},
+                ],
+            },
             "source_task": source_task,
         },
     )
@@ -972,6 +981,14 @@ def test_delivery_flow_creates_immutable_snapshot(
     assert item.status == "inbox"
     assert item.completed_at is None
     assert item.current_delivery_id == delivery_id
+    listed = test_client.get(
+        f"/api/v1/loop-items/{item_id}/deliveries", headers=_auth(test_token)
+    )
+    assert listed.status_code == 200
+    summary = listed.json()["items"][0]
+    assert summary["has_notes"] is True
+    assert summary["message_count"] == 2
+    assert "markdown" not in summary and "chat" not in summary
     assert (item.metadata_json or {}).get("status_history", []) == initial_history
 
     detail = test_client.get(
@@ -2229,18 +2246,40 @@ def test_reading_issue_consumes_only_its_readers_notifications(
     original_read_at = rows[2].read_at
 
     # Reading the Issue directly must work without clicking an inbox entry.
-    for _ in range(2):
+    for expected_count in (2, 0):
         response = test_client.post(
             f"/api/v1/loop-items/{item.id}/read",
             headers=_auth(test_token),
             json={"activity_sequence": 0},
         )
         assert response.status_code == 200
+        assert response.json()["notifications_marked_read"] == expected_count
         for row in rows:
             test_db.refresh(row)
         assert [row.is_read for row in rows] == [True, True, True, False, False, False]
         assert all(row.read_at is not None for row in rows[:3])
         assert rows[2].read_at == original_read_at
+
+    later = WeworkNotification(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        kind="mention",
+        title="Later notification",
+        body="Read the Issue again",
+        payload={"itemId": item.id},
+        is_read=False,
+    )
+    test_db.add(later)
+    test_db.commit()
+    response = test_client.post(
+        f"/api/v1/loop-items/{item.id}/read",
+        headers=_auth(test_token),
+        json={"activity_sequence": 0},
+    )
+    assert response.status_code == 200
+    assert response.json()["notifications_marked_read"] == 1
+    test_db.refresh(later)
+    assert later.is_read is True
 
 
 def test_mark_loop_item_read_repairs_legacy_metadata_without_read_revisions(

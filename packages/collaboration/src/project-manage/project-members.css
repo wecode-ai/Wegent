@@ -12,9 +12,11 @@
   display: none;
 }
 
-@container (min-width: 40rem) {
+@container (min-width: 43rem) {
   .collaboration-project-member-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(9rem, 0.9fr) 2.25rem;
+    grid-template-columns:
+      minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1fr)
+      minmax(7rem, 0.7fr) 2.5rem;
     gap: 16px;
   }
 

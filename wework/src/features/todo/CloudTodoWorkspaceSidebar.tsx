@@ -45,7 +45,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
       {!embedded ? (
         <aside
           className={cn(
-            'relative shrink-0 overflow-hidden border-r border-border bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200 wework:border-black/[0.08]',
+            'relative shrink-0 select-none overflow-hidden border-r border-border bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200 wework:border-black/[0.08]',
             sidebarCollapsed ? 'w-0 border-r-0' : 'w-[240px]'
           )}
         >
@@ -82,7 +82,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
                 icon: <Plus className="h-4 w-4 text-current" />,
                 label: isMyTasksBoard
                   ? t('todo.new_task', '新建任务')
-                  : t('todo.new_issue', '新建 Issue'),
+                  : t('todo.new_issue', '新建事项'),
                 testId: 'cloud-create-issue',
                 selected: issueComposerOpen || createTodoOpen,
                 onClick: () => openIssueCreation(),

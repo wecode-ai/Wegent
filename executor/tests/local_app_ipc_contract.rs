@@ -2637,6 +2637,7 @@ async fn app_ipc_stdio_serves_ready_event_and_responses_until_input_closes() {
 async fn app_ipc_describes_the_versioned_desktop_protocol() {
     let server = AppIpcServer::new()
         .with_device_id("device-1")
+        .with_device_name("Studio Mac")
         .with_runtime_instance_id("runtime-1");
 
     let description = server
@@ -2646,6 +2647,7 @@ async fn app_ipc_describes_the_versioned_desktop_protocol() {
 
     assert_eq!(description["protocol_version"], 1);
     assert_eq!(description["device_id"], "device-1");
+    assert_eq!(description["device_name"], "Studio Mac");
     assert_eq!(description["runtime_instance_id"], "runtime-1");
     assert_eq!(description["features"]["structured_errors"], true);
     assert_eq!(description["features"]["event_resume"], true);

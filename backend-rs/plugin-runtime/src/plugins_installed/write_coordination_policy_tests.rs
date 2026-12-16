@@ -223,3 +223,54 @@ async fn native_cold_policy_retains_the_bootstrap_fence_if_commit_times_out() {
     assert_eq!(owners.len(), 1);
     assert!(owners.contains_key("wegent:plugin-write:23:@account-policy"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn merged_leases_check_both_owners_until_the_first_deadline() {
+    let redis = LeaseRedis::default();
+    let first = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["first".into()])
+        .await
+        .unwrap();
+    let deadline = first.deadline;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let mut second = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["second".into()])
+        .await
+        .unwrap();
+    second.include(first);
+    assert_eq!(second.deadline, deadline);
+    let reads = || redis.commands.lock().unwrap().len();
+    let before = reads();
+    second
+        .within_budget(second.verify_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reads(), before + 2);
+
+    redis
+        .owners
+        .lock()
+        .unwrap()
+        .insert("wegent:plugin-write:23:first".into(), "successor".into());
+    assert_eq!(
+        plugin_write_error_code(&second.verify_owned().await.unwrap_err()),
+        Some("plugin_write_lease_lost"),
+    );
+    assert_eq!(reads(), before + 4);
+    second
+        .within_budget(std::future::pending::<()>())
+        .await
+        .unwrap_err();
+    assert_eq!(Instant::now(), deadline);
+    assert!(second.verify_owned().await.is_err());
+    assert_eq!(reads(), before + 4);
+    second.release().await;
+    assert_eq!(
+        redis
+            .owners
+            .lock()
+            .unwrap()
+            .get("wegent:plugin-write:23:first")
+            .map(String::as_str),
+        Some("successor"),
+    );
+}

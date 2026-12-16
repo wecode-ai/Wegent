@@ -42,6 +42,7 @@ pub fn classify_chat_error(code: Option<&str>, message: Option<&str>) -> ChatErr
 pub fn error_stage(code: &str) -> &'static str {
     match code {
         "skills_unmanaged_entries"
+        | "team_tool_permissions_conflict"
         | "skill_deploy_failed"
         | "executor_start_failed"
         | "workspace_unavailable"
@@ -86,6 +87,9 @@ fn known_error(code: &str) -> Option<ChatErrorInfo> {
         "llm_unsupported" => ("llm_unsupported", "input", "after_change"),
         "forbidden" | "authentication_error" => ("forbidden", "access", "after_change"),
         "permission_denied" => ("permission_denied", "access", "after_change"),
+        "team_tool_permissions_conflict" => {
+            ("team_tool_permissions_conflict", "access", "after_change")
+        }
         "authentication_expired" => ("authentication_expired", "access", "after_change"),
         "payload_too_large" | "device_callback_too_large" => {
             ("payload_too_large", "input", "after_change")
@@ -207,6 +211,10 @@ const MESSAGE_RULES: &[(&str, &[&str])] = &[
     (
         "rate_limit",
         &["rate limit", "rate_limit", "too many requests", "throttl"],
+    ),
+    (
+        "team_tool_permissions_conflict",
+        &["native subagents cannot isolate distinct bot tool grants (member:"],
     ),
     (
         "permission_denied",
@@ -386,6 +394,19 @@ fn status_error(status: u16) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_native_team_tool_grants_as_a_configuration_conflict() {
+        let message = "ClaudeCode native subagents cannot isolate distinct Bot tool grants (member: reviewer-2, field: mcp_servers)";
+        let error = classify_chat_error(None, Some(message));
+        assert_eq!(error.code, "team_tool_permissions_conflict");
+        assert_eq!(error.retry_policy, "after_change");
+        assert_eq!(error_stage(error.code), "prepare");
+        assert_eq!(
+            classify_chat_error(Some("provider_error"), Some(message)).code,
+            "provider_error"
+        );
+    }
 
     #[test]
     fn skills_protection_has_an_actionable_preparation_error() {

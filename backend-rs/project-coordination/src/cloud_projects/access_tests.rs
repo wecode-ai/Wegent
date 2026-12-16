@@ -121,6 +121,31 @@ fn list_and_point_filters_keep_their_recorded_contracts() {
     assert!(point.ends_with("LIMIT 1"));
 }
 
+/// The point form resolves the selected project's single approved workspace
+/// once and shares it between the inherited grant and the outer project read.
+#[test]
+fn point_form_shares_one_project_scoped_workspace_relation() {
+    let sql = point_sql();
+    let parents = concat!(
+        "WHERE resource_members.resource_type = 'CloudProject' ",
+        "AND resource_members.entity_type = 'workspace' ",
+        "AND resource_members.status = 'approved' ",
+        "AND resource_members.resource_id = 8308220868516891581 ",
+        "GROUP BY resource_members.resource_id ",
+        "HAVING count(distinct(resource_members.entity_id)) = 1"
+    );
+    assert!(sql.starts_with("WITH anon_6 AS ("));
+    assert_eq!(sql.matches(parents).count(), 1, "{sql}");
+    assert_eq!(
+        sql.matches("INNER JOIN anon_6 ON anon_6.project_id")
+            .count(),
+        2,
+        "{sql}"
+    );
+    assert!(!sql.contains("WHERE loop_items.id = '8308220868516891581'"));
+    assert!(sql.contains("WHERE loop_items.status = 'active' AND kinds.kind = "));
+}
+
 /// The single-project form renders the unified permission contract: the
 /// direct grant, the workspace-inherited grant (admins keep `Maintainer`;
 /// inherited members only apply in `inherit` mode), and the public grant,
@@ -167,6 +192,14 @@ fn point_form_renders_the_unified_permission_contract() {
     assert!(sql.contains("anon_3.priority AS anon_3_priority"));
     assert!(sql.contains("EXISTS (SELECT users.id"));
     assert!(sql.contains("users.id = 52 AND users.is_active IS true"));
+    // All three grant sources must use the same byte representation.
+    assert_eq!(
+        sql.matches("CAST(resource_members.resource_id AS BINARY) AS project_id")
+            .count(),
+        2
+    );
+    assert!(sql.contains("UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id,"));
+    assert_eq!(sql.matches("AS BINARY) AS project_id").count(), 3);
     assert!(sql.contains("AND loop_items.id = '8308220868516891581'"));
 }
 
@@ -201,20 +234,12 @@ fn the_permission_check_statement_keeps_the_authority_classes() {
     assert!(
         sql.contains("coalesce(min(CASE WHEN (anon_4.authority = 0) THEN anon_4.priority END)")
     );
-    assert!(sql.starts_with(
-        "SELECT anon_7.workspace_id AS workspace_id, anon_3.priority AS priority FROM loop_items"
+    assert!(sql.contains(
+        "SELECT anon_6.workspace_id AS workspace_id, anon_3.priority AS priority FROM loop_items"
     ));
     assert!(sql.contains("1 AS authority"));
     assert!(sql.contains("CASE WHEN (CASE WHEN (kinds.user_id = 52"));
     assert!(sql.contains("3 AS authority"));
-    assert_eq!(
-        sql.matches(concat!(
-            "AND resource_members.status = 'approved' ",
-            "AND resource_members.resource_id = 8308220868516891581 ",
-            "GROUP BY resource_members.resource_id"
-        ))
-        .count(),
-        2
-    );
+    assert_eq!(sql.matches("AS BINARY) AS project_id").count(), 3);
     assert!(!sql.contains("WITH parents AS ("));
 }

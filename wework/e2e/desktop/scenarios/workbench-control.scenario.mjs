@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtemp } from 'node:fs/promises'
@@ -166,6 +167,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     })
     // The deep link can return while the previous issue is still visible.
     const detail = `[data-testid="independent-issue-dialog"][role="region"][aria-label=${JSON.stringify(initial)}]`
+    await openIssueLinkedTasks(control, target => `${detail} ${target}`)
     await control.command('clickWhenEnabled', `${detail} [data-testid="cloud-todo-create-task"]`, {
       timeoutMs: uiTimeoutMs,
       visible: true,
@@ -208,7 +210,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     )
     const taskId = binding.task_id
     assert.ok(taskId)
-    assert.equal(binding.device_id, bindingDeviceId, label + ': Issue must bind the selected Executor')
+    assert.equal(
+      binding.device_id,
+      bindingDeviceId,
+      label + ': Issue must bind the selected Executor'
+    )
     const address = { deviceId, taskId, workspacePath: project.workspace_path }
     const readTask = async () => {
       const snapshot = await rpc('runtime.tasks.get', { taskId, address })

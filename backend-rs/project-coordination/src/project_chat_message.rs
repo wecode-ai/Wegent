@@ -438,7 +438,13 @@ pub async fn settle_human_reply(
 pub fn shared_message_payload(view: &Value) -> Value {
     let mut shared = view.clone();
     if let Some(metadata) = view.get("metadata") {
-        shared["metadata"] = json!(shared_metadata(metadata, false));
+        let mut room_metadata = shared_metadata(metadata, false);
+        // A room member may have lost Issue access since subscribing. A fresh
+        // project message read checks current access before returning the reply.
+        if room_metadata.remove("public_execution_reply").is_some() {
+            shared["content"] = json!("");
+        }
+        shared["metadata"] = json!(room_metadata);
     }
     if private_execution_message(view["type"].as_str().unwrap_or_default(), &view["metadata"]) {
         shared["content"] = json!("");
@@ -466,6 +472,7 @@ pub fn shared_metadata(metadata: &Value, include_runtime: bool) -> serde_json::M
         "mentions",
         "stand_in_reply_to",
         "collaboration_public_reply",
+        "public_execution_reply",
         "collaboration_turn_start",
         "collaboration_guidance",
         "collaboration_execution_activity_id",

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ContextType, type ReactNode } from 'react'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
-import { NotificationIssueEntity } from './NotificationIssueEntity'
+import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
 import { NotificationEntityContext } from './NotificationEntityContext'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -99,7 +99,7 @@ export function NotificationEntitySurface({
   if (destination?.kind === 'board' && destination.itemId && state.user) {
     return (
       <NotificationEntityContext.Provider value={issueContext}>
-        <NotificationIssueEntity
+        <ProjectIssueContextPanel
           key={url}
           projectId={destination.projectId}
           issueId={destination.itemId}

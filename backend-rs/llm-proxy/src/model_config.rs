@@ -12,7 +12,7 @@
 //! source logs are not read on this path.
 
 use brz_http_server::StatusCode;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::ModelLookup;
 use crate::auth::UserRow;
@@ -58,13 +58,84 @@ pub fn extract_and_process_model_config(
     user_id: i64,
     user_name: &str,
 ) -> Result<ModelConfig, FastApiError> {
-    let mut config = extract_model_config(spec)?;
-    process_placeholders(&mut config, user_id, user_name);
-    Ok(config)
+    extract_effective_model_config(spec, user_id, user_name, None)
 }
 
-/// `_extract_model_config`.
-fn extract_model_config(spec: &Value) -> Result<ModelConfig, FastApiError> {
+pub(super) fn extract_effective_model_config(
+    spec: &Value,
+    user_id: i64,
+    user_name: &str,
+    interface: Option<&str>,
+) -> Result<ModelConfig, FastApiError> {
+    let mut config = extract_model_config_value(spec)?;
+    if let Some(interface) = interface {
+        select_model_interface(spec, &mut config, interface)?;
+    }
+    process_value_placeholders(&mut config, user_id, user_name);
+    Ok(model_config_from_value(&config))
+}
+
+/// Resolve an explicitly selected interface on the already-authorized Model.
+fn select_model_interface(
+    spec: &Value,
+    config: &mut Map<String, Value>,
+    interface: &str,
+) -> Result<(), FastApiError> {
+    let protocol = match interface {
+        "openai-responses" | "openai-chat-completions" | "anthropic-messages" => interface,
+        _ => {
+            return Err(FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                "Unknown model interface",
+            ));
+        }
+    };
+    let endpoint = spec["modelConfig"]["interfaces"][protocol]
+        .as_object()
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::BAD_REQUEST, "Model interface is unavailable")
+        })?;
+    if endpoint
+        .keys()
+        .any(|key| !matches!(key.as_str(), "base_url" | "model_id"))
+    {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "Invalid model interface fields",
+        ));
+    }
+    for (key, value) in endpoint {
+        let value = value
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model interface value")
+            })?;
+        config.insert(key.clone(), Value::String(value.to_owned()));
+    }
+    config.insert("protocol".into(), Value::String(protocol.to_owned()));
+    config.remove("api_format");
+    Ok(())
+}
+
+/// `extract_and_process_model_config` plus
+/// `model_credential_service.with_model_api_key_template`: the full processed
+/// `model_config` dict the stateless runtime forwards to chat_shell.
+pub fn processed_model_config(
+    spec: &Value,
+    user_id: i64,
+    user_name: &str,
+) -> Result<Value, FastApiError> {
+    let mut config = extract_model_config_value(spec)?;
+    process_value_placeholders(&mut config, user_id, user_name);
+    Ok(Value::Object(config))
+}
+
+/// `_extract_model_config` plus the `_api_key_template` key
+/// `with_model_api_key_template` appends. The source dict is built in
+/// declaration order and the template is inserted last.
+fn extract_model_config_value(spec: &Value) -> Result<Map<String, Value>, FastApiError> {
     let model_config = spec.get("modelConfig").and_then(Value::as_object);
     let env = model_config
         .and_then(|config| config.get("env"))
@@ -77,22 +148,141 @@ fn extract_model_config(spec: &Value) -> Result<ModelConfig, FastApiError> {
     let api_key = decrypt_model_api_key(&raw_api_key)?;
     let base_url = string_or(env.get("base_url"), DEFAULT_BASE_URL);
     let model_id = string_or(env.get("model_id"), DEFAULT_MODEL_ID);
-    let env_model = string_field(env.get("model")).trim().to_lowercase();
+    let model = env
+        .get("model")
+        .cloned()
+        .unwrap_or_else(|| Value::String("openai".to_string()));
 
-    let mut default_headers = default_headers(model_config, env);
+    let mut headers: Map<String, Value> = default_headers(model_config, env)
+        .into_iter()
+        .map(|(name, value)| (name, Value::String(value)))
+        .collect();
     if let Some(custom) = env.get("custom_headers").and_then(Value::as_object) {
         for (name, value) in custom {
             let Some(value) = value.as_str() else {
                 continue;
             };
-            if let Some((_, previous)) = default_headers.iter_mut().find(|(key, _)| key == name) {
-                *previous = value.to_owned();
-            } else {
-                default_headers.push((name.clone(), value.to_owned()));
-            }
+            headers.insert(name.clone(), Value::String(value.to_owned()));
         }
     }
 
+    let (protocol, api_format) = resolve_value_format(spec, model_config, env);
+
+    let mut config = Map::new();
+    config.insert("api_key".to_string(), Value::String(api_key));
+    config.insert("base_url".to_string(), Value::String(base_url));
+    config.insert("model_id".to_string(), Value::String(model_id));
+    config.insert("model".to_string(), model);
+    config.insert("default_headers".to_string(), Value::Object(headers));
+    config.insert(
+        "api_format".to_string(),
+        api_format.map_or(Value::Null, Value::String),
+    );
+    config.insert(
+        "protocol".to_string(),
+        protocol.map_or(Value::Null, Value::String),
+    );
+    config.insert(
+        "context_window".to_string(),
+        model_config
+            .and_then(|config| config.get("context_window"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    config.insert(
+        "max_output_tokens".to_string(),
+        model_config
+            .and_then(|config| config.get("max_output_tokens"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    config.insert(
+        "modelType".to_string(),
+        spec.get("modelType").cloned().unwrap_or(Value::Null),
+    );
+    config.insert(
+        "videoConfig".to_string(),
+        spec.get("videoConfig").cloned().unwrap_or(Value::Null),
+    );
+    config.insert("think_config".to_string(), think_config(env));
+    config.insert(
+        "temperature".to_string(),
+        env.get("temperature").cloned().unwrap_or(Value::Null),
+    );
+    if let Some(value) = env
+        .get("supports_developer_role")
+        .filter(|value| !value.is_null())
+    {
+        config.insert("supports_developer_role".to_string(), value.clone());
+    }
+    if let Some(value) = spec.get("imageConfig").filter(|value| !value.is_null()) {
+        config.insert("imageConfig".to_string(), value.clone());
+    }
+    if let Some(capabilities) = model_capabilities(spec, model_config) {
+        config.insert("modelCapabilities".to_string(), capabilities);
+    }
+    if let Some(catalog_id) = codex_catalog_model_id_from_config(env) {
+        config.insert(
+            "codex_catalog_model_id".to_string(),
+            Value::String(catalog_id),
+        );
+    }
+    if raw_api_key.contains("${") {
+        config.insert("_api_key_template".to_string(), Value::String(raw_api_key));
+    }
+    Ok(config)
+}
+
+/// Project the resolved dict onto the proxy's typed subset.
+fn model_config_from_value(config: &Map<String, Value>) -> ModelConfig {
+    ModelConfig {
+        api_key: config
+            .get("api_key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        api_key_template: config
+            .get("_api_key_template")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        base_url: config
+            .get("base_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        model_id: config
+            .get("model_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        context_window: positive_token_limit(config.get("context_window")),
+        default_headers: config
+            .get("default_headers")
+            .and_then(Value::as_object)
+            .map(|headers| {
+                headers
+                    .iter()
+                    .map(|(name, value)| (name.clone(), python_str(value)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        api_format: config
+            .get("api_format")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        protocol: config
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    }
+}
+
+/// `_extract_model_config`'s `api_format`/`protocol` resolution chain.
+fn resolve_value_format(
+    spec: &Value,
+    model_config: Option<&Map<String, Value>>,
+    env: &Map<String, Value>,
+) -> (Option<String>, Option<String>) {
     let api_format = spec
         .get("apiFormat")
         .and_then(Value::as_str)
@@ -116,7 +306,11 @@ fn extract_model_config(spec: &Value) -> Result<ModelConfig, FastApiError> {
         })
         .filter(|value| !value.is_empty());
     if protocol.is_none() {
-        protocol = match env_model.as_str() {
+        protocol = match string_field(env.get("model"))
+            .trim()
+            .to_lowercase()
+            .as_str()
+        {
             "openai" => Some("openai".to_string()),
             "claude" => Some("claude".to_string()),
             _ => None,
@@ -127,20 +321,85 @@ fn extract_model_config(spec: &Value) -> Result<ModelConfig, FastApiError> {
         Some("openai") => Some("chat/completions".to_string()),
         _ => None,
     });
+    (protocol, api_format)
+}
 
-    let api_key_template = raw_api_key.contains("${").then(|| raw_api_key.clone());
-    let context_window =
-        positive_token_limit(model_config.and_then(|config| config.get("context_window")));
-    Ok(ModelConfig {
-        api_key,
-        api_key_template,
-        base_url,
-        model_id,
-        context_window,
-        default_headers,
-        api_format,
-        protocol,
-    })
+/// `thinking_config = env.get("thinking_config") or env.get("thinkingConfig")`.
+fn think_config(env: &Map<String, Value>) -> Value {
+    match env.get("thinking_config") {
+        Some(value) if json_truthy(value) => value.clone(),
+        _ => env.get("thinkingConfig").cloned().unwrap_or(Value::Null),
+    }
+}
+
+/// `model_spec.get("modelCapabilities") or modelConfig.modelCapabilities`,
+/// then [`normalize_model_capabilities`].
+fn model_capabilities(spec: &Value, model_config: Option<&Map<String, Value>>) -> Option<Value> {
+    let raw = spec
+        .get("modelCapabilities")
+        .filter(|value| !value.is_null())
+        .or_else(|| model_config.and_then(|config| config.get("modelCapabilities")));
+    normalize_model_capabilities(raw)
+}
+
+/// `normalize_model_capabilities`: strict bool validation for the two known
+/// flags with `extra="allow"` and `exclude_none=True`.
+fn normalize_model_capabilities(value: Option<&Value>) -> Option<Value> {
+    let object = value?.as_object()?;
+    let mut normalized = Map::new();
+    for key in ["supportsImage", "supportsVideo"] {
+        match object.get(key) {
+            None => {}
+            Some(Value::Bool(flag)) => {
+                normalized.insert(key.to_string(), Value::Bool(*flag));
+            }
+            Some(_) => return None,
+        }
+    }
+    for (key, value) in object {
+        if key == "supportsImage" || key == "supportsVideo" || value.is_null() {
+            continue;
+        }
+        normalized.insert(key.clone(), value.clone());
+    }
+    (!normalized.is_empty()).then(|| Value::Object(normalized))
+}
+
+/// `shared.codex_model_catalog.codex_catalog_model_id_from_config`.
+fn codex_catalog_model_id_from_config(env: &Map<String, Value>) -> Option<String> {
+    for key in ["codex_catalog_model_id", "codexCatalogModelId"] {
+        if let Some(value) = env.get(key).and_then(Value::as_str) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Python truthiness for the dict fallbacks the source expresses with `or`.
+fn json_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64().map(|value| value != 0.0).unwrap_or(true),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(value) => !value.is_empty(),
+        Value::Object(value) => !value.is_empty(),
+    }
+}
+
+/// `str(value) if value is not None else ""`.
+fn python_str(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(number) => number.to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// `positive_token_limit`: parse a positive token count without accepting
@@ -230,110 +489,143 @@ fn codex_request_mode_error() -> FastApiError {
 }
 
 /// `_process_model_config_placeholders` for `api_key` and `default_headers`.
-fn process_placeholders(config: &mut ModelConfig, user_id: i64, user_name: &str) {
-    if config.api_key.contains("${") {
-        let sources = PlaceholderSources {
-            user_id,
-            user_name,
-            config,
-        };
-        let processed = sources.replace(&config.api_key.clone());
+fn process_value_placeholders(config: &mut Map<String, Value>, user_id: i64, user_name: &str) {
+    // `data_sources["env"]` captures the raw `default_headers` object before
+    // the processed map replaces it.
+    let raw_headers = config
+        .get("default_headers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(Value::String(api_key)) = config.get("api_key").cloned()
+        && !api_key.is_empty()
+        && api_key.contains("${")
+    {
+        let processed =
+            replace_placeholders(&api_key, config, &raw_headers, user_id, user_name, &api_key);
         // The source only assigns a truthy replacement.
         if !processed.is_empty() {
-            config.api_key = processed;
+            config.insert("api_key".to_string(), Value::String(processed));
         }
     }
-    if config.default_headers.is_empty() {
+    if raw_headers.is_empty() {
         return;
     }
-    let processed: Vec<(String, String)> = {
-        let sources = PlaceholderSources {
-            user_id,
-            user_name,
-            config,
-        };
-        config
-            .default_headers
-            .iter()
-            .map(|(name, value)| (name.clone(), sources.replace(value)))
-            .collect()
-    };
-    // `strip_empty_wegent_headers` then `encode_wegent_header_values`.
-    config.default_headers = processed
-        .into_iter()
-        .filter(|(name, value)| {
-            !(name.to_lowercase().contains(WEGENT_IDENTITY_HEADER_MARKER)
-                && value.trim().is_empty())
-        })
+    // The header pass sees the already-updated `api_key`.
+    let api_key = config
+        .get("api_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let processed: Map<String, Value> = raw_headers
+        .iter()
         .map(|(name, value)| {
-            if name.to_lowercase().contains(WEGENT_IDENTITY_HEADER_MARKER) {
-                (name, encode_wegent_header_value(&value))
-            } else {
-                (name, value)
-            }
+            let value = match value {
+                Value::String(template) => Value::String(replace_placeholders(
+                    template,
+                    config,
+                    &raw_headers,
+                    user_id,
+                    user_name,
+                    &api_key,
+                )),
+                other => other.clone(),
+            };
+            (name.clone(), value)
         })
         .collect();
+    // `strip_empty_wegent_headers` then `encode_wegent_header_values`.
+    let processed = processed
+        .into_iter()
+        .filter(|(name, value)| {
+            !(name.to_lowercase().contains(WEGENT_IDENTITY_HEADER_MARKER) && is_blank(value))
+        })
+        .map(|(name, value)| {
+            if name.to_lowercase().contains(WEGENT_IDENTITY_HEADER_MARKER)
+                && let Value::String(text) = &value
+            {
+                return (name, Value::String(encode_wegent_header_value(text)));
+            }
+            (name, value)
+        })
+        .collect();
+    config.insert("default_headers".to_string(), Value::Object(processed));
 }
 
-/// The `data_sources` map used by `replace_placeholders_with_sources`.
-struct PlaceholderSources<'a> {
-    user_id: i64,
-    user_name: &'a str,
-    config: &'a ModelConfig,
-}
-
-impl PlaceholderSources<'_> {
-    /// `replace_placeholders_with_sources`.
-    fn replace(&self, template: &str) -> String {
-        let mut result = String::with_capacity(template.len());
-        let mut rest = template;
-        while let Some(start) = rest.find("${") {
-            result.push_str(&rest[..start]);
-            let after = &rest[start + 2..];
-            let Some(end) = after.find('}') else {
-                result.push_str(&rest[start..]);
-                return result;
-            };
-            result.push_str(&self.resolve(&after[..end]));
-            rest = &after[end + 1..];
-        }
-        result.push_str(rest);
-        result
+/// `strip_empty_wegent_headers`' empty test: a missing value or a blank string.
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
     }
+}
 
-    /// `resolve_value_from_source` over the fixed source set.
-    fn resolve(&self, spec: &str) -> String {
-        let (source, path) = spec.split_once('.').unwrap_or(("agent_config", spec));
-        let user_name = self.user_name;
-        match source {
-            "user" => match path {
-                "id" => self.user_id.to_string(),
-                "name" | "user_name" => user_name.to_string(),
-                _ => String::new(),
-            },
-            "model_config" => match path {
-                "api_key" => self.config.api_key.clone(),
-                "base_url" => self.config.base_url.clone(),
-                "model_id" => self.config.model_id.clone(),
-                _ => String::new(),
-            },
-            // `task_data.user.*` is populated from the caller context; the proxy
-            // path has no Team context, so nested Team fields resolve empty.
-            "task_data" => match path {
-                "user.id" => self.user_id.to_string(),
-                "user.name" | "user.user_name" => user_name.to_string(),
-                _ => String::new(),
-            },
-            "env" => self
-                .config
-                .default_headers
-                .iter()
-                .find(|(name, _)| name == path)
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default(),
-            // `agent_config` is empty on the proxy path.
+/// `replace_placeholders_with_sources` over the resolved dict and its raw
+/// `default_headers`.
+fn replace_placeholders(
+    template: &str,
+    config: &Map<String, Value>,
+    raw_headers: &Map<String, Value>,
+    user_id: i64,
+    user_name: &str,
+    api_key: &str,
+) -> String {
+    let mut result = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        result.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            result.push_str(&rest[start..]);
+            return result;
+        };
+        result.push_str(&resolve_placeholder(
+            &after[..end],
+            config,
+            raw_headers,
+            user_id,
+            user_name,
+            api_key,
+        ));
+        rest = &after[end + 1..];
+    }
+    result.push_str(rest);
+    result
+}
+
+/// `resolve_value_from_source` over the fixed source set.
+fn resolve_placeholder(
+    spec: &str,
+    config: &Map<String, Value>,
+    raw_headers: &Map<String, Value>,
+    user_id: i64,
+    user_name: &str,
+    api_key: &str,
+) -> String {
+    let (source, path) = spec.split_once('.').unwrap_or(("agent_config", spec));
+    match source {
+        "user" => match path {
+            "id" => user_id.to_string(),
+            "name" | "user_name" => user_name.to_string(),
             _ => String::new(),
-        }
+        },
+        "model_config" => match path {
+            "api_key" => api_key.to_string(),
+            "base_url" => python_str(config.get("base_url").unwrap_or(&Value::Null)),
+            "model_id" => python_str(config.get("model_id").unwrap_or(&Value::Null)),
+            _ => String::new(),
+        },
+        // `task_data.user.*` is populated from the caller context; the proxy
+        // path has no Team context, so nested Team fields resolve empty.
+        "task_data" => match path {
+            "user.id" => user_id.to_string(),
+            "user.name" | "user.user_name" => user_name.to_string(),
+            _ => String::new(),
+        },
+        "env" => raw_headers.get(path).map(python_str).unwrap_or_default(),
+        // `agent_config` is empty on the proxy path.
+        _ => String::new(),
     }
 }
 
@@ -655,6 +947,48 @@ mod tests {
     }
 
     #[test]
+    fn selects_an_interface_without_replacing_the_model_credential() {
+        let spec = json!({"modelConfig":{"env":{
+            "base_url":"https://example.com/default","model_id":"primary"
+        },"interfaces":{
+            "anthropic-messages":{"base_url":"https://example.com/anthropic","model_id":"alias"}
+        }},"protocol":"openai-responses"});
+        let config = extract_and_process_model_config(&spec, 1, "user").unwrap();
+        let api_key = config.api_key.clone();
+        let config =
+            extract_effective_model_config(&spec, 1, "user", Some("anthropic-messages")).unwrap();
+        assert_eq!(config.base_url, "https://example.com/anthropic");
+        assert_eq!(config.model_id, "alias");
+        assert_eq!(config.api_key, api_key);
+        assert_eq!(
+            resolve_llm_proxy_protocol("model", &config).unwrap(),
+            Protocol::AnthropicMessages
+        );
+        assert!(
+            extract_effective_model_config(&spec, 1, "user", Some("openai-chat-completions"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn validates_passthrough_and_expands_headers_against_the_selected_interface() {
+        let spec = json!({"protocol":"openai-chat-completions","modelConfig":{
+            "env":{"model_id":"primary","DEFAULT_HEADERS":{"x-route-model":"${model_config.model_id}"}},
+            "codex_request_mode":"passthrough",
+            "interfaces":{"openai-responses":{"model_id":"alias"}}
+        }});
+        let preferred =
+            extract_effective_model_config(&spec, 7, "owner", Some("openai-responses")).unwrap();
+        assert!(validate_wework_model_config_options(&spec, "model", &preferred).is_ok());
+        assert_eq!(
+            preferred.default_headers,
+            [("x-route-model".into(), "alias".into())]
+        );
+        let primary = extract_effective_model_config(&spec, 7, "owner", None).unwrap();
+        assert!(validate_wework_model_config_options(&spec, "model", &primary).is_err());
+    }
+
+    #[test]
     fn public_model_row_access_keeps_the_allowed_users_gate() {
         let restricted = brz_json::OpaqueJson::from(json!({
             "spec": {"allowedUsersEnabled": true, "allowedUsers": ["allowed-user"]}
@@ -721,24 +1055,74 @@ mod tests {
 
     #[test]
     fn placeholders_resolve_user_and_team_context() {
-        let mut config = config(None, None);
-        config.api_key = "k".to_string();
-        config.base_url = "https://api.example.invalid".to_string();
-        config.model_id = "m".to_string();
-        config.default_headers = vec![
-            (
-                "x-runtime-user".to_string(),
-                "${task_data.user.name}".to_string(),
-            ),
-            (
-                "x-runtime-wegent-agent-name".to_string(),
-                "${task_data.team.name}".to_string(),
-            ),
-        ];
-        process_placeholders(&mut config, 7, "alice");
+        let mut config = Map::new();
+        config.insert("api_key".to_string(), json!("k"));
+        config.insert("base_url".to_string(), json!("https://api.example.invalid"));
+        config.insert("model_id".to_string(), json!("m"));
+        config.insert(
+            "default_headers".to_string(),
+            json!({
+                "x-runtime-user": "${task_data.user.name}",
+                "x-runtime-wegent-agent-name": "${task_data.team.name}",
+            }),
+        );
+        process_value_placeholders(&mut config, 7, "alice");
         assert_eq!(
-            config.default_headers,
-            vec![("x-runtime-user".to_string(), "alice".to_string())]
+            config.get("default_headers"),
+            Some(&json!({"x-runtime-user": "alice"}))
+        );
+    }
+
+    #[test]
+    fn processed_model_config_matches_the_source_dict_shape() {
+        let spec = json!({
+            "modelType": "llm",
+            "protocol": "openai-responses",
+            "apiFormat": null,
+            "modelCapabilities": {"supportsImage": true},
+            "modelConfig": {
+                "env": {
+                    "model": "openai",
+                    "api_key": "${DEPLOYMENT_USER_API_KEY}",
+                    "base_url": "https://provider.example.invalid/v1",
+                    "model_id": "sample-model",
+                    "thinking_config": {"reasoning": {"summary": "detailed"}},
+                },
+                "context_window": 1000000,
+                "max_output_tokens": 128000,
+            },
+        });
+        let config = processed_model_config(&spec, 7, "alice").unwrap();
+        let object = config.as_object().unwrap();
+        let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "api_key",
+                "base_url",
+                "model_id",
+                "model",
+                "default_headers",
+                "api_format",
+                "protocol",
+                "context_window",
+                "max_output_tokens",
+                "modelType",
+                "videoConfig",
+                "think_config",
+                "temperature",
+                "modelCapabilities",
+                "_api_key_template",
+            ]
+        );
+        assert_eq!(config["api_key"], json!("${DEPLOYMENT_USER_API_KEY}"));
+        assert_eq!(config["model"], json!("openai"));
+        assert_eq!(config["api_format"], json!("responses"));
+        assert_eq!(config["protocol"], json!("openai-responses"));
+        assert_eq!(config["modelCapabilities"], json!({"supportsImage": true}));
+        assert_eq!(
+            config["_api_key_template"],
+            json!("${DEPLOYMENT_USER_API_KEY}")
         );
     }
 }

@@ -58,13 +58,13 @@ fn async_reply_projection_keeps_provider_ids_across_native_turns() {
         let mut projection = AsyncReplySearchProjection::default();
         codex_turn_search_sources(
             &json!({"id":"question-turn", "status":"completed", "items":[card]}),
-            &HashMap::new(),
+            &Default::default(),
             None,
             &mut projection,
         );
         codex_turn_search_sources(
             &json!({"id":"between", "status":"completed", "items":[{"id":"comment", "type":"agentMessage", "phase":"commentary", "text":"working"}]}),
-            &HashMap::new(),
+            &Default::default(),
             None,
             &mut projection,
         );
@@ -72,7 +72,10 @@ fn async_reply_projection_keeps_provider_ids_across_native_turns() {
             &json!({"id":"reply-turn", "status":"completed", "items":[{
                 "id":"provider-reply", "clientId":"client-reply", "type":"userMessage", "content":[],
             }]}),
-            &HashMap::from([("client-reply".into(), "**needle**".into())]),
+            &SearchUserPresentations {
+                restored: HashMap::from([("client-reply".into(), "**needle**".into())]),
+                ..Default::default()
+            },
             None,
             &mut projection,
         );
@@ -96,7 +99,7 @@ fn async_reply_empty_restored_user_body_preserves_pending_question() {
             "text":"fallback", "delivery":"async",
             "questions":[{"title":"needle?", "options":["yes", "no"]}],
         }]}),
-        &HashMap::new(),
+        &Default::default(),
         None,
         &mut projection,
     );
@@ -107,7 +110,10 @@ fn async_reply_empty_restored_user_body_preserves_pending_question() {
             {"id":"actual-reply", "type":"userMessage",
                 "content":[{"type":"inputText", "text":"**answer**"}]},
         ]}),
-        &HashMap::from([("hidden-client".into(), String::new())]),
+        &SearchUserPresentations {
+            restored: HashMap::from([("hidden-client".into(), String::new())]),
+            ..Default::default()
+        },
         None,
         &mut projection,
     );

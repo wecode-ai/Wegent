@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHostRegistrationPublisher } from './host-registration.js'
 import { handleConnectionRpc } from './rpc.js'
 import {
   createScopedPackages,
@@ -9,6 +10,7 @@ import {
   temporaryProviderPrefix,
 } from './scoped-packages.js'
 import { installedProviders } from './installed-providers.js'
+import { createInstalledPluginActivator } from './activate-installed-plugin.js'
 import { createAccountPackages } from './account-packages.js'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
@@ -24,6 +26,7 @@ import { ConnectionDependencies } from '@wegent/dsh-plugin-runtime/connection-de
 export const name = 'wework-connection-host'
 export const inject = ['webServer', 'profileContext']
 export const BASE_PATH = '/wework/connections/v1/rpc'
+const HOST_HEARTBEAT_INTERVAL_MS = 5000
 
 export async function apply(ctx) {
   const configuredOwner = process.env.WEWORK_CONNECTION_OWNER_ID
@@ -34,13 +37,14 @@ export async function apply(ctx) {
   await client.start()
   const token = randomBytes(32).toString('hex')
   const dependencies = new ConnectionDependencies(
-    (method, params) =>
-      method === 'plugin/installed'
-        ? client.request('runtime.connections.dependencies.inventory', {
-            localOnly: params.localOnly,
-            sources: params.sources,
-          })
-        : client.request('runtime.codex.app_server.request', { method, params }),
+    async (_method, { references, localOnly, sources }) => {
+      await publishHost()
+      return client.request('runtime.connections.dependencies.inventory', {
+        references,
+        localOnly,
+        sources,
+      })
+    },
     satisfies
   )
   const runtime = createConnectionRuntime({
@@ -167,10 +171,16 @@ export async function apply(ctx) {
       }
     })
   }
-  const publishHost = async (poll = false, signal) => {
-    const port = ctx.webServer.port
-    if (port)
-      await client.request(
+  const publishHost = createHostRegistrationPublisher({
+    getState: () => ({
+      port: ctx.webServer.port,
+      revision: registry.revision,
+      // A newly negotiated transport must publish its own registration.
+      connection: client.description,
+    }),
+    freshnessMs: HOST_HEARTBEAT_INTERVAL_MS,
+    publish: (port, poll, signal) =>
+      client.request(
         'runtime.connections.host',
         {
           url: `http://127.0.0.1:${port}${BASE_PATH}`,
@@ -181,8 +191,16 @@ export async function apply(ctx) {
         undefined,
         undefined,
         { signal }
-      )
-  }
+      ),
+  })
+  const activateInstalledPlugin = createInstalledPluginActivator({
+    ctx,
+    profileRoot: ctx.profileContext?.dir,
+    registry,
+    parseConnections,
+    publishHost,
+    createError: (code, message) => new ConnectionError(code, message),
+  })
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
       if (!account.has(providerId)) await refreshAccount(true)
@@ -196,11 +214,22 @@ export async function apply(ctx) {
       'weworkConnections',
       Object.freeze({ register: registry.register.bind(registry) })
     )
+    const runtimeRegistration =
+      typeof ctx.inject === 'function'
+        ? ctx.inject(['weworkPluginRuntime'], innerCtx => {
+            innerCtx.weworkPluginRuntime.register(innerCtx, {
+              id: name,
+              methods: {
+                activateInstalledPlugin: input => activateInstalledPlugin(input?.packageName),
+              },
+            })
+          })
+        : null
     const unregister = ctx.webServer.register({
       kind: 'exact',
       path: BASE_PATH,
       handler: (req, res) =>
-        handleConnectionRpc(req, res, token, async (body, signal) => {
+        handleConnectionRpc(req, res, token, async (body, signal, rpcMeta) => {
           const { scope, providerId } = body
           const catalogSource = body.method === 'catalog' ? body.input?.catalogSource : undefined
           const scopedTemporary =
@@ -432,11 +461,12 @@ export async function apply(ctx) {
             if (!entry)
               throw new ConnectionError('connection_unavailable', 'Connection is not active')
             return body.method === 'dependencyPlan'
-              ? dependencies.plan(entry.definition)
+              ? dependencies.plan(entry.definition, undefined, entry)
               : dependencies.installationPlan(
                   entry.definition,
                   body.input.aliases,
-                  body.input.catalog
+                  body.input.catalog,
+                  entry
                 )
           }
           if (
@@ -468,6 +498,37 @@ export async function apply(ctx) {
               { expectedOwnerId: body.input.expectedOwnerId }
             )
           }
+          if (body.method === 'manageEmailAccounts') {
+            if (body.providerId !== '@wegent/dsh-connection-runtime/email')
+              throw new ConnectionError(
+                'invalid_connection',
+                'Email account management is unsupported'
+              )
+            if (
+              boundOwner !== undefined &&
+              (!Number.isSafeInteger(body.input?.expectedOwnerId) ||
+                body.input.expectedOwnerId !== boundOwner)
+            )
+              throw new ConnectionError(
+                'observation_owner_changed',
+                'Connection service belongs to another account'
+              )
+            const entry = registry.entries.get(body.providerId)
+            if (typeof entry?.implementation?.manageAccounts !== 'function')
+              throw new ConnectionError('connection_unavailable', 'Connection is not active')
+            const callerTimeoutMs =
+              typeof body.timeoutMs === 'number' &&
+              Number.isFinite(body.timeoutMs) &&
+              body.timeoutMs > 0
+                ? body.timeoutMs
+                : 60_000
+            const safetyMarginMs = Math.min(2_000, Math.floor(callerTimeoutMs / 4))
+            const deadlineAt = Math.min(
+              rpcMeta?.deadlineAt ?? Infinity,
+              performance.now() + Math.max(1, callerTimeoutMs - safetyMarginMs)
+            )
+            return entry.implementation.manageAccounts(body.input ?? {}, signal, { deadlineAt })
+          }
           if (body.method === 'collectObservation')
             return collect(body.providerId, body.input ?? {}, signal)
           if (body.method === 'collect')
@@ -485,7 +546,7 @@ export async function apply(ctx) {
       select: () => undefined,
     })
     runtime.events.subscribe(hostProvider, null, {
-      intervalMs: 5000,
+      intervalMs: HOST_HEARTBEAT_INTERVAL_MS,
       onResult: () => {},
       onError(error) {
         console.error('[wework-connections] host registration failed', {
@@ -496,6 +557,7 @@ export async function apply(ctx) {
     return () => {
       packagesForDesktop(undefined)
       stopped = true
+      void Promise.resolve(runtimeRegistration?.dispose?.()).catch(() => {})
       runtime.dispose()
       unregister()
       void remoteTemporary.dispose()

@@ -1,16 +1,24 @@
 import {
   acceptsProjectChatMessage,
+  mergeVerifiedProjectChatSource,
   type ProjectChatClient,
   type ProjectChatMessage,
+  type ProjectChatVerifiedMessageKind,
 } from '@wegent/chat-core'
 
 export function mergeIssueChatMessages(
   current: ProjectChatMessage[],
-  incoming: ProjectChatMessage[]
+  incoming: ProjectChatMessage[],
+  verifiedSourceIds?: ReadonlySet<string>,
+  sourceOnly = false
 ) {
   const byId = new Map(current.map(message => [message.messageId, message]))
   for (const message of incoming) {
     const previous = byId.get(message.messageId)
+    if (previous && sourceOnly && verifiedSourceIds?.has(message.messageId)) {
+      byId.set(message.messageId, mergeVerifiedProjectChatSource(previous, message))
+      continue
+    }
     // Runtime sequence distinguishes updates within the same SQL timestamp.
     if (!previous || acceptsProjectChatMessage(previous, message)) {
       if (previous?.metadata.workflow_task_title && !message.metadata.workflow_task_title) {
@@ -24,6 +32,8 @@ export function mergeIssueChatMessages(
         }))
       }
       byId.set(message.messageId, message)
+    } else if (verifiedSourceIds?.has(message.messageId)) {
+      byId.set(message.messageId, mergeVerifiedProjectChatSource(previous, message))
     }
   }
   return [...byId.values()].sort((a, b) => a.sequenceNumber - b.sequenceNumber)
@@ -72,11 +82,15 @@ export function createIssueProjectChatSource(
     listeners.forEach(listener => listener())
     if (statusChanged) statusListeners.forEach(listener => listener())
   }
-  const merge = (incoming: ProjectChatMessage[]) => {
+  const merge = (
+    incoming: ProjectChatMessage[],
+    verifiedSourceIds?: ReadonlySet<string>,
+    sourceOnly = false
+  ) => {
     if (listeners.size && !revoked)
       publish({
         ...snapshot,
-        messages: mergeIssueChatMessages(snapshot.messages, incoming),
+        messages: mergeIssueChatMessages(snapshot.messages, incoming, verifiedSourceIds, sourceOnly),
       })
   }
   const connect = (retained?: () => void) => {
@@ -97,17 +111,23 @@ export function createIssueProjectChatSource(
       const epoch = authorityEpoch
       let valid = true
       let authorized = false
+      const liveMessageIds = new Set<string>()
       const buffered: Array<(messages: ProjectChatMessage[]) => ProjectChatMessage[]> = []
       const accepts = () => valid && current() && epoch === authorityEpoch
-      const receive = (message: ProjectChatMessage) => {
+      const receive = (message: ProjectChatMessage, kind?: ProjectChatVerifiedMessageKind) => {
         if (!accepts()) return
-        if (!authorized) buffered.push(messages => mergeIssueChatMessages(messages, [message]))
-        else merge([message])
+        const verifiedSourceIds = kind ? new Set([message.messageId]) : undefined
+        if (!authorized) {
+          liveMessageIds.add(message.messageId)
+          buffered.push(messages =>
+            mergeIssueChatMessages(messages, [message], verifiedSourceIds, kind === 'source')
+          )
+        } else merge([message], verifiedSourceIds, kind === 'source')
       }
       void Promise.resolve()
         .then(() => {
           if (!current()) return undefined
-          return client.subscribe(projectId, issueId, 0, receive, chunk => {
+          const receiveChunk = (chunk: ProjectChatMessage) => {
             if (!accepts()) return
             const apply = (messages: ProjectChatMessage[]) => {
               const message = messages.find(message => message.messageId === chunk.messageId)
@@ -130,11 +150,16 @@ export function createIssueProjectChatSource(
                 },
               ])
             }
-            if (!authorized) buffered.push(apply)
-            else {
+            if (!authorized) {
+              liveMessageIds.add(chunk.messageId)
+              buffered.push(apply)
+            } else {
               const messages = apply(snapshot.messages)
               if (messages !== snapshot.messages) publish({ ...snapshot, messages })
             }
+          }
+          return client.subscribe(projectId, issueId, 0, receive, receiveChunk, {
+            onVerifiedMessage: receive,
           })
         })
         .then(subscription => {
@@ -148,6 +173,18 @@ export function createIssueProjectChatSource(
           // Preserve pre-snapshot event order, including sequence-less deltas.
           const messages = buffered.reduce((items, apply) => apply(items), snapshot.messages)
           buffered.length = 0
+          const supersededIds = new Set(subscription.snapshot.supersededMessageIds)
+          // The live callbacks already accumulated deltas against retained
+          // history. A superseded page row may contain only a live suffix.
+          const incoming = subscription.snapshot.messages.filter(
+            message => !supersededIds.has(message.messageId) || !liveMessageIds.has(message.messageId)
+          )
+          const verifiedSourceIds = new Set(
+            incoming
+              .map(message => message.messageId)
+              .filter(id => !liveMessageIds.has(id))
+          )
+          liveMessageIds.clear()
           revoked = false
           authorized = true
           publish({
@@ -156,7 +193,7 @@ export function createIssueProjectChatSource(
             ready: true,
             error: null,
             currentUserId: subscription.snapshot.currentUserId,
-            messages: mergeIssueChatMessages(messages, subscription.snapshot.messages),
+            messages: mergeIssueChatMessages(messages, incoming, verifiedSourceIds),
           })
         })
         .catch(cause => {
@@ -203,7 +240,7 @@ export function createIssueProjectChatSource(
     mergeSendReceipt(epoch: number | null, incoming: ProjectChatMessage[]) {
       if (epoch !== null && epoch === authorityEpoch) merge(incoming)
     },
-    merge,
+    merge: (incoming: ProjectChatMessage[]) => merge(incoming),
     getStatusSnapshot: () => status,
     subscribe(listener: () => void) {
       listeners.add(listener)

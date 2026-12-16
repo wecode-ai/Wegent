@@ -15,6 +15,7 @@ fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: TASK.into(),
         thread_id: Some("thread-1".into()),

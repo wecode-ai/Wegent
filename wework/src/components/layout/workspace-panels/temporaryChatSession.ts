@@ -1,3 +1,4 @@
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
@@ -6,12 +7,15 @@ import type {
   WorkbenchMessage,
 } from '@/types/workbench'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
+import type { LoadedTranscriptRange } from '@wegent/chat-core/runtime-transcript-page'
 import type { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
 import type { RuntimeConversationQueuePort } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import {
   getRuntimeConversationMessages,
+  getRuntimeConversationLoadedRanges,
   getRuntimeConversationTurns,
   subscribeRuntimeConversation,
 } from '@/features/workbench/runtimeConversationCache'
@@ -20,6 +24,7 @@ import { createAppliedRuntimeGuidanceMessage } from '@/features/workbench/runtim
 import { deriveRuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import { selectPrivateHistory, type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
+import type { AssistantProgress } from './assistantProgress'
 import { isMainWindowFocused, subscribeMainWindowFocus } from '@/desktop/windowFocus'
 
 interface TemporaryChatDraftPort {
@@ -44,6 +49,7 @@ export interface TemporaryChatSessionOptions {
   sendEphemeral: boolean
   historySource?: PrivateHistorySource
   hideProcessing: boolean
+  assistantProgress?: AssistantProgress
   focusRequestKey?: string
   sourceMessageIds?: string[]
   onHistorySourceAvailabilityChange?(available: boolean): void
@@ -65,6 +71,7 @@ interface TemporaryChatSessionSnapshot {
   messages: WorkbenchMessage[]
   turns: RuntimeConversationTurn[]
   acceptedSourceMessageIds: string[]
+  loadedTranscriptRanges: LoadedTranscriptRange[]
   historyLoading: boolean
   historyError: { cause: unknown } | null
   historyBeforeCursor: string | null
@@ -101,6 +108,7 @@ export function createTemporaryChatSession() {
     messages: [],
     turns: [],
     acceptedSourceMessageIds: [],
+    loadedTranscriptRanges: [],
     historyLoading: false,
     historyError: null,
     historyBeforeCursor: null,
@@ -118,6 +126,7 @@ export function createTemporaryChatSession() {
   let observedGeneration = 0
   const listeners = new Set<() => void>()
   const stops: (() => void)[] = []
+  let transcriptInvalidated = false
   let historyGeneration = 0
   let loadingMore = false
   let createdAddressKey = ''
@@ -204,20 +213,27 @@ export function createTemporaryChatSession() {
     if (isMainWindowFocused() && lifecycleStore.getTask(address)?.unread)
       lifecycleStore.markRead(address)
   }
-  function syncCache() {
+  function syncCache(action?: RuntimePaneMessageAction, coalesced = false) {
     if (!options?.address || !observed()) return
     const messages = getRuntimeConversationMessages(options.address)
     const turns = getRuntimeConversationTurns(options.address)
+    const loadedTranscriptRanges = getRuntimeConversationLoadedRanges(options.address)
     const pendingTerminalTurnId = pendingTerminalTranscriptTurn(
       options.address,
       options.lifecycleStore.notificationScope
     )
     const acceptedMessages = messages.length ? messages : state.messages
     const transcriptChanged = acceptedMessages !== state.messages || turns !== state.turns
-    if (transcriptChanged || pendingTerminalTurnId !== state.pendingTerminalTurnId)
+    options.assistantProgress?.update(state.turns.at(-1), turns.at(-1), action, coalesced)
+    if (
+      transcriptChanged ||
+      loadedTranscriptRanges !== state.loadedTranscriptRanges ||
+      pendingTerminalTurnId !== state.pendingTerminalTurnId
+    )
       publish({
         ...state,
         messages: acceptedMessages,
+        loadedTranscriptRanges,
         turns,
         pendingTerminalTurnId,
         error: transcriptChanged && messages.length ? null : state.error,
@@ -256,10 +272,26 @@ export function createTemporaryChatSession() {
       })
       syncCache()
     } catch (error) {
+      logRuntimeTaskCreateStage(
+        'pane-transcript-load-failed',
+        {
+          taskId: address.taskId,
+          deviceId: address.deviceId,
+          error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        },
+        'warn'
+      )
       if (currentScope(requested) && historyGeneration === version)
         set('historyError', { cause: error })
     } finally {
-      if (currentScope(requested) && historyGeneration === version) set('historyLoading', false)
+      if (currentScope(requested) && historyGeneration === version) {
+        set('historyLoading', false)
+        if (transcriptInvalidated) {
+          transcriptInvalidated = false
+          void loadHistory(true)
+        }
+      }
     }
   }
   async function loadMoreHistory() {
@@ -275,10 +307,14 @@ export function createTemporaryChatSession() {
         beforeCursor: before,
       })
       if (!currentScope(requested) || historyGeneration !== version) return
-      set('messages', getRuntimeConversationMessages(requested.address!))
-      set('turns', getRuntimeConversationTurns(requested.address!))
-      set('historyBeforeCursor', transcript.beforeCursor ?? null)
-      set('historyError', null)
+      publish({
+        ...state,
+        messages: getRuntimeConversationMessages(requested.address!),
+        turns: getRuntimeConversationTurns(requested.address!),
+        loadedTranscriptRanges: getRuntimeConversationLoadedRanges(requested.address!),
+        historyBeforeCursor: transcript.beforeCursor ?? null,
+        historyError: null,
+      })
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
         set('historyError', { cause: error })
@@ -290,6 +326,7 @@ export function createTemporaryChatSession() {
     }
   }
   function stopData() {
+    transcriptInvalidated = false
     stops.splice(0).forEach(stop => stop())
     historyGeneration += 1
     loadingMore = false
@@ -306,12 +343,17 @@ export function createTemporaryChatSession() {
     syncCache()
     if (requested.address) {
       stops.push(
-        subscribeRuntimeConversation(requested.address, () => {
-          if (isCurrent()) syncCache()
+        subscribeRuntimeConversation(requested.address, (action, coalesced) => {
+          if (isCurrent()) syncCache(action, coalesced)
         })
       )
       stops.push(
         requested.subscribeStream(requested.address, {
+          onRuntimeWorkChanged: event => {
+            if (!isCurrent() || !event.transcriptChanged) return
+            if (state.historyLoading) transcriptInvalidated = true
+            else void loadHistory(true)
+          },
           onContextUsageUpdated: usage => {
             if (isCurrent()) requested.contextUsageStore.receiveLive(usage)
           },
@@ -373,9 +415,10 @@ export function createTemporaryChatSession() {
       availabilityCallback = requested.onHistorySourceAvailabilityChange
       availabilityCallback?.(scoped.available)
     }
-    const presentation = requested.hideProcessing
-      ? conversationOutcomePresentation(scoped.messages, scoped.turns)
-      : scoped
+    const presentation =
+      requested.sourceMessageIds?.length && requested.hideProcessing
+        ? conversationOutcomePresentation(scoped.messages, scoped.turns)
+        : scoped
     const targeted = requested.sourceMessageIds?.some(id =>
       presentation.messages.some(message => message.id === id)
     )
@@ -492,6 +535,11 @@ export function createTemporaryChatSession() {
                   input,
                   messages: nextMessages,
                   turns: nextTurns,
+                  loadedTranscriptRanges: identity
+                    ? getRuntimeConversationLoadedRanges(identity)
+                    : addressChanged
+                      ? []
+                      : state.loadedTranscriptRanges,
                   historyLoading,
                   ...(addressChanged
                     ? {

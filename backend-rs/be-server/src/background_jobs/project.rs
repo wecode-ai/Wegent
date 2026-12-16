@@ -48,6 +48,10 @@ use wegent_project_scheduler::{
 };
 
 impl AppState {
+    pub(crate) async fn process_issue_automation(&self, id: &str) -> Result<usize> {
+        scheduler::process(&AutomationGateway(self).scheduler(), id).await
+    }
+
     pub(crate) fn project_issues(&self) -> issues::IssueStore<'_> {
         issues::IssueStore {
             mysql: &self.mysql,

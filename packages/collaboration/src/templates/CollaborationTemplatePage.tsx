@@ -48,6 +48,7 @@ function ScopedCollaborationTemplatePage({
   mode = 'desktop',
   onUse,
   embedded = false,
+  inSection = false,
   navigation: hostNavigation,
   footerTarget,
 }: {
@@ -56,6 +57,7 @@ function ScopedCollaborationTemplatePage({
   mode?: 'desktop' | 'marketplace'
   onUse?(record: TemplateRecord): void
   embedded?: boolean
+  inSection?: boolean
   navigation?: TemplatePageNavigation
   footerTarget?: HTMLElement | null
 }) {
@@ -122,6 +124,10 @@ function ScopedCollaborationTemplatePage({
       !importBusy &&
       detailState.focusRequest > 0,
   })
+  const publishedVersions = useMemo(
+    () => new Map(listings.map(item => [item.id, item.current_version?.version])),
+    [listings]
+  )
   const cards = new Map<string, TemplatePageCard>()
   for (const [index, record] of localizedRecords.entries()) {
     if (tab === 'mine' && record.source !== 'personal') continue
@@ -215,7 +221,7 @@ function ScopedCollaborationTemplatePage({
   return (
     <section
       ref={pageRef}
-      className={`collaboration-template-page${embedded ? ' is-embedded' : ''}`}
+      className={`collaboration-template-page${embedded || inSection ? ' is-embedded' : ''}`}
       data-testid="collaboration-template-page"
     >
       <div
@@ -226,7 +232,7 @@ function ScopedCollaborationTemplatePage({
       >
         <header className="collaboration-template-page-heading">
           <div>
-            {!embedded && <h2>{m.title}</h2>}
+            {!embedded && !inSection && <h2>{m.title}</h2>}
             <p>{m.description}</p>
           </div>
           <div className="collaboration-template-actions">
@@ -330,15 +336,19 @@ function ScopedCollaborationTemplatePage({
                 <span>
                   {card.record?.pendingSync
                     ? m.pending
-                    : card.record?.source === 'builtin'
-                      ? m.builtin
-                      : card.record?.source === 'personal'
-                        ? m.personal
-                        : card.record
-                          ? m.downloaded
-                          : card.installed
-                            ? m.accountAvailable
-                            : ''}
+                    : card.id != null &&
+                        publishedVersions.get(card.id) === card.version &&
+                        card.ownerId === store.library.ownerId
+                      ? m.published
+                      : card.record?.source === 'builtin'
+                        ? m.builtin
+                        : card.record?.source === 'personal'
+                          ? m.personal
+                          : card.record
+                            ? m.downloaded
+                            : card.installed
+                              ? m.accountAvailable
+                              : ''}
                 </span>
               </div>
               <h3>{card.name}</h3>
@@ -494,6 +504,9 @@ function ScopedCollaborationTemplatePage({
             </>
           }
         >
+          {embedded && (
+            <h3 className="text-base font-semibold">{selected.document.spec.displayName}</h3>
+          )}
           <TemplatePreview document={selected.document} locale={locale} />
           {error && (
             <p role="alert" className="collaboration-template-error">

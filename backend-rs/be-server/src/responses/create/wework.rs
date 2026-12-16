@@ -183,7 +183,7 @@ fn conversation_id(device_id: &str, task_id: &str) -> String {
 }
 
 /// A `uuid.uuid4()`-shaped identifier (lowercase, dashed).
-fn uuid_v4() -> String {
+pub(crate) fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).expect("OS randomness is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -252,7 +252,7 @@ fn response_identity(identifier: &str) -> Result<(String, String, String), FastA
 }
 
 /// `events.channel`: `wework-api:live:` + sha256(json([user, device, task])).
-fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
+pub(crate) fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
     use sha2::{Digest as _, Sha256};
     let identity = serde_json::to_vec(&json!([user_id, device_id, task_id]))
         .expect("identity JSON serializes");
@@ -288,12 +288,8 @@ fn message_item(snapshot: &mut Value) -> &mut Value {
 }
 
 fn append_delta(snapshot: &mut Value, delta: &str) {
-    let item_id = format!("msg_{}", snapshot["id"].as_str().unwrap_or_default());
-    let item = message_item(snapshot);
-    let _ = item_id;
-    if let Some(text) = item["content"][0]["text"].as_str() {
-        let combined = format!("{text}{delta}");
-        item["content"][0]["text"] = Value::String(combined);
+    if let Value::String(text) = &mut message_item(snapshot)["content"][0]["text"] {
+        text.push_str(delta);
     }
 }
 
@@ -1329,7 +1325,7 @@ pub(crate) async fn create_response(
 
 /// `service.wait_response`: drain the live projection until the snapshot is
 /// terminal (`service.py:320-323`).
-async fn wait_for_terminal(
+pub(crate) async fn wait_for_terminal(
     mut snapshot: Value,
     mut subscription: brz_redis::RedisSubscription,
     task_id: &str,
@@ -1468,7 +1464,7 @@ struct WeworkSse {
 
 /// `WeworkResponseObject(... status="queued" ...).model_dump()` for a new
 /// conversation (`service.py:146-155`).
-fn queued_snapshot(
+pub(crate) fn queued_snapshot(
     response_id: &str,
     created_at: i64,
     model: &str,
@@ -1497,6 +1493,7 @@ pub(super) mod models;
 pub(crate) use models::reasoning_from_model_options;
 #[path = "wework_runtime.rs"]
 mod runtime;
+pub(crate) use runtime::{task_payload, touch_workspace_mapping};
 #[cfg(test)]
 #[path = "wework_tests.rs"]
 mod tests;

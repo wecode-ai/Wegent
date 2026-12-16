@@ -158,10 +158,10 @@ mod tests {
     #[tokio::test]
     async fn contextless_fork_cannot_restart_its_active_source_thread() {
         let mut client = CodexAppServerClient::new("contextless-fork-recovery");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState {
+        client.state = SharedCodexState::new(CodexAppServerSharedState {
             auth_mode: CodexAuthMode::LocalSubscription,
             ..CodexAppServerSharedState::default()
-        }));
+        });
         client.mark_thread_active("source-thread").await;
         let degraded = client
             .degrade_auth_after_cloud_config_failure(

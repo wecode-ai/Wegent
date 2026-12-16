@@ -649,10 +649,15 @@ def test_initial_manager_dispatch_uses_its_persisted_comment_identity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", [1, 2])
 async def test_manager_reply_queues_same_session_and_rebuilds_member_profiles(
-    group_scenario, monkeypatch
+    group_scenario, monkeypatch, protocol: int
 ):
     s = group_scenario
+    intent = s.execution.execution_intent
+    intent["origin_context"]["dispatch_protocol_version"] = protocol
+    s.execution.execution_payload = json.dumps(intent)
+    s.db.commit()
     request = comment(s, text="Execute pwd")
 
     first = await execute_comment(s.db, user_id=s.member.id, request=request)
@@ -704,8 +709,14 @@ async def test_manager_reply_queues_same_session_and_rebuilds_member_profiles(
         payload["runtimeHandle"]["collaborationDispatchTaskId"]
         == s.execution.runtime_task_id
     )
-    assert payload["runtimeHandle"]["collaborationMemberRuntimeProfiles"] == profiles
-    assert compiler.call_args.kwargs["execution"].id == queued.id
+    if protocol == 2:
+        assert payload["runtimeHandle"]["collaborationMemberRuntimeProfiles"] == []
+        compiler.assert_not_called()
+    else:
+        assert (
+            payload["runtimeHandle"]["collaborationMemberRuntimeProfiles"] == profiles
+        )
+        assert compiler.call_args.kwargs["execution"].id == queued.id
 
 
 @pytest.mark.asyncio

@@ -27,11 +27,11 @@ const MAX_LIMIT: usize = 100;
 
 pub(crate) mod retention;
 
-fn stream_id(kind: &str, id: &str) -> String {
+pub(crate) fn stream_id(kind: &str, id: &str) -> String {
     crate::hex_sha256(format!("stand-in-comment-stream:{kind}:{id}").as_bytes())
 }
 
-fn event_id(stream: &str, comment: &str) -> String {
+pub(crate) fn event_id(stream: &str, comment: &str) -> String {
     crate::hex_sha256(format!("stand-in-comment-event:{stream}:{comment}").as_bytes())
 }
 

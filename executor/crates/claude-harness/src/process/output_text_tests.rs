@@ -112,6 +112,77 @@ async fn native_partial_text_and_thinking_are_emitted_before_snapshots_and_eof()
 }
 
 #[tokio::test]
+async fn native_compaction_emits_only_the_completed_root_boundary() {
+    let boundary = json!({
+        "type":"system",
+        "subtype":"compact_boundary",
+        "uuid":"743d8e17-ba6f-402e-8d45-d25c1040205a",
+        "compact_metadata":{"trigger":"manual","preserved_messages":{"uuids":["private"]}}
+    });
+    let child = json!({
+        "type":"system",
+        "subtype":"compact_boundary",
+        "uuid":"47faa7a1-4507-4773-bf4a-ef414e4e38f3",
+        "parent_tool_use_id":"child"
+    });
+    let camel_child = json!({
+        "type":"system",
+        "subtype":"compact_boundary",
+        "uuid":"47faa7a1-4507-4773-bf4a-ef414e4e38f3",
+        "parent_tool_use_id":null,
+        "parentToolUseId":"child"
+    });
+    let invalid = json!({"type":"system","subtype":"compact_boundary","uuid":"invalid"});
+    let text = |content| {
+        json!({
+            "type":"assistant",
+            "message":{"content":[{"type":"text","text":content}]}
+        })
+    };
+    let stdout = [
+        text("before"),
+        child,
+        camel_child,
+        invalid,
+        boundary.clone(),
+        boundary,
+        text("after"),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let outcome = read_streaming_stdout(
+        stdout.as_bytes(),
+        RecordingSink(sender),
+        ResponsesEventBuilder::new("1", "2", "test"),
+        ("1".into(), "2".into()),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(matches!(outcome, StreamingStdoutOutcome::Success(_)));
+    let before = next_event(&mut receiver).await;
+    assert_eq!(before.event_type, "response.output_text.delta");
+    assert_eq!(before.data["delta"], "before");
+    let event = next_event(&mut receiver).await;
+    assert_eq!(event.event_type, "response.block.created");
+    let block = &event.data["block"];
+    assert_eq!(block["id"], "743d8e17-ba6f-402e-8d45-d25c1040205a");
+    assert_eq!(block["tool_use_id"], block["id"]);
+    assert_eq!(block["tool_name"], "context_compaction");
+    assert_eq!(block["status"], "done");
+    assert!(!event.data.to_string().contains("private"));
+    let after = next_event(&mut receiver).await;
+    assert_eq!(after.event_type, "response.output_text.delta");
+    assert_eq!(after.data["delta"], "after");
+    assert_eq!(after.data["block_offset"], 0);
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn native_partials_preserve_tool_child_and_message_boundaries() {
     for omit_root_ids in [false, true] {
         assert_native_partial_boundaries(omit_root_ids).await;

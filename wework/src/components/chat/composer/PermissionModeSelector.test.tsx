@@ -48,6 +48,28 @@ describe('PermissionModeSelector', () => {
     expect(onChange).toHaveBeenCalledWith('read-only')
   })
 
+  test('explains and disables permission modes the execution tool cannot enforce', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="workspace-write"
+        supportedModes={['full-access']}
+        onChange={onChange}
+      />
+    )
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    const readOnly = screen.getByTestId('permission-mode-read-only')
+    const workspace = screen.getByTestId('permission-mode-workspace-write')
+    expect(readOnly).toHaveAttribute('aria-disabled', 'true')
+    expect(workspace).toHaveAttribute('aria-disabled', 'true')
+    expect(readOnly).toHaveTextContent('当前执行工具无法保障此模式')
+    await user.click(screen.getByTestId('permission-mode-full-access'))
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('full-access-confirm-submit'))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('full-access')
+  })
+
   test('requires confirmation before enabling full access', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
@@ -166,6 +188,29 @@ describe('PermissionModeSelector', () => {
     await user.click(screen.getByTestId('full-access-confirm-submit'))
 
     expect(onChange).toHaveBeenCalledWith('full-access', 'manual')
+  })
+
+  test('uses manual review when a saved AI mode is unavailable', async () => {
+    const user = userEvent.setup()
+    const onCommandApprovalChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        commandApproval="ai"
+        supportedCommandApprovals={['manual', 'automatic']}
+        onChange={vi.fn()}
+        onCommandApprovalChange={onCommandApprovalChange}
+      />
+    )
+
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    expect(screen.getByTestId('command-approval-manual')).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByTestId('command-approval-ai')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('command-approval-automatic'))
+    expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
+    expect(screen.queryByTestId('command-approval-confirm-option-ai')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('full-access-confirm-submit'))
+    expect(onCommandApprovalChange).toHaveBeenCalledWith('automatic')
   })
 
   test('traps keyboard focus and restores it to the permission trigger', async () => {

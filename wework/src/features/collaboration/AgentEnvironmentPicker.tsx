@@ -12,6 +12,7 @@ export function AgentEnvironmentPicker({
   disabled,
   loading,
   selectionOnly = false,
+  fixedOnly = false,
   projectScoped = false,
   open,
   onOpenChange,
@@ -23,6 +24,7 @@ export function AgentEnvironmentPicker({
   disabled: boolean
   loading: boolean
   selectionOnly?: boolean
+  fixedOnly?: boolean
   projectScoped?: boolean
   open?: boolean
   onOpenChange?(open: boolean): void
@@ -32,12 +34,14 @@ export function AgentEnvironmentPicker({
   const environment = environments.find(item => item.id === value)
   const environmentLabel = (item: RunnerEnvironment) =>
     `${item.name} · ${t(`workbench.runner_status_${item.status}`)}`
-  const policies = [
-    { value: 'policy:project_pool', label: t('workbench.runner_project_pool') },
-    ...(!selectionOnly
-      ? [{ value: 'policy:user_select', label: t('workbench.runner_user_select') }]
-      : []),
-  ]
+  const policies = fixedOnly
+    ? []
+    : [
+        { value: 'policy:project_pool', label: t('workbench.runner_project_pool') },
+        ...(!selectionOnly
+          ? [{ value: 'policy:user_select', label: t('workbench.runner_user_select') }]
+          : []),
+      ]
   const selectedLabel = environment
     ? environmentLabel(environment)
     : (policies.find(option => option.value === value)?.label ??
@@ -51,7 +55,7 @@ export function AgentEnvironmentPicker({
       .filter(
         item =>
           (group === 'shared' ? isShared(item) : !isShared(item) && item.owner_type === 'user') &&
-          (showOffline || item.status === 'online')
+          (showOffline || item.status === 'online' || (selectionOnly && item.status === 'unknown'))
       )
       .sort((left, right) => Number(right.status === 'online') - Number(left.status === 'online'))
       .map(item => ({

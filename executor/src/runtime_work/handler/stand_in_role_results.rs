@@ -67,13 +67,11 @@ impl<'a> RoleChildrenIndex<'a> {
         let Some(root) = task.runtime_handle["origin"]["roleDelegation"]["root"].as_str() else {
             return false;
         };
-        let consumed: HashSet<_> = task.runtime_handle["standInRoleConsumedResults"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let processed = |receipt: &Value| receipt.as_str().is_some_and(|id| consumed.contains(id));
+        let processed = |receipt: &Value| {
+            receipt
+                .as_str()
+                .is_some_and(|id| self.handler.store.has_stand_in_role_receipt(task, id))
+        };
         let mut local: HashMap<_, _> = self
             .handler
             .store
@@ -194,12 +192,6 @@ impl RuntimeWorkRpcHandler {
         if requests.is_empty() {
             return false;
         }
-        let consumed: HashSet<_> = task.runtime_handle["standInRoleConsumedResults"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
         let processed = |child_id: &str, receipt: &Value, metadata: &Value| {
             let Some(receipt_id) = receipt.as_str() else {
                 return false;
@@ -209,7 +201,13 @@ impl RuntimeWorkRpcHandler {
             {
                 return true;
             }
-            if !consumed.contains(receipt_id) {
+            if !self
+                .store
+                .read_task(&task.local_task_id, |link| {
+                    self.store.has_stand_in_role_receipt(link, receipt_id)
+                })
+                .unwrap_or(false)
+            {
                 return false;
             }
             store
@@ -826,14 +824,15 @@ fn result_command(id: &str, result: &Value) -> String {
     )
 }
 
-fn remote_result_message(
+pub(super) fn remote_result_message(
     parent: &RuntimeTaskLink,
     user: i64,
     intent: &Value,
     result: &Value,
     receipt: &str,
 ) -> Value {
-    let mut request = parent.runtime_handle["executionRequest"].clone();
+    let mut request =
+        super::stand_in_task_results::parent_result_execution_request(Some(parent), user);
     request["standInRoleResultRoot"] = intent["roleDelegation"]["root"].clone();
     request["standInRoleResultTaskId"] = result["taskId"].clone();
     let title = intent["title"].as_str().unwrap_or_default();

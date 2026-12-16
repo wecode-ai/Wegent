@@ -75,7 +75,7 @@ pub(super) fn configure_task_mcp(
 
 fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunchConfig) {
     if launch.manager.is_some()
-        || crate::workbench_control::ControlContext::from_request(request).is_none()
+        || crate::workbench_control::ControlContext::authorized_address(request).is_none()
     {
         return;
     }
@@ -98,7 +98,7 @@ fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunc
 
 pub(super) const DIAGNOSTICS_MCP_AUTH_ENV: &str = "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION";
 
-pub(super) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
+pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
     let path = env::var_os("WEWORK_DIAGNOSTICS_MCP_FILE")?;
     let bytes = std::fs::read(path).ok()?;
     let record: Value = serde_json::from_slice(&bytes).ok()?;

@@ -1,5 +1,9 @@
 import { resolveDshAppRoute } from './dsh-app-route.js'
 
+export function isRetiredWorkspaceTabRoute(contentRoute: string): boolean {
+  return /^\/portable-history(?:[?#]|$)/.test(contentRoute)
+}
+
 export interface FixedWorkspaceWindowDescriptor {
   label: string
   route: string
@@ -40,7 +44,12 @@ export function fixedWorkspaceWindowDescriptors(
       kind === 'smart_app' && installationId
         ? `/app/${encodeURIComponent(`harness-${installationId}`)}`
         : configuredRoute || defaultContentRoute(kind)
-    if (!id || !contentRoute || !/^workspace-[a-zA-Z0-9_-]+$/.test(label)) {
+    if (
+      !id ||
+      !contentRoute ||
+      isRetiredWorkspaceTabRoute(contentRoute) ||
+      !/^workspace-[a-zA-Z0-9_-]+$/.test(label)
+    ) {
       return []
     }
     try {

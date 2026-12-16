@@ -57,6 +57,15 @@ fn regular_destination(path: &Path) -> Result<bool, CapabilitySyncError> {
 pub(super) fn validate_current(path: &Path, value: &Value) -> Result<(), CapabilitySyncError> {
     if is_workbench_manifest(path) {
         regular_destination(path)?;
+    }
+    validate_current_value(path, value)
+}
+
+pub(super) fn validate_current_value(
+    path: &Path,
+    value: &Value,
+) -> Result<(), CapabilitySyncError> {
+    if is_workbench_manifest(path) {
         validate_shape(value, WORKBENCH_VERSION)?;
         if value.get("version").and_then(Value::as_i64) != Some(WORKBENCH_VERSION) {
             return Err(CapabilitySyncError::invalid_payload(

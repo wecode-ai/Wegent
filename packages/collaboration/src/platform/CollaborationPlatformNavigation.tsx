@@ -1,8 +1,8 @@
-import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useId, useMemo, useRef, useState } from 'react'
+import { useContext, useId, useMemo, useRef, useState } from 'react'
+import { Button as ControlButton } from '../markdown/Button'
 import { useEscapeKey } from '../markdown/useEscapeKey'
 import { useDOMEvent, useFocusRequest } from '../dom-events'
 import {
@@ -11,6 +11,7 @@ import {
   Ellipsis,
   FolderOpen,
   FolderPlus,
+  PanelsTopLeft,
   Pin,
   PinOff,
   Plus,
@@ -18,10 +19,12 @@ import {
   SquarePen,
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
+import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import {
   CollaborationPrimaryNavigation,
   CollaborationManagementNavigation,
 } from './CollaborationPrimaryNavigation'
+import type { CollaborationLocale } from '../i18n'
 import { canAccessCollaborationProjectView } from '../permissions'
 import type {
   CollaborationProject,
@@ -30,7 +33,9 @@ import type {
 } from '../types'
 import type { CollaborationDomain, CollaborationPlatformHostAdapter } from './types'
 import type { PlatformMessages } from './platformMessages'
+import { navigationMessages } from './navigationMessages'
 import { buildWorkspaceNavigation } from './workspaceNavigation'
+import './collaborationNavigation.css'
 
 function projectPinKey(project: CollaborationProject) {
   return `${project.project_store}:${project.id}`
@@ -38,6 +43,7 @@ function projectPinKey(project: CollaborationProject) {
 
 export function CollaborationPlatformNavigation({
   domain,
+  locale,
   mobileNavigationOpen,
   onMobileNavigationOpenChange: setMobileNavigationOpen,
   host: sourceHost,
@@ -55,6 +61,7 @@ export function CollaborationPlatformNavigation({
   footer,
 }: {
   domain: CollaborationDomain
+  locale: CollaborationLocale
   mobileNavigationOpen: boolean
   onMobileNavigationOpenChange(open: boolean): void
   host: CollaborationPlatformHostAdapter
@@ -138,9 +145,34 @@ export function CollaborationPlatformNavigation({
       messages.defaultProjectWorkspace,
     ]
   )
-  const selectedProjectWorkspaceId = [...projectsByWorkspace].find(([, items]) =>
-    items.some(project => project.id === host.location.projectId)
-  )?.[0]
+  const projectFirst = host.capabilities.projectNavigation === 'projects'
+  const localSupport = host.capabilities.workspaceLocations?.includes('local')
+  const workbench = useContext(ProjectWorkbenchContext) !== null
+  const projectPins = projectFirst ? host.projectPins : undefined
+  const pinnedHeading = workbench
+    ? navigationMessages[locale].frequentProjects
+    : projectPins?.heading
+  const pinnedKeys = useMemo(() => new Set(projectPins?.keys), [projectPins?.keys])
+  const { pinnedProjects, groupedProjects, workspaceByProject } = useMemo(() => {
+    const pinned = new Map<string, { project: CollaborationProject; workspaceId: string }>()
+    const groupedProjects = new Map<string, CollaborationProject[]>()
+    const workspaceByProject = new Map<string, string>()
+    for (const [workspaceId, items] of projectsByWorkspace) {
+      const group: CollaborationProject[] = []
+      for (const project of items) {
+        workspaceByProject.set(project.id, workspaceId)
+        const key = projectPinKey(project)
+        if (pinnedKeys.has(key)) pinned.set(key, { project, workspaceId })
+        else group.push(project)
+      }
+      groupedProjects.set(workspaceId, group)
+    }
+    const pinnedProjects = [...pinnedKeys].flatMap(key => pinned.get(key) ?? [])
+    return { pinnedProjects, groupedProjects, workspaceByProject }
+  }, [projectsByWorkspace, pinnedKeys])
+  const selectedProjectWorkspaceId = host.location.projectId
+    ? workspaceByProject.get(host.location.projectId)
+    : null
   const selectedWorkspaceId = selectedProjectWorkspaceId ?? host.location.workspaceId ?? null
   const autoExpandedWorkspaceId =
     selectedWorkspaceId ?? navigationWorkspaces[0]?.workspace.id ?? null
@@ -150,18 +182,6 @@ export function CollaborationPlatformNavigation({
   const [autoExpandedWorkspaceSelection, setAutoExpandedWorkspaceSelection] = useState<
     string | null
   >(autoExpandedWorkspaceId)
-  const projectFirst = host.capabilities.projectNavigation === 'projects'
-  const projectPins = projectFirst ? host.projectPins : undefined
-  const pinnedKeys = new Set(projectPins?.keys)
-  const visibleProjectsByKey = new Map(
-    [...projectsByWorkspace].flatMap(([workspaceId, items]) =>
-      items.map(project => [projectPinKey(project), { project, workspaceId }] as const)
-    )
-  )
-  const pinnedProjects = [...pinnedKeys].flatMap(key => {
-    const project = visibleProjectsByKey.get(key)
-    return project ? [project] : []
-  })
   const [pinErrorScope, setPinErrorScope] = useState<string>()
   const [pinFocusRequest, setPinFocusRequest] = useState<{
     key: string
@@ -201,12 +221,12 @@ export function CollaborationPlatformNavigation({
       return next
     })
   }
-  const allowLocalProjects = host.capabilities.workspaceLocations?.includes('local') ?? true
   const localWorkspace = workspaces.find(
-    workspace => allowLocalProjects && workspace.location === 'local'
+    workspace => localSupport !== false && workspace.location === 'local'
   )
   const createWorkspaceButton = canCreateWorkspace ? (
-    <ControlButton variant="unstyled"
+    <ControlButton
+      variant="unstyled"
       type="button"
       className="collaboration-workspace-section-create"
       aria-label={messages.createWorkspace}
@@ -310,9 +330,7 @@ export function CollaborationPlatformNavigation({
     isDefault,
   }: ReturnType<typeof buildWorkspaceNavigation>['workspaces'][number]) => {
     const expanded = workspaceExpansion.get(candidate.id) ?? projectFirst
-    const candidateProjects = (projectsByWorkspace.get(candidate.id) ?? []).filter(
-      project => !pinnedKeys.has(projectPinKey(project))
-    )
+    const candidateProjects = groupedProjects.get(candidate.id) ?? []
     const workspaceActive = host.location.workspaceId === candidate.id && !host.location.projectId
     const canManageWorkspace =
       isDefault ||
@@ -331,7 +349,8 @@ export function CollaborationPlatformNavigation({
           }${canManageWorkspace ? ' has-actions' : ''}`}
         >
           {canOpen ? (
-            <ControlButton variant="unstyled"
+            <ControlButton
+              variant="unstyled"
               type="button"
               className="collaboration-workspace-identity"
               data-testid={
@@ -374,7 +393,8 @@ export function CollaborationPlatformNavigation({
             </div>
           ) : null}
           {candidateProjects.length > 0 ? (
-            <ControlButton variant="unstyled"
+            <ControlButton
+              variant="unstyled"
               type="button"
               className="collaboration-workspace-toggle"
               aria-expanded={expanded}
@@ -404,6 +424,7 @@ export function CollaborationPlatformNavigation({
       <ProjectNavigationRow
         key={key}
         project={project}
+        pinnedInWorkbench={workbench && pinned}
         host={navigationHost}
         messages={messages}
         onArchiveProject={onArchiveProject}
@@ -447,10 +468,12 @@ export function CollaborationPlatformNavigation({
     <aside
       className={`collaboration-platform-sidebar collaboration-platform-sidebar-${host.capabilities.sidebarPresentation ?? 'full'}${projectSettings ? ' collaboration-platform-sidebar-settings' : ''}${mobileNavigationOpen ? ' is-mobile-open' : ''}`}
       data-testid="collaboration-platform-sidebar"
+      data-workbench={workbench || undefined}
       data-navigation-expanded={mobileNavigationOpen}
     >
       {fullSidebar || projectSettings ? (
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="unstyled"
           ref={toggleRef}
           type="button"
           className={`collaboration-mobile-navigation-toggle${projectSettings ? ' collaboration-settings-navigation-toggle' : ''}`}
@@ -483,6 +506,8 @@ export function CollaborationPlatformNavigation({
               domain={domain}
               host={navigationHost}
               messages={messages}
+              locale={locale}
+              workbench={workbench}
             />
           </>
         ) : null}
@@ -497,7 +522,8 @@ export function CollaborationPlatformNavigation({
                   {messages.collaborationSpaces}
                 </span>
               ) : (
-                <ControlButton variant="unstyled"
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   className="collaboration-workspace-section-toggle"
                   aria-expanded={workspacesExpanded}
@@ -518,7 +544,8 @@ export function CollaborationPlatformNavigation({
               data-testid="collaboration-navigation-error"
             >
               <span>{messages.navigationLoadFailed}</span>
-              <ControlButton variant="unstyled"
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 className="collaboration-link-button"
                 data-testid="collaboration-navigation-retry"
@@ -549,12 +576,10 @@ export function CollaborationPlatformNavigation({
                   data-testid="collaboration-pinned-projects"
                 >
                   <div className="collaboration-workspace-section-heading">
-                    <span className="collaboration-workspace-section-title">
-                      {projectPins.heading}
-                    </span>
+                    <span className="collaboration-workspace-section-title">{pinnedHeading}</span>
                   </div>
                   <nav
-                    aria-label={projectPins.heading}
+                    aria-label={pinnedHeading}
                     className="collaboration-workspace-project-list collaboration-ungrouped-projects"
                   >
                     {pinnedProjects.map(({ project, workspaceId }) =>
@@ -564,7 +589,9 @@ export function CollaborationPlatformNavigation({
                 </section>
               ) : null}
               <div className="collaboration-workspace-section-heading">
-                <span className="collaboration-workspace-section-title">{messages.projects}</span>
+                <span className="collaboration-workspace-section-title">
+                  {workbench ? messages.collaborationSpaces : messages.projects}
+                </span>
                 <div className="collaboration-workspace-section-actions">
                   {createWorkspaceButton}
                 </div>
@@ -583,7 +610,7 @@ export function CollaborationPlatformNavigation({
             </div>
           ) : null}
         </div>
-        {fullSidebar ? (
+        {fullSidebar && !workbench ? (
           <CollaborationManagementNavigation
             domain={domain}
             host={navigationHost}
@@ -598,6 +625,7 @@ export function CollaborationPlatformNavigation({
 
 function ProjectNavigationRow({
   project,
+  pinnedInWorkbench,
   host,
   messages,
   onArchiveProject,
@@ -606,6 +634,7 @@ function ProjectNavigationRow({
   onFocusRestored,
 }: {
   project: CollaborationProject
+  pinnedInWorkbench: boolean
   host: CollaborationPlatformHostAdapter
   messages: PlatformMessages
   onArchiveProject(project: CollaborationProject): void
@@ -615,11 +644,11 @@ function ProjectNavigationRow({
 }) {
   const rowButton = useRef<HTMLButtonElement>(null)
   useFocusRequest(rowButton, focusRequest, { enabled: Boolean(focusRequest) })
+  const isLocal = project.project_store === 'local'
+  const collaborationDomain = isLocal ? 'local' : 'cloud'
   const canManage = canAccessCollaborationProjectView(project, 'manage')
   return (
-    <div
-      className={`collaboration-workspace-project-row${project.project_store === 'local' ? ' has-offline-project' : ''}`}
-    >
+    <div className={`collaboration-workspace-project-row${isLocal ? ' has-offline-project' : ''}`}>
       <ControlButton
         variant="unstyled"
         ref={rowButton}
@@ -635,7 +664,7 @@ function ProjectNavigationRow({
           host.navigate({
             platformView: 'spaces',
             workspaceId: project.workspace_id ?? null,
-            collaborationDomain: project.project_store === 'local' ? 'local' : 'cloud',
+            collaborationDomain,
             workspaceView: 'projects',
             projectId: project.id,
             projectView: 'board',
@@ -643,12 +672,14 @@ function ProjectNavigationRow({
           })
         }
       >
-        {host.renderProjectSidebarBadge?.(project)}
+        {host.renderProjectSidebarBadge?.(project) ??
+          (pinnedInWorkbench && !isLocal && <PanelsTopLeft aria-hidden="true" />)}
         <span>{project.name}</span>
       </ControlButton>
-      {project.project_store === 'local' ? (
+      {isLocal ? (
         host.convertLocalProjectToCloud ? (
-          <ControlButton variant="unstyled"
+          <ControlButton
+            variant="unstyled"
             type="button"
             className="collaboration-project-offline"
             data-testid={`collaboration-project-convert-${project.id}`}
@@ -688,13 +719,12 @@ function ProjectNavigationRow({
                       onSelect: () =>
                         host.navigate({
                           platformView: 'spaces',
-                          collaborationDomain:
-                            project.project_store === 'local' ? 'local' : 'cloud',
+                          collaborationDomain,
                           workspaceId: project.workspace_id ?? null,
                           workspaceView: 'projects',
                           projectId: project.id,
                           projectView: 'manage',
-                          projectSettingsSection: 'project',
+                          projectSettingsSection: 'members',
                           issueId: null,
                         }),
                     },

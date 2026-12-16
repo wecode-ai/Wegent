@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict'
 import { openIssueSection } from './issue-linked-tasks.mjs'
 
-export async function verifyIssueCreator(
-  control,
-  scope,
-  expectedName,
-  timeoutMs,
-  { expandedProperties = true } = {}
-) {
+export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
   const properties = scope('[data-testid="cloud-todo-more-properties"]')
-  if (expandedProperties) await openIssueSection(control, properties)
-  const creatorRow = '[data-testid="cloud-todo-detail-creator"]'
+  await openIssueSection(control, properties)
   const creator = scope(
-    expandedProperties ? `[data-testid="cloud-todo-current-assignment"] ${creatorRow}` : creatorRow
+    '[data-testid="cloud-todo-current-assignment"] [data-testid="cloud-todo-detail-creator"]'
   )
   await control.command('waitFor', creator, { visible: true, text: expectedName, timeoutMs })
   assert.equal(await control.command('getText', `${creator} .task-detail-rail-key`), '创建人')
@@ -20,7 +13,7 @@ export async function verifyIssueCreator(
     await control.command('getText', `${creator} .task-detail-rail-value-content`),
     expectedName
   )
-  if (expandedProperties) await control.command('clickWhenEnabled', properties, { timeoutMs })
+  await control.command('clickWhenEnabled', properties, { timeoutMs })
 }
 
 export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
@@ -29,7 +22,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const { text: summaryText } = JSON.parse(await control.command('snapshot', summary))
   const propertyGrid = `${summary} [data-testid="issue-property-grid"]`
   const propertyLabels = `${propertyGrid} dt`
-  const expectedLabels = ['状态', '优先级', '负责人', '时间范围', '里程碑']
+  const expectedLabels = ['事项状态', '优先级', '负责人', '时间范围', '里程碑']
   assert.equal(
     Number(await control.command('getElementCount', propertyLabels)),
     expectedLabels.length,
@@ -97,7 +90,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const status = scope('[data-testid="cloud-todo-detail-status"]')
   await control.command('hover', status, { visible: true })
   await control.command('waitFor', '[role="tooltip"]', {
-    text: '表示 Issue 当前所处的处理阶段',
+    text: '修改状态',
     timeoutMs,
   })
 }

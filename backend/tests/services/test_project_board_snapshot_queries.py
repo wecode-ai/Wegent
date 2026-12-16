@@ -397,7 +397,7 @@ def test_snapshot_authorizes_the_project_once_with_multiple_agents(
             )
         )
     test_db.commit()
-    check = mocker.spy(collaboration_permission_service, "check")
+    check = mocker.spy(collaboration_permission_service, "check_project")
 
     snapshot, _ = _snapshot(test_db, project_id, owner_id)
 

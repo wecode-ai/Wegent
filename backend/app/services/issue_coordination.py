@@ -85,15 +85,21 @@ def require_manager_turn(
 
 
 def coordination_activity(
-    db: Session, item: LoopItem, dispatch_id: str, group: dict | None = None
+    db: Session,
+    item: LoopItem,
+    dispatch_id: str,
+    group: dict | None = None,
+    *,
+    for_update: bool = False,
 ) -> ProjectChatMessage | None:
     identity = json.dumps(
         [str(item.cloud_project_id), item.id, dispatch_id], separators=(",", ":")
     )
     message_id = hashlib.sha256(b"issue_coordination\0" + identity.encode()).hexdigest()
-    activity = (
-        db.query(ProjectChatMessage).filter_by(message_id=message_id).one_or_none()
-    )
+    query = db.query(ProjectChatMessage).filter_by(message_id=message_id)
+    if for_update:
+        query = query.populate_existing().with_for_update()
+    activity = query.one_or_none()
     if activity is None and group is not None:
         # Coordination metadata is outside the public project timeline. The stable
         # key includes the project, Issue and assignment; all writers lock the Issue.
@@ -269,13 +275,7 @@ def require_finished_batch(
         activity = db.query(ProjectChatMessage).filter_by(message_id=last_batch).one()
         if device_turn:
             # The Executor resumes the same session with a turn keyed by the finished round.
-            metadata = activity.metadata_json
-            identity = json.dumps(
-                [metadata["dispatch_id"], metadata["coordination_round_id"]],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            if hashlib.sha256(identity.encode()).hexdigest() != device_turn and not (
+            if manager_round_turn(activity) != device_turn and not (
                 dispatch
                 and _is_current_manager_reply(db, activity, dispatch, device_turn)
             ):
@@ -289,3 +289,187 @@ def require_finished_batch(
             activity.metadata_json["dispatch_assignments"],
         ):
             raise HTTPException(409, "Assigned work is still pending")
+
+
+def require_manager_reply(
+    db: Session, dispatch: LoopItemExecution, execution_id: int
+) -> LoopItemExecution:
+    """Authorize an admitted manager comment, independently of its device owner."""
+    from app.services.collaboration_revocation import execution_authorized
+    from app.services.device.identity import same_owned_device
+
+    reply = db.get(
+        LoopItemExecution, execution_id, populate_existing=True, with_for_update=True
+    )
+    if not reply:
+        raise HTTPException(403, "Manager reply is unavailable")
+    origin = reply.runtime_origin_context
+    trigger = origin.get("comment_trigger_message_id")
+    if (
+        reply.cloud_project_id != dispatch.cloud_project_id
+        or reply.loop_item_id != dispatch.loop_item_id
+        or reply.agent_id != dispatch.runtime_origin_context.get("manager_agent_id")
+        or reply.executor_owner_user_id != dispatch.executor_owner_user_id
+        or not reply.runtime_device_id
+        or not dispatch.runtime_device_id
+        or not same_owned_device(
+            db,
+            user_id=dispatch.executor_owner_user_id,
+            left_device_id=dispatch.runtime_device_id,
+            right_device_id=reply.runtime_device_id,
+        )
+        or origin.get("dispatch_role") != "manager"
+        or origin.get("collaboration_dispatch_execution_id") != dispatch.id
+        or origin.get("dispatch_id")
+        != dispatch.runtime_origin_context.get("dispatch_id")
+        or not trigger
+        or reply.execution_scope != f"comment:{trigger}"
+        or origin.get("comment_user_id") != reply.assigner_user_id
+        or not reply.runtime_task_id
+        or origin.get("comment_continue_task_id") != reply.runtime_task_id
+        or not execution_authorized(db, reply)
+    ):
+        raise HTTPException(403, "Manager reply is not authorized for this dispatch")
+    return reply
+
+
+def authorize_manager_turn(
+    db: Session,
+    root: ProjectChatMessage | None,
+    item: LoopItem,
+    dispatch: LoopItemExecution,
+    *,
+    user_id: int,
+    task_id: int | None,
+    subtask_id: int | None,
+    device_execution_id: int | None,
+    runtime_task: str | None,
+    turn: str | None,
+    batch_receipt: ProjectChatMessage | None = None,
+) -> ProjectChatMessage | None:
+    """Return the signed source batch only for an automatic reply handoff."""
+    from app.models.delivery import loop_datetime_is_unset
+    from app.services.loop_item_executions.runtime_identity import (
+        execution_runtime_turn_id,
+    )
+
+    server = dispatch.runtime_origin_context.get("dispatch_protocol_version") == 2
+    active_reply = (
+        root.metadata_json.get("manager_reply_execution_id") if root else None
+    )
+    if not (
+        server
+        and root
+        and task_id == 0
+        and dispatch.execution_environment != "wegent"
+        and device_execution_id
+        and device_execution_id != dispatch.id
+    ):
+        if task_id is not None or dispatch.execution_environment == "wegent":
+            require_machine_task_scope(task_id, dispatch, device_execution_id)
+        if server and (dispatch.executor_owner_user_id != user_id or active_reply):
+            raise HTTPException(
+                403, "Collaboration manager execution is owned by another user"
+            )
+        return
+
+    reply = require_manager_reply(db, dispatch, device_execution_id)
+    if user_id != reply.assigner_user_id or runtime_task != reply.runtime_task_id:
+        raise HTTPException(403, "Manager reply identity does not match")
+    if subtask_id:
+        # The device owner refreshes profiles for exactly one finished round.
+        batch = db.get(
+            ProjectChatMessage, subtask_id, populate_existing=True, with_for_update=True
+        )
+        # A successful submission advances last_batch. A retry may read only
+        # its own locked receipt, never write through a superseded callback.
+        replay = (
+            batch_receipt is not None
+            and batch_receipt.metadata_json.get("manager_batch_id") == subtask_id
+            and batch_receipt.metadata_json.get("manager_reply_execution_id")
+            == reply.id
+            and batch_receipt.project_id == dispatch.cloud_project_id
+            and batch_receipt.task_id == item.id
+            and batch_receipt.agent_id == reply.agent_id
+            and batch_receipt.status == "completed"
+        )
+        current = batch and batch.message_id == root.metadata_json.get("last_batch")
+        decision_replay = (
+            root.status == "completed"
+            and (root.metadata_json.get("final_decision") or {}).get("manager_batch_id")
+            == subtask_id
+        )
+        if (
+            active_reply != reply.id
+            or not (
+                replay or (current and (root.status == "active" or decision_replay))
+            )
+            or reply.status not in {"claimed", "running", "completed"}
+            or not batch
+            or batch.project_id != dispatch.cloud_project_id
+            or batch.task_id != item.id
+            or batch.agent_id != reply.agent_id
+            or batch.metadata_json.get("dispatch_id")
+            != dispatch.runtime_origin_context.get("dispatch_id")
+            or batch.metadata_json.get("manager_reply_execution_id") != reply.id
+            or not turn
+            or turn != manager_round_turn(batch)
+        ):
+            raise HTTPException(403, "Manager round is no longer current")
+        return batch
+    if reply.status not in {"claimed", "running"} or turn != execution_runtime_turn_id(
+        reply
+    ):
+        raise HTTPException(403, "Manager reply turn is not active")
+    trigger = (
+        db.query(ProjectChatMessage)
+        .filter_by(
+            project_id=dispatch.cloud_project_id,
+            task_id=item.id,
+            message_id=reply.runtime_origin_context["comment_trigger_message_id"],
+            sender_type="user",
+            sender_id=str(user_id),
+        )
+        .filter(loop_datetime_is_unset(ProjectChatMessage.deleted_at))
+        .one_or_none()
+    )
+    if not trigger or trigger.id <= root.id:
+        raise HTTPException(403, "Manager reply has no current user comment")
+    metadata = dict(root.metadata_json)
+    if active_reply == reply.id:
+        return
+    if trigger.id <= metadata.get("manager_reply_comment_id", 0):
+        raise HTTPException(409, "Manager reply has been superseded")
+    if root.status != "active":
+        final = metadata.get("final_decision") or {}
+        if (
+            root.status != "completed"
+            or dispatch.status != "completed"
+            or dispatch.termination_reason != "manager_status_decision"
+            or item.status != "in_review"
+            or final.get("response", {}).get("item", {}).get("status") != "in_review"
+            or (
+                trigger.id <= final["comment_id"]
+                if final.get("comment_id")
+                else trigger.created_at <= root.updated_at
+            )
+        ):
+            raise HTTPException(409, "Collaboration dispatch already finished")
+        metadata.pop("final_decision")
+        root.status = "active"
+    metadata.pop("progress_decision", None)
+    root.metadata_json = {
+        **metadata,
+        "manager_reply_execution_id": reply.id,
+        "manager_reply_comment_id": trigger.id,
+    }
+
+
+def manager_round_turn(activity: ProjectChatMessage) -> str:
+    metadata = activity.metadata_json
+    identity = json.dumps(
+        [metadata["dispatch_id"], metadata["coordination_round_id"]],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(identity.encode()).hexdigest()

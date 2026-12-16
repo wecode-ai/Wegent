@@ -17,7 +17,7 @@ use brz_mysql::MysqlError;
 use serde_json::Value;
 
 use crate::device_identity::{
-    DeviceKindRow, DeviceType, KINDS_DEVICE_QUERY, identity_from_device,
+    DeviceKindRow, DeviceType, identity_from_device, kinds_device_query,
     resolve_owned_device_alias_on,
 };
 use wegent_backend_persistence::mysql_query::MysqlQuery;
@@ -106,7 +106,7 @@ async fn resolve_local_executor_device_id<Q: MysqlQuery>(
     {
         return Ok(Some(identity.runtime_device_id.clone()));
     }
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     for device in &devices {
         if device.name == candidate {
             if spec_string(device, "deviceType") == Some("app") && identity.is_none() {

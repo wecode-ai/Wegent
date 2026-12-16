@@ -376,6 +376,8 @@ EXECUTOR_IMAGE: wegent-executor:latest # Executor image
 
 Codex and Claude Code MCP transport configuration honors an explicit `type`: `stdio` starts a local command, while `http`, `streamable-http`, and `sse` use a remote URL. Without a type, only a nonblank string `command` selects stdio. Remote configurations with a URL and an empty, whitespace-only, or null command are normalized as HTTP and have their stdio fields removed. Explicit stdio configurations without a valid command still fail. Remote configurations do not inject stdio environment variables; continuation refreshes task context in their request headers.
 
+For personal Wework tasks running Antigravity, the executor binds authorized desktop tools and compatible global MCP servers when it opens or resumes each ACP turn. The executor uses the Codex full-access check to enable Antigravity’s `accept-edits` mode for the turn. It answers remaining native file requests with `allow_once` under that same grant, including reads and edits of attachments outside the workspace. ACP can label both terminal commands and MCP calls as `execute`, so the executor distinguishes them by tool name. Only `run_command` uses the risky command setting. For `call_mcp_tool`, the executor checks the server grant for the current turn. Restricted tasks keep their own permission scopes.
+
 **Agent Types**:
 
 | Agent              | Type         | Description                                          |

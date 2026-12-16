@@ -1,6 +1,7 @@
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 
 export const COLLABORATION_SIDEBAR_SELECTOR = '[data-testid="collaboration-platform-sidebar"]'
+const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
 
 export function inCollaborationSidebar(selector, contentSelector = '') {
   const sidebarSelector = `${COLLABORATION_SIDEBAR_SELECTOR} ${selector}`
@@ -13,26 +14,50 @@ export async function revealCollaborationSidebarElement(
   selector,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  const management = selector.match(
-    /\[data-testid="collaboration-primary-(?:agents|teams|devices|templates)"\]/
-  )
-  if (management) {
-    const toggle = `${selector.slice(0, management.index)}[data-testid="collaboration-management-toggle"]`
-    await control.command('waitFor', toggle, { visible: true, timeoutMs })
-    if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'false') {
-      await control.command('click', toggle)
-      await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { timeoutMs })
-    }
-  }
   await control.command('waitFor', selector, { timeoutMs })
   await control.command('scrollIntoView', selector, { visible: true })
   await control.command('waitFor', selector, { visible: true, timeoutMs })
 }
 
+const catalogPages = {
+  devices: {
+    parent: 'agents',
+    view: 'collaboration-agents-page',
+    page: 'collaboration-devices-page',
+  },
+  templates: {
+    parent: 'projects',
+    view: 'collaboration-projects-view',
+    page: 'collaboration-template-page',
+  },
+}
+
+/** Leave the final click to callers that inspect the first paint of a cached catalog. */
+export async function revealCollaborationCatalogLink(control, catalog) {
+  const { parent, view } = catalogPages[catalog]
+  const sidebar = inCollaborationSidebar(
+    `[data-testid="collaboration-primary-${parent}"]`,
+    activeTab
+  )
+  await revealCollaborationSidebarElement(control, sidebar)
+  await control.command('clickWhenEnabled', sidebar)
+  const link = `${activeTab} [data-testid="${view}"] [data-testid="collaboration-primary-${catalog}"]`
+  await control.command('waitFor', link, { visible: true })
+  return link
+}
+
+export async function openCollaborationCatalog(control, catalog) {
+  const link = await revealCollaborationCatalogLink(control, catalog)
+  await control.command('clickWhenEnabled', link)
+  await control.command('waitFor', `${activeTab} [data-testid="${catalogPages[catalog].page}"]`, {
+    visible: true,
+  })
+}
+
 /** Wait for the project groups that now display their spaces directly. */
 export async function expandCollaborationSpaces(
   control,
-  contentSelector = '[data-workspace-tab-content][aria-hidden="false"]',
+  contentSelector = activeTab,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
   await control.command(

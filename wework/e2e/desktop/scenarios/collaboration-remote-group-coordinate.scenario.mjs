@@ -23,15 +23,24 @@ import {
   openProjectAgentCreator,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
-  selectCloudAgentModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
+import {
+  checkCloudDefinition,
+  openSavedCloudDefinition,
+  saveCloudAgentEdit,
+  selectCloudAgentModel,
+} from '../modules/workspace-agent-setup.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  returnFromProjectTeams,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
-  verifyRecordedMemberTranscript,
+  verifyRecordedMemberAccess,
   assignStoryGroup,
   issueExecution,
   runtimeDeviceId,
@@ -174,7 +183,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     environments.some(environment => environment.id === String(environmentId)),
     'The remote execution environment must be authorized before creating its Agent'
   )
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(
     control,
     scoped('[data-testid="project-agent-add"]'),
@@ -184,7 +193,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
   await control.command('fill', '[data-testid="wework-agent-display-name"]', {
     value: name,
   })
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
+  await checkCloudDefinition(control, timeoutMs)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
     value: prompt,
   })
@@ -205,15 +214,14 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     `Wework UI did not persist agent ${name}`,
     timeoutMs
   )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
-    timeoutMs,
-  })
+  await openSavedCloudDefinition(control, request, CONTENT, agent, timeoutMs)
+  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
+  await saveCloudAgentEdit(control, timeoutMs)
   return agent
 }
 
 async function createCoordinateGroup(control, request, projectId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,
@@ -246,11 +254,12 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     REVIEWER,
     timeoutMs
   )
-  await control.command('click', `[data-testid="${leaderMemberTestId}"]`)
-  await control.command('click', `[data-testid="${collectorTestId}"]`)
-  await control.command('click', `[data-testid="${reviewerTestId}"]`)
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-leader"]'))
+  const members = scoped('[data-testid="collaboration-group-create-add-members"]')
+  for (const id of [collectorTestId, leaderMemberTestId, reviewerTestId]) {
+    await control.command('setExpanded', members, { value: 'true', timeoutMs })
+    await control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs })
+  }
+  await control.command('setExpanded', members, { value: 'false', timeoutMs })
   const leaderId = leaderMemberTestId.slice('collaboration-group-create-member-agent-'.length)
   await control.command('click', `[data-testid="collaboration-group-leader-agent-${leaderId}"]`)
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-group-create"]'), {
@@ -295,7 +304,6 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
 }
 
 async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: title,
@@ -664,8 +672,9 @@ export async function createDesktopScenario({
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
       const creationStartedAt = Date.now()
+      await returnFromProjectTeams(control, CONTENT, 'board', uiTimeoutMs)
       rootIssue = await createIssue(control, request, project.id, uiTimeoutMs)
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
 
       if (verifyManagerPlanning) {
         await waitForPromise(
@@ -1022,13 +1031,14 @@ export async function createDesktopScenario({
       ).runtimeTaskId
       const memberBinding = bindingsAfterReply.find(binding => binding.task_id === memberTaskId)
       assert.ok(memberBinding, '成员动态没有绑定实际成员会话')
-      await verifyRecordedMemberTranscript({
+      await verifyRecordedMemberAccess({
         request,
         backendUrl,
         projectId: project.id,
         issueId: rootIssue.id,
         memberMessageId,
         memberBinding,
+        memberResult: `${FIRST_TASK} 已完成：证据完整。`,
         timeoutMs: uiTimeoutMs,
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
@@ -1101,6 +1111,7 @@ export async function createDesktopScenario({
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
 
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       const stopIssue = await createIssue(
         control,
         request,
@@ -1108,7 +1119,7 @@ export async function createDesktopScenario({
         uiTimeoutMs,
         cancellation.title
       )
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
       await cancellation.verify({
         control,
         scoped,

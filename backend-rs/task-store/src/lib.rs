@@ -9,6 +9,7 @@ pub use wegent_backend_persistence::{request_sql, sql_support};
 use wegent_backend_test_support as sql_test_support;
 use wegent_python_compat::json_compat;
 
+pub mod legacy_pipeline_recovery;
 pub mod task_creation;
 pub mod task_store;
 pub mod task_store_background;
@@ -28,9 +29,11 @@ pub use task_store_pipeline::{
 };
 pub mod task_store_project;
 pub mod task_store_project_count;
+pub mod task_store_project_summaries;
 pub mod task_store_projects;
 pub mod task_store_public_share;
 pub mod task_store_runtime_reads;
+pub mod task_store_silent_exit;
 pub mod task_store_statements;
 pub mod task_store_subscription_reads;
 pub mod task_store_subtask_content;

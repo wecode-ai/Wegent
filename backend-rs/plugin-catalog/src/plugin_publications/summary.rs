@@ -155,7 +155,7 @@ fn non_empty(value: &str) -> Option<String> {
 }
 
 /// Pydantic's naive-datetime rendering: microseconds only when nonzero.
-fn iso_datetime(value: NaiveDateTime) -> String {
+pub(crate) fn iso_datetime(value: NaiveDateTime) -> String {
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     let micros = value.and_utc().timestamp_subsec_micros();
     if micros == 0 {

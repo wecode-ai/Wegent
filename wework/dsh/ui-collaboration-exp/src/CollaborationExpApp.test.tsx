@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { SharedWorkspaceApi, WorkspaceTaskBinding } from '@wegent/collaboration'
 import type { ProjectChatMessage } from '@wegent/chat-core'
+import { projectRecords } from '@/features/todo/WeworkCollaborationPlatform.testFixtures'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { ProjectSpaceApis } from '@/features/workbench/workbenchServices'
 import { navigateTo } from '@/lib/navigation'
@@ -269,9 +270,9 @@ describe('CollaborationExpApp integration', () => {
         project_store: 'local',
         metadata: { system_kind: 'default_work_items' },
       })
-      const listLocalProjects = vi.fn(async () => ({ items: [localProject] }))
+      const projects = projectRecords({ items: [localProject] })
       const local = {
-        listCloudProjects: listLocalProjects,
+        ...projects,
         listMyWork: vi.fn(async () => ({ items: [], next_cursor: null })),
       } as unknown as ProjectSpaceApis['local']
       vi.mocked(api.projects.get).mockImplementation(async id => {
@@ -292,8 +293,8 @@ describe('CollaborationExpApp integration', () => {
         },
       } as unknown as WorkbenchContextValue
       open(projectStore ? { projectStore } : {})
-      await waitFor(() => expect(listLocalProjects).toHaveBeenCalled())
-      const localReads = listLocalProjects.mock.calls.length
+      await waitFor(() => expect(projects.listCloudProjects).toHaveBeenCalled())
+      const localReads = projects.listCloudProjects.mock.calls.length
       fireEvent.click(screen.getByTestId('collaboration-exp-task-create'))
       const dialog = await screen.findByTestId('collaboration-exp-create-dialog')
       fireEvent.change(within(dialog).getByTestId('collaboration-exp-create-goal'), {
@@ -303,7 +304,8 @@ describe('CollaborationExpApp integration', () => {
         expect(within(dialog).getByTestId('collaboration-exp-create-submit')).toBeEnabled()
       )
       expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
-      expect(listLocalProjects).toHaveBeenCalledTimes(localReads + 1)
+      expect(projects.listCloudProjects).toHaveBeenCalledTimes(localReads)
+      expect(projects.getCloudProject).toHaveBeenCalledExactlyOnceWith(localProject.id)
       expect(api.projects.get).not.toHaveBeenCalledWith('default-work-items')
       expect(api.members.list).not.toHaveBeenCalled()
     }

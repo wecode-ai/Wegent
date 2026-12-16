@@ -28,6 +28,8 @@ from app.services.project_chat.service import project_chat_service
 from app.services.workspaces.storage import workspace_id_for_project
 from tests.mcp_server.test_wework_space import _project, _SessionContext, _token
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture
 def issue_context(

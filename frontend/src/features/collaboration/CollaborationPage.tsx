@@ -4,6 +4,8 @@
 
 'use client'
 
+import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
+
 import { createBrowserRuntimeDeviceAccess } from './runtimeDeviceAccess'
 import type { InstalledPlugin } from '@wegent/chat-core/installed-plugin-types'
 
@@ -158,7 +160,11 @@ export function CollaborationPage({
   const theme = useDocumentTheme()
   const { user, isLoading: userLoading } = useUser()
   const accountScope = String(apiClient.getCacheScope())
-  const [issueCreationScope, setIssueCreationScope] = useState<string>()
+  const [issueCreation, setIssueCreation] = useState<{
+    scope: string
+    assignee?: InitialIssueAssignee
+    projectId?: string
+  }>()
   const [personalIssueRevision, setPersonalIssueRevision] = useState(0)
   const [directIssuePath, setDirectIssuePath] = useState<string>()
   const templateStore = useCollaborationTemplates()
@@ -322,6 +328,8 @@ export function CollaborationPage({
       featureFlags?.['collab.projectSurfaces.v1'] ??
       process.env.NEXT_PUBLIC_COLLAB_PROJECT_SURFACES_V1 === 'true',
   }) as CollaborationView
+  const agentTeamProjectId =
+    rootView === 'agents' ? (searchParams.get('teamProject') ?? undefined) : undefined
   const section = searchParams.get('section')
   const projectSettingsSection =
     projectView === 'manage' &&
@@ -330,7 +338,6 @@ export function CollaborationPage({
       'project',
       'agents',
       'members',
-      'groups',
       'environments',
       'automatic-processing',
       'configuration-sharing',
@@ -404,6 +411,7 @@ export function CollaborationPage({
           sources={[api]}
           projects={projects}
           userId={user.id}
+          currentUserName={user.user_name}
           active={home?.contentVisible ?? true}
           home={home}
           language={locale}
@@ -434,7 +442,7 @@ export function CollaborationPage({
             api: webPersonalIssuesApi,
             userId: user.id,
             revision: personalIssueRevision,
-            create: () => setIssueCreationScope(accountScope),
+            create: () => setIssueCreation({ scope: accountScope }),
           }}
           independentSelection={{
             id: searchParams.get('personalIssueId') ?? undefined,
@@ -506,7 +514,11 @@ export function CollaborationPage({
         projectNavigation: 'projects',
       },
       templateNavigation: true,
-      createIndependentIssue: user ? () => setIssueCreationScope(accountScope) : undefined,
+      delegateIssue: user
+        ? (assignee: InitialIssueAssignee, projectId?: string) =>
+            setIssueCreation({ scope: accountScope, assignee, projectId })
+        : undefined,
+      createIndependentIssue: user ? () => setIssueCreation({ scope: accountScope }) : undefined,
       renderPersonalHome: home =>
         renderPersonalIssues('home', home.projects, home.onOpenIssue, home),
       renderIssueList: ({ scope, projects, onOpenIssue }) =>
@@ -518,6 +530,7 @@ export function CollaborationPage({
         workspaceView: workspaceViewFromPath(pathname),
         projectId,
         projectView,
+        ...(agentTeamProjectId !== undefined ? { agentTeamProjectId } : {}),
         ...(projectSettingsSection ? { projectSettingsSection } : {}),
         issueId,
       } satisfies CollaborationPlatformLocation,
@@ -549,7 +562,8 @@ export function CollaborationPage({
       },
       manageResource(kind, resourceId) {
         if (kind === 'agents') {
-          router.push('/resource-library?tab=mine&type=agent&scope=personal&action=create-agent')
+          const library = paths.settings.team.getHref()
+          router.push(resourceId ? library : `${library}&action=create-agent`)
           return
         }
         router.push(
@@ -568,12 +582,12 @@ export function CollaborationPage({
     }),
     [
       accountScope,
-      api,
       issueId,
       pathname,
       projectId,
       projectView,
       projectSettingsSection,
+      agentTeamProjectId,
       rootView,
       renderPersonalIssues,
       router,
@@ -644,16 +658,18 @@ export function CollaborationPage({
             locale={locale}
             renderShell={shell => <CollaborationWebShell {...shell} />}
           />
-          {user && issueCreationScope === accountScope ? (
+          {user && issueCreation?.scope === accountScope ? (
             <IndependentIssueDialog
               api={webPersonalIssuesApi}
               collaborationApi={api}
               issueId={null}
+              initialProjectId={issueCreation.projectId}
+              initialAssignee={issueCreation.assignee}
               userId={user.id}
               saveAttachment={saveBrowserIssueAttachment}
-              onClose={() => setIssueCreationScope(undefined)}
+              onClose={() => setIssueCreation(undefined)}
               onOpenChildTask={issue => {
-                setIssueCreationScope(undefined)
+                setIssueCreation(undefined)
                 router.push(
                   `/collaboration/created?personalIssueId=${encodeURIComponent(issue.id)}`
                 )

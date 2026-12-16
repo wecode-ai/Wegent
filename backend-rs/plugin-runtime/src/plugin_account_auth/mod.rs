@@ -16,12 +16,15 @@ mod connections;
 mod credential_cipher;
 mod definition;
 mod execution;
+mod lifecycle_state;
 pub(crate) mod local_http;
 pub(crate) mod local_lifecycle;
-mod migrations;
+mod login_attempts;
+pub(crate) mod migrations;
 mod native_credential;
 mod notifications;
 mod oauth_refresh;
+mod recovery;
 mod revocations;
 pub(crate) mod route;
 mod transfers;
@@ -61,6 +64,8 @@ pub const TRANSFER_PREPARE: &str = "transfer_prepare";
 pub const TRANSFER_FINISH: &str = "transfer_finish";
 /// `operation="transfer_abort"`.
 pub const TRANSFER_ABORT: &str = "transfer_abort";
+/// Targeted, durable source recovery on the existing authenticated exchange.
+pub const RECOVERY: &str = "recovery";
 
 /// `PluginAccountAuthError("plugin_auth_device_not_registered")`.
 pub(crate) const DEVICE_NOT_REGISTERED: &str = "plugin_auth_device_not_registered";
@@ -99,8 +104,22 @@ pub(crate) fn request_valid(operation: &str, data: &Value) -> bool {
         return false;
     };
     match operation {
-        PREPARE | TRANSFER_PREPARE | TRANSFER_FINISH | TRANSFER_ABORT => {
+        RECOVERY => recovery::valid(data),
+        PREPARE | TRANSFER_PREPARE | TRANSFER_FINISH => {
             only_fields(object, &["migration_id"]) && hex64(object.get("migration_id"))
+        }
+        TRANSFER_ABORT => {
+            hex64(object.get("migration_id"))
+                && (only_fields(object, &["migration_id"])
+                    || (only_fields(
+                        object,
+                        &[
+                            "migration_id",
+                            "expected_unstaged",
+                            "authorization_attempt_id",
+                        ],
+                    ) && data["expected_unstaged"] == true
+                        && hex64(object.get("authorization_attempt_id"))))
         }
         ACCOUNTS => {
             only_fields(object, &["installed_plugin_id", "connector_slug"])
@@ -133,9 +152,25 @@ pub(crate) fn request_valid(operation: &str, data: &Value) -> bool {
                 && credential(object.get("credential"))
         }
         LOCAL_LIFECYCLE => {
-            only_fields(object, &["installed_plugin_id", "connector_slug", "action"])
-                && positive_int(object.get("installed_plugin_id"))
+            only_fields(
+                object,
+                &[
+                    "installed_plugin_id",
+                    "connector_slug",
+                    "action",
+                    "connection_id",
+                    "account_id",
+                    "authorization_attempt_id",
+                ],
+            ) && positive_int(object.get("installed_plugin_id"))
                 && slug(object.get("connector_slug"))
+                && object
+                    .get("connection_id")
+                    .is_none_or(|value| value.is_null() || hex64(Some(value)))
+                && nullable_string(object.get("account_id"), 1, 256)
+                && object
+                    .get("authorization_attempt_id")
+                    .is_none_or(|value| value.is_null() || hex64(Some(value)))
                 && matches!(
                     object.get("action").and_then(Value::as_str),
                     Some("status" | "logout" | "login")
@@ -352,13 +387,16 @@ pub async fn exchange(
             | TRANSFER_PREPARE
             | TRANSFER_FINISH
             | TRANSFER_ABORT
-    ) {
+            | RECOVERY
+    ) && !(operation == RECOVERY && data["action"] == "pending")
+    {
         // The lease is taken inside the transaction, after the identity/stale
         // checks and the payload validation, exactly like `reconcile` obtains
         // it; the outer holder lets it outlive COMMIT/ROLLBACK.
         let mut lease_slot: Option<automation::Lease<'_>> = None;
         let mut changed_targets = Vec::new();
-        let outcome = mysql
+        let mut refresh_maintenance = None;
+        let mut outcome = mysql
             .with_transaction_options(options, async |transaction| {
                 let device_type =
                     recheck_identity(transaction, user_id, runtime_id, instance_id).await?;
@@ -453,6 +491,9 @@ pub async fn exchange(
                     } else if operation == TRANSFER_FINISH {
                         transfers::finish_on(transaction, lease, user_id, runtime_id, migration_id)
                             .await
+                    } else if data["expected_unstaged"] == true {
+                        transfers::abort_unstaged_on(transaction, lease, user_id, runtime_id, data)
+                            .await
                     } else {
                         transfers::abort_on(transaction, lease, user_id, runtime_id, migration_id)
                             .await
@@ -473,27 +514,55 @@ pub async fn exchange(
                 } else if operation == OAUTH_BEGIN {
                     oauth_refresh::begin_on(transaction, lease, user_id, runtime_id, data).await
                 } else if operation == OAUTH_FINISH {
-                    oauth_refresh::finish_on(transaction, lease, user_id, runtime_id, data).await
+                    oauth_refresh::finish_on(transaction, lease, user_id, runtime_id, data).await.map(|result| {
+                        refresh_maintenance = result.maintenance;
+                        result.response
+                    })
+                } else if operation == RECOVERY {
+                    connections::owner_row(transaction, user_id).await.map_err(auth_exchange_error)?;
+                    recovery_socket(transaction, user_id, runtime_id, data).await.map(|result| {
+                        let (mut response,replayed)=result;
+                        response["success"] = json!(true);
+                        response["replayed"] = json!(replayed);
+                        response
+                    })
                 } else {
                     local_lifecycle::exchange_on(
                         transaction,
                         lease,
                         user_id,
                         runtime_id,
-                        data["installed_plugin_id"]
-                            .as_i64()
-                            .expect("validated plugin id"),
-                        data["connector_slug"].as_str().expect("validated slug"),
-                        data["action"].as_str().expect("validated action"),
+                        local_lifecycle::LifecycleRequest {
+                            plugin_id: data["installed_plugin_id"]
+                                .as_i64()
+                                .expect("validated plugin id"),
+                            slug: data["connector_slug"].as_str().expect("validated slug"),
+                            action: data["action"].as_str().expect("validated action"),
+                            target: data,
+                        },
                     )
                     .await
                 };
                 let result = result.map_err(auth_exchange_error)?;
-                lease.commit_plugin_revisions(transaction, revisions).await?;
+                if result["replayed"] == true {
+                    if lease.read_plugin_revisions(transaction).await? != revisions {
+                        return Err(exchange_error("plugin_auth_revision_conflict"));
+                    }
+                } else {
+                    lease.commit_plugin_revisions(transaction, revisions).await?;
+                }
                 lease.validate_policy_revision(transaction, policy).await?;
                 Ok(result)
             })
             .await;
+        let maintenance = if let Some(plan) = refresh_maintenance
+            && let Ok(response) = &mut outcome
+            && let Some(lease) = &lease_slot
+        {
+            oauth_refresh::maintain_after_finish(mysql, lease, user_id, data, response, plan).await
+        } else {
+            oauth_refresh::MaintenanceResult::default()
+        };
         // Release only after the transaction truly ended. `with_transaction_options`
         // awaits the rollback for an ordinary business `Err`, so a refusal is
         // safe to release immediately; only a cancelled/timed-out scope queues
@@ -505,18 +574,42 @@ pub async fn exchange(
         };
         if let Some(lease) = lease_slot
             && releasable
+            && maintenance.releasable
         {
             lease.release().await;
         }
         if outcome.is_ok() && notifications::changes_credentials(operation) {
             notifications::publish(redis, user_id, &changed_targets).await;
         }
+        if let Ok(response) = &outcome
+            && (response["replayed"] != true || maintenance.recovery_changed)
+        {
+            let recovery = if operation == RECOVERY && data["action"] == "request" {
+                response
+            } else {
+                &response["recovery"]
+            };
+            if recovery["state"] == "pending" {
+                notifications::publish_recovery(mysql, redis, user_id, recovery).await;
+            }
+        }
         return exchange_reply(outcome);
     }
     let outcome = mysql
         .with_transaction_options(options, async |transaction| {
             recheck_identity(transaction, user_id, runtime_id, instance_id).await?;
-            if operation == OAUTH_REVOCATIONS {
+            if operation == RECOVERY {
+                if !request_valid(operation, data) {
+                    return Err(exchange_error(INVALID_REQUEST));
+                }
+                recovery_socket(transaction, user_id, runtime_id, data)
+                    .await
+                    .map(|(mut response, _)| {
+                        response["success"] = json!(true);
+                        response
+                    })
+                    .map_err(auth_exchange_error)
+            } else if operation == OAUTH_REVOCATIONS {
                 let after_id = revocations::parse_cursor(data).map_err(exchange_error)?;
                 revocations::pending_on(transaction, user_id, runtime_id, after_id)
                     .await
@@ -539,6 +632,45 @@ pub async fn exchange(
         })
         .await;
     exchange_reply(outcome)
+}
+
+async fn recovery_socket(
+    transaction: &mut impl brz_mysql::MysqlTransaction,
+    user_id: i64,
+    device_id: &str,
+    data: &Value,
+) -> Result<(Value, bool), connections::AuthFailure> {
+    use connections::AuthFailure;
+    let binding = route::device_binding_on(transaction, user_id, device_id)
+        .await
+        .map_err(AuthFailure::from_reason)?;
+    let source = recovery::device_source(&binding);
+    match data["action"].as_str() {
+        Some("pending") => Ok((
+            recovery::pending(transaction, user_id, &source, data).await?,
+            true,
+        )),
+        Some("claim") => recovery::claim(transaction, user_id, &source, data).await,
+        Some("finish") => recovery::finish(transaction, user_id, &source, data).await,
+        Some("request") => {
+            if !data["connection_id"].is_string() && !data["account_id"].is_string() {
+                return Err(AuthFailure::Refusal(
+                    "plugin_auth_account_selection_required",
+                ));
+            }
+            let target = json!({"installed_plugin_id":data["installed_plugin_id"],"connector_slug":data["connector_slug"],"account_id":data["account_id"],"connection_id":data["connection_id"]});
+            let (row, _, _) =
+                execution::resolve_on(transaction, user_id, device_id, &target).await?;
+            if data["connection_id"].is_string() && data["connection_id"] != row.name {
+                return Err(AuthFailure::Refusal("plugin_auth_connection_mismatch"));
+            }
+            if recovery::superseded(&row.json["spec"], data) {
+                return Ok((json!({"state":"completed","connection_id":row.name}), true));
+            }
+            recovery::request(transaction, user_id, row).await
+        }
+        _ => Err(AuthFailure::Refusal(INVALID_REQUEST)),
+    }
 }
 
 /// `_exchange_sync` re-resolves the route on its own session and rejects a
@@ -635,6 +767,23 @@ mod tests {
             LOCAL_LIFECYCLE,
             &json!({"action": "status"})
         ));
+    }
+
+    #[test]
+    fn unstaged_abort_requires_a_complete_attempt_precondition() {
+        let id = "a".repeat(64);
+        assert!(request_valid(TRANSFER_ABORT, &json!({"migration_id":id})));
+        let request = json!({"migration_id":id,"expected_unstaged":true,"authorization_attempt_id":"b".repeat(64)});
+        assert!(request_valid(TRANSFER_ABORT, &request));
+        assert!(!request_valid(TRANSFER_FINISH, &request));
+        for invalid in [
+            json!({"migration_id":id,"expected_unstaged":true}),
+            json!({"migration_id":id,"authorization_attempt_id":"b".repeat(64)}),
+            json!({"migration_id":id,"expected_unstaged":false,"authorization_attempt_id":"b".repeat(64)}),
+            json!({"migration_id":id,"expected_unstaged":true,"authorization_attempt_id":"invalid"}),
+        ] {
+            assert!(!request_valid(TRANSFER_ABORT, &invalid));
+        }
     }
 
     #[test]

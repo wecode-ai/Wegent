@@ -170,13 +170,40 @@ async fn require_on(
         return Ok(());
     }
 
-    let environments = authority::execution_environment_ids_with_reads_on(
+    let selection = row.selection();
+    let route = &selection["runner_routing"];
+    let offers = crate::loop_item_executions::agent_offer::checked_on(
         query,
         &row.cloud_project_id,
         &row.agent_id,
-        project_reads,
+        route,
     )
-    .await?;
+    .await?
+    .context("Project resource offer revoked")?;
+    let environments = if let Some(device) = offers.device {
+        if check_bound
+            && !device
+                .bound_on(query, row.executor_owner_user_id, bound)
+                .await?
+        {
+            bail!("Device authorization revoked");
+        }
+        if let Some(claimant) = claimant
+            && (claimant.record.id != device.resource
+                || claimant.owner_id != i64::from(device.owner))
+        {
+            bail!("Device authorization revoked");
+        }
+        return Ok(());
+    } else {
+        authority::execution_environment_ids_with_reads_on(
+            query,
+            &row.cloud_project_id,
+            &row.agent_id,
+            project_reads,
+        )
+        .await?
+    };
     if check_bound {
         let device = crate::device_identity::resolve_owned_device_alias_on(
             query,

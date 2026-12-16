@@ -15,6 +15,7 @@ import { UserMessage } from './UserMessage'
 import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/MarkdownServices'
 import { ToolInteractionServicesProvider } from './ToolInteractionServices'
 import { AssistantMessage } from './AssistantMessage'
+import { MessageList } from './MessageList'
 
 let container: HTMLDivElement
 let root: Root
@@ -66,6 +67,23 @@ it('renders connection delivery as an attributed note without human message acti
   )
   expect(container.querySelector('button')).toBeNull()
   expect(container.querySelector('[data-testid="message-hover-region"]')).toBeNull()
+})
+
+it('keeps sent assistant execution references as labeled tokens', () => {
+  const device = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner' }))
+  const project = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner', projectKey: 'docs' }))
+  const content = `检查 [$Build Docs · Cloud Dev](wework-project://${project}) 和 [$Cloud Dev](wework-device://${device})`
+  render(
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <UserMessage message={{ ...message(), content }} services={{ images }} />
+    </MarkdownServicesProvider>
+  )
+  expect(container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
+    'Build Docs · Cloud Dev'
+  )
+  expect(container.querySelector('[data-composer-reference-kind="device"]')?.textContent).toBe(
+    'Cloud Dev'
+  )
 })
 
 it.each([['zh-CN'], ['en']])('hides explicit host activity in %s without user actions', locale => {
@@ -223,6 +241,25 @@ it('historical event receipts without source metadata do not expose continuation
   expect(container.textContent).not.toContain(content)
 })
 
+it('preserves indented code in a wrapped Codex request', () => {
+  const prefix = 'context\n## My request for Codex:\n'
+  const code = '    if ready:\n        run()  \n'
+  const onSubmitEdit = vi.fn()
+  render(
+    <UserMessage
+      message={{ ...message(), content: prefix + code }}
+      services={{ images }}
+      editing
+      onSubmitEdit={onSubmitEdit}
+    />
+  )
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith(code)
+})
+
 it('opens the correction editor and enables submission for attachment-only guidance', () => {
   const guidance = {
     id: 'guidance-attachment',
@@ -244,14 +281,16 @@ it('opens the correction editor and enables submission for attachment-only guida
     ],
   } satisfies WorkbenchMessage
 
-  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={vi.fn()} />)
+  const onSubmitEdit = vi.fn()
+  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />)
 
   expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
-  expect(
-    container
-      .querySelector('[data-testid="submit-edit-user-message-button"]')
-      ?.hasAttribute('disabled')
-  ).toBe(false)
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  expect(send?.disabled).toBe(false)
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
 it('attributes successful Markdown copies only to assistant output', async () => {
@@ -301,4 +340,59 @@ it('attributes successful Markdown copies only to assistant output', async () =>
     ['copy', 'code_block'],
     ['copy', 'table'],
   ])
+})
+
+it('reopens the original message editor after a failed Claude edit without sending', () => {
+  const edit = vi.fn()
+  const retry = vi.fn()
+  const switchModel = vi.fn()
+  const continueInNewConversation = vi.fn()
+  const original = { ...message(), content: 'Original question', turnId: 'original' }
+  const reply = {
+    ...original,
+    id: 'original-reply',
+    role: 'assistant' as const,
+    content: 'Original reply',
+  }
+  const failedEdit = {
+    ...reply,
+    id: 'failed-edit',
+    turnId: 'edit:revision',
+    status: 'failed' as const,
+    content: '',
+    error: 'Model rejected the edited prompt',
+    errorInfo: { code: 'invalid_message_history' },
+  }
+  render(
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <ToolInteractionServicesProvider value={{}}>
+        <MessageList
+          userMessageServices={{ images }}
+          messages={[original, reply, failedEdit]}
+          canEditLastUserMessage={candidate => candidate.turnId === 'original'}
+          onEditLastUserMessage={edit}
+          onRetryFailedMessage={retry}
+          onSwitchModelForFailedMessage={switchModel}
+          onContinueInNewConversation={continueInNewConversation}
+        />
+      </ToolInteractionServicesProvider>
+    </MarkdownServicesProvider>,
+    'en'
+  )
+  const action = container.querySelector<HTMLButtonElement>('[data-testid="assistant-error-retry"]')
+  expect(container.textContent).toContain('Message edit failed')
+  expect(container.textContent).toContain('Original reply')
+  expect(action?.textContent).toBe('Edit again')
+  expect(container.querySelector('[data-testid="assistant-error-switch-model-retry"]')).toBeNull()
+  expect(
+    container.querySelector('[data-testid="assistant-error-continue-in-new-conversation"]')
+  ).toBeNull()
+  act(() => action?.click())
+  expect(
+    container.querySelector('[data-message-id="activity"] [data-testid="edit-user-message-form"]')
+  ).not.toBeNull()
+  expect(edit).not.toHaveBeenCalled()
+  expect(retry).not.toHaveBeenCalled()
+  expect(switchModel).not.toHaveBeenCalled()
+  expect(continueInNewConversation).not.toHaveBeenCalled()
 })

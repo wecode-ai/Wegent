@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::plugins_installed::plugin_sync_protocol;
 use brz_mysql::MysqlError;
 use serde_json::json;
 
@@ -137,6 +138,54 @@ async fn updates_keep_the_source_primary_key_order() {
     assert!(writes[1].sql.contains("id = 9"), "{}", writes[1].sql);
 }
 
+#[tokio::test]
+async fn flush_stamps_last_sync_at_and_updated_at_in_the_flush_loop() {
+    // The Source stamps `last_sync_at` while processing each item and
+    // `updated_at` at flush; under the batched flush both are stamped in the
+    // flush loop, in the Source column order and without a leading comma.
+    let capture = crate::sql_test_support::KindQueryCapture::writing();
+    let mut session = &capture;
+    let guard = FailingGuard::new(usize::MAX);
+    let mut flush = PendingFlush::default();
+    flush.push_update(9, Vec::new());
+    flush.push_update(7, vec!["state='installed'".to_string()]);
+    flush
+        .flush_with_guard(&mut session, Some(&guard))
+        .await
+        .unwrap();
+    let writes = capture.writes();
+    assert_eq!(writes.len(), 2);
+
+    // Ascending id order: id 7 carries its business assignment before the
+    // two flush stamps; id 9 has no business assignment and must not render a
+    // leading comma.
+    let business = &writes[0].sql;
+    assert!(
+        business.contains("state='installed', last_sync_at='"),
+        "{business}"
+    );
+    let only_stamps = &writes[1].sql;
+    assert!(only_stamps.contains("SET last_sync_at='"), "{only_stamps}");
+    assert!(!only_stamps.contains("SET ,"), "{only_stamps}");
+
+    fn stamp(sql: &str, field: &str) -> NaiveDateTime {
+        let marker = format!("{field}='");
+        let start = sql.find(&marker).expect(field) + marker.len();
+        NaiveDateTime::parse_from_str(&sql[start..start + 26], "%Y-%m-%d %H:%M:%S%.6f")
+            .expect("MySQL datetime")
+    }
+    for sql in [business, only_stamps] {
+        assert!(
+            stamp(sql, "last_sync_at") <= stamp(sql, "updated_at"),
+            "flush stamps last_sync_at before updated_at: {sql}"
+        );
+        assert!(
+            sql.find("last_sync_at='").unwrap() < sql.find("updated_at='").unwrap(),
+            "Source column order: {sql}"
+        );
+    }
+}
+
 /// A guard that fails on the requested call.
 struct FailingGuard {
     calls: std::sync::atomic::AtomicUsize,
@@ -247,6 +296,65 @@ async fn an_unchanged_ack_without_device_writes_does_not_update_sync_state() {
     assert!(capture.writes().is_empty());
 }
 
+/// Source `require_snapshot_revision` pins the revision read before the
+/// desired-state build; the later merge read uses `setdefault` and never resets
+/// it, so the strict flush's CAS keeps the initial revision. A replaced row
+/// identity aborts with the same conflict class.
+#[test]
+fn a_complete_snapshot_fence_pins_its_initial_revision() {
+    use crate::plugins_installed::plugin_sync_protocol::PluginSyncState;
+    let fence = PluginSyncState {
+        id: Some(2580984),
+        json: json!({"spec": {"revision": 3881}}),
+    };
+    let reread = PluginSyncState {
+        id: Some(2580984),
+        json: json!({"spec": {"revision": 3882}}),
+    };
+    assert_eq!(
+        versioned::fenced_state_revision(&reread, &fence).unwrap(),
+        3881,
+        "a concurrent revision advance must still fail the initial CAS",
+    );
+    let replaced = PluginSyncState {
+        id: Some(2580990),
+        json: json!({"spec": {"revision": 3881}}),
+    };
+    let error = versioned::fenced_state_revision(&replaced, &fence).unwrap_err();
+    assert_eq!(
+        crate::plugins_installed::write_coordination::plugin_write_error_code(&error),
+        Some("plugin_write_conflict"),
+    );
+}
+
+/// A complete reconcile commits its snapshot revision fence even when the
+/// acknowledged document and device rows are unchanged: source `record`
+/// assigns the equal document back (`state.json = deepcopy(state.json)`) and
+/// its single flush emits the strict CAS (recorded sync-device seq 6272).
+#[tokio::test]
+async fn an_unchanged_complete_ack_still_emits_the_snapshot_revision_cas() {
+    let capture = crate::sql_test_support::KindQueryCapture::writing();
+    let mut session = &capture;
+    let guard = FailingGuard::new(usize::MAX);
+    let mut flush = PendingFlush::default();
+    flush.assign_state(Some(1), 7, &json!({"spec":{"revision":4}}), false);
+    flush.require_revision_fence();
+    // The capture reports zero affected rows, so the fence CAS surfaces the
+    // conflict after emitting its single statement.
+    let error = flush
+        .flush_with_guard(&mut session, Some(&guard))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        crate::plugins_installed::write_coordination::plugin_write_error_code(&error),
+        Some("plugin_write_conflict"),
+    );
+    let writes = capture.writes();
+    assert_eq!(writes.len(), 1, "exactly one state CAS: {writes:#?}");
+    assert!(writes[0].sql.starts_with("UPDATE kinds SET json="));
+    assert!(writes[0].sql.ends_with(") = 4"));
+}
+
 #[tokio::test]
 async fn a_sync_cas_conflict_prevents_every_kind_of_ack_device_write() {
     let writes = [
@@ -299,6 +407,113 @@ fn failure_state_uses_the_item_error_code() {
     assert_eq!(
         device_install_state(&result, Some(&item)),
         ("failed", Some("x".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn first_install_receipts_record_only_successfully_acknowledged_releases() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let fixture = MysqlRows::start_results(|sql| {
+        let column = vec![("id", Cell::I64(9))];
+        if sql.contains("FROM plugins WHERE") {
+            return (column.clone(), vec![column]);
+        }
+        assert!(sql.contains("FROM plugin_device_installations"));
+        (column, vec![])
+    })
+    .await;
+    let installed = InstalledKindRow {
+        id: 2,
+        user_id: 7,
+        kind: "InstalledPlugin".into(),
+        name: "first-install".into(),
+        namespace: "default".into(),
+        json: brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json!({
+            "spec":{"pluginId":9,"releaseId":42}
+        }))),
+        is_active: true,
+        created_at: NaiveDateTime::default(),
+        updated_at: NaiveDateTime::default(),
+    };
+    let snapshot = json!({
+        "scope":"plugins",
+        "plugin_sync":{"version":2,"generation":5,"complete":true},
+        "plugins":[{
+            "installed_plugin_id":2,"version":"0.1.0","checksum":"sha256:package",
+            "release_id":42,"personal_source_owner":true
+        }]
+    });
+    for (status, expected_state, actual_release_id) in [
+        (Some("synced"), "installed", 42),
+        (Some("failed"), "failed", 0),
+        (Some("source_preserved"), "source", 0),
+        (None, "pending", 0),
+    ] {
+        let plugins = status
+            .map(|status| {
+                vec![json!({
+                    "id":2,"status":status,"generation":5,"operation":"upsert",
+                    "version":"0.1.0","checksum":"sha256:package",
+                    "source":{"installed":true,"enabled":false,"version":"draft"}
+                })]
+            })
+            .unwrap_or_default();
+        let ack = json!({
+            "success":status != Some("failed"),"scope":"plugins",
+            "plugin_sync":snapshot["plugin_sync"],"plugins":plugins
+        });
+        if status.is_some() {
+            assert_eq!(
+                plugin_sync_protocol::validate_plugin_ack(&snapshot, &ack),
+                None
+            );
+        }
+        let mut result = SyncResult::from_ack("device", &ack);
+        result.desired_plugin_snapshot = Some(snapshot.clone());
+        let mut flush = PendingFlush::default();
+        record_desired_install(
+            &mut &fixture.mysql,
+            7,
+            "device",
+            &installed,
+            &result,
+            result.plugins.first().cloned(),
+            &mut flush,
+        )
+        .await
+        .unwrap();
+        let [PendingWrite::Insert(insert)] = flush.writes.as_slice() else {
+            panic!("Expected one first-install receipt for {status:?}");
+        };
+        assert_eq!(insert.state, expected_state, "{status:?}");
+        assert_eq!(insert.release_id, 42, "{status:?}");
+        assert_eq!(insert.actual_release_id, actual_release_id, "{status:?}");
+    }
+
+    let legacy = SyncResult::from_ack(
+        "device",
+        &json!({"success":true,"plugins":[{"id":2,"status":"synced","version":"0.0.17","checksum":"sha256:older"}]}),
+    );
+    let mut flush = PendingFlush::default();
+    record_desired_install(
+        &mut &fixture.mysql,
+        7,
+        "device",
+        &installed,
+        &legacy,
+        legacy.plugins.first().cloned(),
+        &mut flush,
+    )
+    .await
+    .unwrap();
+    let [PendingWrite::Insert(insert)] = flush.writes.as_slice() else {
+        panic!("Expected one snapshot-free legacy receipt");
+    };
+    assert_eq!(insert.release_id, 42);
+    assert_eq!(
+        insert.actual_release_id, 0,
+        "a generic ACK cannot claim the current release"
     );
 }
 
@@ -502,15 +717,8 @@ fn an_already_failed_removed_row_only_advances_its_retry_clock() {
         .unwrap();
     let message = "Plugin code-review failed: Capability package URL must match backend origin";
     let row = installation_row("failed", "PLUGIN_SYNC_FAILED", message, 42, now);
-    let assigns = removed_failed_assignments(&row, message, now);
-    assert_eq!(
-        assigns,
-        vec![
-            "attempt_count=43".to_string(),
-            format!("last_sync_at='{}'", format_datetime(now)),
-            format!("updated_at='{}'", format_datetime(now)),
-        ]
-    );
+    let assigns = removed_failed_assignments(&row, message);
+    assert_eq!(assigns, vec!["attempt_count=43".to_string()]);
 }
 
 #[test]
@@ -518,7 +726,7 @@ fn a_pending_removed_row_writes_the_changed_failure_columns() {
     let now = NaiveDateTime::parse_from_str("2026-11-05 11:37:52.244784", "%Y-%m-%d %H:%M:%S%.6f")
         .unwrap();
     let row = installation_row("pending", "", "", 0, now);
-    let assigns = removed_failed_assignments(&row, "boom", now);
+    let assigns = removed_failed_assignments(&row, "boom");
     assert!(assigns.contains(&"state='failed'".to_string()));
     assert!(assigns.contains(&"error_code='PLUGIN_SYNC_FAILED'".to_string()));
     assert!(assigns.contains(&"error_message='boom'".to_string()));
@@ -554,12 +762,13 @@ fn a_removed_rejection_message_is_still_flushed() {
     let now = NaiveDateTime::parse_from_str("2026-11-05 11:37:52.244784", "%Y-%m-%d %H:%M:%S%.6f")
         .unwrap();
     let row = installation_row("pending", "", "", 0, now);
-    let assigns = removed_failed_assignments(&row, "Device rejected plugin removal", now);
+    let assigns = removed_failed_assignments(&row, "Device rejected plugin removal");
     assert!(assigns.contains(&"error_message='Device rejected plugin removal'".to_string()));
 }
 
-/// Validate ownership before alias reconciliation, the CAS state read and the
-/// watermark flush. The outer policy read and commit check belong to the caller.
+/// Validate ownership before alias reconciliation and at the watermark flush.
+/// The outer policy read and commit check belong to the caller; the source's
+/// `record_versioned_result` opens with the state read, not an ownership probe.
 #[tokio::test]
 async fn a_versioned_record_checks_the_lease_at_each_source_boundary() {
     let capture = crate::sql_test_support::KindQueryCapture::writing();
@@ -573,6 +782,7 @@ async fn a_versioned_record_checks_the_lease_at_each_source_boundary() {
         "plugin_sync": {"version": 2, "generation": 163, "complete": true},
     });
     let result = SyncResult {
+        device_binding: None,
         scope: Value::Null,
         plugin_sync: Some(json!({"version": 2, "generation": 163, "complete": true})),
         desired_plugin_snapshot: Some(snapshot),
@@ -588,15 +798,18 @@ async fn a_versioned_record_checks_the_lease_at_each_source_boundary() {
     record_device_sync_result(&mut session, 203, &result, Some(&guard))
         .await
         .expect("the recording completes");
-    assert_eq!(guard.calls(), 3, "entry, CAS state read, before-flush");
+    assert_eq!(guard.calls(), 2, "entry and before-flush");
     let queries = capture.queries();
+    // Source `_record_device_sync_result` locks the sync state before the device
+    // rows (recorded seq 6160), and `record_versioned_result` reads it again to
+    // validate and commit the ACK (recorded seq 6220).
     assert_eq!(
         queries
             .iter()
             .filter(|query| query.sql.contains("PluginSyncState"))
             .count(),
-        1,
-        "only the state used to validate and commit the ACK is read: {queries:#?}"
+        2,
+        "the state is read before the device rows and again for the ACK: {queries:#?}"
     );
     assert!(
         queries

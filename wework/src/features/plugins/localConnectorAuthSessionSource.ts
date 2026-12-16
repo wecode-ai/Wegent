@@ -65,6 +65,12 @@ export function createLocalConnectorAuthSessionSource(
     const terminalError = (result: LocalConnectorAuthResult, usesBrowser: boolean) => {
       if (result.status === 'cancelled') attempt.cancel()
       else attempt.fail('confirm')
+      if (result.retryable && result.localAvailable && result.actionScope === 'managed') {
+        return observer!.t(
+          'workbench.plugins_managed_login_pending_retry',
+          '本机授权已完成，云端连接尚未就绪。请重试连接。'
+        )
+      }
       return (
         busyMessage(result.errorCode ?? result.hint) ||
         result.hint ||

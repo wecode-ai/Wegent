@@ -8,10 +8,12 @@ import {
   Cloud,
   File,
   Folder,
+  Laptop,
   MessageCircle,
   Package,
   Paperclip,
   PencilLine,
+  Server,
   Target,
   UserRound,
   UsersRound,
@@ -19,6 +21,7 @@ import {
 import type { RefObject } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
+import type { ExecutionMentionOption } from './composerExecutionMentions'
 import type {
   ComposerExternalMentionPresentation,
   ComposerMentionPresentation,
@@ -32,6 +35,7 @@ export type MentionMenuRow<
   | { kind: 'candidate'; candidate: C }
   | { kind: 'external'; candidate: E }
   | { kind: 'path'; item: RuntimeWorkspaceSearchItem }
+  | { kind: 'execution'; option: ExecutionMentionOption }
   | { kind: 'files-action' }
   | { kind: 'goal-action' }
   | { kind: 'plan-action' }
@@ -51,6 +55,8 @@ export interface ComposerMentionMenuProps<
   className: string
   mentionMode: boolean
   projectSpaceScope?: boolean
+  executionScopeLabel?: string
+  showExecutionEmpty?: boolean
   loading: boolean
   error: boolean
   canBrowseFiles: boolean
@@ -70,6 +76,8 @@ export function ComposerMentionMenu<
   className,
   mentionMode,
   projectSpaceScope = false,
+  executionScopeLabel,
+  showExecutionEmpty,
   loading,
   error,
   canBrowseFiles,
@@ -85,11 +93,12 @@ export function ComposerMentionMenu<
       className={className}
     >
       <div className="px-2 pb-1 pt-0.5 text-xs font-normal leading-4 text-text-muted">
-        {projectSpaceScope
-          ? t('workbench.mention_cloud_project_space', '项目空间')
-          : mentionMode
-            ? t('workbench.mention_add', '添加')
-            : t('workbench.local_skills', '技能')}
+        {executionScopeLabel ??
+          (projectSpaceScope
+            ? t('workbench.mention_cloud_project_space', '项目空间')
+            : mentionMode
+              ? t('workbench.mention_add', '添加')
+              : t('workbench.local_skills', '技能'))}
       </div>
       {rows.length === 0 && loading ? (
         <div className="px-2.5 py-2 text-sm leading-[18px] text-text-muted">
@@ -121,9 +130,10 @@ export function ComposerMentionMenu<
       ) : (
         <Listbox
           aria-label={
-            projectSpaceScope
+            executionScopeLabel ??
+            (projectSpaceScope
               ? t('workbench.mention_cloud_project_space', '项目空间')
-              : t('workbench.mention_add', '添加')
+              : t('workbench.mention_add', '添加'))
           }
           value={String(selectedIndex)}
           onValueChange={next => {
@@ -132,6 +142,41 @@ export function ComposerMentionMenu<
           onMouseDown={event => event.preventDefault()}
         >
           {rows.map((row, index) => {
+            if (row.kind === 'execution') {
+              const { option } = row
+              const Icon = executionMentionIcons[option.icon]
+              return (
+                <ListboxItem
+                  key={`execution:${option.icon}:${option.id}`}
+                  render={<button type="button" />}
+                  value={String(index)}
+                  data-testid={`mention-execution-${option.id}`}
+                  onMouseEnter={() => onHighlight(index)}
+                  onPointerEnter={() => onHighlight(index)}
+                  onClick={() => onSelect(index)}
+                  className={[controlOption, index === selectedIndex ? 'bg-muted' : ''].join(' ')}
+                >
+                  <Icon className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{option.title}</span>
+                  {option.description && (
+                    <span
+                      className="min-w-0 max-w-[45%] truncate text-text-secondary"
+                      title={option.description}
+                    >
+                      {option.description}
+                    </span>
+                  )}
+                  {option.status && (
+                    <span className="shrink-0 text-xs text-text-secondary">
+                      {t(`workbench.project_device_status_${option.status}`)}
+                    </span>
+                  )}
+                  {typeof option.action === 'object' && 'view' in option.action && (
+                    <ChevronRight className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden />
+                  )}
+                </ListboxItem>
+              )
+            }
             const candidate = row.kind === 'candidate' ? row.candidate : null
             const externalCandidate = row.kind === 'external' ? row.candidate : null
             const pathItem = row.kind === 'path' ? row.item : null
@@ -281,8 +326,22 @@ export function ComposerMentionMenu<
           })}
         </Listbox>
       )}
+      {showExecutionEmpty && (
+        <div role="status" className="px-2.5 py-2 text-sm text-text-secondary">
+          {t('workbench.mention_no_results', 'No matches')}
+        </div>
+      )}
     </div>
   )
+}
+
+const executionMentionIcons = {
+  device: Laptop,
+  project: Folder,
+  cloud: Cloud,
+  server: Server,
+  back: ArrowLeft,
+  next: ChevronRight,
 }
 
 function parentComposerPath(path: string): string {

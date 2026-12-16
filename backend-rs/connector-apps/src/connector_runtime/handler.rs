@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/connector-runtime/tools` handler (source
-//! `app/api/endpoints/connector_runtime.py::list_connector_tools`).
+//! `GET /api/connector-runtime/tools` and `POST /api/connector-runtime/call`
+//! handlers (source `app/api/endpoints/connector_runtime.py`).
 use std::sync::Arc;
 
 use crate::ConnectorState;
@@ -11,7 +11,10 @@ use crate::apps_installed::{db, service as apps};
 use crate::http_compat::FastApiError;
 
 use super::list_connected_tools;
-use super::models::ConnectorToolListResponse;
+use super::models::{
+    ConnectorToolCallRequest, ConnectorToolCallResponse, ConnectorToolListResponse,
+};
+use super::service;
 
 /// GET /api/connector-runtime/tools: the connector-runtime tool listing,
 /// injecting the process-lifetime application state.
@@ -28,6 +31,26 @@ async fn list_connector_tools(
         connector_tools(state, &user, app_scope, loading),
     )
     .await
+}
+
+/// POST /api/connector-runtime/call: invoke one connector tool for the
+/// connector-token caller (`call_connector_tool`).
+#[brz_http_server::post("/api/connector-runtime/call")]
+async fn call_connector_tool(
+    #[inject(state)] state: &Arc<ConnectorState>,
+    #[auth] user: super::auth::ConnectorUser,
+    body: ConnectorToolCallRequest,
+) -> Result<ConnectorToolCallResponse, FastApiError> {
+    connector_call(state, &user, &body).await
+}
+
+/// Handler body for `POST /api/connector-runtime/call`.
+async fn connector_call(
+    state: &Arc<ConnectorState>,
+    user: &super::auth::ConnectorUser,
+    body: &ConnectorToolCallRequest,
+) -> Result<ConnectorToolCallResponse, FastApiError> {
+    service::call_tool(&state.mysql, &user.0, &body.name, &body.arguments).await
 }
 
 /// Handler body for `GET /api/connector-runtime/tools`.
@@ -121,5 +144,25 @@ mod tests {
                 .unwrap()
                 .contains("requires authorization")
         );
+    }
+
+    /// The tool-call route is registered exactly once in the public group and
+    /// only accepts POST, matching the active route selection.
+    #[test]
+    fn connector_tool_call_is_registered_in_the_public_group() {
+        use brz_http_server::__private::inventory;
+
+        // Bit 5 in the route method mask is POST (see `hybrid::routes`).
+        const POST_BIT: u16 = 1 << 5;
+        let routes: Vec<_> = inventory::iter::<crate::__http_registry_http_apis::Entry>()
+            .flat_map(|entry| (entry.0.routes)())
+            .filter(|route| route.path == "/api/connector-runtime/call")
+            .collect();
+        assert_eq!(
+            routes.len(),
+            1,
+            "the connector tool call route is registered"
+        );
+        assert_eq!(routes[0].methods, POST_BIT, "the route is POST-only");
     }
 }

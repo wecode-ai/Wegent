@@ -402,7 +402,7 @@ export function SplitWorkbenchPaneStack({
           />
         )
       })}
-      {!splitMode && panes[0] ? (
+      {workbenchVisible && !splitMode && panes[0] ? (
         <WorkbenchSplitActionsPortal>
           <WorkbenchPaneMenu
             paneId={panes[0].id}
@@ -760,7 +760,7 @@ function WorkbenchPaneView({
       <div className={cn(styles.paneContent, 'relative min-h-0 min-w-0 flex-1 overflow-hidden')}>
         {host ? (
           <div
-            data-active-workbench-pane={focused ? 'true' : 'false'}
+            data-active-workbench-pane={focused && activeTestId ? 'true' : 'false'}
             data-testid={focused ? activeTestId : undefined}
             className="h-full min-h-0 min-w-0"
           >

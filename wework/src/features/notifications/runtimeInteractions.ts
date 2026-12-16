@@ -187,6 +187,7 @@ export async function readRuntimeInteractions(
       limit: 100,
       beforeCursor,
       includeFullContent: true,
+      interactionHistoryOnly: true,
     })
     origin = response.origin ?? origin
     running ??= response.running

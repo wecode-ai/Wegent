@@ -73,6 +73,7 @@ export function replyPredictionKey(source: ReplyPredictionSource) {
 
 type PredictionApi = NonNullable<WorkbenchServices['replyPredictionApi']>
 interface PredictionEntry {
+  key: string
   address: RuntimeTaskAddress
   controller: AbortController
   promise: Promise<string | null>
@@ -122,10 +123,10 @@ export class ReplyPredictionService {
   }
 
   removeTask(address: RuntimeTaskAddress) {
-    for (const [key, entry] of this.entries) {
+    for (const [scope, entry] of this.entries) {
       if (entry.address.deviceId !== address.deviceId || entry.address.taskId !== address.taskId)
         continue
-      this.invalidate(key.split('\u0000')[0])
+      this.invalidate(scope)
     }
     this.notify()
   }
@@ -139,18 +140,8 @@ export class ReplyPredictionService {
   getSnapshot = () => this.revision
 
   isPending(scope: string) {
-    return [...this.entries].some(
-      ([key, entry]) =>
-        key.startsWith(`${scope}\u0000`) && !entry.settled && !entry.controller.signal.aborted
-    )
-  }
-
-  getPendingScopes(): ReadonlySet<string> {
-    const scopes = new Set<string>()
-    for (const [key, entry] of this.entries) {
-      if (!entry.settled && !entry.controller.signal.aborted) scopes.add(key.split('\u0000')[0]!)
-    }
-    return scopes
+    const entry = this.entries.get(scope)
+    return Boolean(entry && !entry.settled && !entry.controller.signal.aborted)
   }
 
   hasError(scope: string) {
@@ -164,11 +155,10 @@ export class ReplyPredictionService {
 
   invalidate(scope: string) {
     this.failedScopes.delete(scope)
-    for (const [key, entry] of this.entries) {
-      if (!key.startsWith(`${scope}\u0000`)) continue
-      entry.controller.abort()
-      this.entries.delete(key)
-    }
+    const entry = this.entries.get(scope)
+    if (!entry) return
+    this.entries.delete(scope)
+    entry.controller.abort()
   }
 
   retain(scope: string) {
@@ -180,11 +170,10 @@ export class ReplyPredictionService {
         return
       }
       this.owners.delete(scope)
-      for (const [key, entry] of this.entries) {
-        if (key.startsWith(`${scope}\u0000`) && !entry.settled) {
-          entry.controller.abort()
-          this.entries.delete(key)
-        }
+      const entry = this.entries.get(scope)
+      if (entry && !entry.settled) {
+        this.entries.delete(scope)
+        entry.controller.abort()
       }
     }
   }
@@ -192,12 +181,13 @@ export class ReplyPredictionService {
   async request(source: ReplyPredictionSource): Promise<ReplyPredictionResult | null> {
     if (source.busy) return null
     const key = replyPredictionKey(source)
-    let entry = this.entries.get(key)
-    if (!entry) {
+    let entry = this.entries.get(source.scope)
+    if (entry?.key !== key) {
       this.invalidate(source.scope)
       const controller = new AbortController()
       const promise = this.generateOnce(source, key, controller.signal)
       entry = {
+        key,
         address: source.address,
         controller,
         promise,
@@ -209,14 +199,11 @@ export class ReplyPredictionService {
         activeEntry.settled = true
         this.notify(source.scope)
       })
-      this.entries.set(key, entry)
+      this.entries.set(source.scope, entry)
       while (this.entries.size > 100) {
         const oldest = this.entries.keys().next().value!
-        this.entries.get(oldest)?.controller.abort()
-        this.entries.delete(oldest)
-        const scope = oldest.split('\u0000')[0]
-        this.failedScopes.delete(scope)
-        this.notify(scope)
+        this.invalidate(oldest)
+        this.notify(oldest)
       }
       this.notify(source.scope)
     }
@@ -226,14 +213,14 @@ export class ReplyPredictionService {
       !text ||
       entry.accepted ||
       entry.controller.signal.aborted ||
-      this.entries.get(key) !== entry
+      this.entries.get(source.scope) !== entry
     )
       return null
     const isCurrent = () =>
       !entry.accepted &&
       !readReplyPrediction(source.scope, key)?.accepted &&
       !entry.controller.signal.aborted &&
-      this.entries.get(key) === entry
+      this.entries.get(source.scope) === entry
     return {
       text,
       isCurrent,

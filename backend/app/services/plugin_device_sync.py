@@ -27,7 +27,7 @@ from app.services.device.plugin_sync_protocol import (
     plugin_snapshot_watermark,
 )
 from app.services.device.runtime_route import (
-    resolve_runtime_route_identity,
+    resolve_persisted_runtime_route_identity,
     runtime_device_route_id,
 )
 from app.services.device_service import device_service
@@ -35,6 +35,7 @@ from app.services.plugin_device_identity import (
     plugin_device_id,
     plugin_device_rows,
     resolve_plugin_runtime_device_id,
+    sync_result_device_id,
 )
 from app.services.plugin_device_installation_service import (
     plugin_device_installation_service,
@@ -288,8 +289,8 @@ async def sync_plugin_to_other_devices_after_change(
                 )
                 return
             current_route = (
-                resolve_runtime_route_identity(
-                    db, user_id=user_id, submitted_device_id=current
+                resolve_persisted_runtime_route_identity(
+                    db, user_id=user_id, device_id=current
                 )
                 if current
                 else None
@@ -302,17 +303,12 @@ async def sync_plugin_to_other_devices_after_change(
                 target = device_capability_sync_service._extract_device_id(device)
                 if not target or target in excluded:
                     continue
-                target = resolve_plugin_runtime_device_id(
+                route = resolve_persisted_runtime_route_identity(
                     db, user_id=user_id, device_id=target
                 )
-                if target is None:
+                if route is None or route.runtime_device_id in excluded:
                     continue
-                route = resolve_runtime_route_identity(
-                    db, user_id=user_id, submitted_device_id=target
-                )
-                if route and route.runtime_device_id in excluded:
-                    continue
-                target = plugin_device_id(db, user_id, target)
+                target = route.logical_device_id
                 if target not in excluded and target not in targets:
                     targets.append(target)
         schedule_other_devices(
@@ -332,7 +328,9 @@ async def sync_plugin_to_other_devices_after_change(
 def _needs_device_install(
     db: Session, *, user_id: int, device_id: str, installed_id: int, manual_retry: bool
 ) -> bool:
-    device_row = plugin_device_rows(db, user_id, device_id).get(installed_id)
+    device_row = plugin_device_rows(
+        db, user_id, device_id, installed_ids=[installed_id]
+    ).get(installed_id)
     installed = db.get(Kind, installed_id)
     release_id = installed.json.get("spec", {}).get("releaseId") if installed else None
     if (
@@ -481,7 +479,7 @@ def _plugin_ack_needs_reconciliation(
         snapshot = result.desired_plugin_snapshot
         if (
             snapshot is None
-            or plugin_device_id(db, user_id, result.device_id) != canonical_id
+            or sync_result_device_id(db, user_id, result) != canonical_id
         ):
             continue
         state = lock_plugin_sync_state(db, user_id)
@@ -551,10 +549,10 @@ def _has_current_plugin_snapshot(
     previous: DeviceCapabilitySyncResponse,
 ) -> bool:
     """A v2 result for another device must not suppress the old-device retry."""
+    canonical_id = plugin_device_id(db, user_id, device_id)
     return any(
         result.desired_plugin_snapshot is not None
-        and plugin_device_id(db, user_id, result.device_id)
-        == plugin_device_id(db, user_id, device_id)
+        and sync_result_device_id(db, user_id, result) == canonical_id
         for result in previous.results
     )
 
@@ -597,20 +595,21 @@ def _required_sync_failed(
     installed_id: int | None,
     expect_installed: bool,
 ) -> bool:
+    canonical_id = plugin_device_id(db, user_id, device_id) if device_id else None
     required_result = next(
         (
             item
             for item in result.results
-            if device_id
-            and plugin_device_id(db, user_id, item.device_id)
-            == plugin_device_id(db, user_id, device_id)
+            if device_id and sync_result_device_id(db, user_id, item) == canonical_id
         ),
         None,
     )
     if device_id and (not required_result or not required_result.success):
         return True
     if device_id and installed_id is not None:
-        row = plugin_device_rows(db, user_id, device_id).get(installed_id)
+        row = plugin_device_rows(
+            db, user_id, device_id, installed_ids=[installed_id]
+        ).get(installed_id)
         installed = db.get(Kind, installed_id)
         release_id = (
             installed.json.get("spec", {}).get("releaseId") if installed else None

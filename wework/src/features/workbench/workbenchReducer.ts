@@ -21,7 +21,7 @@ import {
   runtimeProjectToProject,
   runtimeProjectUiId,
 } from '@/lib/runtime-project'
-import { workbenchDeviceMatchesId } from '@/lib/workbench-device'
+import { mapWorkbenchDeviceMetadata, workbenchDeviceMatchesId } from '@/lib/workbench-device'
 import {
   getDefaultProjectDeviceWorkspaceId,
   mergeRuntimeTaskAddresses,
@@ -427,7 +427,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         state.devices.find(device => workbenchDeviceMatchesId(device, action.deviceId)) ?? undefined
       return {
         ...state,
-        devices: state.devices.map(device => {
+        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
           if (!workbenchDeviceMatchesId(device, action.deviceId)) return device
           return {
             ...device,
@@ -447,7 +447,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       const { device_id: deviceId, ...slotState } = action.payload
       return {
         ...state,
-        devices: state.devices.map(device => {
+        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
           if (!workbenchDeviceMatchesId(device, deviceId)) return device
           return {
             ...device,

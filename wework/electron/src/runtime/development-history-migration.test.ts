@@ -98,7 +98,7 @@ test('copies history and project state without moving workspaces or sharing cred
   expect(index.tasks['task-1'].workspace_path).toBe(cwd)
   expect(index.tasks['task-1'].runtime_handle).toEqual({ threadPath: path })
   expect(
-    JSON.parse(await readFile(join(targetHome, 'codex/.codex-global-state.json'), 'utf8'))
+    JSON.parse(await readFile(join(targetHome, 'runtime-work/project-state.json'), 'utf8'))
   ).toEqual({
     'electron-saved-workspace-roots': [cwd],
     'pinned-thread-ids': ['thread-1'],
@@ -285,10 +285,13 @@ test('imports after normal use without replacing new tasks, sessions, project st
   )
   expect(await readFile(join(targetHome, 'codex/auth.json'), 'utf8')).toBe('current-synthetic-auth')
   const state = JSON.parse(
-    await readFile(join(targetHome, 'codex/.codex-global-state.json'), 'utf8')
+    await readFile(join(targetHome, 'runtime-work/project-state.json'), 'utf8')
   )
   expect(state['pinned-thread-ids']).toEqual(['thread-2', 'thread-1'])
-  expect(state.currentSetting).toBe('keep')
+  expect(state).not.toHaveProperty('currentSetting')
+  expect(
+    JSON.parse(await readFile(join(targetHome, 'codex/.codex-global-state.json'), 'utf8'))
+  ).toEqual({ 'pinned-thread-ids': ['thread-2'], currentSetting: 'keep' })
   await migrateDevelopmentHistory(options())
   expect(JSON.parse(await readFile(join(targetHome, 'runtime-work/index.json'), 'utf8'))).toEqual(
     index
@@ -387,17 +390,17 @@ test('replays legacy operations into the copy, then current operations after mer
       return { ...state, 'local-projects': { legacy: { id: 'legacy', name: 'Legacy project' } } }
     expect(log).toBe(currentLog)
     expect(state['local-projects']).toEqual({ legacy: { id: 'legacy', name: 'Legacy project' } })
-    expect(state.currentSetting).toBe('keep')
+    expect(state).not.toHaveProperty('currentSetting')
     return { ...state, 'local-projects': { legacy: { id: 'legacy', name: 'Current rename' } } }
   })
   await migrateDevelopmentHistory({ ...options(), projectState })
   expect(projectState).toHaveBeenCalledTimes(2)
   const state = JSON.parse(
-    await readFile(join(targetHome, 'codex/.codex-global-state.json'), 'utf8')
+    await readFile(join(targetHome, 'runtime-work/project-state.json'), 'utf8')
   )
   expect(state['local-projects'].legacy.name).toBe('Current rename')
   expect(await readFile(join(sourceHome, suffix), 'utf8')).toBe(legacyLog)
-  expect(await readFile(join(targetHome, suffix), 'utf8')).toBe('')
+  expect(await readFile(join(targetHome, suffix), 'utf8')).toBe(currentLog)
   await migrateDevelopmentHistory({ ...options(), projectState })
   expect(projectState).toHaveBeenCalledTimes(2)
 })
@@ -410,7 +413,7 @@ test('legacy operations can establish project state when no state file or target
   const projectState = vi.fn(async () => ({ 'local-projects': { old: { name: 'Restored' } } }))
   await migrateDevelopmentHistory({ ...options(), projectState })
   expect(
-    JSON.parse(await readFile(join(targetHome, 'codex/.codex-global-state.json'), 'utf8'))[
+    JSON.parse(await readFile(join(targetHome, 'runtime-work/project-state.json'), 'utf8'))[
       'local-projects'
     ].old.name
   ).toBe('Restored')
@@ -498,4 +501,41 @@ test('preserves native turn/item history alongside rollout files', async () => {
     'synthetic assistant reply'
   )
   target.close()
+})
+
+test('imports project-only history and ignores superseded legacy state and operations in both Homes', async () => {
+  const state = 'runtime-work/project-state.json'
+  const legacy = 'codex/.codex-global-state.json'
+  const log = 'runtime-work/.codex-global-state.oplog.jsonl'
+  for (const home of [sourceHome, targetHome]) {
+    await put(join(home, legacy), 'unused legacy JSON')
+    await put(join(home, log), 'unused legacy operations')
+  }
+  await put(join(sourceHome, state), JSON.stringify({ 'project-order': ['imported', 'shared'] }))
+  await put(join(targetHome, state), JSON.stringify({ 'project-order': ['shared', 'current'] }))
+  const projectState = vi.fn(async () => {
+    throw new Error('Unexpected legacy project replay')
+  })
+
+  await migrateDevelopmentHistory({ ...options(), projectState })
+
+  expect(JSON.parse(await readFile(join(targetHome, state), 'utf8'))).toEqual({
+    'project-order': ['shared', 'current', 'imported'],
+  })
+  expect(projectState).not.toHaveBeenCalled()
+  expect(await readFile(join(targetHome, legacy), 'utf8')).toBe('unused legacy JSON')
+  expect(await readFile(join(targetHome, log), 'utf8')).toBe('unused legacy operations')
+})
+
+test('a corrupt canonical project state stops import before opening its legacy data', async () => {
+  await seed()
+  await put(join(sourceHome, 'runtime-work/project-state.json'), 'invalid new JSON')
+  await expect(migrateDevelopmentHistory(options())).rejects.toThrow(
+    'Invalid development history JSON'
+  )
+  await expect(readFile(join(targetHome, 'runtime-work/project-state.json'))).rejects.toMatchObject(
+    {
+      code: 'ENOENT',
+    }
+  )
 })

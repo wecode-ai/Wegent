@@ -61,13 +61,10 @@ function closestComposed(element: Element | null, selector: string): Element | n
   return null
 }
 
-function selectionInsideWorkspace(selection: Selection): boolean {
-  const anchor = selectionElement(selection.anchorNode)
-  const focus = selectionElement(selection.focusNode)
-  return Boolean(
-    closestComposed(anchor, WORKSPACE_SELECTION_ROOT_SELECTOR) &&
-    closestComposed(focus, WORKSPACE_SELECTION_ROOT_SELECTOR)
-  )
+function usesDocumentSelection(node: Node | null): boolean {
+  const root = closestComposed(selectionElement(node), WORKSPACE_SELECTION_ROOT_SELECTOR)
+  // The editor publishes the full selection. Its virtualized DOM contains only visible rows.
+  return Boolean(root && !root.hasAttribute('data-pierre-editor-surface'))
 }
 
 function usableSelectionRect(selection: Selection): SelectedTextRect | null {
@@ -252,7 +249,8 @@ export function createSystemDragSelectionSource() {
       !current ||
       current.isCollapsed ||
       current.rangeCount === 0 ||
-      !selectionInsideWorkspace(current)
+      !usesDocumentSelection(current.anchorNode) ||
+      !usesDocumentSelection(current.focusNode)
     ) {
       if (!preserveCaptured)
         setSelection(previous => (previous?.source === 'workspace-document' ? null : previous))

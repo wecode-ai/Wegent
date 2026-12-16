@@ -156,7 +156,7 @@ WEGENT_IMAGE_TAG=edge docker compose up -d
 #### Build the hybrid Backend from source
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.build.yml --profile rag up -d
+WEWORK_SOURCE_SHA="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.build.yml --profile rag up -d
 ```
 
 The `backend` image runs the Rust gateway and Python in one container. Rust

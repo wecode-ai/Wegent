@@ -45,6 +45,7 @@ mod update;
 
 pub(crate) use body::Update;
 pub(crate) use crd::{build_crd_document, python_json_dumps};
+pub(crate) use cron::OneTime;
 pub use cron::calculate_next_execution_time;
 pub use update::random_token_urlsafe;
 pub(crate) use update::{

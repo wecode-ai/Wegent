@@ -152,7 +152,6 @@ it('retains live geometry on resize but persists only heights measured for the c
   const virtualizer = {
     options: { enabled: true },
     measure,
-    takeSnapshot: () => snapshot,
   } as unknown as ConversationVirtualizer
   const port = createMessageListViewportPort()
   const scrollElementRef = { current: viewport }
@@ -198,9 +197,12 @@ it('retains live geometry on resize but persists only heights measured for the c
   try {
     rows.forEach(row => port.recordMeasurement(row, 640, 100, 640, wide))
     port.update(input)
+    // Leaving the virtual range must not discard a certified size. The
+    // next width can keep that size live, but cannot persist it as its own.
+    rows[1].remove()
+    port.update({ ...input, rows: snapshot.filter(item => item.key !== 'offscreen') })
     onLayoutChange.mockClear()
     materializedAt.length = 0
-    rows[1].remove()
 
     const resized = {
       ...input,
@@ -297,7 +299,6 @@ it('revalidates provisional Markdown rows on detach even when the measured size 
       measurementLayout: layout,
       virtualizer: {
         options: { enabled: true },
-        takeSnapshot: () => snapshot,
       } as unknown as ConversationVirtualizer,
       rows: snapshot,
       totalSize: 300,

@@ -159,8 +159,8 @@ export function createAppShellSession() {
       eventKey === increaseFontSizeKey ||
       eventKey === decreaseFontSizeKey ||
       eventKey === resetFontSizeKey
-    // The page zoom guard prevents WebView zoom before this window-level
-    // handler runs. Keep application font-size shortcuts actionable.
+    // The page zoom guard only prevents Chromium page zoom. Application
+    // font-size shortcuts must still run after their default action is canceled.
     if (event.defaultPrevented && !matchesFontSizeShortcut) return
     const command = Object.entries(snapshot.bindings).find(
       ([, key]) => key !== null && key === eventKey

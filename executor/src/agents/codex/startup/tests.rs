@@ -11,7 +11,7 @@ fn shared_client() -> CodexAppServerClient {
     CodexAppServerClient {
         binary: "unused".into(),
         home: None,
-        state: Arc::new(Mutex::new(state)),
+        state: SharedCodexState::new(state),
     }
 }
 
@@ -46,28 +46,7 @@ async fn process_fixture() -> (
     // Complete shared endpoint initialization before single-poll assertions.
     ensure_codex_mcp_endpoints().await.unwrap();
     let client = shared_client();
-    #[cfg(not(windows))]
-    let mut child = super::super::tests::spawn_idle_app_server_child();
-    #[cfg(windows)]
-    let mut child: CodexAppServerChild = {
-        // The pause fixture consumes stdin; these tests need a nonreading child.
-        let mut command = Command::new("powershell.exe");
-        command.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Sleep -Seconds 60",
-        ]);
-        configure_codex_app_server_process_group(&mut command);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap()
-            .into()
-    };
+    let mut child = super::super::tests::spawn_nonreading_idle_app_server_child();
     let mut stdin = child.stdin.take().unwrap();
     // Make the pipe writable before manually polling an interrupt into its response wait.
     stdin.write_all(b"\n").await.unwrap();

@@ -88,6 +88,7 @@ export function createDesktopScenario({
   beforeSubagentOutput,
   verifyInterruptedSubagent,
   subagentTextRelease,
+  subagentToolRelease,
   cloud,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
@@ -106,6 +107,7 @@ export function createDesktopScenario({
   const guidanceOrder = createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs })
   const interactiveVisualization = createInteractiveVisualizationChecks({
     workspacePath,
+    resultDir,
     uiTimeoutMs,
     captureScreenshot,
   })
@@ -284,6 +286,7 @@ export function createDesktopScenario({
       if (isCollaborationSubagentRequest(request.headers)) {
         resolveSubagentChildRequestStarted()
         if (subagentChildStage === 'initial') {
+          await subagentToolRelease
           const commentary = streamingEvents(
             `${responseId}-commentary`,
             SUBAGENT_CHILD_COMMENTARY,
@@ -305,7 +308,7 @@ export function createDesktopScenario({
               ...textDeltaEvents(commentary.itemId, SUBAGENT_CHILD_COMMENTARY),
               ...commentary.finish.slice(0, -1),
               ...selectedToolCall(SUBAGENT_CHILD_TOOL_CALL_ID, tool),
-              responseCompleted(responseId),
+              responseCompleted(responseId, undefined, 64_000),
             ])
           )
           return true
@@ -377,7 +380,7 @@ export function createDesktopScenario({
               SUBAGENT_WAIT_CALL_ID,
               selectTool(body, 'wait_agent', { timeout_ms: 60_000 })
             ),
-            responseCompleted(responseId),
+            responseCompleted(responseId, undefined, 32_000),
           ])
         )
         return true
@@ -432,7 +435,7 @@ export function createDesktopScenario({
                 agent_type: 'explorer',
               })
             ),
-            responseCompleted(responseId),
+            responseCompleted(responseId, undefined, 32_000),
           ])
         )
         return true
