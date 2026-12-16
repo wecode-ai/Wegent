@@ -663,6 +663,8 @@ printf '%s\n' "$initial""#,
     assert_eq!(deltas.len(), 1);
     assert_eq!(deltas[0].data["delta"], accepted_report);
     assert_eq!(content, accepted_report);
+    let completed = builder.response_completed(&content);
+    assert_eq!(completed.data["response"]["final_report"], accepted_report);
 }
 
 async fn assert_subscription_report_delivery() {

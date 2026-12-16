@@ -155,11 +155,7 @@ impl ResponsesEventBuilder {
                     }
                 }
             }
-            if let Some(report) = fields
-                .final_report
-                .as_deref()
-                .filter(|report| *report != content)
-            {
+            if let Some(report) = fields.final_report.as_deref() {
                 response["final_report"] = json!(report);
             }
         }
