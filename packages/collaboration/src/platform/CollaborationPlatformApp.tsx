@@ -549,7 +549,9 @@ function CollaborationPlatformAppContent({
           agents={rootView === 'teams' ? (teamAgents.data?.agents ?? []) : state.resources.agents}
           teamAgents={rootView === 'teams' ? teamAgents : undefined}
           unavailableSource={state.resources.unavailableSource}
-          onManageScopeChange={commands.setManagingAgents}
+          agentScope={state.agentScope}
+          marketPending={state.marketPending}
+          onAgentScopeChange={commands.selectAgentScope}
           loadError={isMarketPage ? state.error : null}
           onRetry={commands.reload}
           groups={state.collaborationGroups}

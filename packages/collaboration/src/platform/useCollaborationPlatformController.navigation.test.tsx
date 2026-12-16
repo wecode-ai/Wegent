@@ -115,6 +115,23 @@ it('updates offered resources on return from delegation without reloading naviga
   expect(api.workspaces!.list).toHaveBeenCalledTimes(1)
 })
 
+it('keeps discovery selected when a slower management request finishes', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const empty = { agents: [], execution_environments: [] }
+  const list = vi.fn().mockResolvedValue(empty)
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
+  let finish!: () => void
+  list.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ ...empty, agents: [{ id: 'local', location: 'local' }] })
+  }))
+  await act(async () => commands.selectAgentScope('mine'))
+  expect(currentState()).toMatchObject({ agentScope: 'mine', marketPending: true, loading: false })
+  await act(async () => commands.selectAgentScope('all'))
+  await act(async () => finish())
+  expect(currentState()).toMatchObject({ agentScope: 'all', marketPending: false, resources: empty })
+})
+
 it('shows the market before navigation settles and keeps its cards on a failed refresh', async () => {
   const api = apiFor(cloudWorkspace, [])
   const cards = { agents: [{ id: 'agent' }], execution_environments: [] }

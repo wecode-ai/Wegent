@@ -3,6 +3,7 @@
 
 """Catalog discovery must not resolve execution graphs or deployment credentials."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -19,8 +20,9 @@ from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.execution import team_readiness
 from app.services.project_chat.service import compiled_bot_config
+from app.services.workspaces import agent_market
 from app.services.workspaces.agent_access import project_agent_resources
-from app.services.workspaces.agent_market import add_market_activity, list_agent_market
+from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.personal_resources import WorkspacePersonalResourceService
 from tests.api.test_personal_resources_queries import _catalog, _kind
 from tests.api.test_workspace_collaboration_api import (
@@ -409,7 +411,7 @@ def test_catalog_rechecks_group_resource_authority(
     assert not model_provided()
 
 
-async def test_market_counts_distinct_recent_successful_tasks(
+def test_market_counts_distinct_recent_successful_tasks(
     monkeypatch: pytest.MonkeyPatch,
     test_db: Session,
     test_user: User,
@@ -433,34 +435,44 @@ async def test_market_counts_distinct_recent_successful_tasks(
                 completed_at=now - timedelta(days=days),
             )
         )
+    selection = {"team_ref": first["team_id"]}
+    for item, payload in [
+        ("a", json.dumps({"runtime_selection": selection})),
+        ("native", json.dumps({"runtime_selection": selection})),
+        ("legacy", json.dumps(selection)),
+        ("invalid", "malformed"),
+    ]:
+        test_db.add(
+            LoopItemExecution(
+                team_id=0,
+                loop_item_id=item,
+                execution_payload=payload,
+                status="completed",
+                completed_at=now,
+            )
+        )
     test_db.flush()
-    rows = list_agent_market(test_db, test_user.id)
-    read = AsyncMock(return_value={})
-    write = AsyncMock()
-    monkeypatch.setattr("app.core.cache.cache_manager.mget_or_raise", read)
-    monkeypatch.setattr("app.core.cache.cache_manager.set_many_or_raise", write)
-    await add_market_activity(test_db, rows)
-    assert [row["completed_tasks_30d"] for row in rows] == [2, 0]
-    assert write.await_args.kwargs == {"expire": 3600}
-    read.return_value = write.await_args.args[0]
+    monkeypatch.setattr(agent_market, "_activity", agent_market._MarketActivity())
+    clock = Mock(return_value=0)
+    monkeypatch.setattr(agent_market, "monotonic", clock)
+    rows = list_agent_market(test_db, test_user.id, include_activity=True)
+    assert [row["completed_tasks_30d"] for row in rows] == [4, 0]
+    test_db.add(_kind(test_user.id, "Team", "new-team", {}))
+    test_db.flush()
     statements = []
     connection = test_db.get_bind()
 
     def observe(_connection, _cursor, statement, _parameters, *_):
-        statements.append(statement)
+        if "loop_item_executions" in statement:
+            statements.append(statement)
 
     event.listen(connection, "before_cursor_execute", observe)
     try:
-        cached = list_agent_market(test_db, test_user.id)
-        await add_market_activity(test_db, cached)
+        cached = list_agent_market(test_db, test_user.id, include_activity=True)
+        assert sorted(row["completed_tasks_30d"] for row in cached) == [0, 0, 4]
+        assert not statements
+        clock.return_value = 3600
+        list_agent_market(test_db, test_user.id, include_activity=True)
+        assert len(statements) == 1
     finally:
         event.remove(connection, "before_cursor_execute", observe)
-    assert cached == rows
-    assert not any("loop_item_executions" in sql for sql in statements)
-
-    read.side_effect = TimeoutError()
-    write.reset_mock()
-    uncached = list_agent_market(test_db, test_user.id)
-    await add_market_activity(test_db, uncached)
-    assert uncached == rows
-    write.assert_not_awaited()

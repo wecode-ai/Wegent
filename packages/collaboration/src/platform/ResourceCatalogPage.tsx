@@ -68,7 +68,9 @@ export function ResourceCatalogPage({
   agents,
   unavailableSource,
   loadError,
-  onManageScopeChange,
+  agentScope = 'all',
+  marketPending,
+  onAgentScopeChange,
   onRetry,
   groups,
   environments,
@@ -103,7 +105,9 @@ export function ResourceCatalogPage({
   agents: CollaborationOwnedAgent[]
   unavailableSource?: ResourceSource
   loadError?: string | null
-  onManageScopeChange?(managing: boolean): void
+  agentScope?: ResourceScope
+  marketPending?: boolean
+  onAgentScopeChange?(scope: ResourceScope): void
   onRetry?(): void
   groups: CollaborationGroup[]
   environments: CollaborationExecutionEnvironment[]
@@ -331,7 +335,9 @@ export function ResourceCatalogPage({
           agents={agents}
           unavailableSource={unavailableSource}
           loadError={loadError}
-          onManageScopeChange={onManageScopeChange}
+          scope={agentScope}
+          pending={marketPending}
+          onScopeChange={onAgentScopeChange}
           onRetry={onRetry}
           workspaces={workspaces}
           messages={messages}
@@ -341,7 +347,7 @@ export function ResourceCatalogPage({
           projectFilter={
             onNavigate && api.projects.listCollaborationGroups ? (
               <AgentMarketProjectFilter
-                cloudOnly
+                cloudOnly={agentScope !== 'mine'}
                 projects={projects}
                 value=""
                 locale={locale === 'zh-CN' ? 'zh-CN' : 'en'}

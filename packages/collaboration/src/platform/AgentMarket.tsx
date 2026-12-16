@@ -35,7 +35,9 @@ interface AgentMarketProps extends MarketActions {
   unavailableSource?: 'local' | 'cloud'
   loadError?: string | null
   onOpenResource?(kind: 'devices'): void
-  onManageScopeChange?(managing: boolean): void
+  scope: ResourceScope
+  pending?: boolean
+  onScopeChange?(scope: ResourceScope): void
   onRetry?(): void
   projectFilter?: ReactNode
   onCreate?(): void
@@ -179,7 +181,9 @@ export function AgentMarket({
   onCreate,
   unavailableSource,
   loadError,
-  onManageScopeChange,
+  scope,
+  pending,
+  onScopeChange,
   onRetry,
   ...actions
 }: AgentMarketProps) {
@@ -190,7 +194,6 @@ export function AgentMarket({
     () => buildAgentMarket(agents, workspaces, copy, currentUserId),
     [agents, workspaces, copy, currentUserId]
   )
-  const [scope, setScope] = useState<ResourceScope>('all')
   const [category, setCategory] = useState('')
   const [filters, setFilters] = useState({
     all: emptyFilter,
@@ -226,6 +229,7 @@ export function AgentMarket({
   const showCategories =
     catalog.sections.length > 1 || catalog.sections[0]?.items.length > previewSize
   const search = useAgentSearch(catalog.search, filter.query)
+  const searching = Boolean(filter.query.trim() && !search.data)
   const { items, total } = useMemo(
     () => catalog.filter(scope, filter, selected, search.data),
     [catalog, scope, filter, selected, search.data]
@@ -299,8 +303,7 @@ export function AgentMarket({
         value={scope}
         onValueChange={next => {
           if (next === 'all' || next === 'shared' || next === 'mine') {
-            onManageScopeChange?.(next === 'mine')
-            setScope(next)
+            onScopeChange?.(next)
             setPageIndex(0)
           }
         }}
@@ -398,11 +401,14 @@ export function AgentMarket({
                 </Button>
               </div>
             )}
-            {filter.query.trim() && !search.data ? (
+            {(pending || searching) && (
               <p className={styles.matches} role="status">
                 {messages.loading}
               </p>
-            ) : !items.length ? (
+            )}
+            {searching || !items.length ? (
+              !searching &&
+              !pending &&
               !loadError &&
               !unavailableSource && (
                 <EmptyMarket

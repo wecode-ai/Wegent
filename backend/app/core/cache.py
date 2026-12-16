@@ -293,14 +293,6 @@ class RedisCache:
             logger.error("Error setting cache key %s: %s", key, e)
             return False
 
-    async def set_many_or_raise(self, values: dict[str, Any], *, expire: int) -> None:
-        """Write independently expiring keys in a single round trip."""
-        async with self._client_context() as client:
-            async with client.pipeline(transaction=False) as pipe:
-                for key, value in values.items():
-                    pipe.set(key, orjson.dumps(value), ex=expire)
-                await pipe.execute()
-
     async def set_or_raise(
         self,
         key: str,
