@@ -115,6 +115,26 @@ it('updates offered resources on return from delegation without reloading naviga
   expect(api.workspaces!.list).toHaveBeenCalledTimes(1)
 })
 
+it('retries management in place when neither agent scope has loaded yet', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const list = vi.fn().mockRejectedValue(new Error('offline'))
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
+  await act(async () => commands.selectAgentScope('mine'))
+  expect(currentState()).toMatchObject({ agentScope: 'mine', error: 'Failed' })
+  const local = { id: 'local', location: 'local' }
+  list.mockImplementationOnce(async ({ discovery }) => ({
+    agents: discovery ? [] : [local],
+    execution_environments: [],
+  }))
+  await act(async () => commands.retryMarket())
+  expect(currentState()).toMatchObject({
+    agentScope: 'mine',
+    resources: { agents: [local] },
+    error: null,
+  })
+})
+
 it('keeps discovery selected when a slower management request finishes', async () => {
   const api = apiFor(cloudWorkspace, [])
   const empty = { agents: [], execution_environments: [] }

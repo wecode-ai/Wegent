@@ -772,6 +772,7 @@ export function createCollaborationPlatformSource(
   })
   const commands = {
     reload: () => load(true),
+    retryMarket: () => refreshMarket(),
     async retryProjects(location: CollaborationDomain) {
       await projectRetries.get(location)?.()
     },

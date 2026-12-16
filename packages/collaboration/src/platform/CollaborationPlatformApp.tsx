@@ -553,7 +553,7 @@ function CollaborationPlatformAppContent({
           marketPending={state.marketPending}
           onAgentScopeChange={commands.selectAgentScope}
           loadError={isMarketPage ? state.error : null}
-          onRetry={commands.reload}
+          onRetry={commands.retryMarket}
           groups={state.collaborationGroups}
           environments={
             rootView === 'devices' ? deviceCatalog.items : state.resources.execution_environments
