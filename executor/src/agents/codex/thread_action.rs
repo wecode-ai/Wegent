@@ -53,7 +53,8 @@ impl CodexAppServerClient {
         let launch = {
             let _launch = crate::services::capability_activation::begin_execution().await;
             let _config_read =
-                read_codex_config_file_gate_for_client(&config_home, self, false, None).await?;
+                read_codex_config_file_gate_for_client(&config_home, self, false, None, None)
+                    .await?;
             build_codex_launch_config_with_route_scope(
                 request,
                 &request.task_id,

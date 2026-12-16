@@ -17,12 +17,13 @@ use super::{
     codex_rpc_timeout_seconds, log_executor_event, restart_state_if_idle,
     shared_codex_app_server_states,
     state_registry::{SharedCodexState, SharedState},
-    CodexAppServerClient, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN, CODEX_APP_SERVER_TURN_CANCELLED,
+    stop_codex_app_server_process_with_timeout, CodexAppServerClient,
+    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN, CODEX_APP_SERVER_TURN_CANCELLED,
 };
 
 const PRUNE_GATE_REGISTRY_WATERMARK: usize = 64;
 const CODEX_CONFIG_GATE_STALLED_WRITE_GRACE: Duration = Duration::from_secs(5);
-const CODEX_CONFIG_GATE_RECOVERY_BUDGET: Duration = Duration::from_secs(5);
+pub(super) const CODEX_CONFIG_GATE_RECOVERY_BUDGET: Duration = Duration::from_secs(5);
 const CODEX_CONFIG_GATE_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) struct CodexConfigFileReadGuard {
@@ -48,6 +49,38 @@ impl Drop for ConfigGatePreparingWaiter<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PreWriteConfigSnapshot {
+    NoFile,
+    Present(Vec<u8>),
+    Absent,
+    CaptureFailed(String),
+}
+
+fn sync_parent_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or_else(|| {
+            format!(
+                "Codex config path {} has no parent directory",
+                path.display()
+            )
+        })?;
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| {
+                format!(
+                    "failed to sync parent directory {} for {}: {error}",
+                    parent.display(),
+                    path.display()
+                )
+            })?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 pub(super) struct CodexConfigFileGate {
     registry_key: Option<PathBuf>,
     config_path: Option<PathBuf>,
@@ -56,8 +89,8 @@ pub(super) struct CodexConfigFileGate {
     recovery_lock: tokio::sync::Mutex<()>,
     stalled_config_writes: AtomicUsize,
     stalled_write_notified: Arc<tokio::sync::Notify>,
-    needs_integrity_check: AtomicBool,
-    expected_nonempty_config: AtomicBool,
+    has_pending_recovery: AtomicBool,
+    pending_recovery: Mutex<Option<PreWriteConfigSnapshot>>,
 }
 
 impl CodexConfigFileGate {
@@ -65,18 +98,21 @@ impl CodexConfigFileGate {
         Self::new_with_config_path(None, None, None)
     }
 
-    fn new_for_home(codex_home: &Path, pending_integrity_check: Option<bool>) -> Arc<Self> {
+    fn new_for_home(
+        codex_home: &Path,
+        pending_recovery: Option<PreWriteConfigSnapshot>,
+    ) -> Arc<Self> {
         Self::new_with_config_path(
             Some(codex_home.to_path_buf()),
             Some(codex_home.join("config.toml")),
-            pending_integrity_check,
+            pending_recovery,
         )
     }
 
     fn new_with_config_path(
         registry_key: Option<PathBuf>,
         config_path: Option<PathBuf>,
-        pending_integrity_check: Option<bool>,
+        pending_recovery: Option<PreWriteConfigSnapshot>,
     ) -> Arc<Self> {
         Arc::new(Self {
             registry_key,
@@ -86,89 +122,184 @@ impl CodexConfigFileGate {
             recovery_lock: tokio::sync::Mutex::new(()),
             stalled_config_writes: AtomicUsize::new(0),
             stalled_write_notified: Arc::new(tokio::sync::Notify::new()),
-            needs_integrity_check: AtomicBool::new(pending_integrity_check.is_some()),
-            expected_nonempty_config: AtomicBool::new(pending_integrity_check.unwrap_or(false)),
+            has_pending_recovery: AtomicBool::new(pending_recovery.is_some()),
+            pending_recovery: Mutex::new(pending_recovery),
         })
     }
 
-    pub(super) fn config_file_is_nonempty(&self) -> bool {
-        self.config_path
-            .as_deref()
-            .and_then(|path| fs::metadata(path).ok())
-            .is_some_and(|metadata| metadata.len() > 0)
-    }
-
-    pub(super) fn mark_needs_integrity_check(&self, expected_nonempty: bool) {
-        if expected_nonempty {
-            self.expected_nonempty_config.store(true, Ordering::Release);
-        }
-        self.needs_integrity_check.store(true, Ordering::Release);
-        if let Some(key) = self.registry_key.as_ref() {
-            let mut registry = gate_registry()
-                .lock()
-                .expect("Codex config file gate registry should not be poisoned");
-            let entry = registry
-                .entry(key.clone())
-                .or_insert_with(|| GateRegistryEntry {
-                    gate: Weak::new(),
-                    pending_integrity_check: None,
-                });
-            entry.pending_integrity_check =
-                Some(entry.pending_integrity_check.unwrap_or(false) || expected_nonempty);
-        }
-    }
-
-    fn verify_config_integrity_if_needed(&self) -> Result<(), String> {
-        if !self.needs_integrity_check.load(Ordering::Acquire) {
-            return Ok(());
-        }
+    pub(super) fn capture_config_snapshot(&self) -> PreWriteConfigSnapshot {
         let Some(path) = self.config_path.as_deref() else {
-            self.needs_integrity_check.store(false, Ordering::Release);
-            return Ok(());
+            return PreWriteConfigSnapshot::NoFile;
         };
-        let expected_nonempty = self.expected_nonempty_config.load(Ordering::Acquire);
-        match fs::read_to_string(path) {
-            Ok(content) => {
-                if expected_nonempty && content.trim().is_empty() {
-                    return Err(format!(
-                        "Codex config.toml at {} was truncated during an interrupted config write",
-                        path.display()
-                    ));
-                }
-                content.parse::<toml_edit::DocumentMut>().map_err(|error| {
-                    format!(
-                        "Codex config.toml at {} is incomplete or corrupted after an interrupted config write: {error}",
-                        path.display()
-                    )
-                })?;
-            }
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if expected_nonempty {
-                    return Err(format!(
-                        "Codex config.toml at {} is missing after an interrupted config write",
-                        path.display()
-                    ));
-                }
+                return PreWriteConfigSnapshot::Absent;
             }
             Err(error) => {
-                return Err(format!(
-                    "Failed to verify Codex config.toml at {} after an interrupted config write: {error}",
+                return PreWriteConfigSnapshot::CaptureFailed(format!(
+                    "failed to inspect Codex config.toml at {} before write: {error}",
                     path.display()
                 ));
             }
+        };
+        let read_path = if metadata.file_type().is_file() {
+            path.to_path_buf()
+        } else if metadata.file_type().is_symlink() {
+            let Some(home_root) = self.registry_key.as_deref() else {
+                return PreWriteConfigSnapshot::CaptureFailed(format!(
+                    "refusing to snapshot symlinked Codex config.toml at {} without home boundary",
+                    path.display()
+                ));
+            };
+            let resolved = match fs::canonicalize(path) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return PreWriteConfigSnapshot::CaptureFailed(format!(
+                        "failed to resolve symlinked Codex config.toml at {}: {error}",
+                        path.display()
+                    ));
+                }
+            };
+            if !resolved.starts_with(home_root)
+                || !fs::metadata(&resolved).is_ok_and(|meta| meta.file_type().is_file())
+            {
+                return PreWriteConfigSnapshot::CaptureFailed(format!(
+                    "refusing to snapshot Codex config.toml symlink outside home directory: {}",
+                    path.display()
+                ));
+            }
+            resolved
+        } else {
+            return PreWriteConfigSnapshot::CaptureFailed(format!(
+                "Codex config.toml at {} is not a regular file",
+                path.display()
+            ));
+        };
+        match fs::read(&read_path) {
+            Ok(bytes) => PreWriteConfigSnapshot::Present(bytes),
+            Err(error) => PreWriteConfigSnapshot::CaptureFailed(format!(
+                "failed to read Codex config.toml at {} before write: {error}",
+                read_path.display()
+            )),
         }
+    }
+
+    pub(super) fn has_pending_recovery(&self) -> bool {
+        self.has_pending_recovery.load(Ordering::Acquire)
+    }
+
+    fn apply_snapshot(path: &Path, snapshot: &PreWriteConfigSnapshot) -> Result<(), String> {
+        match snapshot {
+            PreWriteConfigSnapshot::NoFile => Ok(()),
+            PreWriteConfigSnapshot::Present(bytes) => {
+                wegent_filesystem::atomic_file::write_atomic_file(path, bytes).map_err(
+                    |error| {
+                        format!(
+                            "atomic write failed for Codex config.toml at {}: {error}",
+                            path.display()
+                        )
+                    },
+                )?;
+                sync_parent_directory(path)
+            }
+            PreWriteConfigSnapshot::Absent => match fs::remove_file(path) {
+                Ok(()) => sync_parent_directory(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!(
+                    "failed to remove partial Codex config.toml at {}: {error}",
+                    path.display()
+                )),
+            },
+            PreWriteConfigSnapshot::CaptureFailed(reason) => Err(reason.clone()),
+        }
+    }
+
+    fn persist_pending_recovery(&self, recovery: Option<PreWriteConfigSnapshot>) {
+        let is_pending = recovery.is_some();
+        *self
+            .pending_recovery
+            .lock()
+            .expect("Codex config pending recovery lock should not be poisoned") = recovery.clone();
         if let Some(key) = self.registry_key.as_ref() {
             let mut registry = gate_registry()
                 .lock()
                 .expect("Codex config file gate registry should not be poisoned");
-            if let Some(entry) = registry.get_mut(key) {
-                entry.pending_integrity_check = None;
+            if is_pending {
+                let entry = registry
+                    .entry(key.clone())
+                    .or_insert_with(|| GateRegistryEntry {
+                        gate: Weak::new(),
+                        pending_recovery: None,
+                    });
+                entry.pending_recovery = recovery;
+            } else if let Some(entry) = registry.get_mut(key) {
+                entry.pending_recovery = None;
             }
         }
-        self.expected_nonempty_config
-            .store(false, Ordering::Release);
-        self.needs_integrity_check.store(false, Ordering::Release);
-        Ok(())
+        self.has_pending_recovery
+            .store(is_pending, Ordering::Release);
+    }
+
+    /// Atomically restores `config.toml` to the complete pre-write snapshot once the
+    /// interrupted `codex app-server` child is confirmed exited and while the exclusive
+    /// config write lock is still held.
+    pub(super) fn restore_interrupted_write(&self, snapshot: PreWriteConfigSnapshot) {
+        if matches!(snapshot, PreWriteConfigSnapshot::NoFile) {
+            return;
+        }
+        let Some(path) = self.config_path.as_deref() else {
+            return;
+        };
+        match Self::apply_snapshot(path, &snapshot) {
+            Ok(()) => {
+                log_executor_event(
+                    "codex config.toml restored after interrupted write",
+                    &[("path", path.display().to_string())],
+                );
+            }
+            Err(error) => {
+                log_executor_event(
+                    "codex config.toml restore failed after interrupted write",
+                    &[("path", path.display().to_string()), ("error", error)],
+                );
+                self.persist_pending_recovery(Some(snapshot));
+            }
+        }
+    }
+
+    /// Retries pending atomic restoration while holding the exclusive write lock.
+    pub(super) fn recover_pending_snapshot_with_write_guard(&self) -> Result<(), String> {
+        if !self.has_pending_recovery() {
+            return Ok(());
+        }
+        let pending = self
+            .pending_recovery
+            .lock()
+            .expect("Codex config pending recovery lock should not be poisoned")
+            .clone();
+        let Some(snapshot) = pending else {
+            self.persist_pending_recovery(None);
+            return Ok(());
+        };
+        let Some(path) = self.config_path.as_deref() else {
+            self.persist_pending_recovery(None);
+            return Ok(());
+        };
+        match Self::apply_snapshot(path, &snapshot) {
+            Ok(()) => {
+                self.persist_pending_recovery(None);
+                log_executor_event(
+                    "codex config.toml recovered from pending snapshot",
+                    &[("path", path.display().to_string())],
+                );
+                Ok(())
+            }
+            Err(error) => Err(format!(
+                "Failed to restore Codex config.toml at {} after an interrupted config write: {error}",
+                path.display()
+            )),
+        }
     }
 
     pub(super) fn lock(&self) -> Arc<tokio::sync::RwLock<()>> {
@@ -206,7 +337,7 @@ impl CodexConfigFileGate {
         self.stalled_config_writes.load(Ordering::Acquire) > 0
     }
 
-    async fn recover_stalled_processes(&self, budget: Duration) -> bool {
+    async fn recover_processes(&self, budget: Duration, closed_only: bool) -> bool {
         let deadline = tokio::time::Instant::now() + budget;
         let Ok(_recovery_guard) = tokio::time::timeout(budget, self.recovery_lock.lock()).await
         else {
@@ -235,17 +366,39 @@ impl CodexConfigFileGate {
             let Ok(mut state) = tokio::time::timeout(remaining, state_handle.lock()).await else {
                 continue;
             };
-            let timed_out_ids = match state.process.as_ref() {
-                Some(process) if process.notifications.has_timed_out_config_writes() => {
-                    process.notifications.timed_out_config_write_ids()
-                }
+            let (is_closed, timed_out_ids) = match state.process.as_ref() {
+                Some(process) if process.notifications.has_timed_out_config_writes() => (
+                    process.notifications.is_closed(),
+                    process.notifications.timed_out_config_write_ids(),
+                ),
                 _ => continue,
             };
-            let ignored_preparing_turns = state_handle.config_gate_preparing_waiters();
+            if closed_only && !is_closed {
+                continue;
+            }
             let remaining_stop = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining_stop.is_zero() {
                 break;
             }
+            if is_closed {
+                // Transport is already closed/errored; terminate the child and wait for OS
+                // exit confirmation before restoring `config.toml` and releasing the write lock.
+                if Box::pin(stop_codex_app_server_process_with_timeout(
+                    &mut state,
+                    Some("codex app-server disconnected during config.toml write"),
+                    Some(remaining_stop),
+                ))
+                .await
+                {
+                    log_executor_event(
+                        "codex app-server stopped after disconnect during config write",
+                        &[],
+                    );
+                    recovered = true;
+                }
+                continue;
+            }
+            let ignored_preparing_turns = state_handle.config_gate_preparing_waiters();
             if let Ok(true) = restart_state_if_idle(
                 &mut state,
                 Some(&timed_out_ids),
@@ -261,11 +414,19 @@ impl CodexConfigFileGate {
         }
         recovered
     }
+
+    pub(super) async fn recover_closed_processes(&self, budget: Duration) -> bool {
+        self.recover_processes(budget, true).await
+    }
+
+    async fn recover_stalled_processes(&self, budget: Duration) -> bool {
+        self.recover_processes(budget, false).await
+    }
 }
 
 struct GateRegistryEntry {
     gate: Weak<CodexConfigFileGate>,
-    pending_integrity_check: Option<bool>,
+    pending_recovery: Option<PreWriteConfigSnapshot>,
 }
 
 fn gate_registry() -> &'static Mutex<HashMap<PathBuf, GateRegistryEntry>> {
@@ -287,21 +448,21 @@ pub(super) fn codex_config_file_gate(codex_home: &Path) -> Arc<CodexConfigFileGa
     if let Some(existing) = registry.get(&key).and_then(|entry| entry.gate.upgrade()) {
         return existing;
     }
-    let pending_integrity_check = registry
+    let pending_recovery = registry
         .get(&key)
-        .and_then(|entry| entry.pending_integrity_check);
+        .and_then(|entry| entry.pending_recovery.clone());
     if registry.len() >= PRUNE_GATE_REGISTRY_WATERMARK {
         registry.retain(|entry_key, entry| {
             entry.gate.strong_count() > 0
-                || (entry.pending_integrity_check.is_some() && entry_key.exists())
+                || (entry.pending_recovery.is_some() && entry_key.exists())
         });
     }
-    let gate = CodexConfigFileGate::new_for_home(&key, pending_integrity_check);
+    let gate = CodexConfigFileGate::new_for_home(&key, pending_recovery.clone());
     registry.insert(
         key,
         GateRegistryEntry {
             gate: Arc::downgrade(&gate),
-            pending_integrity_check,
+            pending_recovery,
         },
     );
     gate
@@ -426,20 +587,77 @@ async fn await_recovery_until_deadline(
     }
 }
 
-fn finalize_read_guard(
-    gate: Arc<CodexConfigFileGate>,
-    guard: tokio::sync::OwnedRwLockReadGuard<()>,
-) -> Result<CodexConfigFileReadGuard, String> {
-    gate.verify_config_integrity_if_needed()?;
-    Ok(CodexConfigFileReadGuard {
-        _guard: guard,
-        _gate: gate,
-    })
+enum WriteGateWaitOutcome {
+    Acquired(tokio::sync::OwnedRwLockWriteGuard<()>),
+    TimedOut,
+    Cancelled,
+    Shutdown,
 }
 
-async fn read_codex_config_file_gate_with_options(
+async fn await_write_gate(
+    gate: &CodexConfigFileGate,
+    overall_deadline: tokio::time::Instant,
+    stalled_grace: Option<Duration>,
+    shutdown_requested: &AtomicBool,
+    mut cancellation: Option<&mut oneshot::Receiver<()>>,
+) -> WriteGateWaitOutcome {
+    if let Ok(guard) = gate.lock().try_write_owned() {
+        return WriteGateWaitOutcome::Acquired(guard);
+    }
+    let write_fut = gate.lock().write_owned();
+    tokio::pin!(write_fut);
+    let mut stalled_deadline = stalled_grace.and_then(|grace| {
+        gate.has_stalled_writes()
+            .then(|| overall_deadline.min(tokio::time::Instant::now() + grace))
+    });
+    loop {
+        if shutdown_requested.load(Ordering::Acquire) {
+            return WriteGateWaitOutcome::Shutdown;
+        }
+        let active_deadline = stalled_deadline.unwrap_or(overall_deadline);
+        let now = tokio::time::Instant::now();
+        if now >= active_deadline {
+            return WriteGateWaitOutcome::TimedOut;
+        }
+        let poll_deadline = active_deadline.min(now + CODEX_CONFIG_GATE_SHUTDOWN_POLL_INTERVAL);
+        let watch_stalled = stalled_grace.is_some() && stalled_deadline.is_none();
+        let stalled_notified = gate.stalled_write_notified.notified();
+        tokio::pin!(stalled_notified);
+        if watch_stalled {
+            stalled_notified.as_mut().enable();
+            if gate.has_stalled_writes() {
+                stalled_deadline = stalled_grace
+                    .map(|grace| overall_deadline.min(tokio::time::Instant::now() + grace));
+                continue;
+            }
+        }
+        let cancel_fut = async {
+            match cancellation.as_deref_mut() {
+                Some(rx) => {
+                    let _ = rx.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel_fut => return WriteGateWaitOutcome::Cancelled,
+            guard = &mut write_fut => return WriteGateWaitOutcome::Acquired(guard),
+            _ = stalled_notified, if watch_stalled => {
+                if gate.has_stalled_writes() {
+                    stalled_deadline = stalled_grace
+                        .map(|grace| overall_deadline.min(tokio::time::Instant::now() + grace));
+                }
+            }
+            _ = tokio::time::sleep_until(poll_deadline) => {}
+        }
+    }
+}
+
+async fn read_codex_config_file_gate_with_deadline(
     codex_home: &Path,
-    timeout: Duration,
+    overall_deadline: tokio::time::Instant,
+    timeout_label: Duration,
     stalled_grace: Duration,
     shutdown_requested: &AtomicBool,
     caller_preparing_state: Option<&SharedState>,
@@ -455,14 +673,22 @@ async fn read_codex_config_file_gate_with_options(
         return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
     }
     let gate = codex_config_file_gate(codex_home);
-    if let Ok(guard) = gate.lock().try_read_owned() {
-        return finalize_read_guard(gate, guard);
+    if !gate.has_pending_recovery() {
+        if let Ok(guard) = gate.lock().try_read_owned() {
+            if !gate.has_pending_recovery() {
+                return Ok(CodexConfigFileReadGuard {
+                    _guard: guard,
+                    _gate: gate,
+                });
+            }
+        }
     }
     // Box the contended wait/recovery state machine so hot callers like `drive_codex_turn`
     // keep a small future frame on debug stacks while paying zero allocation on the fast path.
     Box::pin(read_codex_config_file_gate_contended(
         gate,
-        timeout,
+        overall_deadline,
+        timeout_label,
         stalled_grace,
         shutdown_requested,
         caller_preparing_state,
@@ -471,9 +697,32 @@ async fn read_codex_config_file_gate_with_options(
     .await
 }
 
+#[cfg(test)]
+async fn read_codex_config_file_gate_with_options(
+    codex_home: &Path,
+    timeout: Duration,
+    stalled_grace: Duration,
+    shutdown_requested: &AtomicBool,
+    caller_preparing_state: Option<&SharedState>,
+    cancellation: Option<&mut oneshot::Receiver<()>>,
+) -> Result<CodexConfigFileReadGuard, String> {
+    let overall_deadline = tokio::time::Instant::now() + timeout;
+    read_codex_config_file_gate_with_deadline(
+        codex_home,
+        overall_deadline,
+        timeout,
+        stalled_grace,
+        shutdown_requested,
+        caller_preparing_state,
+        cancellation,
+    )
+    .await
+}
+
 async fn read_codex_config_file_gate_contended(
     gate: Arc<CodexConfigFileGate>,
-    timeout: Duration,
+    overall_deadline: tokio::time::Instant,
+    timeout_label: Duration,
     stalled_grace: Duration,
     shutdown_requested: &AtomicBool,
     caller_preparing_state: Option<&SharedState>,
@@ -481,30 +730,73 @@ async fn read_codex_config_file_gate_contended(
 ) -> Result<CodexConfigFileReadGuard, String> {
     let _preparing_waiter =
         caller_preparing_state.map(|state| ConfigGatePreparingWaiter::new(state));
-    let overall_deadline = tokio::time::Instant::now() + timeout;
     loop {
-        match await_read_gate(
-            &gate,
-            overall_deadline,
-            Some(stalled_grace),
-            shutdown_requested,
-            cancellation.as_deref_mut(),
-        )
-        .await
-        {
-            ReadGateWaitOutcome::Acquired(guard) => return finalize_read_guard(gate, guard),
-            ReadGateWaitOutcome::Cancelled => {
-                return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+        if gate.has_pending_recovery() {
+            match await_write_gate(
+                &gate,
+                overall_deadline,
+                Some(stalled_grace),
+                shutdown_requested,
+                cancellation.as_deref_mut(),
+            )
+            .await
+            {
+                WriteGateWaitOutcome::Acquired(write_guard) => {
+                    gate.recover_pending_snapshot_with_write_guard()?;
+                    return Ok(CodexConfigFileReadGuard {
+                        _guard: write_guard.downgrade(),
+                        _gate: gate,
+                    });
+                }
+                WriteGateWaitOutcome::Cancelled => {
+                    return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                }
+                WriteGateWaitOutcome::Shutdown => {
+                    return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                }
+                WriteGateWaitOutcome::TimedOut => {}
             }
-            ReadGateWaitOutcome::Shutdown => {
-                return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+        } else {
+            match await_read_gate(
+                &gate,
+                overall_deadline,
+                Some(stalled_grace),
+                shutdown_requested,
+                cancellation.as_deref_mut(),
+            )
+            .await
+            {
+                ReadGateWaitOutcome::Acquired(guard) => {
+                    if !gate.has_pending_recovery() {
+                        return Ok(CodexConfigFileReadGuard {
+                            _guard: guard,
+                            _gate: gate,
+                        });
+                    }
+                    drop(guard);
+                    continue;
+                }
+                ReadGateWaitOutcome::Cancelled => {
+                    return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                }
+                ReadGateWaitOutcome::Shutdown => {
+                    return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                }
+                ReadGateWaitOutcome::TimedOut => {}
             }
-            ReadGateWaitOutcome::TimedOut => {}
+
+            if !gate.has_pending_recovery() {
+                if let Ok(guard) = gate.lock().try_read_owned() {
+                    if !gate.has_pending_recovery() {
+                        return Ok(CodexConfigFileReadGuard {
+                            _guard: guard,
+                            _gate: gate,
+                        });
+                    }
+                }
+            }
         }
 
-        if let Ok(guard) = gate.lock().try_read_owned() {
-            return finalize_read_guard(gate, guard);
-        }
         if gate.has_stalled_writes() {
             match await_recovery_until_deadline(
                 &gate,
@@ -524,8 +816,15 @@ async fn read_codex_config_file_gate_contended(
                 RecoveryWaitOutcome::TimedOut => break,
             }
         }
-        if let Ok(guard) = gate.lock().try_read_owned() {
-            return finalize_read_guard(gate, guard);
+        if !gate.has_pending_recovery() {
+            if let Ok(guard) = gate.lock().try_read_owned() {
+                if !gate.has_pending_recovery() {
+                    return Ok(CodexConfigFileReadGuard {
+                        _guard: guard,
+                        _gate: gate,
+                    });
+                }
+            }
         }
         if tokio::time::Instant::now() >= overall_deadline {
             break;
@@ -534,7 +833,7 @@ async fn read_codex_config_file_gate_contended(
 
     Err(format!(
         "timed out waiting for Codex config.toml read lock after {}s",
-        timeout.as_secs()
+        timeout_label.as_secs()
     ))
 }
 
@@ -542,9 +841,12 @@ pub(crate) async fn read_codex_config_file_gate(
     codex_home: &Path,
 ) -> Result<CodexConfigFileReadGuard, String> {
     let shutdown_requested = shared_codex_app_server_states().shutdown_flag();
-    read_codex_config_file_gate_with_options(
+    let timeout = Duration::from_secs(codex_rpc_timeout_seconds());
+    let overall_deadline = tokio::time::Instant::now() + timeout;
+    read_codex_config_file_gate_with_deadline(
         codex_home,
-        Duration::from_secs(codex_rpc_timeout_seconds()),
+        overall_deadline,
+        timeout,
         CODEX_CONFIG_GATE_STALLED_WRITE_GRACE,
         &shutdown_requested,
         None,
@@ -557,12 +859,21 @@ pub(super) async fn read_codex_config_file_gate_for_client(
     codex_home: &Path,
     client: &CodexAppServerClient,
     caller_is_preparing_turn: bool,
+    deadline: Option<(tokio::time::Instant, Duration)>,
     cancellation: Option<&mut oneshot::Receiver<()>>,
 ) -> Result<CodexConfigFileReadGuard, String> {
     let shutdown_requested = client.state.shutdown_flag();
-    read_codex_config_file_gate_with_options(
+    let (overall_deadline, timeout_label) = match deadline {
+        Some((deadline, budget)) => (deadline, budget),
+        None => {
+            let timeout = Duration::from_secs(codex_rpc_timeout_seconds());
+            (tokio::time::Instant::now() + timeout, timeout)
+        }
+    };
+    read_codex_config_file_gate_with_deadline(
         codex_home,
-        Duration::from_secs(codex_rpc_timeout_seconds()),
+        overall_deadline,
+        timeout_label,
         CODEX_CONFIG_GATE_STALLED_WRITE_GRACE,
         &shutdown_requested,
         caller_is_preparing_turn.then_some(&client.state),
@@ -1263,21 +1574,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stalled_config_write_recovery_rejects_truncated_config_until_restored() {
+    async fn stalled_config_write_recovery_restores_truncated_valid_toml_and_retries_failed_restore(
+    ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("codex-home");
         fs::create_dir_all(&home).expect("create codex home");
         let config_path = home.join("config.toml");
-        fs::write(
-            &config_path,
-            "openai_base_url = \"http://127.0.0.1:43125/backend-api/codex\"\n",
-        )
-        .expect("seed config.toml");
+        let original_config = concat!(
+            "model = \"gpt-5\"\n\n",
+            "[model_providers.custom]\n",
+            "base_url = \"http://127.0.0.1:43125/backend-api/codex\"\n",
+        );
+        fs::write(&config_path, original_config).expect("seed config.toml");
 
-        let truncated_marker = dir.path().join("truncated-hang");
+        // Case 1: Hung child truncates `config.toml` to a syntactically valid subset
+        // missing `[model_providers.custom]` / `base_url`. Recovery must atomically restore
+        // the complete pre-write version before releasing the gate.
+        let truncated_marker = dir.path().join("truncated-valid-toml");
         let script = format!(
             "while IFS= read -r line; do\n\
-               : > '{}'\n\
+               printf 'model = \"gpt-5\"\\n' > '{}'\n\
                : > '{}'\n\
                sleep 60\n\
              done\n",
@@ -1304,7 +1620,7 @@ mod tests {
         assert!(rpc_error.contains("timed out"));
 
         let shutdown = client.state.shutdown_flag();
-        let integrity_error = read_codex_config_file_gate_with_options(
+        let read_guard = read_codex_config_file_gate_with_options(
             &home,
             Duration::from_secs(3),
             Duration::from_millis(80),
@@ -1313,19 +1629,65 @@ mod tests {
             None,
         )
         .await
-        .err()
-        .expect("truncated config.toml after killed config write must fail integrity verification");
-        assert!(
-            integrity_error.contains("truncated"),
-            "expected truncation integrity error, got: {integrity_error}"
+        .expect("recovery must restore full pre-write config.toml and grant read lock");
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("read restored config.toml"),
+            original_config,
+            "truncated-but-valid TOML must be atomically restored to the full pre-write version"
         );
+        drop(read_guard);
         assert!(client.state.lock().await.process.is_none());
 
-        fs::write(
-            &config_path,
-            "openai_base_url = \"http://127.0.0.1:43125/backend-api/codex\"\n",
+        // Case 2: If atomic restore fails (simulated deterministically via EISDIR even under root),
+        // pending recovery must persist across gate recreation, fail closed for readers, and
+        // automatically restore the complete snapshot once the obstruction clears.
+        let blocked_script = format!(
+            "while IFS= read -r line; do\n\
+               rm -f '{0}' && mkdir -p '{0}'\n\
+               sleep 60\n\
+             done\n",
+            config_path.display(),
+        );
+        let client = client_with_shell_script(home.clone(), &blocked_script).await;
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare blocked-restore config/batchWrite");
+        let rpc_error = CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            1,
+            request_id,
+            handle,
+            response_rx,
+            None,
         )
-        .expect("restore valid config.toml");
+        .await
+        .expect_err("hung server must trigger RPC timeout");
+        assert!(rpc_error.contains("timed out"));
+
+        client.restart().await;
+        drop(client);
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let restore_error = read_codex_config_file_gate_with_options(
+            &home,
+            Duration::from_secs(2),
+            Duration::from_millis(80),
+            &shutdown,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .expect("failed atomic restore must persist and fail closed for subsequent readers");
+        assert!(
+            restore_error.contains("Failed to restore Codex config.toml"),
+            "unexpected restore failure message: {restore_error}"
+        );
+
+        fs::remove_dir(&config_path).expect("remove obstructing directory");
         let _read_guard = read_codex_config_file_gate_with_options(
             &home,
             Duration::from_secs(2),
@@ -1335,7 +1697,11 @@ mod tests {
             None,
         )
         .await
-        .expect("reader must succeed once valid config.toml is restored");
+        .expect("reader must retry pending atomic restore and succeed once writable");
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("read retried config.toml"),
+            original_config
+        );
     }
 
     #[tokio::test]
@@ -1343,12 +1709,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("codex-home");
         fs::create_dir_all(&home).expect("create codex home");
+        let config_path = home.join("config.toml");
+        let original_config = "openai_base_url = \"http://127.0.0.1:43125/backend-api/codex\"\n";
+        fs::write(&config_path, original_config).expect("seed config.toml");
         let received_marker = dir.path().join("received-zero-stop-timeout");
         let script = format!(
             "while IFS= read -r line; do\n\
+               printf 'model = \"partial\"\\n' > '{}'\n\
                : > '{}'\n\
                sleep 60\n\
              done\n",
+            config_path.display(),
             received_marker.display(),
         );
         let client = client_with_shell_script(home.clone(), &script).await;
@@ -1402,7 +1773,7 @@ mod tests {
         }
 
         // Stopping with a zero stop budget signals the child and hands retained write guards to
-        // `CodexAppServerChild`'s reaper until the OS confirms exit (marking integrity check).
+        // `CodexAppServerChild`'s reaper until the OS confirms exit and restores `config.toml`.
         let mut state = client.state.lock().await;
         let terminated = stop_codex_app_server_process_with_timeout(
             &mut state,
@@ -1413,19 +1784,120 @@ mod tests {
         drop(state);
 
         let gate = codex_config_file_gate(&home);
-        assert!(
-            gate.needs_integrity_check.load(Ordering::Acquire),
-            "interrupted config write teardown must require config.toml integrity verification"
-        );
         if terminated {
             assert!(
                 gate.lock().try_read_owned().is_ok(),
                 "confirmed exit must release retained config write lock"
             );
         }
-        tokio::time::timeout(Duration::from_secs(5), gate.lock().read_owned())
+        let _guard = tokio::time::timeout(Duration::from_secs(5), gate.lock().read_owned())
             .await
             .expect("child reaper must release retained config write lock once child exits");
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("read restored config.toml after reaper"),
+            original_config,
+            "child reaper must atomically restore pre-write config.toml before releasing write lock"
+        );
+    }
+
+    #[tokio::test]
+    async fn abnormal_json_parse_disconnect_retains_write_lock_until_child_exits_and_restores_config(
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let config_path = home.join("config.toml");
+        let original_config = concat!(
+            "model = \"gpt-5\"\n\n",
+            "[model_providers.custom]\n",
+            "base_url = \"http://127.0.0.1:43125/backend-api/codex\"\n",
+        );
+        fs::write(&config_path, original_config).expect("seed config.toml");
+
+        let script = format!(
+            "while IFS= read -r line; do\n\
+               printf 'model = \"gpt-5\"\\n' > '{}'\n\
+               printf 'not-valid-json\\n'\n\
+               sleep 60\n\
+             done\n",
+            config_path.display(),
+        );
+        let client = client_with_shell_script(home.clone(), &script).await;
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare config/batchWrite");
+
+        // Hold `client.state` so background closed-process recovery cannot stop the child yet,
+        // proving `read_persistent_codex_app_server_stdout` keeps the write lock held on parse error.
+        let held_state = client.state.lock().await;
+        let rpc_error = CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            5,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        )
+        .await
+        .expect_err("invalid JSON line must fail the RPC");
+        assert!(
+            rpc_error.contains("failed to parse codex JSON-RPC message"),
+            "unexpected parse error: {rpc_error}"
+        );
+
+        let gate = codex_config_file_gate(&home);
+        assert!(
+            gate.lock().try_read_owned().is_err(),
+            "abnormal JSON parse disconnect must NOT release config write lock before child exit"
+        );
+
+        // Releasing `client.state` lets closed-process recovery stop the child, confirm exit,
+        // restore `config.toml`, and release the write lock.
+        drop(held_state);
+        let _read_guard =
+            tokio::time::timeout(Duration::from_secs(5), read_codex_config_file_gate(&home))
+                .await
+                .expect("closed-process recovery must finish promptly once state lock is free")
+                .expect("reader must acquire config gate after child exit and config restore");
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("read restored config.toml"),
+            original_config,
+            "complete pre-write config.toml must be restored after abnormal disconnect"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_config_gate_for_client_respects_shared_startup_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let client =
+            CodexAppServerClient::isolated_for_test("config-gate-deadline-test", home.clone());
+        let gate = codex_config_file_gate(&home);
+        let _held_write = gate.lock().write_owned().await;
+
+        let started = Instant::now();
+        let budget = Duration::from_millis(200);
+        let deadline = tokio::time::Instant::now() + budget;
+        let error = read_codex_config_file_gate_for_client(
+            &home,
+            &client,
+            false,
+            Some((deadline, budget)),
+            None,
+        )
+        .await
+        .err()
+        .expect("client reader must time out at the shared startup deadline");
+        assert!(error.contains("timed out"));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "client reader must not open a separate 300s budget, elapsed={:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

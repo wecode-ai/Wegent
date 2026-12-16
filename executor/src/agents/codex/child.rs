@@ -11,7 +11,7 @@ use tokio::process::{Child, Command};
 use wegent_subprocess::ProcessTreeGuard;
 
 use super::exit_confirmation::{PendingProcessExits, ProcessExitProof};
-use super::{signal_codex_app_server_child, ActiveConfigWrite};
+use super::{restore_interrupted_config_writes, signal_codex_app_server_child, ActiveConfigWrite};
 use crate::file_lease::FileLease;
 use crate::server::codex_model_catalog::ProcessCatalog;
 
@@ -177,6 +177,46 @@ impl CodexAppServerChild {
         }
     }
 
+    pub(super) fn try_confirm_exit(&mut self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            if self.exit.reaped {
+                self.confirm_exit();
+                return true;
+            }
+            let Some(child) = self.child.as_mut() else {
+                return true;
+            };
+            if self.exit.try_reap(child) {
+                self.confirm_exit();
+                return true;
+            }
+            false
+        }
+        #[cfg(windows)]
+        {
+            let Some(child) = self.child.as_mut() else {
+                return true;
+            };
+            if !self.tree.requires_exit_wait() && matches!(child.try_wait(), Ok(Some(_))) {
+                self.confirm_exit();
+                return true;
+            }
+            false
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let Some(child) = self.child.as_mut() else {
+                return true;
+            };
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                self.confirm_exit();
+                return true;
+            }
+            false
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         let child = self.child.as_mut().expect("owned child remains present");
@@ -219,6 +259,7 @@ impl Drop for CodexAppServerChild {
     fn drop(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.exit.reaped {
+            restore_interrupted_config_writes(&mut self.config_writes);
             self.confirm_exit();
             return;
         }
@@ -229,6 +270,7 @@ impl Drop for CodexAppServerChild {
         if !self.tree.requires_exit_wait()
             && matches!(self.child.as_mut().unwrap().try_wait(), Ok(Some(_)))
         {
+            restore_interrupted_config_writes(&mut self.config_writes);
             self.confirm_exit();
             return;
         }
@@ -244,14 +286,16 @@ impl Drop for CodexAppServerChild {
         };
         let lease = self.auth_lease.take();
         let catalog = self.catalog.take();
-        let config_writes = std::mem::take(&mut self.config_writes);
+        let mut config_writes = std::mem::take(&mut self.config_writes);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.exit.try_reap(&mut child) {
+            restore_interrupted_config_writes(&mut config_writes);
             self.confirm_exit();
             return;
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         if matches!(child.try_wait(), Ok(Some(_))) {
+            restore_interrupted_config_writes(&mut config_writes);
             self.confirm_exit();
             return;
         }
@@ -346,6 +390,7 @@ fn reap(state: ReapState) {
     }
     #[cfg(windows)]
     resources.completion.confirm();
+    restore_interrupted_config_writes(&mut resources._config_writes);
     resources.exit_proof.confirm();
 }
 

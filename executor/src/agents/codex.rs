@@ -170,7 +170,8 @@ mod state_registry;
 pub(crate) use config_file_gate::read_codex_config_file_gate;
 use config_file_gate::{
     codex_config_file_gate, read_codex_config_file_gate_for_client,
-    request_mutates_codex_config_file, CodexConfigFileGate,
+    request_mutates_codex_config_file, CodexConfigFileGate, PreWriteConfigSnapshot,
+    CODEX_CONFIG_GATE_RECOVERY_BUDGET,
 };
 #[cfg(test)]
 use state_registry::SharedCodexState;
@@ -2128,7 +2129,7 @@ async fn stop_codex_app_server_process_with_timeout(
             Ok(terminated) => terminated,
             Err(_) => {
                 signal_codex_app_server_child(&mut process.child);
-                let exited = matches!(process.child.try_wait(), Ok(Some(_)));
+                let exited = process.child.try_confirm_exit();
                 if !exited {
                     checkpoint("child_kill_timed_out");
                 }
@@ -2137,15 +2138,9 @@ async fn stop_codex_app_server_process_with_timeout(
         },
         None => terminate_codex_app_server_child(&mut process.child).await,
     };
-    let active_writes = process.notifications.take_active_config_writes();
-    if !active_writes.is_empty() {
-        let expected_nonempty = active_writes.iter().any(|write| write.had_nonempty_config);
-        process
-            .notifications
-            .config_file_gate
-            .mark_needs_integrity_check(expected_nonempty);
-    }
+    let mut active_writes = process.notifications.take_active_config_writes();
     if terminated {
+        restore_interrupted_config_writes(&mut active_writes);
         checkpoint("child_terminated");
         drop(active_writes);
     } else if !active_writes.is_empty() {
@@ -2199,8 +2194,18 @@ type RuntimeNotificationSubscribers = Arc<StdMutex<Vec<mpsc::Sender<CodexNotific
 pub(super) struct ActiveConfigWrite {
     _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
     gate: Arc<CodexConfigFileGate>,
-    had_nonempty_config: bool,
+    pre_write_snapshot: PreWriteConfigSnapshot,
     timed_out: bool,
+}
+
+pub(super) fn restore_interrupted_config_writes(writes: &mut [ActiveConfigWrite]) {
+    for write in writes.iter_mut() {
+        let snapshot = std::mem::replace(
+            &mut write.pre_write_snapshot,
+            PreWriteConfigSnapshot::NoFile,
+        );
+        write.gate.restore_interrupted_write(snapshot);
+    }
 }
 
 impl Drop for ActiveConfigWrite {
@@ -2276,9 +2281,9 @@ impl CodexNotificationHub {
             drop(guard);
             return false;
         }
-        // Caller holds the exclusive config write guard, so inspect `config.toml`
+        // Caller holds the exclusive config write guard, so snapshot `config.toml`
         // before locking `active_config_writes` to avoid blocking JSON-RPC reads.
-        let had_nonempty_config = self.config_file_gate.config_file_is_nonempty();
+        let pre_write_snapshot = self.config_file_gate.capture_config_snapshot();
         let mut active = self
             .active_config_writes
             .lock()
@@ -2293,7 +2298,7 @@ impl CodexNotificationHub {
             ActiveConfigWrite {
                 _guard: guard,
                 gate: Arc::clone(&self.config_file_gate),
-                had_nonempty_config,
+                pre_write_snapshot,
                 timed_out: false,
             },
         );
@@ -2359,14 +2364,26 @@ impl CodexNotificationHub {
         std::mem::take(&mut *active).into_values().collect()
     }
 
-    fn clear_active_config_writes(&self) {
-        let drained = self.take_active_config_writes();
-        if !drained.is_empty() {
-            let expected_nonempty = drained.iter().any(|write| write.had_nonempty_config);
-            self.config_file_gate
-                .mark_needs_integrity_check(expected_nonempty);
+    fn mark_all_active_config_writes_stalled(&self) -> bool {
+        let (has_active, newly_marked) = {
+            let mut active = self
+                .active_config_writes
+                .lock()
+                .expect("Codex active config writes registry should not be poisoned");
+            let mut newly_marked = false;
+            for entry in active.values_mut() {
+                if !entry.timed_out {
+                    entry.timed_out = true;
+                    self.config_file_gate.increment_stalled_writes();
+                    newly_marked = true;
+                }
+            }
+            (!active.is_empty(), newly_marked)
+        };
+        if newly_marked {
+            self.config_file_gate.notify_stalled_writes();
         }
-        drop(drained);
+        has_active
     }
 
     fn shutdown_requested(&self) -> bool {
@@ -2569,10 +2586,6 @@ impl Drop for CodexAppServerProcess {
             .store(true, std::sync::atomic::Ordering::Release);
         let active_writes = self.notifications.take_active_config_writes();
         if !active_writes.is_empty() {
-            let expected_nonempty = active_writes.iter().any(|write| write.had_nonempty_config);
-            self.notifications
-                .config_file_gate
-                .mark_needs_integrity_check(expected_nonempty);
             self.child.retain_config_writes_until_exit(active_writes);
         }
         self.notifications.thread_activity_changed.notify_waiters();
@@ -2669,7 +2682,13 @@ async fn acquire_codex_config_write_gate(
         }
         tokio::select! {
             biased;
-            guard = &mut write_fut => return Ok(guard),
+            guard = &mut write_fut => {
+                handle
+                    .notifications
+                    .config_file_gate
+                    .recover_pending_snapshot_with_write_guard()?;
+                return Ok(guard);
+            }
             _ = notified => {}
         }
     }
@@ -2731,7 +2750,9 @@ impl CodexAppServerHandle {
             let result = handle.write_line(&mut stdin, &line).await;
             if result.is_err() {
                 if had_config_write {
-                    handle.notifications.release_config_write(request_id);
+                    // Do not release the write gate before confirming child exit; a partial
+                    // or broken-pipe write may still leave the child rewriting `config.toml`.
+                    handle.notifications.mark_config_write_timed_out(request_id);
                 }
                 handle.remove_pending(request_id).await;
             }
@@ -3181,7 +3202,15 @@ async fn read_persistent_codex_app_server_stdout(
         transport.track_server_interaction(&message);
         notifications.send(message).await;
     }
-    notifications.clear_active_config_writes();
+    if notifications.mark_all_active_config_writes_stalled() {
+        // Keep active config write guards held until the disconnected process is stopped
+        // and OS exit is confirmed, triggering bounded cleanup immediately.
+        let gate = Arc::clone(&notifications.config_file_gate);
+        tokio::spawn(async move {
+            gate.recover_closed_processes(CODEX_CONFIG_GATE_RECOVERY_BUDGET)
+                .await;
+        });
+    }
     notifications.thread_activity_changed.notify_waiters();
 }
 
@@ -3541,6 +3570,9 @@ async fn drive_codex_turn(
         defer_interactive_forms,
     } = options;
     let prepared = prepare_codex_execution_request(request, cancellation.as_mut()).await?;
+    let startup_timeout_seconds = codex_turn_startup_timeout_seconds();
+    let startup_timeout = Duration::from_secs(startup_timeout_seconds);
+    let mut startup_deadline = Instant::now() + startup_timeout;
     let config_home =
         super::instance_home::request_home(&prepared.request).unwrap_or_else(wework_codex_home);
     let mut launch_config = {
@@ -3548,6 +3580,7 @@ async fn drive_codex_turn(
             &config_home,
             client,
             true,
+            Some((startup_deadline, startup_timeout)),
             cancellation.as_mut(),
         )
         .await?;
@@ -3833,8 +3866,6 @@ async fn drive_codex_turn(
                 sync_goal_status_from_response(&mut state, &goal_response);
             }
         }
-        let startup_timeout_seconds = codex_turn_startup_timeout_seconds();
-        let mut startup_deadline = Instant::now() + Duration::from_secs(startup_timeout_seconds);
         let mut restored_quota_goal = false;
         if let Some(goal) = quota_resume.as_ref().and_then(|recovery| recovery.goal.as_ref()) {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
