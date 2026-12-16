@@ -10,6 +10,7 @@ interface ModelSelectorSummaryProps {
   sourceLabel?: string
   modelName: string
   reasoningLabel?: string
+  persistent?: boolean
   presetLabel?: string
   fastModeState: { available: boolean; enabled: boolean }
   onToggleFastMode: () => void
@@ -23,6 +24,7 @@ export function ModelSelectorSummary({
   sourceLabel,
   modelName,
   reasoningLabel,
+  persistent,
   presetLabel,
   fastModeState,
   onToggleFastMode,
@@ -33,16 +35,29 @@ export function ModelSelectorSummary({
     <div
       data-testid="model-simple-header"
       data-explicit-model={!presetLabel && showFixedModelLabel}
-      className="px-2 pt-1"
+      className={persistent ? 'px-2 pb-3 pt-4' : 'px-2 pt-1'}
     >
-      <div className="flex min-h-7 items-center justify-between gap-2">
+      <div className="relative flex min-h-7 items-center justify-between gap-2">
         <span
           data-testid="model-simple-source"
-          className="min-w-0 text-xs text-text-secondary [overflow-wrap:anywhere]"
+          className={
+            persistent ? 'sr-only' : 'min-w-0 text-xs text-text-secondary [overflow-wrap:anywhere]'
+          }
         >
           {sourceLabel}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        {persistent && (
+          <span
+            className={`${styles.persistentLabel} pointer-events-none absolute inset-x-8 text-center text-base font-semibold`}
+          >
+            {reasoningLabel}
+          </span>
+        )}
+        <div
+          className={
+            persistent ? 'flex w-full justify-between' : 'flex shrink-0 items-center gap-1'
+          }
+        >
           {fastModeState.available && (
             <ControlButton
               variant="unstyled"
@@ -68,7 +83,7 @@ export function ModelSelectorSummary({
               title={t('workbench.reset_default_model_settings', '重置模型设置')}
               showTooltip={false}
               onClick={onReset}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:bg-muted hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+              className="ms-auto flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:bg-muted hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
             >
               <RotateCcw className="h-4 w-4" />
             </ControlButton>
@@ -80,10 +95,10 @@ export function ModelSelectorSummary({
         type="button"
         data-testid="model-advanced-toggle"
         onClick={onOpenModels}
-        className="my-1 flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2 py-1 text-start hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className={`my-1 flex w-full min-w-0 items-center rounded-lg px-2 py-1 text-start hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring ${persistent ? 'justify-center gap-1' : 'justify-between gap-2'}`}
       >
         <span className="flex min-w-0 flex-col items-start gap-1">
-          {(presetLabel || showFixedModelLabel) && (
+          {!persistent && (presetLabel || showFixedModelLabel) && (
             <span
               data-testid="model-selection-mode"
               className="max-w-full rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-text-secondary [overflow-wrap:anywhere]"
@@ -91,14 +106,16 @@ export function ModelSelectorSummary({
               {presetLabel ?? t('workbench.model_fixed', '固定模型')}
             </span>
           )}
-          <span className="flex max-w-full items-center gap-1 text-base font-medium text-text-primary">
+          <span
+            className={`flex max-w-full items-center gap-1 text-base ${persistent ? 'font-normal text-text-secondary' : 'font-medium text-text-primary'}`}
+          >
             <span
               data-testid="model-simple-name"
               className="min-w-0 text-balance [overflow-wrap:anywhere]"
             >
               {modelName}
             </span>
-            {reasoningLabel && (
+            {!persistent && reasoningLabel && (
               <span className="shrink-0 whitespace-nowrap text-text-secondary">
                 {reasoningLabel}
               </span>
@@ -106,7 +123,9 @@ export function ModelSelectorSummary({
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-1 text-sm text-text-secondary">
-          {t('workbench.model_list', 'Model list')}
+          <span className={persistent ? 'sr-only' : undefined}>
+            {t('workbench.model_list', 'Model list')}
+          </span>
           <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
         </span>
       </ControlButton>

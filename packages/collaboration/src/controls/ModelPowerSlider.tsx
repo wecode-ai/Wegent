@@ -25,6 +25,7 @@ interface ModelPowerSliderProps {
     options: ModelOptions,
   ) => void;
   onSelectModelOption: (optionId: string, value: string) => void;
+  onPreviewStep?: (settingId: string) => void;
   onInteractionChange?: (interacting: boolean) => void;
   compact?: boolean;
   accentPulse?: boolean;
@@ -39,6 +40,7 @@ export function ModelPowerSlider({
   onSelectModel,
   onSelectModelAndOptions,
   onSelectModelOption,
+  onPreviewStep,
   onInteractionChange,
   compact = false,
   accentPulse = false,
@@ -49,7 +51,9 @@ export function ModelPowerSlider({
     [t],
   );
   const selectedReasoningValue =
-    selectedModelOptions.reasoning ??
+    (selectedModelOptions.reasoning === "persistent"
+      ? selectedModelOptions.reasoningBeforePersistent
+      : selectedModelOptions.reasoning) ??
     getControlsForModel(selectedModel).find(
       (control) => control.id === "reasoning",
     )?.defaultValue;
@@ -61,7 +65,12 @@ export function ModelPowerSlider({
     ) ??
     powerSettings.find((setting) =>
       isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
-    );
+    ) ??
+    (selectedModelOptions.reasoning === "persistent"
+      ? powerSettings.find((setting) =>
+          isSameModelSelection(setting.model, selectedModel),
+        )
+      : undefined);
   const steps = useMemo(
     () =>
       powerSettings.map((setting) => {
@@ -148,6 +157,7 @@ export function ModelPowerSlider({
       steps={steps.length > 0 ? steps : undefined}
       selectedStepValue={selectedPowerSetting?.id}
       onSelectStep={steps.length > 0 ? selectPowerSetting : undefined}
+      onPreviewStep={steps.length > 0 ? onPreviewStep : undefined}
       accentPulse={accentPulse}
       describedBy={describedBy}
     />

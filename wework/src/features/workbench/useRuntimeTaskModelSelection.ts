@@ -1,7 +1,9 @@
 import { localModelIdFromModelName } from '@/features/model-settings/localModelSettings'
 import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
 import { useCallback, useMemo } from 'react'
-import { modelSelectionKey } from '@/lib/model-ui'
+import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
+import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
+import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import {
   modelFromTaskSnapshot,
@@ -62,6 +64,7 @@ export function useRuntimeTaskModelSelection({
   modelStore,
   resolveActiveTaskSelectionReady,
 }: UseRuntimeTaskModelSelectionOptions) {
+  const persistentModeEnabled = usePersistentModeEnabled()
   const {
     getSelectedModelForScope,
     getSelectedModelOptionsForScope,
@@ -72,18 +75,14 @@ export function useRuntimeTaskModelSelection({
     setSelectedModelOptionForScope,
     setSelectionForScope,
   } = modelStore
-  const modelIndex = useMemo(() => {
-    const byKey = new Map<string, UnifiedModel>()
-    for (const model of models) {
-      const key = modelSelectionKey(model)
-      if (!byKey.has(key)) byKey.set(key, model)
-    }
-    return {
+  const modelIndex = useMemo(
+    () => ({
       selection: createModelSelectionIndex(models),
-      byKey,
+      byKey: modelCatalogIndex(models).byKey,
       automatic: resolveAutomaticModel(models),
-    }
-  }, [models])
+    }),
+    [models]
+  )
   const resolveRuntimeTaskModelSelection = useCallback(
     (
       address: RuntimeTaskAddress,
@@ -93,6 +92,10 @@ export function useRuntimeTaskModelSelection({
       const selectionResolved = Boolean(task || handleSelection)
       // A loaded summary without a selection uses the runtime's native model.
       const taskSelection = task ? (task.modelSelection ?? null) : (handleSelection ?? null)
+      const storedOptions = taskSelection?.options ?? {}
+      const taskOptions = persistentModeEnabled
+        ? storedOptions
+        : withoutPersistentMode(storedOptions)
       const fixedModelName = protectedTaskModelName(address, task)
       if (fixedModelName) {
         const snapshot = modelFromTaskSnapshot(taskSelection)
@@ -103,7 +106,7 @@ export function useRuntimeTaskModelSelection({
           taskSelection,
           activeModel: snapshot,
           selectedModel: snapshot,
-          selectedModelOptions: restoreNativeModelOptions(snapshot, taskSelection?.options ?? {}),
+          selectedModelOptions: restoreNativeModelOptions(snapshot, taskOptions),
         }
       }
       const catalogTaskModel = modelIndex.selection.find(taskSelection)
@@ -154,7 +157,7 @@ export function useRuntimeTaskModelSelection({
       // resolve a hidden cloud model that the discovery catalog omits. Reuse that
       // validation instead of treating the absent catalog entry as unavailable.
       const activeTaskSelectionReady = resolveActiveTaskSelectionReady?.(address) === true
-      const savedOptions = restoreNativeModelOptions(taskModel, taskSelection?.options ?? {})
+      const savedOptions = restoreNativeModelOptions(taskModel, taskOptions)
       return {
         // A model chosen in this pane is authoritative even before the task
         // summary arrives. An empty scoped entry is not.
@@ -183,6 +186,7 @@ export function useRuntimeTaskModelSelection({
       getSelectedModelOptionsForScope,
       hasSelectionForScope,
       modelIndex,
+      persistentModeEnabled,
       resolveActiveTaskSelectionReady,
       resolveTask,
       userId,

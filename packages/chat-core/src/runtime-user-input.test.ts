@@ -381,6 +381,24 @@ describe('async reply ownership', () => {
     })
   })
 
+  test('previews pending guidance without taking ownership from a delivered answer', () => {
+    const question = assistantMessage(ASYNC_PAYLOAD)
+    const pending = {
+      ...userMessage('Preview'),
+      id: 'pending',
+      status: 'pending' as const,
+      runtimeGuidance: true,
+    }
+    const messages = [question, pending]
+    expect(resolveAsyncRequestUserInputReplies(messages).has(pending.id)).toBe(true)
+    expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
+
+    const delivered = userMessage('Reading')
+    expect([...resolveAsyncRequestUserInputReplies([...messages, delivered]).keys()]).toEqual([
+      delivered.id,
+    ])
+  })
+
   test('settles a question from a later turn', () => {
     const question = { ...assistantMessage(ASYNC_PAYLOAD), turnId: 'turn-1' }
     const answer = { ...userMessage('Reading'), turnId: 'turn-2' }

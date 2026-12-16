@@ -600,6 +600,8 @@ describe('managed executor runtime', () => {
         runtime.createScopedPersonalTask(accountScope, { ineligible: true })
       ).rejects.toMatchObject({ code: 'invalid_sync_admission' })
 
+      const ownerPid = runtime.pid()
+      expect(ownerPid).not.toBeNull()
       const held = runtime.createScopedPersonalTask(accountScope, { taskId: 'held' })
       const disconnect = runtime.createScopedPersonalTask(accountScope, { disconnect: true })
       await expect(Promise.allSettled([held, disconnect])).resolves.toEqual([
@@ -607,6 +609,8 @@ describe('managed executor runtime', () => {
         expect.objectContaining({ status: 'rejected' }),
       ])
       expect(await readFile(ownerConnectionsPath, 'utf8')).toBe('connected\n')
+      // The fixture exits on socket close. Let the supervisor observe that exit before teardown.
+      await expect.poll(() => runtime.pid(), { timeout: 5_000 }).not.toBe(ownerPid)
     })
 
     test.each([false, true])(

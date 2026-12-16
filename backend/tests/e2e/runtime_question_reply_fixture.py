@@ -169,6 +169,7 @@ async def handle_request(request: dict[str, Any]) -> dict[str, Any]:
 
 async def run() -> None:
     # Keep the Redis listener on one event loop while each message gets a new handler.
+    print("im-reply:ready", flush=True)
     try:
         while line := await asyncio.to_thread(sys.stdin.readline):
             request = json.loads(line)

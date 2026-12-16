@@ -25,6 +25,8 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Goal                             | Choose + → Set a goal, or type `/goal` to open the command menu and select **Pursue goal** by clicking it or pressing Enter. Then draft and send your objective. | A persistent objective, not a task title; explicitly state any intended budget rather than assuming a separate budget form |
 | Supervision                      | + → Set up supervision → configure in the panel                                         | Does not replace native tool approvals                                                                                     |
 | Model, reasoning and permissions | Select model and supported effort; use the permission icon to change mode        | Varies by model/device; permission mode is not app authorization                                                           |
+| Persistent mode | Enable **Persistent mode** in [Settings → Personal → General → AI assistance](./settings.md#general-controls). It is off by default. Select a supported model such as GPT-6.3 Astra. Click **∞** or drag the pointer past **∞** from the white thumb. You can start directly at the highest effort, such as Ultra. The thumb moves toward **∞** as you drag. Once **∞** starts to fill, hold for about a second and release when full. Pull back or release early to cancel. Click **∞** again to restore the previous effort, or drag it left and release at another effort. | The picker shows **Persistent** in purple. Follow-ups guide the running turn directly. The send button hides the queue menu. The **∞** timer shows elapsed time, counts down during sleep, resumes from the original start time on wake and disappears at completion. Reduced motion keeps the timer icon still. The choice applies to this chat only and may use more quota. Tool approvals and permissions stay the same. |
+| Goals and Persistent mode | **+ → Goal** always opens the goal editor. Selecting `/goal` opens the same editor when the setting is off or no compatible model is available. | With the setting on and a compatible model available, select `/goal` or `/persistent` to activate Persistent mode. If the current model lacks support, choose from compatible models first. Existing goals stay intact. |
 | Voice                            | Microphone → record → stop and transcribe → review → send                        | First prepare a model and OS microphone access                                                                             |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply          | Message queues, execution queues and persistent goals are separate                                                         |
 
@@ -290,13 +292,15 @@ bash executor/scripts/dev-cloud-device.sh stop     # stop
   the cloud-device protocol and write back comments and execution records.
 - Runtime data and logs live in `~/.wegent-executor-cloud-device/`.
 
+<a id="task-execution-tool"></a>
+
 ## Models and devices
 
 The model provides the AI capability; the device determines where files and commands run. Local models run on the local device. Cloud models and devices require a Wegent connection.
 
-The coding-tool selector in the task composer chooses a local runtime such as Codex or Claude Code. The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
+The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
-Enable **Experimental features** in **Settings → Personal → General** to choose a conversation tool in the desktop composer, then select a model from that tool instance. With Experimental features off, use the model selector directly. For example, choosing Antigravity shows its available models in the model menu. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
+When starting a desktop task, click **Choose execution tool** or the current tool name in the composer. Choose an available tool such as Codex or Claude Code, then select one of its models. This works with **Experimental features** off. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
 
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
@@ -313,7 +317,7 @@ Wework remembers the model, selection mode, and reasoning effort separately for 
 
 After a conversation starts, you can still switch between official GPT/Codex models and third-party models. Wework asks for confirmation when the selected model changes, and the new model applies to the next message.
 
-In a desktop task, choose **Continue in new conversation** when switching between recognized execution tools such as Codex and Claude Code. The new conversation uses the original workspace, preselects the target model, and includes a reference to the original conversation and the current text draft. Attachments stay in the original conversation. Choose **Cancel** to stay in the original conversation.
+Once the task is created, the execution tool menu disappears. You can still switch between models supported by the current tool. To use a different tool, start a new task.
 
 In Codex tasks using official OAuth, official GPT and third-party models share the same compatibility layer. On a switch, the executor clears encrypted reasoning or compaction state owned by the previous provider. If third-party history stores readable reasoning in `reasoning.content`, the request sent to official GPT promotes it to `summary_text` and clears the restricted `content` array. These changes apply only to the outgoing copy; the original thread history stays intact. Portable messages, tool results, and other context remain available, so switching models does not require a new conversation or a reference to the old one.
 
@@ -344,6 +348,8 @@ When you reopen a stopped reply, Wework checks the child thread’s execution hi
 ### Answer AI questions
 
 Question cards show the full question above the answer field. Long questions wrap, and oversized cards scroll. Questions without options remain visible while you type. Enter your answer in the field labeled “Type your answer”, then click **Submit**.
+
+The pending question stays in the composer as you scroll through the conversation. When you submit a text answer to an asynchronous question, the conversation shows the question and answer together. Later messages appear separately.
 
 Paste or drop files and images into the answer field. Use `Shift + Enter` for a new line and `Enter` to submit. Selecting an option keeps your custom draft; editing it again or pressing Enter in the field submits the custom answer. Selected options survive collapsing and reopening the card. If attachment handling fails, paste again to retry, or close the error after processing finishes to discard the failed attachment and submit text. An attachment alone can answer a question or provide plan feedback.
 

@@ -3,6 +3,7 @@ import {
   CornerDownLeft,
   Cpu,
   ExternalLink,
+  Infinity as InfinityIcon,
   Package,
   Plug,
   Store,
@@ -26,12 +27,14 @@ export function createComposerActionCommands({
   planModeActive,
   onSetPlanMode,
   onSetGoal,
+  onEnablePersistent,
   onOpenModels,
 }: {
   translate: CollaborationTranslate
   planModeActive: boolean
   onSetPlanMode?: () => void
   onSetGoal?: () => void
+  onEnablePersistent?: () => void
   onOpenModels?: () => void
 }): SlashCommand<never, never>[] {
   const commands: SlashCommand<never, never>[] = []
@@ -49,11 +52,23 @@ export function createComposerActionCommands({
     commands.push({
       id: 'goal',
       title: t('workbench.slash_command_goal'),
-      description: t('workbench.slash_command_goal_description'),
+      description: onEnablePersistent
+        ? t('workbench.slash_command_goal_persistent_description')
+        : t('workbench.slash_command_goal_description'),
       searchAliases: ['goal', 'target', 'objective'],
       Icon: Target,
       testId: 'goal',
-      onSelect: onSetGoal,
+      onSelect: onEnablePersistent ?? onSetGoal,
+    })
+  if (onEnablePersistent)
+    commands.push({
+      id: 'persistent',
+      title: t('workbench.slash_command_persistent'),
+      description: t('workbench.slash_command_persistent_description'),
+      searchAliases: ['persistent', 'persistent mode'],
+      Icon: InfinityIcon,
+      testId: 'persistent',
+      onSelect: onEnablePersistent,
     })
   if (onOpenModels)
     commands.push({
