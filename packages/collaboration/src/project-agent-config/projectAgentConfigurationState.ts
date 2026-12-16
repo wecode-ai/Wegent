@@ -10,7 +10,7 @@ import {
   type ProjectAgentConfigurationRecord,
 } from './model'
 import type { ProjectAgentMode } from './types'
-import { canInviteAgent, canShareWithProject } from './agentInvitation'
+import { canRequestAgreement, canInviteAgent, canShareWithProject } from './agentInvitation'
 
 export interface ProjectAgentConfigurationScope {
   api: SharedWorkspaceApi
@@ -34,6 +34,7 @@ export interface ProjectAgentConfigurationInput {
 interface Snapshot {
   agentRevision: number
   agents: ProjectAgentConfigurationRecord[]
+  candidates: ReadonlyMap<string, CollaborationOwnedAgent>
   workspaceAgents: CollaborationOwnedAgent[]
   selectedTeamId: string
   mode: ProjectAgentMode
@@ -72,6 +73,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
   let state: Snapshot = {
     agentRevision: 0,
     agents: [],
+    candidates: new Map(),
     workspaceAgents: [],
     selectedTeamId: '',
     mode: 'existing',
@@ -181,6 +183,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     candidateVersion += 1
     candidateOwner = null
     publish({
+      candidates: new Map(),
       workspaceAgents: [],
       candidateError: null,
       selectedTeamId: '',
@@ -255,7 +258,16 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         }
         function include(agent: CollaborationOwnedAgent, sharedHere: boolean) {
           if (scope === 'project') {
-            if (!canInviteAgent(agent, destination, sharedHere, identity.currentUserId)) return
+            if (
+              !canInviteAgent(agent, destination, sharedHere, identity.currentUserId) &&
+              !(
+                api.resources?.agentAccess?.agreements &&
+                projectStore !== 'local' &&
+                workspaceId &&
+                canRequestAgreement(agent)
+              )
+            )
+              return
           } else if (
             (projectStore === 'local') !== (agent.location === 'local') ||
             !isSelectableAgentResource(agent) ||
@@ -269,8 +281,9 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         }
         for (const agent of personal.agents)
           include(agent, Boolean(workspaceId && agent.workspaceIds?.includes(workspaceId)))
-        for (const agent of workspace) include(agent, true)
-        publish({ workspaceAgents: [...selectable.values()] })
+        for (const agent of workspace)
+          if (!selectable.has(String(agent.team_id ?? agent.id))) include(agent, true)
+        publish({ candidates: selectable, workspaceAgents: [...selectable.values()] })
       })
       .catch(cause => {
         if (!current()) return
@@ -441,9 +454,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         state.candidateError
       )
         return
-      const selected = state.workspaceAgents.find(
-        agent => String(agent.team_id ?? agent.id) === state.selectedTeamId
-      )
+      const selected = state.candidates.get(state.selectedTeamId)
       if (
         !selected ||
         state.agents.some(
@@ -578,10 +589,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         const message = errorMessage(cause, '')
         if (message.includes('PROJECT_AGENT_IN_USE'))
           throw new Error(
-            translate(
-              'todo.project_agent_in_use',
-              '请先在对应智能体下替换或移除该协作成员。'
-            ),
+            translate('todo.project_agent_in_use', '请先在对应智能体下替换或移除该协作成员。'),
             { cause }
           )
         if (message.includes('PROJECT_AGENT_MANAGED'))

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { canRequestAgreement } from '../project-agent-config/agentInvitation'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
@@ -68,7 +69,8 @@ function MarketStatus({ item: { agent }, messages }: Pick<AgentProps, 'item' | '
 }
 
 function ProfileActions({ item: { agent, permissions, name }, copy, actions }: AgentProps) {
-  const invite = permissions.invite ? actions.onInviteAgent : undefined
+  const invite =
+    permissions.invite || canRequestAgreement(agent) ? actions.onInviteAgent : undefined
   const delegate = permissions.delegate ? actions.onDelegateAgent : undefined
   return (
     <div className={styles.actions}>

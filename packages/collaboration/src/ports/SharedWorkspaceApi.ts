@@ -889,6 +889,7 @@ export type AgentGrantQuery =
   | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
 
 export interface CollaborationAgentAccess {
+  agreements?: import("./AgentAgreements").AgentAgreements
   resourceOptions?(
     teamId: number | undefined,
     signal?: AbortSignal,

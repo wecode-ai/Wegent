@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementBadge, AgreementListView } from './AgreementCenter'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
 import { AgentSearchField } from './AgentSearchField'
@@ -347,6 +348,7 @@ export function AgentMarket({
                   data-testid={`collaboration-agents-scope-${tab}`}
                 >
                   {copy.tabs[tab]}
+                  {tab === 'mine' && <AgreementBadge />}
                 </TabsTab>
               ))}
             </TabsList>
@@ -367,6 +369,7 @@ export function AgentMarket({
             className={styles.body}
             data-testid={`collaboration-agents-panel-${scope}`}
           >
+            {scope === 'mine' && <AgreementListView view="inbox" />}
             {discover && catalog.sections.length > 1 && (
               <SegmentedControl
                 className={styles.categories}

@@ -18,6 +18,7 @@ use wegent_identity::{
 };
 use wegent_python_compat::json_compat;
 
+pub mod agent_authorization;
 pub mod board_snapshot;
 pub mod cloud_projects;
 pub mod delivery_storage;

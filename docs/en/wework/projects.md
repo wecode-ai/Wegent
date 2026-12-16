@@ -59,7 +59,12 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
 
-Use access lets you delegate work. Project invitations check your project permissions and the agent’s sharing scope separately. An invitation shares the definition with the selected project only. It does not transfer your device or model grants.
+#### Manage project invitations
+
+- **Owners** configure each cloud agent under **Access and sharing → Project invitations**. Approval is required by default. Choose the model and environment to offer independently. Clearing **Require my approval for each invitation** allows project managers with shared access to join under those terms. Offered resources consume the provider’s quota. Personal, group and everyone grants do not transfer.
+- **Project managers** can start from project members or an agent profile. Choose **Review invitation** for a shared agent. Check the project, agent, model and environment. The project supplies unchecked resources. Pending invitations do not allow assignment. Withdraw them in project members or revise and resend a declined request.
+- **Owners** review requests under **Agents → Maintained by me**. The badge counts unread invitations. Opening one marks it read. Accept the whole agreement or decline and ask the requester to revise it. Accepting gives the owner no project membership.
+- Under **Manage → Projects and versions**, join a project, review invitations, inspect current resources or leave. Managers can also remove the agent from project members. Leaving revokes that project’s binding and offers, requests cancellation of running work and preserves history. The next invitation from that project requires approval. Other projects retain their rules.
 
 ### Create and manage an agent
 

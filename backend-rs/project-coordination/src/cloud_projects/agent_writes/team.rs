@@ -212,12 +212,13 @@ pub(super) async fn authorize_binding(
 pub(super) async fn authorize(
     mysql: &impl Mysql,
     scope: &Scope<'_>,
+    grantor: i32,
     meta: &Value,
     input: &Input,
 ) -> Result<(), FastApiError> {
     let team = authorize_binding(
         mysql,
-        scope.user.id,
+        grantor,
         scope.project_id,
         scope.workspace_id,
         meta,

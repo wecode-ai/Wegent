@@ -1487,3 +1487,7 @@ path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/task-attachments"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/agent-project-agreements"
