@@ -355,12 +355,12 @@
       "stand-in": 269,
       "stand-in-action-confirmation": 152,
       "stand-in-alternate-source": 168,
-      "stand-in-assignment-notifications": 399,
+      "stand-in-assignment-notifications": 448,
       "stand-in-assistant-messages": 550,
       "stand-in-cli": 486,
       "stand-in-cloud": 163,
       "stand-in-cloud-default-entry": 212,
-      "stand-in-cloud-device": 532,
+      "stand-in-cloud-device": 489,
       "stand-in-connections": 264,
       "stand-in-controls": 181,
       "stand-in-email": 334,
@@ -423,5 +423,9 @@
       "cloud": 82
     },
     "description": "Refresh Core costs using the rounded-up upper quartile of three passing same-scope checkpoint schedules. Calibrate the two Cloud extra shard 5 long checkpoints that repeatedly exceeded their recorded costs, including the preparation now executed inside conversation-event-remote-docker. Other Cloud costs are retained."
+  },
+  "cloudExclusivePrefixObservations": {
+    "stand-in-cloud-device": "https://github.com/wecode-ai/Wegent/actions/runs/49705425701",
+    "stand-in-assignment-notifications": "https://github.com/wecode-ai/Wegent/actions/runs/49710164094"
   }
 }

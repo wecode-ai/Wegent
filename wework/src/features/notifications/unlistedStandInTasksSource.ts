@@ -59,7 +59,10 @@ export function createUnlistedStandInTasksSource(
   const read = async (candidate: UnlistedTaskCandidate, attempt: number, owner: number) => {
     if (!reader || !current(candidate, owner)) return
     try {
-      const result = await reader.readTask(candidate.address.deviceId, candidate.address.taskId)
+      // Reminders use status and origin. Opening the task fetches current permissions separately.
+      const result = await reader.readTask(candidate.address.deviceId, candidate.address.taskId, {
+        includeTaskPermissions: false,
+      })
       if (!current(candidate, owner)) return
       if (!result.success || !result.task) {
         publish(loaded.remove(candidate.key))

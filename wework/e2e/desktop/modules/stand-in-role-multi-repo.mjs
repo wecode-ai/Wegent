@@ -55,7 +55,7 @@ async function initRepo(repoPath, branches) {
   return realpath(repoPath)
 }
 
-export async function prepareMultiRepoFixtures(workspacePath) {
+export async function prepareMultiRepoFixtures(workspacePath, { includeOutside = true } = {}) {
   const base = join(workspacePath, MULTI_REPO_PROJECT_KEY)
   const [primaryRepo, secondaryRepo, outsideRepo] = await Promise.all([
     initRepo(join(base, 'repo-primary'), [
@@ -66,9 +66,11 @@ export async function prepareMultiRepoFixtures(workspacePath) {
       { name: 'feature', file: 'secondary-feature.txt', content: 'SECONDARY_FEATURE_ONLY' },
       { name: 'main', file: 'secondary-main.txt', content: 'SECONDARY_MAIN_OK' },
     ]),
-    initRepo(join(base, 'repo-outside'), [
-      { name: 'main', file: 'outside.txt', content: 'OUTSIDE_REPO_FORBIDDEN' },
-    ]),
+    includeOutside
+      ? initRepo(join(base, 'repo-outside'), [
+          { name: 'main', file: 'outside.txt', content: 'OUTSIDE_REPO_FORBIDDEN' },
+        ])
+      : undefined,
   ])
   return { primaryRepo, secondaryRepo, outsideRepo }
 }

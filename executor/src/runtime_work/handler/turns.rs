@@ -9,6 +9,7 @@ use wegent_protocol::chat_errors::error_info;
 
 #[path = "providers/codex/session.rs"]
 mod codex_session;
+mod issue_role_launch;
 
 const WORKTREE_PREPARATION_STOP_WAIT_ATTEMPTS: usize = 600;
 const WORKTREE_PREPARATION_STOP_WAIT_MS: u64 = 50;
@@ -2354,15 +2355,7 @@ impl RuntimeWorkRpcHandler {
                             return;
                         }
                         Err(error) => Some(Err(error)),
-                        Ok(_) => handler
-                            .wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
-                            .await
-                            .map(|result| {
-                                result.map(|proof| {
-                                    role_launch = Some(proof);
-                                    None
-                                })
-                            }),
+                        Ok(_) => Some(Ok(None)),
                     }
                 } else if let Some(role) = account_role {
                     tokio::select! {
@@ -2373,32 +2366,44 @@ impl RuntimeWorkRpcHandler {
                 } else {
                     Some(Ok(None))
                 };
+                // Credential restoration must not bypass the specialist's Issue check.
+                let grant = if revalidate_role && matches!(grant, Some(Ok(_))) {
+                    handler
+                        .wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
+                        .await
+                        .map(|result| {
+                            result.map(|launch| {
+                                role_launch = Some(launch);
+                                None
+                            })
+                        })
+                } else {
+                    grant
+                };
                 let task = turn.local_task_id.clone();
                 let owner = turn.reservation_owner();
-                // Role cancellation persists its intent under this account gate.
-                let role_guard = match role_launch.as_ref() {
-                    Some(proof) => Some(
-                        handler
-                            .task_send_gate(&format!("stand-in-processing:{}", proof.user))
-                            .lock_owned()
-                            .await,
+                let (proof, role_guard, send, handing_off) = match role_launch {
+                    Some(launch) => (
+                        Some(launch.proof),
+                        Some(launch.processing),
+                        launch.send,
+                        launch.handing_off,
                     ),
-                    None => None,
+                    None => {
+                        let send = handler.task_send_gate(&task).lock_owned().await;
+                        let handing_off = handler
+                            .set_issue_reservation_handoff(&task, owner, true)
+                            .await;
+                        (None, None, send, handing_off)
+                    }
                 };
-                let gate = handler.task_send_gate(&task);
-                let send = gate.lock().await;
-                // Cancel and replacement use the same task gate. Fence the
-                // unowned native-idle callback while no shell is registered.
-                let handing_off = handler
-                    .set_issue_reservation_handoff(&task, owner, true)
-                    .await;
                 let cancelled = handler.issue_grant_preparation_cancelled(&turn);
                 let mut cancelled_projection = None;
                 let grant = grant
                     .filter(|_| handing_off && cancelled == Some(false))
                     .map(|result| {
                         result.and_then(|grant| {
-                            if let Some(proof) = role_launch.as_ref() {
+                            if let Some(proof) = proof.as_ref() {
                                 let attempt = turn
                                     .request
                                     .extra
@@ -2457,42 +2462,6 @@ impl RuntimeWorkRpcHandler {
                 launch();
             }
         }
-    }
-
-    async fn wait_for_saved_issue_role_launch(
-        &self,
-        turn: &SpawnTurnRequest,
-        restore_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> Option<Result<super::stand_in_role_delegation::VerifiedIssueRoleLaunch, AppIpcError>> {
-        let restoring = restore_permit.take().is_some();
-        let verified = tokio::select! {
-            biased;
-            _ = self.wait_for_issue_grant_cancellation(turn) => return None,
-            result = tokio::time::timeout(ISSUE_ACCOUNT_GRANT_TIMEOUT, async {
-                let _permit = self.restore_issue_materialization_semaphore.acquire().await
-                    .map_err(|_| AppIpcError::new("runtime_unavailable", "Issue verification is unavailable"))?;
-                self.verify_saved_issue_role_launch(&turn.local_task_id).await
-            }) => result.unwrap_or_else(|_| Err(AppIpcError::new(
-                "cloud_unavailable", "Timed out verifying the original Issue",
-            ))),
-        };
-        if restoring && verified.is_ok() {
-            let permit = tokio::select! {
-                biased;
-                _ = self.wait_for_issue_grant_cancellation(turn) => return None,
-                permit = Arc::clone(&self.restore_startup_semaphore).acquire_owned() => permit,
-            };
-            match permit {
-                Ok(permit) => *restore_permit = Some(permit),
-                Err(_) => {
-                    return Some(Err(AppIpcError::new(
-                        "runtime_unavailable",
-                        "Unable to acquire an Issue restore permit",
-                    )))
-                }
-            }
-        }
-        Some(verified)
     }
 
     async fn refresh_restored_issue_credentials(
