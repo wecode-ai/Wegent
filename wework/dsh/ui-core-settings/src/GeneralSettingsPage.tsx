@@ -603,6 +603,12 @@ export function GeneralSettingsPage() {
             description: t('workbench.general_settings_show_main_window_on_launch_description'),
           })}
           {renderSwitchRow({
+            preferenceKey: 'runtimeTokenMetricsEnabled',
+            testId: 'general-runtime-token-metrics-toggle',
+            label: t('workbench.general_settings_runtime_token_metrics'),
+            description: t('workbench.general_settings_runtime_token_metrics_description'),
+          })}
+          {renderSwitchRow({
             preferenceKey: 'experimentalFeaturesEnabled',
             testId: 'general-experimental-features-toggle',
             label: t('workbench.general_settings_experimental_features'),
@@ -667,12 +673,6 @@ export function GeneralSettingsPage() {
             testId: 'general-performance-recording-toggle',
             label: t('workbench.general_settings_performance_recording'),
             description: t('workbench.general_settings_performance_recording_description'),
-          })}
-          {renderSwitchRow({
-            preferenceKey: 'runtimeTokenMetricsEnabled',
-            testId: 'general-runtime-token-metrics-toggle',
-            label: t('workbench.general_settings_runtime_token_metrics'),
-            description: t('workbench.general_settings_runtime_token_metrics_description'),
           })}
           <SettingsRow
             label={

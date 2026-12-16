@@ -99,6 +99,14 @@ test('adopts external provider updates without writing them back', () => {
   expect(host.update).not.toHaveBeenCalled()
 })
 
+test('keeps the task composer metric display preference with input controls', () => {
+  render(provider({ preferences, loaded: true }))
+
+  const toggle = screen.getByTestId('general-runtime-token-metrics-toggle')
+  expect(screen.getByTestId('general-settings-basic-section')).toContainElement(toggle)
+  expect(screen.getByTestId('general-settings-runtime-section')).not.toContainElement(toggle)
+})
+
 test('does not refetch preferences or quota on a language change after a successful save', async () => {
   render(<GeneralSettingsPage />)
   const toggle = screen.getByTestId('general-close-to-tray-toggle')
