@@ -44,6 +44,7 @@ export function deliveryImageRequired(paths) {
     }
     return (
       /^(backend|backend-rs|shared|chat_shell|knowledge_engine)\//.test(path) ||
+      path.startsWith("packages/smart-app-sdk/") ||
       /^wework\/(resources\/bundled-plugins|dsh|scripts\/lib)\//.test(path) ||
       /^docs\/(en|zh)\/wework\//.test(path)
     );

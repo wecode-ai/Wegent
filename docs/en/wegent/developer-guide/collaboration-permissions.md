@@ -4,11 +4,7 @@ sidebar_position: 36
 
 # Collaboration permission architecture and invariants
 
-## Project Issue participant access (CP07 and CP14)
-
-Inviting an active user records an explicit relationship to one Issue in any shared project. GitLab and GitHub check live visibility before the first invitation creates a missing index row and the invitation in one transaction. Guests can read, discuss, edit content and status, and use attachments supported by the provider. Provider credentials remain server-side. External assignee snapshots, task bindings and history cannot substitute for an explicit invitation.
-
-The invitation grants no project, sibling, parent, child, repository, configuration or execution access. Participating lists expose a summary and opening it rechecks authorization. Revocation removes detail, discussion and attachment access unless independently authorized. The project, unique parent workspace and user must remain active. See `test_issue_explicit_invitations.py` and `project-issue-invitations.spec.ts`. GitLab and GitHub scenarios use the external HTTP protocol fixture.
+Project workbench distribution permits effective project members to run an approved project surface. Public links, individual Issue invitations, personal installation rights and project runtime access are distinct. Publishers gain no project access. Approved capabilities remain subject to current membership, resource and external service permissions. Sessions bind the member, installation revision and grant revision. Assets and operations recheck access. Creating a native Issue with a business reference validates the session and grant inside the transaction and rolls back on conflicts. CP01–CP20 remain unchanged. Migration `e740c65d931b` follows `c9f6ea420d17` directly. Separate workbench tables leave project containment and membership in the existing collaboration model.
 
 Project Issue creation checks project write access and locks eligible group grants in one transaction. A project-owned group requires the target project’s namespace and an active project grant. A workspace group requires membership in the parent workspace and an active workspace grant. Independent Issues cannot invite project-only groups. Creating an Issue grants no resource access. Execution still validates current bindings and grants under CP04, CP10, CP13, CP14 and CP15.
 
@@ -283,6 +279,12 @@ No-tools assessment reuses Executor's existing isolated Codex runner, restrictin
 Local project approval compares the local session identity with the actual execution Agent's creator; dispatch and execution retain the enabling member as audit actor. Group approval resolves that creator through the current execution ID, Agent messages on the same Issue and the current project's Agent records. Missing or ambiguous matches expose no approval action; neither the group leader nor a historical run substitutes for the current execution. Cloud approval retains server authorization. Desktop verification approves work through the original Issue, reads its result and accepts completion as the user.
 
 Background contexts and auxiliary tasks are isolated by binding generation, so late reads, registration and callbacks cannot overwrite a replacement binding's batch. Unaccepted intents rejected by version conflicts or an inaccessible Issue refresh current source facts before reassessment; accepted commands recover their original receipts first. Interrupted read-only assessment can be repeated without replaying business operations. The `project_router` regressions protect generation isolation, real queue receipt recovery, archived Issue recovery, source windows and status authorization. The desktop CI `project-coordination` checkpoint covers explicit enable, clarification in the original Issue, preserved approvals, takeover and stop.
+
+## Project Issue participant access (CP07 and CP14)
+
+Inviting an active user records an explicit relationship to one Issue in any shared project. GitLab and GitHub check live visibility before the first invitation creates a missing index row and the invitation in one transaction. Guests can read, discuss, edit content and status, and use attachments supported by the provider. Provider credentials remain server-side. External assignee snapshots, task bindings and history cannot substitute for an explicit invitation.
+
+The invitation grants no project, sibling, parent, child, repository, configuration or execution access. Participating lists expose a summary and opening it rechecks authorization. Revocation removes detail, discussion and attachment access unless independently authorized. The project, unique parent workspace and user must remain active. See `test_issue_explicit_invitations.py` and `project-issue-invitations.spec.ts`. GitLab and GitHub scenarios use the external HTTP protocol fixture.
 
 ## Roles and inheritance
 

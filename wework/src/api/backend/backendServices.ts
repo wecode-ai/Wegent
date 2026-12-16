@@ -203,6 +203,10 @@ export function createBackendWorkbenchServices(
     taskApi,
     deviceApi,
     deliveryApi,
+    projectWorkbenchRequest: (path, init) => {
+      if (!path.startsWith('/api/v1/')) throw new Error('Unexpected project workbench endpoint')
+      return client.requestJson(path.slice('/api'.length), init)
+    },
     sharedWorkspaceApi,
     workspaceRuntimePort,
     projectSpaceApis: {

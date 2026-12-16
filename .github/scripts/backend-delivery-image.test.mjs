@@ -157,6 +157,7 @@ test("delivery inputs select the real image without selecting unrelated UI chang
     "wework/scripts/lib/component-content-hash.mjs",
     "wework/electron/src/runtime/component-content-hash-runtime.mjs",
     "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
+    "packages/smart-app-sdk/wegent.js",
     "wework/dsh/dws/package.json",
     "docs/zh/wework/plugins-and-skills.md",
     "docs/en/wework/plugins-and-skills.md",

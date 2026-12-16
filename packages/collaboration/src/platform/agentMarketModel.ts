@@ -95,6 +95,7 @@ function findMatches(
   const tiers: MarketEntry[][] = [[], [], [], []]
   let total = 0
   for (const item of searchCandidates(index, query)) {
+    if (scope !== 'mine' && item.agent.location === 'local') continue
     if (scope === 'mine' && !item.permissions.manage) continue
     if (scope === 'shared' && !item.permissions.shared) continue
     if (filter.device && !item.agent.hasFixedDevice) continue
@@ -113,8 +114,13 @@ export function buildAgentMarket(
   copy: MarketCopy,
   currentUserId?: number
 ) {
+  const ranked: MarketEntry[] = []
   const byId = new Map<string, MarketEntry>()
-  const scopes = { all: marketBucket(), shared: marketBucket(), mine: marketBucket() }
+  const scopes = {
+    all: marketBucket(),
+    shared: marketBucket(),
+    mine: marketBucket(),
+  }
   const categories = new Map<string, MarketBucket>()
   const names = new Map(workspaces.map(space => [space.id, space.name]))
   const known = new Map(Object.entries(copy.categories))
@@ -136,9 +142,15 @@ export function buildAgentMarket(
       permissions,
     }
     byId.set(agent.id, item)
-    scopes.all.add(item)
     if (item.permissions.manage) scopes.mine.add(item)
+    if (agent.location === 'local') continue
+    ranked.push(item)
     if (item.permissions.shared) scopes.shared.add(item)
+  }
+  ranked.sort((a, b) => (b.agent.completedTasks30d ?? 0) - (a.agent.completedTasks30d ?? 0))
+  for (const item of ranked) {
+    scopes.all.add(item)
+    const { category } = item
     const bucket = categories.get(category) ?? marketBucket()
     bucket.add(item)
     categories.set(category, bucket)
@@ -151,7 +163,7 @@ export function buildAgentMarket(
       label: bucket.all[0].categoryName,
       items: bucket.all,
     }))
-  const search = createAgentSearch(scopes.all.all, item => [
+  const search = createAgentSearch([...byId.values()], item => [
     item.name,
     item.categoryName,
     item.description,
