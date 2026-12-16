@@ -3,6 +3,7 @@
 
 """Catalog discovery must not resolve execution graphs or deployment credentials."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -12,13 +13,14 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
+from app.models.loop_item_execution import LoopItemExecution
 from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.execution import team_readiness
 from app.services.project_chat.service import compiled_bot_config
 from app.services.workspaces.agent_access import project_agent_resources
-from app.services.workspaces.agent_market import list_agent_market
+from app.services.workspaces.agent_market import add_market_activity, list_agent_market
 from app.services.workspaces.personal_resources import WorkspacePersonalResourceService
 from tests.api.test_personal_resources_queries import _catalog, _kind
 from tests.api.test_workspace_collaboration_api import (
@@ -405,3 +407,60 @@ def test_catalog_rechecks_group_resource_authority(
     model.namespace = group.name
     model.json = {"spec": {"workspaceOwnerId": group.id}}
     assert not model_provided()
+
+
+async def test_market_counts_distinct_recent_successful_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+    test_db: Session,
+    test_user: User,
+    test_admin_user: User,
+) -> None:
+    _catalog(test_db, test_user.id, test_admin_user.id, 2)
+    first, _ = list_agent_market(test_db, test_user.id)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for item, days, status in [
+        ("a", 1, "completed"),
+        ("a", 2, "completed"),
+        ("b", 29, "completed"),
+        ("c", 31, "completed"),
+        ("d", 1, "failed"),
+    ]:
+        test_db.add(
+            LoopItemExecution(
+                team_id=first["team_id"],
+                loop_item_id=item,
+                status=status,
+                completed_at=now - timedelta(days=days),
+            )
+        )
+    test_db.flush()
+    rows = list_agent_market(test_db, test_user.id)
+    read = AsyncMock(return_value={})
+    write = AsyncMock()
+    monkeypatch.setattr("app.core.cache.cache_manager.mget_or_raise", read)
+    monkeypatch.setattr("app.core.cache.cache_manager.set_many_or_raise", write)
+    await add_market_activity(test_db, rows)
+    assert [row["completed_tasks_30d"] for row in rows] == [2, 0]
+    assert write.await_args.kwargs == {"expire": 3600}
+    read.return_value = write.await_args.args[0]
+    statements = []
+    connection = test_db.get_bind()
+
+    def observe(_connection, _cursor, statement, _parameters, *_):
+        statements.append(statement)
+
+    event.listen(connection, "before_cursor_execute", observe)
+    try:
+        cached = list_agent_market(test_db, test_user.id)
+        await add_market_activity(test_db, cached)
+    finally:
+        event.remove(connection, "before_cursor_execute", observe)
+    assert cached == rows
+    assert not any("loop_item_executions" in sql for sql in statements)
+
+    read.side_effect = TimeoutError()
+    write.reset_mock()
+    uncached = list_agent_market(test_db, test_user.id)
+    await add_market_activity(test_db, uncached)
+    assert uncached == rows
+    write.assert_not_awaited()

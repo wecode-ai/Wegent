@@ -348,6 +348,7 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
   example?: string;
   capabilityDescription?: string;
   category?: string;
+  completedTasks30d?: number;
   hasFixedDevice?: boolean;
   hasFixedModel?: boolean;
   canDelegate?: boolean;

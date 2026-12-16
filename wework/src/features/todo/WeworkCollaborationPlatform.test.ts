@@ -2769,7 +2769,7 @@ describe('Wework collaboration workspace API', () => {
       { team_id: 2, name: 'missing-bot', runtime: '' },
       { team_id: 3, name: 'no-shell', runtime: null, shared: false },
       { team_id: 4, name: 'unknown', status: 'available' },
-      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available' },
+      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available', completed_tasks_30d: 7 },
       { team_id: 6, name: 'claude', runtime: 'ClaudeCode' },
       { team_id: 7, name: 'acp', runtime: 'ACP' },
       {
@@ -2811,6 +2811,10 @@ describe('Wework collaboration workspace API', () => {
       { name: 'shared', shared: true, canDelegate: true, canMaintain: true },
     ])
     expect(get).toHaveBeenCalledExactlyOnceWith('/v1/resources?catalog=agents')
+    const discovery = await api.resources!.list({ market: true, discovery: true })
+    expect(discovery.agents.map(agent => agent.name)).toEqual(['codex', 'claude', 'acp', 'shared'])
+    expect(discovery.agents[0].completedTasks30d).toBe(7)
+    expect(get).toHaveBeenLastCalledWith('/v1/resources?catalog=agents&include_activity=true')
     const project = await api.resources!.list({ market: true, projectId: 'project' })
     expect(project.agents).toEqual(agents.map(mapCollaborationOwnedAgentDto))
   })

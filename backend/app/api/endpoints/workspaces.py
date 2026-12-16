@@ -52,7 +52,7 @@ from app.services.cloud_projects.responses import (
 )
 from app.services.cloud_projects.responses import project_response as _project_response
 from app.services.cloud_projects.service import cloud_project_service
-from app.services.workspaces.agent_market import list_agent_market
+from app.services.workspaces.agent_market import add_market_activity, list_agent_market
 from app.services.workspaces.service import workspace_service
 from shared.telemetry.decorators import trace_sync
 
@@ -103,6 +103,7 @@ async def list_personal_resources(
         None,
         description="Request only the authorized entries for a collaboration picker.",
     ),
+    include_activity: bool = Query(False),
     include_readiness: bool = Query(
         True,
         description=(
@@ -129,6 +130,8 @@ async def list_personal_resources(
         agents = await run_in_threadpool_with_cleanup(
             list_agent_market, db, current_user.id, project_id
         )
+        if include_activity and project_id is None:
+            await add_market_activity(db, agents)
         return PersonalResourcesResponse(agents=agents, execution_environments=[])
     return PersonalResourcesResponse.model_validate(
         await workspace_service.list_personal_resources(

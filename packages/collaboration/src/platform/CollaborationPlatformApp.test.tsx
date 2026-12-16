@@ -1548,6 +1548,29 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(button)
     expect(manageResource).toHaveBeenCalledOnce()
   })
+  it('previews four ranked cloud agents even with only one discovery category', async () => {
+    const agents = [0, 2, 2, 1, 5].map((completedTasks30d, index) => ({
+      ...agent,
+      id: String(index),
+      category: 'other',
+      completedTasks30d,
+    }))
+    const { api } = createApi({
+      initialResources: { agents, execution_environments: [] },
+    })
+    await render(<PlatformHarness api={api} />)
+    await click(byTestId('collaboration-primary-agents'))
+    const rows = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-testid^="collaboration-agents-row-"]'),
+        row => row.dataset.testid?.split('-').pop()
+      )
+    expect(rows()).toEqual(['4', '1', '2', '3'])
+    await click(byTestId('collaboration-agents-more-other'))
+    expect(rows()).toEqual(['4', '1', '2', '3', '0'])
+    await click(byTestId('collaboration-agents-category-all'))
+    expect(rows()).toEqual(['4', '1', '2', '3'])
+  })
+
   it('shows readiness and management in the profile, keeping the card focused on delegation', async () => {
     const { api } = createApi({
       initialResources: {
@@ -1721,8 +1744,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     await click(byTestId('save-cloud-agent'))
     expect(byTestId(`collaboration-agents-row-${cloud.id}`)).toBeTruthy()
-    await click(byTestId(`collaboration-agents-profile-${local.id}`))
-    await click(byTestId(`collaboration-agent-profile-manage-${local.id}`))
+    expect(container.querySelector(`[data-testid="collaboration-agents-row-${local.id}"]`)).toBeNull()
+    await click(byTestId('collaboration-agents-scope-mine'))
+    await click(byTestId(`collaboration-agents-manage-${local.id}`))
     expect(byTestId('agent-studio-local-access')).toBeTruthy()
   })
   it.each(['teams', 'devices'] as const)('requires cloud login before creating %s', async kind => {

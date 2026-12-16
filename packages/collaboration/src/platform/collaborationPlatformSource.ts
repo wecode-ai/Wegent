@@ -99,6 +99,7 @@ export function createCollaborationPlatformSource(
   let loadRevision = 0
   const projectRetries = new Map<CollaborationDomain, () => Promise<void>>()
   let marketRevision = 0
+  let managingAgents = false
   let marketCatalog: ReturnType<typeof createAgentCatalog> | undefined
   const navigation: PlatformNavigationCache = {
     cache: { workspaces: [], projects: [] },
@@ -116,7 +117,7 @@ export function createCollaborationPlatformSource(
     const route = loadRevision
     const current = () => listeners.size > 0 && route === loadRevision && revision === marketRevision
     const { loadFailedMessage } = observation
-    void api.resources.list({ market: true }).then(
+    void api.resources.list({ market: true, discovery: !managingAgents }).then(
       response => {
         if (!current()) return
         marketCatalog ??= createAgentCatalog()
@@ -163,7 +164,10 @@ export function createCollaborationPlatformSource(
         rootView === 'projects' ||
         rootView === 'devices' ||
         rootView.startsWith('issues-'))
-    if (!market) marketCatalog = undefined
+    if (!market) {
+      marketCatalog = undefined
+      managingAgents = false
+    }
     const marketResources = marketCatalog?.snapshot
     const projectLists: ProjectLists = {}
     if (atRoot && !cachedRoot) {
@@ -771,6 +775,11 @@ export function createCollaborationPlatformSource(
     reload: () => load(true),
     async retryProjects(location: CollaborationDomain) {
       await projectRetries.get(location)?.()
+    },
+    setManagingAgents(managing: boolean) {
+      if (managingAgents === managing) return
+      managingAgents = managing
+      refreshMarket()
     },
     async refreshAfterAgentRemoval(agent: CollaborationOwnedAgent) {
       if (!marketCatalog) return
