@@ -363,3 +363,66 @@ for (const visibility of ['private', 'public'] as const) {
     }
   )
 }
+
+projectTest(
+  'a shared link explains missing access before invitation and after removal from a completed Issue',
+  async ({ page, request, browser, scheduledProject: { path } }) => {
+    const projectId = path.split('/').at(-1)!
+    const projectPath = `/api/v1/cloud-projects/${projectId}`
+    const guest = createApiClient(request)
+    const login = await guest.login(REGULAR_USER.username, REGULAR_USER.password, 1)
+    expect(login.status).toBe(200)
+    const users = await webApi<{ users: Array<{ id: number; user_name: string }> }>(
+      page,
+      `/api/users/search?q=${encodeURIComponent(REGULAR_USER.username)}`
+    )
+    const outsider = users.users.find(user => user.user_name === REGULAR_USER.username)!
+    await webApi(page, `${projectPath}/members/${outsider.id}`, { method: 'DELETE' })
+    const issue = await webApi<Resource>(page, `${projectPath}/loop-items`, {
+      method: 'POST',
+      body: { title: 'Completed private Issue', status: 'completed' },
+    })
+    const issuePath = `/api/v1/loop-items/${issue.id}`
+    const sharePath = `/collaboration/${projectId}/issues/${issue.id}`
+    const token = login.data!.access_token
+    const context = await browser.newContext({
+      storageState: buildStorageState(new URL(page.url()).origin, token, getJwtExpiryMs(token)),
+    })
+    try {
+      const visitor = await context.newPage()
+      const step = { timeout: 10_000 }
+      const expectUnavailable = async () => {
+        expect((await guest.get(issuePath)).status).toBe(404)
+        await visitor.goto(sharePath)
+        await expect(visitor.getByTestId('issue-unavailable')).toContainText(
+          /参与者|participant/,
+          step
+        )
+        await expect(visitor.getByTestId('collaboration-error')).toHaveCount(0)
+        await expect(visitor.getByTestId('issue-description-load')).toHaveCount(0)
+        await expect(visitor.getByTestId('cloud-todo-detail-title')).toHaveCount(0)
+      }
+      await expectUnavailable()
+      await page.goto(`${path}/issues/${issue.id}`)
+      const participants = await openIssueParticipants(page)
+      await participants.getByTestId('cloud-todo-add-collaborator').click(step)
+      await page.getByTestId('cloud-todo-collaborator-select').fill(outsider.user_name, step)
+      await page.getByTestId(`cloud-todo-collaborator-option-${outsider.id}`).click(step)
+      await page.getByTestId('cloud-todo-confirm-collaborator').click(step)
+      await page.getByTestId('issue-outside-collaborator-confirm').click(step)
+      await expect
+        .poll(async () => (await guest.get(issuePath)).status, {
+          ...step,
+          message: 'Invitation grants access to the completed Issue',
+        })
+        .toBe(200)
+      expect((await guest.get(projectPath)).status).toBe(404)
+      await visitor.goto(sharePath)
+      await expect(visitor.getByTestId('cloud-todo-detail-title')).toBeVisible(step)
+      await webApi(page, `${issuePath}/collaborators/${outsider.id}`, { method: 'DELETE' })
+      await expectUnavailable()
+    } finally {
+      await context.close()
+    }
+  }
+)

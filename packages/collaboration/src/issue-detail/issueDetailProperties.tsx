@@ -939,6 +939,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ))}
     </div>
   )
+  const searchParticipants = editorPort.collaborators.searchUsers ?? searchIssueUsers
   const collaboratorPickerProps = {
     members: projectMembers,
     projectMemberIds,
@@ -947,14 +948,20 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ...(item && !item.cloud_project_id ? [item.created_by_user_id] : []),
     ]),
     onAdd: addCollaborator,
-    searchUsers: editorPort.collaborators.searchUsers ?? searchIssueUsers,
+    searchUsers: searchParticipants,
     outsideLabel: item?.cloud_project_id ? outsideLabel : t('taskIssueShare.independentVisibility'),
     retryLabel: t('common.retry', '重试'),
     confirmLabel: confirmPersonLabel,
     cancelLabel: t('common.cancel', '取消'),
-    emptyLabel: t('todo.no_matching_collaborator', '没有匹配的参与者'),
+    emptyLabel: searchParticipants
+      ? t('todo.no_matching_collaborator', '未找到可添加的用户，请核对用户名或完整邮箱。')
+      : t('todo.no_matching_project_member', '未找到匹配的项目成员。'),
+    alreadyAddedLabel: t('todo.already_participating', '匹配的用户已参与此事项。'),
+    failedLabel: t('todo.add_collaborator_failed', '添加参与者失败'),
     busy: collaboratorBusy,
-    label: t('todo.select_project_member', '搜索并选择参与者'),
+    label: searchParticipants
+      ? t('todo.search_issue_users', '搜索用户名或邮箱，包括项目外用户')
+      : t('todo.select_project_member', '搜索项目成员'),
     addLabel: t('common.add', '添加'),
   }
   const participantFaces = participantDisplay?.faces ?? []

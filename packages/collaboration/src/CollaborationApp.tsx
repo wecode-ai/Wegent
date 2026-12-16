@@ -379,6 +379,27 @@ export function CollaborationApp({
     )
   }
 
+  if (selectedIssueLoad?.status === 'unavailable' && selectedIssueLoad.issueId === host.location.issueId) {
+    return (
+      <section className="collaboration-app" data-testid={collaborationTestIds.root}>
+        <div className="collaboration-empty-project" data-testid="issue-unavailable" role="status">
+          <div className="collaboration-empty-project-content">
+            <h2>{messages.issueUnavailable}</h2>
+            <p>{messages.issueUnavailableHint}</p>
+            <ControlButton
+              type="button"
+              variant="outline"
+              data-testid="issue-unavailable-home"
+              onClick={() => host.navigate({ projectId: null, issueId: null, view: 'board', rootView: 'home' })}
+            >
+              {messages.projects}
+            </ControlButton>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
   if (selectedIssue?.invited_only) {
     return (
       <InvitedIssuePanel

@@ -556,8 +556,11 @@ class LoopItemService:
         *,
         include_deleted: bool = False,
         for_update: bool = False,
+        project_id: str | None = None,
     ) -> LoopItem:
         query = db.query(LoopItem).filter(LoopItem.id == item_id)
+        if project_id is not None:
+            query = query.filter(LoopItem.cloud_project_id == project_id)
         if not include_deleted:
             query = query.filter(loop_datetime_is_unset(LoopItem.deleted_at))
         if for_update:
@@ -664,9 +667,9 @@ class LoopItemService:
         return collaborator
 
     def list_collaborators(
-        self, db: Session, item_id: str, user_id: int
+        self, db: Session, item_id: str, user_id: int, *, project_id: str | None = None
     ) -> list[dict[str, object]]:
-        item = self._get_item_row(db, item_id)
+        item = self._get_item_row(db, item_id, project_id=project_id)
         self._require_issue_access(db, item, user_id, allow_no_project=True)
         rows = (
             db.query(LoopItemCollaborator, User)
@@ -688,9 +691,15 @@ class LoopItemService:
         ]
 
     def add_collaborator(
-        self, db: Session, item_id: str, collaborator_user_id: int, user_id: int
+        self,
+        db: Session,
+        item_id: str,
+        collaborator_user_id: int,
+        user_id: int,
+        *,
+        project_id: str | None = None,
     ) -> dict[str, object]:
-        item = self._get_item_row(db, item_id, for_update=True)
+        item = self._get_item_row(db, item_id, project_id=project_id, for_update=True)
         self._require_issue_access(
             db, item, user_id, allow_no_project=True, action=IssueAction.EDIT_CONTENT
         )
@@ -698,12 +707,16 @@ class LoopItemService:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN, "Only the creator can manage invitations"
             )
-        self.ensure_collaborator(db, item, collaborator_user_id, user_id, "manual")
-        return next(
-            row
-            for row in self.list_collaborators(db, item_id, user_id)
-            if row["user_id"] == collaborator_user_id
+        project_issue = bool(item.cloud_project_id)
+        collaborator = self.ensure_collaborator(
+            db, item, collaborator_user_id, user_id, "manual"
         )
+        recipient = db.get(User, collaborator_user_id)
+        return {
+            **collaborator.__dict__,
+            "user_name": recipient.user_name,
+            "email": recipient.email if project_issue else None,
+        }
 
     @trace_sync("loop_items.create", tracer_name="backend")
     def create(
