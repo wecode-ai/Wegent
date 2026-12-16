@@ -649,7 +649,7 @@ class LoopItemService:
             item.version += 1
             item.updated_at = self._now()
         if (
-            created
+            (created or (promoted and project is not None))
             and source == "manual"
             and collaborator_user_id
             not in (
@@ -707,11 +707,24 @@ class LoopItemService:
                     # Serialize first invitations before taking a missing-row gap lock.
                     db.get(CloudProject, project.id, with_for_update=True)
                 item = db.get(LoopItem, item_id, with_for_update=True)
-            if item is not None and (
-                item.cloud_project_id != project.id
-                or not loop_datetime_value_is_unset(item.deleted_at)
-            ):
+            if item is not None and item.cloud_project_id != project.id:
                 raise HTTPException(404, "TODO not found")
+            if item is not None and not loop_datetime_value_is_unset(item.deleted_at):
+                if not (item.metadata_json or {}).get("external_index"):
+                    raise HTTPException(404, "TODO not found")
+                if not edit:
+                    return None
+                if detail["invited_only"]:
+                    raise HTTPException(404, "TODO not found")
+                item.deleted_at = None
+                external_loop_item_provider.clear_index_assignment(item)
+                item.assignee_user_id = detail["assignee_user_id"] or 0
+                item.title = detail["title"]
+                item.status = detail["status"]
+                item.priority = detail["priority"]
+                item.completed_at = external_loop_item_provider._completion_time(
+                    detail, item.status
+                )
             if edit and detail["invited_only"]:
                 invitation = (
                     db.query(LoopItemCollaborator.id)
@@ -3996,6 +4009,9 @@ class LoopItemService:
             project_id: access.project
             for project_id, access in access_by_project.items()
         }
+        invitation = (
+            invited_project_issue_filter(user_id) if participating else literal(False)
+        )
         my_work_filters = [loop_datetime_is_unset(LoopItem.deleted_at)]
         if unlinked:
             my_work_filters.extend(
@@ -4016,7 +4032,7 @@ class LoopItemService:
                 project_by_id
             ) & related_item_filter(user_id)
             if participating:
-                visible = or_(visible, invited_project_issue_filter(user_id))
+                visible = or_(visible, invitation)
             my_work_filters.append(visible)
         if created_only:
             my_work_filters.append(LoopItem.created_by_user_id == user_id)
@@ -4053,6 +4069,7 @@ class LoopItemService:
                 activity.label("cursor_updated_at"),
                 rank.label("attention_rank"),
                 priority.label("attention_priority"),
+                invitation.label("explicit_invitation"),
             )
             .filter(*my_work_filters)
             .order_by(
@@ -4082,11 +4099,19 @@ class LoopItemService:
         )
         # Keep guest summaries out of project-level projections and provider fan-out.
         page_items = items
-        items = [
-            item
-            for item in page_items
-            if not item.cloud_project_id or item.cloud_project_id in project_by_id
-        ]
+        summary_ids = set()
+        for row in rows:
+            item = row[0]
+            if not item.cloud_project_id:
+                continue
+            access = access_by_project.get(item.cloud_project_id)
+            if access is None or (
+                row.explicit_invitation
+                and access.is_viewer
+                and access.project.task_provider in {"gitlab", "github"}
+            ):
+                summary_ids.add(item.id)
+        items = [item for item in page_items if item.id not in summary_ids]
         result: list[dict[str, object]] = []
         item_ids = [item.id for item in items]
         binding_rows = (
@@ -4242,7 +4267,7 @@ class LoopItemService:
                 )
 
         for item in page_items:
-            if item.cloud_project_id and item.cloud_project_id not in project_by_id:
+            if item.id in summary_ids:
                 result.append(invited_issue_summary(item))
                 continue
             execution = executions_by_item.get(item.id)

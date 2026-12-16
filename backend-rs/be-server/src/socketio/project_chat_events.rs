@@ -252,10 +252,12 @@ pub(crate) async fn subscribe(
     };
     let room = request.subscription_room();
     let issue = request.task_id.is_some();
-    // A provider read independently authorized by membership needs no invitation.
-    let invited = access.role == "IssueManager"
-        && provider_issue.is_none()
-        && matches!(access.project.task_provider().as_str(), "github" | "gitlab");
+    let invitation_only = |access: &ProjectAccess, provider_issue: &Option<PageIssue>| {
+        access.role == "IssueManager"
+            && provider_issue.is_none()
+            && matches!(access.project.task_provider().as_str(), "github" | "gitlab")
+    };
+    let invited = invitation_only(&access, &provider_issue);
     if invited && let Some(room) = &room {
         runtime
             .emitters()
@@ -302,7 +304,7 @@ pub(crate) async fn subscribe(
         .and_then(|message| message.get("sequenceNumber"))
         .and_then(Value::as_i64)
         .unwrap_or(request.after_sequence);
-    if let Err(scope) = require_comment_scope(
+    let (final_access, final_issue) = match require_comment_scope(
         state,
         user_id,
         &request.project_id,
@@ -311,14 +313,19 @@ pub(crate) async fn subscribe(
     )
     .await
     {
-        return Ok(rollback(scope.ack()));
-    }
+        Ok(scope) => scope,
+        Err(scope) => return Ok(rollback(scope.ack())),
+    };
     let reply = Reply::payload(json!({
         "ok": true,
         "result": { "messages": messages, "currentUserId": user_id.to_string(), "latestSequence": latest_sequence },
     }));
     Ok(match room {
         Some(room) if !issue => reply.join(room),
+        Some(room) if invitation_only(&final_access, &final_issue) => {
+            reply.join(super::issue_room_access::invitation_room(&room))
+        }
+        Some(room) if invited => reply.leave(super::issue_room_access::invitation_room(&room)),
         _ => reply,
     })
 }

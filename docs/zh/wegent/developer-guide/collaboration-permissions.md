@@ -257,7 +257,7 @@ ACP 主助理会话沿用可信 owner 轮次准入。Executor 仅在直接消息
 
 项目可编辑者邀请项目外活跃用户时，只为目标 Issue 保存显式参与者关系。所有共享项目使用同一授权范围。GitLab 和 GitHub 需先校验实时事项可见性，首次邀请时在同一事务内创建缺失的本地索引和参与者记录。受邀者可阅读、评论、编辑正文和状态、使用该来源支持的附件。项目凭据只由服务端使用。外部负责人快照、任务绑定和历史记录不能替代显式邀请。
 
-邀请不授予项目、同级或父子事项、仓库、配置及执行权限。“我参与的”只返回授权事项摘要，打开时重新校验。撤销后，若无其他授权，详情、讨论和附件均不可访问。项目、唯一父空间和用户必须仍有效。契约测试见 `test_issue_explicit_invitations.py` 和 `project-issue-invitations.spec.ts`。后者的 GitLab 和 GitHub 场景使用外部 HTTP 协议测试服务。
+邀请不授予项目、同级或父子事项、仓库、配置及执行权限。“我参与的”只返回授权事项摘要，打开时重新校验。撤销后，若无其他授权，详情、讨论和附件均不可访问。项目、唯一父空间和用户必须仍有效。契约测试见 `test_issue_explicit_invitations.py` 和 `project-issue-invitations.spec.ts`。GitLab 和 GitHub 的协议集成用例在 `project-issue-invitations.protocol.spec.ts` 中使用外部 HTTP 测试服务。
 
 ## 归属与角色
 

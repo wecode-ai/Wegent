@@ -284,7 +284,7 @@ Background contexts and auxiliary tasks are isolated by binding generation, so l
 
 Inviting an active user records an explicit relationship to one Issue in any shared project. GitLab and GitHub check live visibility before the first invitation creates a missing index row and the invitation in one transaction. Guests can read, discuss, edit content and status, and use attachments supported by the provider. Provider credentials remain server-side. External assignee snapshots, task bindings and history cannot substitute for an explicit invitation.
 
-The invitation grants no project, sibling, parent, child, repository, configuration or execution access. Participating lists expose a summary and opening it rechecks authorization. Revocation removes detail, discussion and attachment access unless independently authorized. The project, unique parent workspace and user must remain active. See `test_issue_explicit_invitations.py` and `project-issue-invitations.spec.ts`. GitLab and GitHub scenarios use the external HTTP protocol fixture.
+The invitation grants no project, sibling, parent, child, repository, configuration or execution access. Participating lists expose a summary and opening it rechecks authorization. Revocation removes detail, discussion and attachment access unless independently authorized. The project, unique parent workspace and user must remain active. See `test_issue_explicit_invitations.py` and `project-issue-invitations.spec.ts`. GitLab and GitHub protocol integration scenarios in `project-issue-invitations.protocol.spec.ts` use the external HTTP fixture.
 
 ## Roles and inheritance
 

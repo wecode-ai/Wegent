@@ -26,7 +26,12 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.provider_credentials import decrypt_provider_token
 from app.models.cloud_project import CloudProject
-from app.models.delivery import LoopItem, ProjectChatAgent, loop_datetime_value_is_unset
+from app.models.delivery import (
+    LoopItem,
+    LoopItemCollaborator,
+    ProjectChatAgent,
+    loop_datetime_value_is_unset,
+)
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.user import User
@@ -869,7 +874,7 @@ class ExternalLoopItemProvider:
         if "status" in dumped:
             payload["state"] = self._open_state(project)
         issue = current if not payload else self._update_issue(project, number, payload)
-        if {"title", "description", "status"} & dumped.keys():
+        if {"title", "description", "status", "priority"} & dumped.keys():
             row = persist_external_badge_source(
                 db,
                 project_id=str(project.id),
@@ -879,9 +884,9 @@ class ExternalLoopItemProvider:
             )
             if row is not None:
                 row.title = str(issue.get("title") or item_id)
-                row.status = self._status(
-                    self._labels(issue), str(issue.get("state") or "")
-                )
+                labels = self._labels(issue)
+                row.priority = self._priority(labels)
+                row.status = self._status(labels, str(issue.get("state") or ""))
                 row.completed_at = self._completion_time(issue, row.status)
             db.commit()
         if payload:
@@ -1285,7 +1290,7 @@ class ExternalLoopItemProvider:
                 user_id=user_id,
             )
         else:
-            self._soft_delete_index_row(db, item_id)
+            self._unassign_index_row(db, item_id)
         db.commit()
         if cancelled_runs:
             from app.services.loop_item_executions.cancellation import (
@@ -1784,15 +1789,32 @@ class ExternalLoopItemProvider:
         )
 
     @staticmethod
-    def _soft_delete_index_row(db: Session, item_id: str) -> None:
-        """Archive the index row when an external task is unassigned."""
+    def clear_index_assignment(row: LoopItem) -> None:
+        row.assignee_user_id = 0
+        row.assignee_agent_id = ""
+        row.assignee_team_id = None
+        metadata = dict(row.metadata_json or {})
+        metadata.pop("collaboration_group", None)
+        metadata.pop("collaboration_group_assignment_key", None)
+        row.metadata_json = metadata
+
+    @classmethod
+    def _unassign_index_row(cls, db: Session, item_id: str) -> None:
+        """Retain the live Issue when its index also anchors invitations."""
 
         from app.services.loop_item_executions.service import utcnow
 
-        row = db.get(LoopItem, item_id)
+        row = db.get(LoopItem, item_id, with_for_update=True)
         if row is None:
             return
-        row.deleted_at = utcnow()
+        cls.clear_index_assignment(row)
+        invited = (
+            db.query(LoopItemCollaborator.id)
+            .filter_by(loop_item_id=item_id, source="manual")
+            .with_for_update()
+            .first()
+        )
+        row.deleted_at = utcnow() if invited is None else None
 
     def approve_run(
         self,
@@ -1915,7 +1937,11 @@ class ExternalLoopItemProvider:
     def _completion_time(issue: dict[str, Any], status: str) -> datetime | None:
         if status != "completed":
             return None
-        value = issue.get("closed_at") or issue.get("updated_at")
+        value = (
+            issue.get("completed_at")
+            or issue.get("closed_at")
+            or issue.get("updated_at")
+        )
         if not value:
             return datetime.now(timezone.utc).replace(tzinfo=None)
         return (

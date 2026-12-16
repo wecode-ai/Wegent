@@ -37,6 +37,13 @@ def invited_issue_summary(item: LoopItem) -> dict[str, object]:
         "current_delivery_id": None,
         "parent_id": None,
         "invited_only": True,
+        "can_edit": True,
+        "permissions": {
+            "edit_content": True,
+            "comment": True,
+            "assign": False,
+            "execute": False,
+        },
         "detail_loaded": False,
         "has_active_task": False,
     }
