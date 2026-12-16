@@ -16,7 +16,10 @@ import {
 } from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
-import type { ModelSelectorCloseReason, ParallelModelSelection } from '../controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '../controls/model-selector-types'
 
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
@@ -36,6 +39,7 @@ export interface ComposerToolbarProps {
   translate: CollaborationTranslate
   hideFeatureActions?: boolean
   showActionHints?: boolean
+  showPermissionSummary?: boolean
   renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
   renderTrailingActions?: (compact: boolean) => ReactNode
   contextUsageIndicator?: ReactNode
@@ -96,6 +100,7 @@ export function ComposerToolbar({
   renderTrailingActions,
   hideFeatureActions = false,
   showActionHints = false,
+  showPermissionSummary = showActionHints,
   contextUsageIndicator,
   workspaceMenu,
   renderModelSelector,
@@ -202,14 +207,16 @@ export function ComposerToolbar({
     showExecutionTools && selectedPermissionControls ? (
       <PermissionModeSelector
         translate={t}
-        iconOnly={!showActionHints}
-        showSummary={showActionHints}
+        iconOnly={!showPermissionSummary}
+        showSummary={showPermissionSummary}
         density="dense"
         {...selectedPermissionControls}
         supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
         supportedCommandApprovals={commandApprovals}
         onCommandApprovalChange={
-          commandApprovals?.length === 0 ? undefined : selectedPermissionControls.onCommandApprovalChange
+          commandApprovals?.length === 0
+            ? undefined
+            : selectedPermissionControls.onCommandApprovalChange
         }
         disabled={disabled || selectedPermissionControls.disabled}
       />
