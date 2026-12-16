@@ -64,14 +64,16 @@ fn subscription_completion_validates_the_root_session_and_ignores_child_failure(
     assert_eq!(
         summary.outcome,
         ExecutionOutcome::Completed {
-            content: "Ready".into()
+            content: String::new()
         }
     );
     assert_eq!(summary.final_report.as_deref(), Some("Ready"));
+    assert!(completed_with_content(&summary));
 
     let summary = claude_launch_summary_with_report(&request, &stdout, Some("other"), true);
     assert!(matches!(summary.outcome, ExecutionOutcome::Failed { .. }));
     assert!(summary.final_report.is_none());
+    assert!(!completed_with_content(&summary));
 }
 
 #[test]

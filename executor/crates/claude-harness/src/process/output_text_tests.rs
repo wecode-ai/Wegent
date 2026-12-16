@@ -112,85 +112,23 @@ async fn native_partial_text_and_thinking_are_emitted_before_snapshots_and_eof()
 }
 
 #[tokio::test]
-async fn a_subscription_report_from_a_different_bound_session_is_not_displayed() {
-    let mut stdout = String::new();
-    for (id, report) in [
-        ("other-session", "Unrelated"),
-        ("expected-session", "Ready"),
-    ] {
-        stdout.push_str(
-            &json!({
-                "type": "result", "subtype": "success", "is_error": false,
-                "session_id": id, "structured_output": {"final_report": report}
-            })
-            .to_string(),
-        );
-        stdout.push('\n');
-    }
+async fn structured_report_receipts_are_not_displayed_by_the_stdout_reader() {
+    let report = json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output":{"final_report":"Ready"}})
+    .to_string();
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let outcome = read_streaming_stdout(
-        stdout.as_bytes(),
+        report.as_bytes(),
         RecordingSink(sender),
         ResponsesEventBuilder::new("1", "2", "test"),
         ("1".into(), "2".into()),
-        StreamingOutputOptions {
-            captures_subscription_report: true,
-            expected_report_session: Some("expected-session".into()),
-            ..Default::default()
-        },
+        StreamingOutputOptions::default(),
         None,
         None,
     )
     .await;
     assert!(matches!(outcome, StreamingStdoutOutcome::Success(_)));
-    let mut visible = String::new();
-    while let Ok(event) = receiver.try_recv() {
-        if event.event_type == "response.output_text.delta" {
-            visible.push_str(event.data["delta"].as_str().unwrap());
-        }
-    }
-    assert_eq!(visible, "Ready");
-}
-
-#[tokio::test]
-async fn a_subscription_report_already_displayed_beyond_the_prefix_is_not_repeated() {
-    let prefix = "x".repeat(64 * 1024);
-    let report = "报告已完成";
-    let assistant = |text: &str| {
-        json!({"type":"assistant","message":{"role":"assistant",
-            "content":[{"type":"text","text":text}]}})
-    };
-    let stdout = [
-        assistant(&prefix),
-        assistant("报告"),
-        assistant("已完成"),
-        json!({"type":"result","subtype":"success","is_error":false,
-            "structured_output":{"final_report":report}}),
-    ]
-    .map(|event| event.to_string())
-    .join("\n");
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    let outcome = read_streaming_stdout(
-        stdout.as_bytes(),
-        RecordingSink(sender),
-        ResponsesEventBuilder::new("1", "2", "test"),
-        ("1".into(), "2".into()),
-        StreamingOutputOptions {
-            captures_subscription_report: true,
-            ..Default::default()
-        },
-        None,
-        None,
-    )
-    .await;
-    assert!(matches!(outcome, StreamingStdoutOutcome::Success(_)));
-    let mut visible = String::new();
-    while let Ok(event) = receiver.try_recv() {
-        if event.event_type == "response.output_text.delta" {
-            visible.push_str(event.data["delta"].as_str().unwrap());
-        }
-    }
-    assert_eq!(visible, format!("{prefix}{report}"));
+    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]

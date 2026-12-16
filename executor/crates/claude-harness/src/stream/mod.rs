@@ -535,15 +535,6 @@ pub(crate) fn collect_stream_summary(
                     message: "Claude stdout ended before result message".to_owned(),
                 }
             } else {
-                if let Some(report) = &final_report {
-                    if !final_text.contains(report.as_str()) {
-                        final_text = if final_text.is_empty() {
-                            report.clone()
-                        } else {
-                            format!("{report}\n\n{final_text}")
-                        };
-                    }
-                }
                 ExecutionOutcome::Completed {
                     content: final_text,
                 }
@@ -562,10 +553,7 @@ pub(crate) fn collect_stream_summary(
     }
 }
 
-pub(crate) fn submitted_report<'a>(
-    result: &'a Value,
-    tasks: &ClaudeAsyncTaskTracker,
-) -> Option<&'a str> {
+fn submitted_report<'a>(result: &'a Value, tasks: &ClaudeAsyncTaskTracker) -> Option<&'a str> {
     if !is_root_result(result)
         || result["subtype"] != "success"
         || result["is_error"] != false

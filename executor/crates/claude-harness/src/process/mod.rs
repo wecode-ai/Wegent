@@ -50,7 +50,6 @@ mod claude_resume;
 mod journal;
 mod manager;
 mod protected_claude;
-mod report_text;
 pub use manager::ManagerOperations;
 pub use protected_claude::{ProtectedClaudeLaunch, ProtectedClaudeOutcome};
 use wegent_runtime_logging::native_stdout as debug_stdout;
@@ -93,18 +92,11 @@ struct ClaudeOutputTextState {
     offset: usize,
     segment_start: usize,
     segment_count: usize,
-    subscription_text: Option<report_text::VisibleReportText>,
 }
 
 type SharedOutputText = Arc<Mutex<ClaudeOutputTextState>>;
 
 impl ClaudeOutputTextState {
-    fn observe_visible_text(&mut self, text: &str) {
-        if let Some(visible_text) = self.subscription_text.as_mut() {
-            visible_text.observe(text);
-        }
-    }
-
     fn item_id(&mut self, task_id: &str, subtask_id: &str) -> String {
         if let Some(item_id) = self.item_id.as_ref() {
             return item_id.clone();
@@ -148,13 +140,43 @@ impl<S> FollowUpCommandRunner<S>
 where
     S: EventSink,
 {
-    fn finish(&self, summary: crate::stream::ClaudeStreamSummary) -> ExecutionOutcome {
-        if matches!(&summary.outcome, ExecutionOutcome::Completed { .. }) {
-            if let (Self::Streaming { builder, .. }, Some(report)) = (self, summary.final_report) {
-                builder.record_final_report(report);
-            }
+    async fn finish(&self, summary: crate::stream::ClaudeStreamSummary) -> ExecutionOutcome {
+        let mut outcome = summary.outcome;
+        let (
+            Self::Streaming {
+                sink,
+                builder,
+                task_id,
+                subtask_id,
+                output_text: Some(output_text),
+                ..
+            },
+            ExecutionOutcome::Completed { content },
+            Some(report),
+        ) = (self, &mut outcome, summary.final_report)
+        else {
+            return outcome;
+        };
+        let mut state = std::mem::take(&mut *output_text.lock().unwrap());
+        state.finish_segment();
+        let dispatcher = StreamingEventDispatcher::new(sink.clone());
+        emit_claude_output_text(
+            &dispatcher,
+            builder,
+            &report,
+            &mut state,
+            task_id,
+            subtask_id,
+        );
+        dispatcher
+            .compact_pending_and_flush(task_id, subtask_id)
+            .await;
+        if !content.is_empty() {
+            content.push_str("\n\n");
         }
-        summary.outcome
+        content.push_str(&report);
+        builder.record_final_report(report);
+        outcome
     }
 
     fn summarize(
@@ -216,7 +238,7 @@ fn uses_subscription_report(request: &ExecutionRequest) -> bool {
 const SUBSCRIPTION_REPORT_SCHEMA: &str = r#"{"type":"object","properties":{"final_report":{"type":"string"}},"additionalProperties":false}"#;
 
 fn subscription_report_spec(mut spec: CommandSpec) -> CommandSpec {
-    const INSTRUCTION: &str = "For this subscription, submit the complete business report once via the structured final_report field after all required work is done. Preserve the report's final notification directive, if any. If you also show the report in chat, use identical text. Leave the field out for drafts, progress, and follow-ups from tool or monitor notifications after the report.";
+    const INSTRUCTION: &str = "For this subscription, submit the complete business report only in the structured final_report field after all required work is done. Preserve the report's final notification directive, if any. The executor displays the report in chat. Keep ordinary assistant text for progress and follow-up messages, without repeating the report. Leave final_report out of drafts, progress, and later tool or monitor notifications.";
     if let Some(index) = spec
         .args()
         .windows(2)
@@ -500,7 +522,7 @@ impl AgentEngine for StreamProcessEngine {
                         )
                         .await
                     } else {
-                        follow_up_runner.finish(summary)
+                        follow_up_runner.finish(summary).await
                     }
                 }
                 CommandOutcome::Failure { stderr, stdout, .. } => {
@@ -547,7 +569,7 @@ impl AgentEngine for StreamProcessEngine {
                                     )
                                     .await
                                 } else {
-                                    runner.finish(summary)
+                                    runner.finish(summary).await
                                 }
                             }
                             CommandOutcome::Failure { stderr, stdout, .. } => {
@@ -697,17 +719,17 @@ async fn handle_deferred_mcp_loop(
 
     loop {
         let Some(deferred_tool_use) = summary.deferred_tool_use.clone() else {
-            return runner.finish(summary);
+            return runner.finish(summary).await;
         };
         let answered_tool_use_id = answered_interactive_form_tool_use_id(&request);
         if answered_tool_use_id.as_deref() == Some(deferred_tool_use.id.as_str())
             && wegent_mcp_runtime::interactive_mcp::is_interactive_form_tool(
                 &deferred_tool_use.name,
             )
-            && completed_with_content(&summary.outcome)
+            && completed_with_content(&summary)
         {
             log_executor_event("ignoring stale deferred form after answer", &fields);
-            return runner.finish(summary);
+            return runner.finish(summary).await;
         }
         if !stale_answer_defer_drained
             && answered_tool_use_id.as_deref() == Some(deferred_tool_use.id.as_str())
@@ -805,7 +827,7 @@ async fn handle_deferred_mcp_loop(
                             agent_session::save_session_id(&request, session_id);
                         }
                         if summary.deferred_tool_use.is_none() {
-                            return runner.finish(summary);
+                            return runner.finish(summary).await;
                         }
                     }
                     CommandOutcome::Failure { stderr, stdout, .. } => {
@@ -833,8 +855,9 @@ fn without_mcp_tools(mut spec: CommandSpec, server: &str) -> CommandSpec {
     }
 }
 
-fn completed_with_content(outcome: &ExecutionOutcome) -> bool {
-    matches!(outcome, ExecutionOutcome::Completed { content } if !content.trim().is_empty())
+fn completed_with_content(summary: &crate::stream::ClaudeStreamSummary) -> bool {
+    matches!(&summary.outcome, ExecutionOutcome::Completed { content }
+        if summary.final_report.is_some() || !content.trim().is_empty())
 }
 
 fn answered_interactive_form_tool_use_id(request: &ExecutionRequest) -> Option<String> {

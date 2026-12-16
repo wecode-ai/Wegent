@@ -479,12 +479,7 @@ async fn stream_process_engine_ignores_root_text_while_async_agent_is_running() 
 
 #[tokio::test]
 async fn subscription_completion_preserves_the_agent_report_after_a_monitor_notice() {
-    assert_subscription_report_delivery(false).await;
-}
-
-#[tokio::test]
-async fn subscription_completion_deduplicates_report_text_in_a_tool_use_message() {
-    assert_subscription_report_delivery(true).await;
+    assert_subscription_report_delivery().await;
 }
 
 #[tokio::test]
@@ -662,31 +657,15 @@ printf '%s\n' "$initial""#,
         .iter()
         .filter(|event| event.event_type == "response.output_text.delta")
         .collect();
-    assert_eq!(deltas[0].data["delta"], report);
-    if let Some(replacement) = retry_report.filter(|text| !text.is_empty() && *text != report) {
-        assert_eq!(deltas.len(), 2);
-        assert_eq!(deltas[1].data["delta"], replacement);
-        assert_ne!(deltas[0].data["item_id"], deltas[1].data["item_id"]);
-        assert!(deltas[1].data["offset"].as_u64() > deltas[0].data["offset"].as_u64());
-    } else {
-        assert_eq!(deltas.len(), 1);
-    }
-    if let Some(retry_report) = retry_report {
-        if retry_report.is_empty() {
-            assert_ne!(content, report);
-            assert_eq!(
-                builder.response_completed(&content).data["response"]["final_report"],
-                report
-            );
-        } else {
-            assert_eq!(content, retry_report);
-        }
-    } else {
-        assert_eq!(content, report);
-    }
+    let accepted_report = retry_report
+        .filter(|text| !text.is_empty())
+        .unwrap_or(report);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].data["delta"], accepted_report);
+    assert_eq!(content, accepted_report);
 }
 
-async fn assert_subscription_report_delivery(report_already_visible: bool) {
+async fn assert_subscription_report_delivery() {
     let report = "Playback normal.\n【静默】";
     let follow_up = "The monitor expired.";
     let assistant = |text: &str| {
@@ -726,16 +705,6 @@ async fn assert_subscription_report_delivery(report_already_visible: bool) {
         json!({"type":"system","subtype":"task_notification","status":"completed",
             "task_id":"monitor-1","tool_use_id":"Monitor_0"}),
     ];
-    if report_already_visible {
-        frames.push(json!({
-            "type": "assistant",
-            "message": {"id":"report-and-tool", "role":"assistant", "content":[
-                {"type":"text","text":report},
-                {"type":"tool_use","id":"structured","name":"StructuredOutput",
-                    "input":{"final_report":report}}
-            ]}
-        }));
-    }
     frames.extend([
         result("", notification.clone(), json!({"final_report":report})),
         assistant(follow_up),
@@ -772,7 +741,7 @@ async fn assert_subscription_report_delivery(report_already_visible: bool) {
     let ExecutionOutcome::Completed { content } = outcome else {
         panic!("Expected a completed subscription, got {outcome:?}");
     };
-    assert!(content.starts_with(report) && content.ends_with(follow_up));
+    assert_eq!(content, format!("{follow_up}\n\n{report}"));
     let events = events.lock().await;
     let visible_reports = events
         .iter()
@@ -785,15 +754,12 @@ async fn assert_subscription_report_delivery(report_already_visible: bool) {
     let mut output = events
         .iter()
         .filter(|event| event.event_type == "response.output_text.delta");
-    if !report_already_visible {
-        let report_delta = output.next().unwrap();
-        assert_eq!(report_delta.data["delta"], report);
-        let monitor_delta = output.next().unwrap();
-        assert_eq!(monitor_delta.data["delta"], follow_up);
-        assert_ne!(report_delta.data["item_id"], monitor_delta.data["item_id"]);
-    } else {
-        assert_eq!(output.next().unwrap().data["delta"], follow_up);
-    }
+    let monitor_delta = output.next().unwrap();
+    assert_eq!(monitor_delta.data["delta"], follow_up);
+    let report_delta = output.next().unwrap();
+    assert_eq!(report_delta.data["delta"], report);
+    assert_ne!(report_delta.data["item_id"], monitor_delta.data["item_id"]);
+    assert!(report_delta.data["offset"].as_u64() > monitor_delta.data["offset"].as_u64());
     assert!(output.next().is_none());
     let event = builder.response_completed(&content);
     assert_eq!(event.data["response"]["final_report"], report);
