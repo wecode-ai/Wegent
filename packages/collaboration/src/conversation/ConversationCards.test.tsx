@@ -2,6 +2,7 @@
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { browserMarkdownServices } from '../markdown/MarkdownServices'
 import { WindowedMarkdownChunk } from "../markdown/WindowedMarkdownChunk";
 import {
   createMarkdownWindowingScope,
@@ -469,6 +470,35 @@ describe("shared conversation cards without Electron", () => {
     }
   });
 
+  it('copies the live range across messages without claiming editor or cleared selections', () => {
+    container.innerHTML = '<article>first</article><article>second</article><textarea></textarea>'
+    const [first, second] = container.querySelectorAll('article')
+    const selection = document.getSelection()!
+    const state = createMessageTextSelectionState('conversation', false, true)
+    const detach = state.attach(container)
+    document.addEventListener('copy', state.copy)
+    const setData = vi.fn()
+    function copy(target: EventTarget) {
+      const event = new Event('copy', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { setData } })
+      target.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    try {
+      selection.setBaseAndExtent(first.firstChild!, 3, second.firstChild!, 3)
+      expect(copy(document)).toBe(true)
+      expect(setData).toHaveBeenCalledWith('text/plain', selection.toString())
+      expect(copy(container.querySelector('textarea')!)).toBe(false)
+      selection.removeAllRanges()
+      expect(copy(document)).toBe(false)
+      expect(setData).toHaveBeenCalledOnce()
+    } finally {
+      document.removeEventListener('copy', state.copy)
+      selection.removeAllRanges()
+      detach()
+    }
+  })
+
   it("extracts code selection without code toolbar text or embedded theme CSS", () => {
     container.innerHTML = '<article data-message-id="code-source"><div data-message-selectable-text><p>The path is:</p><div data-testid="markdown-code-block"><div><span data-testid="markdown-code-block-language">plaintext</span><button>Copy code</button></div><style data-pierre-code-theme>.pierre-code-block { color: red }</style><pre><code><span>/Users</span><span>/axb/work</span></code></pre></div></div></article>';
     const code = container.querySelector('code')!;
@@ -713,17 +743,32 @@ describe("shared conversation cards without Electron", () => {
     expect(element("task-issue-share-whole-message").getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("keeps selection actions themed, localized and bound to real callbacks", () => {
+  it("keeps selection actions themed, localized and bound to real callbacks", async () => {
+    const copy = vi
+      .spyOn(browserMarkdownServices, 'copyText')
+      .mockRejectedValueOnce(new Error('denied'))
+      .mockResolvedValueOnce(undefined)
     const add = vi.fn();
     const share = vi.fn();
     render(
       <SelectionActionsPopover
         position={{ left: 50, top: 80 }}
+        selectedText={'  selected\ntext'}
         onAddToConversation={add}
         onShareAsIssue={share}
       />,
     );
     const popup = element("message-selection-actions");
+    try {
+      const button = element('copy-selection-button')
+      await act(async () => button.click())
+      expect(button.textContent).toContain('Copy failed')
+      await act(async () => button.click())
+      expect(copy).toHaveBeenCalledWith('  selected\ntext')
+      expect(button.textContent).toBe('Copied')
+    } finally {
+      copy.mockRestore()
+    }
     expect(popup.dataset.theme).toBe("dark");
     expect(popup.style.left).toBe("50px");
     expect(container.contains(popup)).toBe(false);

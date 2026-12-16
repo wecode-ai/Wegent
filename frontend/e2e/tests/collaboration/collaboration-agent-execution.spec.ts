@@ -656,7 +656,7 @@ test.describe('Collaboration agent execution', () => {
     const displayName = 'Wegent capability agent'
     await page.goto(`/collaboration/workspaces/${workspace!.id}/projects/${projectId}`)
     await selectCollaborationProjectView(page, 'manage')
-    await page.getByTestId('collaboration-project-settings-agents').click()
+    await page.getByTestId('collaboration-project-settings-members').click()
     await expect(page.getByTestId('project-agent-config')).toBeVisible()
     await page.getByTestId('project-agent-add').click()
     await expect(page.getByTestId('project-agent-dialog')).toBeVisible()
@@ -692,9 +692,15 @@ test.describe('Collaboration agent execution', () => {
           'Use the configured Skill and plugin before completing the Issue.',
         ].join(' ')
       )
+    await page.getByTestId('web-agent-mcp-add').click()
+    await page.getByTestId('web-agent-mcp-mode-json').click()
     await page
       .getByTestId('web-agent-mcp')
       .fill(JSON.stringify({ [MCP_SERVER_NAME]: providerNativeMcpServer() }))
+    await page.getByTestId('web-agent-mcp-apply').click()
+    await expect(
+      page.getByTestId('web-agent-mcp-services').getByText(MCP_SERVER_NAME, { exact: true })
+    ).toBeVisible()
     await capture(page, test.info(), 'wegent-00-agent-capabilities-selected')
     await page.getByTestId('web-agent-resource-create').click()
     await expect(page.getByTestId('web-agent-resource-creator')).toHaveCount(0)

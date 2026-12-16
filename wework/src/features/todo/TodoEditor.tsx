@@ -553,7 +553,6 @@ export function TodoEditor(props: TodoEditorProps) {
       <SharedIssueDetailEditor
         {...commonProps}
         mode="edit"
-        desktopIssueLayout
         item={props.item as SharedEditorIssue}
         editable={canEditProjectSpaceIssue({
           ...props.item,

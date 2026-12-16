@@ -1554,7 +1554,7 @@ describe('runtimeConversationCache', () => {
       deliveryMode: 'guidance' as const,
       createdAt: '2026-07-27T00:00:01.000Z',
     }
-    appendOptimisticRuntimeConversationGuidance(address, 'subtask-1', guidance)
+    appendOptimisticRuntimeConversationGuidance(address, 'subtask-1', guidance, 'steer')
     cacheRuntimeConversationQueuedMessages(address, [guidance])
     settleRuntimeConversationGuidance(address, {
       taskId: address.taskId,
@@ -1622,6 +1622,11 @@ describe('runtimeConversationCache', () => {
     applyRuntimeConversationAction(address, {
       type: 'assistant_started',
       taskId: address.taskId,
+      subtaskId: 'previous-turn',
+    })
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
       subtaskId: 'subtask-1',
     })
     applyRuntimeConversationAction(address, {
@@ -1644,7 +1649,7 @@ describe('runtimeConversationCache', () => {
       },
     ])
 
-    settleRuntimeConversationGuidance(address, {
+    const settled = settleRuntimeConversationGuidance(address, {
       taskId: address.taskId,
       deviceId: address.deviceId,
       subtaskId: 'subtask-1',
@@ -1654,11 +1659,23 @@ describe('runtimeConversationCache', () => {
       appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
     })
 
+    // A late turn/steer receipt must not revert this applied item to pending.
+    expect(settled).toBeTruthy()
+    const listener = vi.fn()
+    const unsubscribe = subscribeRuntimeConversation(address, listener)
+    try {
+      appendOptimisticRuntimeConversationGuidance(address, 'subtask-1', settled!, 'steer')
+      appendOptimisticRuntimeConversationGuidance(address, 'previous-turn', settled!, 'steer')
+      expect(listener).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+    }
     const guidanceMessages = getRuntimeConversationMessages(address).filter(
       message => message.id === 'client-guidance-1'
     )
     expect(guidanceMessages).toHaveLength(1)
     expect(guidanceMessages[0]).toMatchObject({
+      status: 'done',
       runtimeGuidance: true,
       subtaskId: 'subtask-1',
       turnId: 'subtask-1',

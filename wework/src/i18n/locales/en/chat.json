@@ -133,6 +133,9 @@
     "reconnecting": "Reconnecting…"
   },
   "assistant_status": {
+    "persistent_working": "Persistent mode elapsed time",
+    "persistent_sleeping": "Persistent mode sleep time remaining",
+    "sleeping": "Sleeping",
     "working": "Working",
     "working_for": "Working for {{duration}}",
     "worked_for": "Worked for {{duration}}",

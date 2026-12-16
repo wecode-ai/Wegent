@@ -465,6 +465,11 @@ it.each(['local', 'cloud'] as const)(
       location === 'local' ? services().deliveryApi! : workbenchServices.deliveryApi!
     const listProjects = vi.fn(async () => ({ items: [initialProject] }))
     sourceApi.listCloudProjects = listProjects
+    sourceApi.getCloudProject = vi.fn(async (id: string | number) => {
+      if (String(id) === resolvedProject.id) return resolvedProject
+      if (String(id) === initialProject.id) return initialProject
+      throw new Error('Project was not found')
+    })
     sourceApi.getLoopItem = vi.fn(async () => resolvedItem)
     sourceApi.listLoopItems = vi.fn(async projectId => ({
       items: String(projectId) === resolvedProject.id ? [resolvedItem] : [item],

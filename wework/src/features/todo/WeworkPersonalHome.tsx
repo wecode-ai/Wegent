@@ -25,7 +25,7 @@ import {
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Circle, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
+import { ArrowLeft, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
 import {
   useCallback,
   useId,
@@ -40,6 +40,7 @@ import {
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
 import {
   PersonalHome,
+  PersonalIssueStatusIcon,
   isPersonalHomeProgrammaticScroll,
   setPersonalHomeScrollTop,
   usePersonalHomeIssues,
@@ -96,6 +97,7 @@ export function WeworkPersonalHome({
   createIssue,
   renderIssueDetail,
   onOpenProjectIssue,
+  onSearchIssues,
   conversation,
   createdIssue,
   onCreatedIssueHandled,
@@ -118,11 +120,14 @@ export function WeworkPersonalHome({
   onCreatedIssueHandled?(key: string): void
   renderIssueDetail(context: PersonalHomeIssueDetailContext): ReactNode
   onOpenProjectIssue?(projectId: string, issueId: string): void
+  onSearchIssues?(): void
   conversation(active: boolean, work: PersonalHomeCollaborationWork): ReactNode
 }) {
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
   const panelId = useId()
+  // Mount the project editor on demand, then keep local drafts and attachments across toggles.
+  const [composerOpen, setComposerOpen] = useState<boolean>()
   const composerRegion = useRef<HTMLDivElement>(null)
   const composerFocusTarget = useMemo(
     () => ({
@@ -136,7 +141,9 @@ export function WeworkPersonalHome({
             taskMode
               ? '[data-testid="personal-home-task-content"]'
               : '[data-testid="collaboration-home-issue-content"]'
-          ) ?? null
+          ) ??
+          region?.querySelector<HTMLElement>('[data-testid="collaboration-first-issue-create"]') ??
+          null
         )
       },
     }),
@@ -146,7 +153,7 @@ export function WeworkPersonalHome({
     () => composerFocusTarget.current?.focus(),
     [composerFocusTarget]
   )
-  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: Boolean(entryRequestKey) })
+  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: composerOpen === true })
   const [showCompleted, setShowCompleted] = useState(false)
   const [assignedOnly, setAssignedOnly] = useState(true)
   const [order, setOrder] = useState<PersonalHomeIssueOrder>('attention')
@@ -357,9 +364,9 @@ export function WeworkPersonalHome({
       createdIssue.project.project_store === 'local'
         ? (localUserIds ?? [userId])
         : [createdIssue.project.current_user_id ?? userId]
-    const scope =
-      assignedOnly && ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
+    const scope = ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
     setAssignedOnly(scope)
+    setShowCompleted(false)
     setRecentCreation({
       issueId: createdIssue.issue.id,
       projectId: createdIssue.issue.cloud_project_id,
@@ -390,7 +397,6 @@ export function WeworkPersonalHome({
       setWorkspaceFocus({ target: next === 'stand-in' ? 'list' : 'detail' })
     }
   }
-  const firstUse = !projects.length && !independent?.api
   const handleViewportScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget
     if (isPersonalHomeProgrammaticScroll(el)) return
@@ -416,29 +422,35 @@ export function WeworkPersonalHome({
         data-testid="personal-home"
       >
         <PersonalHome
+          workbench
+          onSearchIssues={onSearchIssues}
           composerRegion={composerRegion}
+          composerOpen={composerOpen}
+          onToggleComposer={() => setComposerOpen(open => !open)}
           focusComposer={focusComposer}
           createIssue={createIssue}
-          firstUse={firstUse}
           setAssignedOnly={setAssignedOnly}
           setShowCompleted={setShowCompleted}
           setOrder={setOrder}
           headerAction={
             <ControlButton
-              variant="unstyled"
+              variant="ghost"
+              size="icon"
               type="button"
               data-testid="personal-home-toggle-sidebar"
+              aria-label={t(
+                sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar'
+              )}
               aria-expanded={!sidebarCollapsed}
               aria-controls={`${panelId}-sidebar`}
               onClick={() => setSidebarCollapsed(value => !value)}
-              className="hidden h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm text-text-secondary hover:bg-muted keyboard:focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] lg:inline-flex"
+              className="hidden shrink-0 text-text-secondary lg:inline-flex"
             >
               {sidebarCollapsed ? (
                 <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
               ) : (
                 <PanelRightClose aria-hidden="true" className="h-4 w-4" />
               )}
-              {t(sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar')}
             </ControlButton>
           }
           list={{
@@ -574,7 +586,7 @@ export function WeworkPersonalHome({
                       ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
                       : tab.issue.title
                   }
-                  icon={<Circle aria-hidden="true" className="h-4 w-4" />}
+                  icon={<PersonalIssueStatusIcon status={tab.issue.status} />}
                   onSelect={() => {
                     setWorkspaceFocus(null)
                     setActiveTab(tab.id)

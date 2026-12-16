@@ -16,6 +16,13 @@ import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredi
 import { requiresNewConversationForModelSwitch } from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useIsMobile } from '@/hooks/useIsMobile'
+import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
+import {
+  getDefaultModelOptions,
+  isSameModelSelection,
+  MODEL_SELECTION_OPTION,
+  withPersistentMode,
+} from '@wegent/collaboration/controls/model-ui'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   buildConversationMentionCandidates,
@@ -77,6 +84,7 @@ import { QuotaWaitStatus } from './QuotaWaitStatus'
 import { CompactChatComposer } from './composer/CompactChatComposer'
 import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
 import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
+import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
@@ -86,6 +94,8 @@ import type {
   ComposerExternalMentionSource,
 } from './composer/composerTextareaTypes'
 import {
+  RUNTIME_COMMAND_APPROVAL_OPTION,
+  RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
@@ -264,6 +274,8 @@ export interface ChatInputProps {
   onSelectExternalMention?: (candidate: ComposerExternalMentionCandidate) => void
   onSelectCloudProject?: (project: CloudProject) => void
   isStreaming?: boolean
+  isPersistentTurnActive?: boolean
+  inlineGuidanceMessageIds?: Pick<ReadonlySet<string>, 'has'>
   showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean
@@ -414,6 +426,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onSelectExternalMention,
     onSelectCloudProject,
     isStreaming = false,
+    isPersistentTurnActive = false,
+    inlineGuidanceMessageIds,
     showPauseButton,
     onPause,
     showWorkspaceMenu,
@@ -457,10 +471,13 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 ) {
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
+  const persistentModeEnabled = usePersistentModeEnabled()
   const { t: tChat } = useTranslation('chat')
   const workbench = useContext(WorkbenchContext)
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
-  const followUpBehavior = workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
+  const followUpBehavior: ComposerFollowUpBehavior = isPersistentTurnActive
+    ? 'send-only'
+    : (workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue')
   const [pendingQueuedSend, setPendingQueuedSend] = useState<PendingQueuedSend | null>(null)
   const [queuedEdit, setQueuedEdit] = useState<{
     scope: string
@@ -721,6 +738,13 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const applyModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (options && model && controls.setSelectedModelAndOptions) {
       controls.setSelectedModelAndOptions(model, options)
+      if (
+        goalDraftActive &&
+        options.reasoning === 'persistent' &&
+        controls.selectedModelOptions.reasoning !== 'persistent'
+      ) {
+        onCancelGoalDraft?.()
+      }
       return
     }
     controls.setSelectedModel(model)
@@ -771,6 +795,41 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     return true
   }
 
+  const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
+    const current = isSameModelSelection(model, controls.selectedModel)
+    const preservedOptions: ModelOptions = {}
+    const currentPermissionMode =
+      controls.permissionControls?.value ??
+      controls.selectedModelOptions[RUNTIME_PERMISSION_MODE_OPTION]
+    if (currentPermissionMode) {
+      preservedOptions[RUNTIME_PERMISSION_MODE_OPTION] = currentPermissionMode
+    }
+    const currentCommandApproval =
+      controls.permissionControls?.commandApproval ??
+      controls.selectedModelOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+    if (currentCommandApproval) {
+      preservedOptions[RUNTIME_COMMAND_APPROVAL_OPTION] = currentCommandApproval
+    }
+    if (controls.selectedModelOptions.collaborationMode) {
+      preservedOptions.collaborationMode = controls.selectedModelOptions.collaborationMode
+    }
+    const options: ModelOptions = current
+      ? { ...controls.selectedModelOptions, ...preservedOptions }
+      : {
+          ...getDefaultModelOptions(model),
+          ...preservedOptions,
+          [MODEL_SELECTION_OPTION]: 'model',
+        }
+    if (options.reasoning === 'persistent') {
+      if (goalDraftActive) onCancelGoalDraft?.()
+      return
+    }
+    requestModelSelection(
+      model,
+      withPersistentMode(options, options.reasoning ?? getDefaultModelOptions(model).reasoning)
+    )
+  })
+
   const confirmModelSelection = () => {
     if (!pendingModelSelection) return
     const { model, options, continueInNewConversation, onSessionStartConfirmed } =
@@ -812,6 +871,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     }
     if (sequenceQueueOnly || unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
+    if (isPersistentTurnActive) {
+      // Cover all submission paths, including an expanded editor and alternate shortcuts.
+      void onSubmit(valueOverride, { guideWhenBusy: true })
+      return
+    }
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
       return
@@ -871,6 +935,15 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     ...sequenceEditorContext,
     sendKey,
     followUpBehavior,
+    onSelectPersistentModel:
+      persistentModeEnabled &&
+      controls.setSelectedModelAndOptions &&
+      !controls.isOptionsLocked &&
+      !activeQueuedEdit &&
+      !messageSequence?.draftOpen &&
+      !disabled
+        ? selectPersistentModel
+        : undefined,
     isStreaming,
   }
   const dismissError = unsupportedPermission
@@ -905,6 +978,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const queue = {
     queuedMessages,
     guidanceMessages,
+    inlineGuidance: isPersistentTurnActive,
+    inlineGuidanceIds: inlineGuidanceMessageIds,
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
     onSendQueuedAsGuidance,
@@ -1067,7 +1142,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
             onSelectModel={model => requestModelSelection(model)}
-            onSelectModelAndOptions={(model, options) => requestModelSelection(model, options)}
+            onSelectModelAndOptions={requestModelSelection}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
             onFileSelect={files => {
@@ -1262,6 +1337,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           selectedModelOptions={controls.selectedModelOptions}
           permissionControls={controls.permissionControls}
           onSelectModel={model => requestModelSelection(model)}
+          onSelectModelAndOptions={
+            controls.setSelectedModelAndOptions ? requestModelSelection : undefined
+          }
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}

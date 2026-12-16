@@ -38,7 +38,7 @@ export function TabsTab({
     <UiTabsTab
       {...props}
       className={cn(
-        'shrink-0 px-3 text-sm text-text-secondary outline-none hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 aria-selected:font-medium aria-selected:text-text-primary',
+        'shrink-0 px-3 text-sm text-text-secondary outline-none hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/40 aria-selected:font-medium aria-selected:text-text-primary',
         appearance === 'underline' &&
           'min-h-11 border-b-2 border-transparent aria-selected:border-text-primary md:min-h-9',
         className

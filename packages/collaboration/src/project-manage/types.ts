@@ -24,6 +24,7 @@ export interface ProjectManageCardDisplay {
 
 export interface ProjectManageProject {
   id: string
+  project_store?: 'local' | 'backend'
   access_role?: ProjectManageRole
   workspace_context?: { id: string; name: string } | null
   current_user_id?: number
@@ -84,6 +85,8 @@ export interface ProjectManageItem {
 
 export interface ProjectManageUpdate {
   version: number
+  name?: string
+  description?: string
   tag_change?: { source: string; target: string | null }
   tags?: string[]
   board_views?: import('../project-board/projectBoardViews').ProjectBoardViews

@@ -108,6 +108,7 @@ interface ProjectChatComposerProps {
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
   onSetGoal?: () => void
+  onSelectPersistentModel?: (model: UnifiedModel) => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
   supervisorPending?: boolean
@@ -208,6 +209,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onSetPlanMode,
       onClearPlanMode,
       onSetGoal,
+      onSelectPersistentModel,
       onConfigureSupervisor,
       supervisorEnabled = false,
       supervisorPending = false,
@@ -444,6 +446,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               planModeActive={planModeActive}
               onSetPlanMode={onSetPlanMode}
               onSetGoal={onSetGoal}
+              onSelectPersistentModel={onSelectPersistentModel}
               onSelectModel={onSelectModel}
               onBlockedModelSelect={onBlockedModelSelect}
               isModelSelectionReady={isModelSelectionReady}

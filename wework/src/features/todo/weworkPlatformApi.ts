@@ -1,6 +1,7 @@
 import type { CollaborationExecutionEnvironment, SharedWorkspaceApi } from '@wegent/collaboration'
 import { isDefaultWorkItemProject, type CloudProject } from '@/api/deliveries'
 import { ApiError } from '@/api/http'
+import { getRuntimeProviderByShell, isKnownRuntimeProviderId } from '@/providers'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
 
 function executionEnvironmentIdentity(environment: CollaborationExecutionEnvironment): string {
@@ -35,9 +36,27 @@ export function mergeExecutionEnvironmentResources(
   })
 }
 
-export function withoutDefaultWorkItemProject(api: SharedWorkspaceApi): SharedWorkspaceApi {
+export function adaptWeworkWorkspaceApi(api: SharedWorkspaceApi): SharedWorkspaceApi {
+  const resources = api.resources
   return {
     ...api,
+    resources: resources && {
+      ...resources,
+      async list(options) {
+        const catalog = await resources.list(options)
+        if (!options?.market || options.projectId) return catalog
+        // Match the local editor's provider IDs and the cloud editor's shell names.
+        // Only shared profiles intentionally omit the owner's shell in this catalog.
+        return {
+          ...catalog,
+          agents: catalog.agents.filter(agent => {
+            if (agent.location === 'local') return isKnownRuntimeProviderId(agent.runtime)
+            if (agent.shared && agent.runtime == null) return true
+            return Boolean(getRuntimeProviderByShell(agent.runtime))
+          }),
+        }
+      },
+    },
     projects: {
       ...api.projects,
       async list(workspaceId) {
@@ -54,9 +73,9 @@ export function createWeworkPlatformApi(
   localWorkspaceApi: SharedWorkspaceApi | null,
   getProjectStore?: (projectId: string) => 'local' | 'cloud' | undefined
 ): SharedWorkspaceApi | null {
-  if (!localWorkspaceApi) return cloudApi ? withoutDefaultWorkItemProject(cloudApi) : null
+  if (!localWorkspaceApi) return cloudApi ? adaptWeworkWorkspaceApi(cloudApi) : null
   const localApi = localWorkspaceApi
-  if (!cloudApi?.workspaces) return withoutDefaultWorkItemProject(localApi)
+  if (!cloudApi?.workspaces) return adaptWeworkWorkspaceApi(localApi)
 
   const isLocalWorkspace = (workspaceId: string | undefined) => workspaceId === LOCAL_WORKSPACE_ID
   const localProject = async (projectId: string) => {
@@ -87,7 +106,7 @@ export function createWeworkPlatformApi(
   }
   const issueLocation = async (issueId: string) => ((await localIssue(issueId)) ? 'local' : 'cloud')
 
-  return withoutDefaultWorkItemProject({
+  return adaptWeworkWorkspaceApi({
     ...cloudApi,
     workspaces: {
       ...cloudApi.workspaces,
@@ -334,8 +353,9 @@ export function createWeworkPlatformApi(
         const api = (await projectLocation(projectId)) === 'local' ? localApi : cloudApi
         return options ? api.agents.list(projectId, options) : api.agents.list(projectId)
       },
-      async create(projectId, input) {
-        return (await projectLocation(projectId)) === 'local'
+      async create(projectId, input, store) {
+        const local = store ? store === 'local' : (await projectLocation(projectId)) === 'local'
+        return local
           ? localApi.agents.create(projectId, input)
           : cloudApi.agents.create(projectId, input)
       },
@@ -457,6 +477,8 @@ export function createWeworkPlatformApi(
       },
     },
     resources: {
+      agentAccess: cloudApi.resources?.agentAccess,
+      listIssueGroups: cloudApi.resources?.listIssueGroups,
       async removeDevice(device) {
         if (!cloudApi.resources?.removeDevice) {
           throw new Error('Device deletion is unavailable')
@@ -467,11 +489,21 @@ export function createWeworkPlatformApi(
         ...localApi.resources?.devices,
         ...cloudApi.resources?.devices,
       },
-      async list() {
+      async list(options) {
+        if (options?.projectId && cloudApi.resources) return cloudApi.resources.list(options)
         const [local, cloud] = await Promise.allSettled([
-          localApi.resources?.list() ?? Promise.resolve({ agents: [], execution_environments: [] }),
-          cloudApi.resources?.list(),
+          localApi.resources?.list(options) ??
+            Promise.resolve({ agents: [], execution_environments: [] }),
+          cloudApi.resources?.list(options),
         ])
+        if (options?.market) {
+          if (local.status === 'rejected') {
+            if (cloud.status === 'fulfilled' && cloud.value)
+              return { ...cloud.value, unavailableSource: 'local' }
+            throw local.reason
+          }
+          if (cloud.status === 'rejected') return { ...local.value, unavailableSource: 'cloud' }
+        }
         if (local.status === 'rejected') throw local.reason
         const localResources = local.value
         if (cloud.status === 'rejected' || !cloud.value) return localResources

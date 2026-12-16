@@ -5,7 +5,7 @@
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas.bot import BotInDB
 from app.schemas.kind import ModeSpec, TeamDisplayConfig, TeamInputPlaceholder
@@ -48,6 +48,7 @@ class TeamBase(QuickPhraseMixin):
     name: str
     displayName: Optional[str] = None  # Human-readable display name
     description: Optional[str] = None  # Team description
+    collaboration_category: Optional[str] = Field(None, max_length=64)
     bots: List[BotInfo]
     workflow: Optional[dict[str, Any]] = None
     bind_mode: Optional[List[str]] = None  # ['chat', 'code'] or empty list for none
@@ -75,6 +76,7 @@ class TeamUpdate(QuickPhraseMixin):
     name: Optional[str] = None
     displayName: Optional[str] = None  # Human-readable display name
     description: Optional[str] = None  # Team description
+    collaboration_category: Optional[str] = Field(None, max_length=64)
     bots: Optional[List[BotInfo]] = None
     workflow: Optional[dict[str, Any]] = None
     bind_mode: Optional[List[str]] = None  # ['chat', 'code'] or empty list for none

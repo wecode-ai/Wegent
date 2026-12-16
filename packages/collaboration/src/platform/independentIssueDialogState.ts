@@ -60,7 +60,7 @@ interface DialogSnapshot {
   comments: ProjectChatMessage[]
   loading: boolean
   error: string
-  errorKind: 'default' | 'conflict' | 'unconfirmed' | 'saved-detail'
+  errorKind: 'default' | 'conflict' | 'unconfirmed' | 'saved-detail' | 'missing-project'
   commentError: string
   editing: boolean
   busy: boolean
@@ -206,7 +206,7 @@ export function createIndependentIssueDialogState(
     void readIssue(loadId, () => owned(generation) && issueVersion === issueReadVersion)
     void readComments(loadId, () => owned(generation) && commentVersion === commentReadVersion)
   }
-  async function run(operation: (current: () => boolean) => Promise<void>) {
+  async function run(operation: (current: () => boolean) => Promise<void>, projectId?: string) {
     if (!owned() || snapshot.busy) return false
     const generation = lifetime
     const wasEditing = snapshot.editing
@@ -227,7 +227,9 @@ export function createIndependentIssueDialogState(
           ? 'unconfirmed'
           : wasEditing && apiStatus(reason) === 409
             ? 'conflict'
-            : 'default',
+            : projectId && message(reason) === 'Cloud project not found'
+              ? 'missing-project'
+              : 'default',
       })
       return false
     } finally {
@@ -307,6 +309,10 @@ export function createIndependentIssueDialogState(
     cancelEdit() {
       if (owned()) publish({ editing: false })
     },
+    projectChanged() {
+      if (owned() && snapshot.errorKind === 'missing-project')
+        publish({ error: '', errorKind: 'default' })
+    },
     clearActionError() {
       if (owned()) publish({ error: '' })
     },
@@ -366,7 +372,7 @@ export function createIndependentIssueDialogState(
         } else {
           notify(observer => observer.onSaved(row))
         }
-      }).then(() => undefined)
+      }, project_id).then(() => undefined)
     },
     updateDetail(id: string, input: SharedIssueDetailUpdateInput) {
       return saveIssueUpdate(

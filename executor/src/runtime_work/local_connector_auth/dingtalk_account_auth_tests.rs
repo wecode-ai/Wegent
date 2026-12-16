@@ -1141,3 +1141,85 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         Some("plugin_auth_execution_cancelled")
     );
 }
+
+#[tokio::test]
+async fn dingtalk_account_auth_maps_managed_recovery_states_for_status_and_business() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = json!({"name": "dingtalk", "version": "1.2.3", "connectors": []});
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let no_accounts = |_, _| async { panic!("list_accounts must not be called") };
+
+    for code in [
+        "plugin_auth_recovery_expired",
+        "plugin_auth_recovery_not_completed",
+        "plugin_auth_recovery_mismatch",
+    ] {
+        let status = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["auth", "status", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["authenticated"], false);
+        assert_eq!(status["reason"], code);
+
+        let business = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business.code, "connector_auth_required");
+    }
+
+    for code in [
+        "plugin_auth_recovery_pending",
+        "plugin_auth_source_unavailable",
+        "plugin_auth_source_retry_pending",
+        "plugin_auth_refresh_required",
+        "plugin_auth_refresh_in_progress",
+        "plugin_auth_owner_unavailable",
+    ] {
+        let status = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["auth", "status", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["authenticated"], false);
+        assert_eq!(status["reason"], code);
+
+        let business = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business.code, "connection_cli_request_unavailable");
+        assert_eq!(business.provider_code.as_deref(), Some(code));
+    }
+}

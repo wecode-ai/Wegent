@@ -26,7 +26,10 @@ import {
   createSkillSlashCommands,
   createPluginSlashCommands,
 } from './composerCatalogCommands'
-import { modelCompatibilityDisabledMessage } from '../controls/model-selector-utils'
+import {
+  modelCatalogIndex,
+  modelCompatibilityDisabledMessage,
+} from '../controls/model-selector-utils'
 import { useComposerCatalog } from './useComposerCatalog'
 import { createComposerCatalogStore } from './createComposerCatalogStore'
 import { useComposerTransfers } from './useComposerTransfers'
@@ -50,6 +53,7 @@ import {
 import { registerComposerMentionIcon, replaceComposerMentionTrigger } from './composerMentions'
 import { SlashCommandMenu } from './SlashCommandMenu'
 import { SlashModelMenu } from './SlashModelMenu'
+import { modelSelectionKey, supportsPersistentMode } from '../controls/model-ui'
 import { LinkEditPopover } from './LinkEditPopover'
 import {
   ComposerMentionMenu,
@@ -126,6 +130,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   planModeActive = false,
   onSetPlanMode,
   onSetGoal,
+  onSelectPersistentModel,
   onDraw,
   onSelectModel,
   onOpenModelSelector,
@@ -168,19 +173,27 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const {
     activeMenu,
     selectedIndex,
-    modelMenuOpen: modelMenuRequested,
+    modelMenu,
     modelQuery,
     modelSelectedIndex,
     cloudProjectsOpen,
     executionCatalog,
     executionMentionScope,
   } = menuState
-  const modelMenuOpen =
-    modelMenuRequested && isModelSelectionReady && Boolean(onSelectModel) && models.length > 0
+  const showSlashMenu = activeMenu?.kind === 'slash'
+  const catalog =
+    isModelSelectionReady && onSelectPersistentModel && models.length
+      ? modelCatalogIndex(models)
+      : undefined
+  const menuModels = modelMenu === 'persistent' ? catalog?.persistentModels : models
+  const selectMenuModel = modelMenu === 'persistent' ? onSelectPersistentModel : onSelectModel
+  const modelMenuOpen = Boolean(
+    modelMenu && isModelSelectionReady && selectMenuModel && menuModels?.length
+  )
   const {
     setActiveMenu,
     setSelectedIndex,
-    setModelMenuOpen,
+    setModelMenu,
     setModelQuery,
     setModelSelectedIndex,
     setCloudProjectsOpen,
@@ -316,25 +329,27 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       onOpenModelSelector()
       return
     }
-    setModelQuery('')
-    setModelSelectedIndex(0)
-    setModelMenuOpen(true)
-  }, [onOpenModelSelector, setModelMenuOpen, setModelQuery, setModelSelectedIndex])
+    setModelMenu('all')
+  }, [onOpenModelSelector, setModelMenu])
+  const enablePersistent = useMemo(() => {
+    if (!onSelectPersistentModel || !catalog?.persistentModels.length) return
+    const current = selectedModel && catalog.byKey.get(modelSelectionKey(selectedModel))
+    return current && !current.compatibilityDisabled && supportsPersistentMode(current)
+      ? () => onSelectPersistentModel(current)
+      : () => setModelMenu('persistent')
+  }, [onSelectPersistentModel, catalog, selectedModel, setModelMenu])
   const closeSlashModelMenu = useCallback(
     (focusTextarea = false) => {
-      setModelMenuOpen(false)
-      setModelQuery('')
-      setModelSelectedIndex(0)
+      setModelMenu(null)
       if (focusTextarea) {
         window.requestAnimationFrame(() => {
           textareaRef.current?.focus()
         })
       }
     },
-    [textareaRef, setModelMenuOpen, setModelQuery, setModelSelectedIndex]
+    [textareaRef, setModelMenu]
   )
 
-  const showSlashMenu = activeMenu?.kind === 'slash'
   const showSlashCommands = showSlashMenu && !modelMenuOpen
   const slashAnchor = useMemo(
     () =>
@@ -352,6 +367,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         planModeActive,
         onSetPlanMode,
         onSetGoal,
+        onEnablePersistent: enablePersistent,
         onOpenModels: canOpenSlashModelMenu ? openSlashModelMenu : undefined,
       }),
       ...contributedSlashCommands,
@@ -368,6 +384,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     planModeActive,
     onSetPlanMode,
     onSetGoal,
+    enablePersistent,
     canOpenSlashModelMenu,
     openSlashModelMenu,
     contributedSlashCommands,
@@ -569,7 +586,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           : null
       )
       if (nextTrigger) {
-        setModelMenuOpen(false)
+        setModelMenu(null)
         if (!triggerUnchanged) {
           setSelectedIndex(0)
           setCloudProjectsOpen(false)
@@ -600,7 +617,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       cloudProjectScopeLabels,
       setActiveMenu,
       setCloudProjectsOpen,
-      setModelMenuOpen,
+      setModelMenu,
       setSelectedIndex,
     ]
   )
@@ -910,10 +927,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
 
   const selectSlashModel = useCallback(
     (model: UnifiedModel) => {
-      onSelectModel?.(model)
+      selectMenuModel?.(model)
       closeSlashModelMenu(true)
     },
-    [closeSlashModelMenu, onSelectModel]
+    [closeSlashModelMenu, selectMenuModel]
   )
 
   const {
@@ -1134,11 +1151,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
               />
             </div>
           )}
-          {modelMenuOpen && (
+          {modelMenuOpen && menuModels && (
             <>
               <SlashModelMenu
                 translate={t}
-                models={models}
+                models={menuModels}
                 selectedModel={selectedModel ?? null}
                 selectedModelOptions={selectedModelOptions}
                 query={modelQuery}

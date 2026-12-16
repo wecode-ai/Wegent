@@ -39,8 +39,9 @@ describe('codexRuntimeModels', () => {
     expect(desktopModel.config?.ui).toMatchObject(source.config.ui)
   })
 
-  test('exposes fixed Astra reasoning efforts that Wework can send', () => {
+  test('keeps Persistent separate from fixed efforts and never selects it by default', () => {
     const model = officialModel('gpt-6.3-astra')
+    model.defaultReasoningEffort = 'persistent'
     model.supportedReasoningEfforts = [
       'low',
       'medium',
@@ -53,8 +54,12 @@ describe('codexRuntimeModels', () => {
     const [runtimeModel] = codexRuntimeModels([model], null, true)
 
     expect(runtimeModel.config?.ui).toMatchObject({
+      supportsPersistentMode: true,
       reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     })
+    expect(runtimeModel.config?.ui).not.toHaveProperty('defaultReasoningEffort')
+    const [withoutSupport] = codexRuntimeModels([officialModel(model.modelId)], null, true)
+    expect(withoutSupport.config?.ui).not.toMatchObject({ supportsPersistentMode: true })
   })
 
   test.each([

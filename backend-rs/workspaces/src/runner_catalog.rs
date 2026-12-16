@@ -435,7 +435,7 @@ pub async fn selection_environments(
         "SELECT d.id AS kinds_id, d.user_id AS kinds_user_id, d.name AS kinds_name, d.json AS kinds_json \
         FROM kinds d WHERE d.kind='Device' AND d.namespace='default' AND d.is_active=1 \
         AND (d.user_id={user_id} OR ({filter}) OR d.id IN (SELECT g.resource_id FROM resource_members g \
-        JOIN ({readable}) AS w ON g.entity_id=CAST(w.id AS CHAR) \
+        JOIN ({readable}) AS w ON g.entity_id=CAST(w.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci \
         WHERE g.resource_type='Device' AND g.entity_type='workspace' AND g.status='approved' AND g.`role` IN {DEVICE_GRANT_ROLES}))"
     ),args).await.map_err(dependency_error)?;
     devices

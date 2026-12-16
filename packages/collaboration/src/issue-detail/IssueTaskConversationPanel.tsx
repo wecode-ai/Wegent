@@ -12,6 +12,7 @@ export function IssueTaskConversationPanel({
   executionDeviceName,
   open = true,
   existingTask,
+  composerTitle,
   onClose,
   onBack,
   onOpenTask,
@@ -23,6 +24,7 @@ export function IssueTaskConversationPanel({
   executionDeviceName?: string | null
   open?: boolean
   existingTask: boolean
+  composerTitle?: string
   onClose(): void
   onBack?(): void
   onOpenTask?(): void | Promise<void>
@@ -50,20 +52,21 @@ export function IssueTaskConversationPanel({
       >
         <IssueDrawerHeader
           title={
-            <>
-              <b className="font-medium text-text-secondary">{issueId}</b>
-              {taskTitle ? (
-                <>
-                  {' · '}
-                  <span data-testid="issue-task-conversation-title">{taskTitle}</span>
-                </>
-              ) : (
-                <>
-                  {' · '}
-                  {existingTask ? t('workbench.task_conversation', '任务对话') : t('todo.new_task')}
-                </>
+            <span
+              className="flex min-w-0 items-center gap-2"
+              title={[taskTitle, issueId].filter(Boolean).join(' · ')}
+            >
+              <b className="shrink-0 font-medium text-text-primary">
+                {existingTask
+                  ? t('workbench.task_conversation', '任务对话')
+                  : composerTitle ?? t('todo.new_task', '新建任务')}
+              </b>
+              {taskTitle && (
+                <span className="truncate" data-testid="issue-task-conversation-title">
+                  {taskTitle}
+                </span>
               )}
-            </>
+            </span>
           }
           onBack={onBack ?? onClose}
           onClose={onClose}

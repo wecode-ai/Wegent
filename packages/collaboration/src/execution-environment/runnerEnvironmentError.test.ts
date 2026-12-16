@@ -3,6 +3,15 @@ import { createCollaborationTranslator } from '../i18n'
 import { runnerEnvironmentError } from './runnerEnvironmentError'
 
 describe('runnerEnvironmentError', () => {
+  it('explains an unavailable model for server and local routing errors', () => {
+    const translate = createCollaborationTranslator('zh-CN')
+    for (const error of [
+      { errorCode: 'RUNNER_MODEL_UNAVAILABLE' },
+      new Error('RUNNER_MODEL_UNAVAILABLE: unavailable'),
+    ])
+      expect(runnerEnvironmentError(error, translate)).toContain('重新选择设备和模型')
+  })
+
   it.each([
     { errorCode: 'RUNNER_ENVIRONMENT_UNAVAILABLE' },
     new Error('RUNNER_ENVIRONMENT_UNAVAILABLE: no authorized device'),

@@ -63,6 +63,18 @@ def collaboration_manager_task_id(
     )
 
     initial = execution_conversation_task_id(dispatch)
+    # Protocol v2 reuses the original session. Only historical session IDs
+    # require reconstructing the chain of manager-after-round identities.
+    if (
+        dispatch.runtime_origin_context.get("dispatch_protocol_version") == 2
+        and (
+            activity.runtime_task_id
+            or activity.metadata_json.get("manager_runtime_task_id")
+        )
+        == initial
+        and activity.metadata_json.get("manager_runtime_task_id") in {None, "", initial}
+    ):
+        return initial
     current = initial
     known_ids = {initial}
     dispatch_id = dispatch.runtime_origin_context.get("dispatch_id")
@@ -301,7 +313,7 @@ def resolve_collaboration_member_session(
     """Recompile non-secret member intent from the assigned group profile."""
     from app.services.loop_item_executions.profile import WeworkExecutionProfile
     from app.services.loop_item_executions.service import loop_item_execution_service
-    from app.services.runner_routing import profile_for_runner
+    from app.services.project_runner_grants import profile_for_runner
 
     dispatch, assignment = collaboration_member_assignment(db, request, target)
     agent = db.get(ProjectChatAgent, target.agent_id)
@@ -321,7 +333,9 @@ def resolve_collaboration_member_session(
             raise HTTPException(
                 409, "The collaboration member model configuration is unavailable"
             )
-        profile = profile_for_runner(db, profile, dispatch, requirements)
+        profile = profile_for_runner(
+            db, profile, dispatch, requirements, agent_id=agent.id
+        )
         selection["runner_routing"] = requirements
     context = {
         **dispatch.runtime_origin_context,

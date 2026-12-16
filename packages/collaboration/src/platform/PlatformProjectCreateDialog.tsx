@@ -232,8 +232,16 @@ export function renderPlatformProjectCreateDialog({
                 : {
                     drafts: selection.collaborationGroupDrafts,
                     agentIds: new Set<string>(),
+                    createdBindings: new Map<string, string>(),
                   }
               creation.assertProjectCreationActive()
+              const bindingsByResource = new Map<string, string>()
+              for (const { resourceId, projectAgent } of createdAgents) {
+                bindingsByResource.set(resourceId, projectAgent.id)
+                if (selection.template) {
+                  resolvedTemplate.createdBindings.set(projectAgent.id, projectAgent.id)
+                }
+              }
               const templateGroups: CollaborationGroup[] = []
               for (const rawGroupDraft of resolvedTemplate.drafts) {
                 creation.assertProjectCreationActive()
@@ -241,29 +249,24 @@ export function renderPlatformProjectCreateDialog({
                 if (!api.projects.createCollaborationGroup) {
                   throw new Error(
                     locale === 'zh-CN'
-                      ? '当前项目不支持创建协作小组'
-                      : 'This project does not support collaboration groups'
+                      ? '当前项目不支持添加协作成员'
+                      : 'This project does not support assistants'
                   )
                 }
                 const mapParticipant = (participant: typeof groupDraft.leader) => {
                   if (participant.kind === 'human') {
                     return participant
                   }
-                  const projectAgent = createdAgents.find(
-                    ({ resourceId }) => resourceId === participant.id
-                  )?.projectAgent
                   if (resolvedTemplate.agentIds.has(participant.id)) return participant
-                  if (!projectAgent) {
+                  const bindingId = bindingsByResource.get(participant.id)
+                  if (!bindingId) {
                     throw new Error(
                       locale === 'zh-CN'
-                        ? '协作小组中的智能体未成功加入项目'
-                        : 'An Agent in the group was not added to the project'
+                        ? '所选智能体未成功加入项目'
+                        : 'A selected Agent was not added to the project'
                     )
                   }
-                  return {
-                    ...participant,
-                    id: String(projectAgent.id),
-                  }
+                  return { ...participant, id: bindingId }
                 }
                 const leader = mapParticipant(groupDraft.leader)
                 if (!leader.id) {
@@ -295,9 +298,22 @@ export function renderPlatformProjectCreateDialog({
                   project.id,
                   selection.template,
                   templateGroups,
-                  locale
+                  locale,
+                  resolvedTemplate.createdBindings
                 )
                 return api.projects.get(project.id)
+              }
+              const roots = templateGroups.filter(group => group.leader.kind === 'agent')
+              if (roots.length === 1) {
+                const latest = await api.projects.get(project.id)
+                creation.assertProjectCreationActive()
+                if (!latest.leader_agent_id) {
+                  return api.projects.update(project.id, {
+                    version: latest.version,
+                    leaderAgentId: roots[0].leader.id,
+                  })
+                }
+                return latest
               }
             },
           }}
