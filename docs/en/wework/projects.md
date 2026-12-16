@@ -269,11 +269,11 @@ Open a milestone to see the priority of each linked Issue. Use the dropdown arro
 
 ## Members, discussion assignment and archival
 
-In a native cloud project Issue, open **Participants → +**, search by name or email, select multiple people across searches, then click **Add**. Results outside the project explain that access is limited to this Issue and require confirmation. Canceling creates no invitations. The assignee picker uses the same search and confirmation flow and saves after confirmation. GitHub/GitLab and other external Issues retain their source provider membership and access policies.
+In any cloud project, including GitLab and GitHub projects, open **Participants → +** on an Issue. Search by username or email, select one or more people and click **Add**. Confirm invitations to people outside the project. Canceling sends no invitations. Native Issues also support assigning people outside the project. External assignments follow the provider’s rules.
 
 Ask your personal assistant to find people by username or email, list participants, or invite or remove someone from a single cloud project Issue. If access is unavailable, the shared link suggests asking the sender to check the link or invite you.
 
-An outside participant manages only the invited Issue: reading, commenting, editing, inviting people and assigning to people. This grants no project membership, access to the project or other Issues, project administration, or project execution resources. The Issue link opens its details directly. Removing a participant revokes access unless they remain the current assignee; past assignments grant no continuing access. Multi-selection adds participants individually; errors remain visible and successful additions are retained.
+Guests can open the invited Issue from **Participating** or a direct link, read and edit content, change status, comment, invite others and use supported attachments. Invitations grant no access to the project, other Issues, repositories, project settings or execution resources. Removal revokes access immediately unless another grant applies, such as being the current assignee of a native Issue. Multiple invitations are processed individually. Errors remain visible and successful invitations are retained.
 
 
 | Feature                            | Steps                                                                                                                       | Conditions and result                                                                                              |
