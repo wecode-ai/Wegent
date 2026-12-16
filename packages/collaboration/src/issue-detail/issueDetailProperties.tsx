@@ -956,7 +956,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     emptyLabel: searchParticipants
       ? t('todo.no_matching_collaborator', '未找到可添加的用户，请核对用户名或完整邮箱。')
       : t('todo.no_matching_project_member', '未找到匹配的项目成员。'),
-    alreadyAddedLabel: t('todo.already_participating', '匹配的用户已参与此事项。'),
+    alreadyAddedLabel: t('todo.already_participating', '当前结果中的用户已参与此事项。可尝试输入完整用户名或邮箱。'),
     failedLabel: t('todo.add_collaborator_failed', '添加参与者失败'),
     busy: collaboratorBusy,
     label: searchParticipants
