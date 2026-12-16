@@ -49,6 +49,11 @@ const WRITE_TIMEOUT_MILLISECONDS: u64 = 45_000;
 const LOCK_RETRY_INTERVAL_MILLISECONDS: u64 = 100;
 /// `StreamingResponseEmitter.MIN_UPDATE_INTERVAL`.
 const DISPLAY_LOCK_MILLISECONDS: u64 = 500;
+const ACQUIRE_TERMINAL_WRITER: &str = "
+if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+if redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], 'NX') then return 1 end
+return 0";
+const READ_PRIMARY: &str = "return redis.call('GET', KEYS[1])";
 
 /// The Redis keys of one card-bound turn.
 struct CardKeys {
@@ -145,10 +150,17 @@ pub(crate) async fn finish<R: Redis, C: CardStream>(
         return false;
     };
     let keys = CardKeys::new(task_key, card, card);
-    let Some(token) = acquire_writer(redis, &keys.writer).await else {
-        return false;
+    let text_only = callback_info["text_only"] == true;
+    let terminal = (!text_only).then_some(keys.terminal.as_str());
+    let token = match acquire_card_writer(redis, &keys.writer, terminal).await {
+        WriterLease::Acquired(token) => token,
+        WriterLease::Finished => {
+            clear_finished_callback(redis, task_key, &keys.base, callback_info).await;
+            return false;
+        }
+        WriterLease::Unavailable => return false,
     };
-    if callback_info.get("text_only") == Some(&Value::Bool(true)) {
+    if text_only {
         let key = format!("channel:task_callback:dingtalk:{task_key}");
         // A late terminal notification cannot remove a newer round's callback.
         let script="local raw=redis.call('get',KEYS[1]); if not raw then return 0 end
@@ -174,27 +186,6 @@ pub(crate) async fn finish<R: Redis, C: CardStream>(
             return false;
         }
         return true;
-    }
-    // EVAL reads the writer. A read replica could still miss the previous
-    // holder's terminal marker after this caller acquires the writer lease.
-    match redis
-        .eval::<_, _, _, i64>(
-            "return redis.call('EXISTS', KEYS[1])",
-            [keys.terminal.as_str()],
-            [] as [&str; 0],
-        )
-        .await
-    {
-        Ok(0) => {}
-        outcome => {
-            if let Err(error) = outcome {
-                tracing::warn!(%error, "DingTalk terminal marker read failed");
-            } else {
-                clear_finished_callback(redis, task_key, &keys.base, callback_info).await;
-            }
-            release_writer(redis, &keys.writer, &token).await;
-            return false;
-        }
     }
     let content = final_content(result, status, error);
     // `_save_final_answer`: SET the authoritative answer, then refresh its TTL.
@@ -235,8 +226,16 @@ async fn clear_finished_callback<R: Redis>(
     finished: &Value,
 ) {
     let callback_key = format!("channel:task_callback:dingtalk:{task_key}");
-    let Ok(Some(raw)) = redis.get::<_, String>(callback_key.as_str()).await else {
-        return;
+    let raw = match redis
+        .eval::<_, _, _, Option<String>>(READ_PRIMARY, [callback_key.as_str()], [] as [&str; 0])
+        .await
+    {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(%error, "DingTalk callback cleanup read failed");
+            return;
+        }
     };
     let Some(current) = parse_callback_document(raw.as_bytes()) else {
         return;
@@ -476,31 +475,62 @@ async fn save_state<R: Redis>(redis: &R, key: &str, state: &ProgressState) -> bo
 /// reused for every attempt and for the release, so the shared write runs only
 /// after this writer owns the lease.
 async fn acquire_writer<R: Redis>(redis: &R, key: &str) -> Option<String> {
+    match acquire_card_writer(redis, key, None).await {
+        WriterLease::Acquired(token) => Some(token),
+        _ => None,
+    }
+}
+
+enum WriterLease {
+    Acquired(String),
+    Finished,
+    Unavailable,
+}
+
+/// Check a card's terminal marker and acquire its lease on the Redis primary
+/// in the same command. A replica may still show the card as unfinished.
+async fn acquire_card_writer<R: Redis>(
+    redis: &R,
+    key: &str,
+    terminal: Option<&str>,
+) -> WriterLease {
     let token = random_token();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(WRITE_TIMEOUT_MILLISECONDS);
     loop {
-        match redis
-            .set_with(
-                key,
-                token.as_str(),
-                SetOptions::default()
-                    .with_expiration(SetExpiration::Milliseconds(WRITER_LOCK_MILLISECONDS))
-                    .if_absent(),
-            )
-            .await
-        {
-            Ok(true) => return Some(token),
-            Ok(false) => {
+        let attempt = if let Some(terminal) = terminal {
+            redis
+                .eval::<_, _, _, i64>(
+                    ACQUIRE_TERMINAL_WRITER,
+                    [key, terminal],
+                    (token.as_str(), WRITER_LOCK_MILLISECONDS),
+                )
+                .await
+        } else {
+            redis
+                .set_with(
+                    key,
+                    token.as_str(),
+                    SetOptions::default()
+                        .with_expiration(SetExpiration::Milliseconds(WRITER_LOCK_MILLISECONDS))
+                        .if_absent(),
+                )
+                .await
+                .map(i64::from)
+        };
+        match attempt {
+            Ok(1) => return WriterLease::Acquired(token),
+            Ok(-1) => return WriterLease::Finished,
+            Ok(0) => {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    return None;
+                    return WriterLease::Unavailable;
                 }
                 tokio::time::sleep(
                     remaining.min(Duration::from_millis(LOCK_RETRY_INTERVAL_MILLISECONDS)),
                 )
                 .await;
             }
-            Err(_) => return None,
+            _ => return WriterLease::Unavailable,
         }
     }
 }
@@ -756,12 +786,16 @@ mod tests {
         {
             let mut command = cmd("EVAL");
             command.arg_encoded(script)?;
-            assert_eq!(
-                command.arg_at(1),
-                Some(b"return redis.call('EXISTS', KEYS[1])".as_slice())
-            );
             self.record("EVAL");
-            R::from_redis_value(&RedisValue::Int(0))
+            match command.arg_at(1) {
+                Some(script) if script == ACQUIRE_TERMINAL_WRITER.as_bytes() => {
+                    R::from_redis_value(&RedisValue::Int(1))
+                }
+                Some(script) if script == READ_PRIMARY.as_bytes() => {
+                    R::from_redis_value(&RedisValue::Nil)
+                }
+                _ => panic!("unexpected Redis script"),
+            }
         }
 
         async fn command<R>(&self, command: Cmd) -> RedisResult<R>
@@ -892,7 +926,7 @@ mod tests {
         assert_eq!(
             redis.ops(),
             vec![
-                "SET", "EVAL", "SET", "EXPIRE", "GET", "SET", "DEL", "EVALSHA", "GET"
+                "EVAL", "SET", "EXPIRE", "GET", "SET", "DEL", "EVALSHA", "EVAL"
             ]
         );
         // `_finish_card` updates then finishes the card, then `mark_card_ready`
