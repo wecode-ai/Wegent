@@ -42,7 +42,7 @@ import {
   DesktopSidebarSectionHeader,
 } from './DesktopSidebarPrimitives'
 import { DesktopSidebarPrioritySection } from './DesktopSidebarPrioritySection'
-import { DesktopSidebarTaskViewControl } from './DesktopSidebarTaskViewControl'
+import { DesktopSidebarTaskViewControlWithAttention } from './DesktopSidebarTaskViewControl'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import { SidebarSortableList } from './SidebarSortableList'
@@ -79,7 +79,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     onToggleMyWork,
     taskView,
     priorityFilterActive,
-    priorityNeedsAttention,
+    priorityAttentionIndex,
     priorityFilterShortcut,
     collapseReadShortcut,
     collapsedReadTaskKeys,
@@ -245,12 +245,13 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     </ControlButton>
                   </Tooltip>
                 )}
-                <DesktopSidebarTaskViewControl
+                <DesktopSidebarTaskViewControlWithAttention
                   action={selectedTaskViewAction}
                   boardAvailable={Boolean(onToggleMyWork)}
                   boardActive={taskView === 'default-work-items'}
                   priorityActive={priorityFilterActive}
-                  priorityNeedsAttention={priorityNeedsAttention}
+                  attentionIndex={priorityAttentionIndex}
+                  unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                   priorityShortcut={priorityFilterShortcut}
                   collapseReadShortcut={collapseReadShortcut}
                   hasCollapsedReadConversations={collapsedReadTaskKeys.size > 0}

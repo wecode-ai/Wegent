@@ -1,31 +1,50 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import type { CollaborationTranslate } from '../i18n'
-import type { groupModelsByFamily } from './model-ui'
+import { isCloudModel } from './model-selector-utils'
+import { isCodexOfficialModel, type groupModelsByFamily } from './model-ui'
+import { isStandaloneHarnessModel } from './useModelSelectorControls'
 import styles from './ModelSelector.module.css'
 
 type ModelGroups = ReturnType<typeof groupModelsByFamily>
 type RenderOptions = (models: UnifiedModel[]) => ReactNode
 
+function filterGroups(groups: ModelGroups, matches: (model: UnifiedModel) => boolean) {
+  return groups.flatMap(group => {
+    const models = group.models.filter(matches)
+    return models.length ? [{ ...group, models }] : []
+  })
+}
+
 export function ModelSelectorDesktopSources({
   translate: t,
-  local,
-  cloud,
-  native,
-  custom,
+  familyGroups,
   isVisible,
   renderOptions,
   renderPresets,
 }: {
   translate: CollaborationTranslate
-  local: ModelGroups
-  cloud: ModelGroups
-  native: ModelGroups
-  custom: ModelGroups
+  familyGroups: ModelGroups
   isVisible?: (model: UnifiedModel) => boolean
   renderOptions: RenderOptions
   renderPresets?: RenderOptions
 }) {
+  const { local, cloud, native, custom } = useMemo(
+    () => ({
+      local: filterGroups(familyGroups, isCodexOfficialModel),
+      cloud: filterGroups(
+        familyGroups,
+        model => isCloudModel(model) && !isCodexOfficialModel(model)
+      ),
+      native: filterGroups(familyGroups, isStandaloneHarnessModel),
+      custom: filterGroups(
+        familyGroups,
+        model =>
+          !isCloudModel(model) && !isCodexOfficialModel(model) && !isStandaloneHarnessModel(model)
+      ),
+    }),
+    [familyGroups]
+  )
   const sources = [
     {
       id: 'local-chatgpt',
@@ -49,12 +68,7 @@ export function ModelSelectorDesktopSources({
     },
   ]
   return sources.map(({ id, label, groups }) => {
-    const visibleGroups = isVisible
-      ? groups.flatMap(group => {
-          const models = group.models.filter(isVisible)
-          return models.length ? [{ ...group, models }] : []
-        })
-      : groups
+    const visibleGroups = isVisible ? filterGroups(groups, isVisible) : groups
     if (!visibleGroups.length) return null
     return (
       <div key={id} data-testid={`model-source-${id}`}>
