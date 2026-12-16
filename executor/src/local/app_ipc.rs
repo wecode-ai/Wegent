@@ -333,6 +333,7 @@ pub struct AppIpcServer {
     event_hub: ExecutorEventHub,
     bundled_plugin_marketplace: Arc<BlockingSingleFlight<BundledPluginMarketplace>>,
     project_listing: Arc<Mutex<()>>,
+    project_import: Arc<Mutex<()>>,
     task_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
@@ -357,6 +358,7 @@ impl Default for AppIpcServer {
             event_hub,
             bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
             project_listing: Arc::new(Mutex::new(())),
+            project_import: Arc::new(Mutex::new(())),
             task_store_pool: Arc::default(),
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
@@ -1092,6 +1094,9 @@ impl AppIpcServer {
                 .open(&LocalTaskStore::default_path())
                 .map_err(task_runtime_error)?;
             let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
+            if method == "projects.import_code_project" {
+                return project_listing::import(self.project_import.clone(), runtime, params).await;
+            }
             let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
                 if let (Some(handler), Some(device_id), Some(task_id)) = (
@@ -2456,31 +2461,6 @@ async fn handle_task_runtime_request(
             let input = serde_json::from_value::<ProjectCreate>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
             serialize_task_value(runtime.create_project(input).map_err(task_runtime_error)?)
-        }
-        "projects.import_code_project" => {
-            let project_key = required_task_string(&params, "project_key")?;
-            let name = required_task_string(&params, "name")?;
-            let roots = params
-                .get("roots")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|root| !root.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            if roots.is_empty() {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "roots must contain at least one workspace path",
-                ));
-            }
-            serialize_task_value(
-                runtime
-                    .import_code_project(project_key, name, &roots)
-                    .map_err(task_runtime_error)?,
-            )
         }
         "milestones.list" => serialize_task_value(
             runtime

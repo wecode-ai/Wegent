@@ -266,13 +266,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           workspaceLocations?: readonly ('local' | 'cloud')[]
         }
         navigate(next: CollaborationPlatformLocation): void
-        renderProjectImporter?: (input: {
-          workspace: Record<string, unknown>
-          mode: 'folder' | 'existing'
-          projects: Record<string, unknown>[]
-          onClose(): void
-          onImported(project: Record<string, unknown>): Promise<void>
-        }) => ReactNode
       }
       navigationApis?: SharedWorkspaceApi[]
       refreshKey?: string
@@ -282,7 +275,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       }): ReactNode
     }) => {
       const [showLocalProject, setShowLocalProject] = useState(false)
-      const [showProjectImporter, setShowProjectImporter] = useState(false)
       return createElement(
         'div',
         {
@@ -328,15 +320,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
             type: 'button',
           },
           'Render local project'
-        ),
-        createElement(
-          'button',
-          {
-            'data-testid': 'collaboration-platform-import-local-project',
-            onClick: () => setShowProjectImporter(true),
-            type: 'button',
-          },
-          'Import local project'
         ),
         ...(['agents', 'teams', 'devices'] as const).map(destination =>
           createElement(
@@ -414,37 +397,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
                 id: 'wework-local-workspace',
                 location: 'local',
                 name: 'Local workspace',
-              },
-            })
-          : null,
-        showProjectImporter
-          ? host.renderProjectImporter?.({
-              workspace: {
-                id: 'wework-local-workspace',
-                location: 'local',
-                name: 'Local workspace',
-              },
-              mode: 'existing',
-              projects: [
-                {
-                  id: 'local-project',
-                  metadata: {
-                    code_project_key: 'runtime-project',
-                    workspace_roots: ['/workspace/imported', 'c:/work/repo'],
-                  },
-                },
-              ],
-              onClose: () => setShowProjectImporter(false),
-              onImported: async project => {
-                setShowProjectImporter(false)
-                host.navigate({
-                  platformView: 'spaces',
-                  workspaceId: String(project.workspace_id),
-                  workspaceView: 'projects',
-                  projectId: String(project.id),
-                  projectView: 'board',
-                  issueId: null,
-                })
               },
             })
           : null

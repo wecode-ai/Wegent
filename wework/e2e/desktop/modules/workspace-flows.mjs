@@ -64,6 +64,23 @@ export function inProjectCreateDialog(selector = '') {
   return selector ? `${dialog} ${selector}` : dialog
 }
 
+/** The first group combines the cloud personal group and existing local records. */
+export async function openPersonalProjectCreation(control, contentSelector) {
+  const trigger = inCollaborationSidebar(
+    '[data-testid="collaboration-project-tree"] > .collaboration-workspace-group:first-child .collaboration-workspace-action-trigger',
+    contentSelector
+  )
+  await revealCollaborationSidebarElement(control, trigger)
+  await control.command('clickWhenEnabled', trigger, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="collaboration-workspace-nav-create-project"]',
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+}
+
 export async function openDirectProjectCreation(
   control,
   contentSelector,
@@ -495,7 +512,16 @@ async function prepareLocalProjectRepository(projectName) {
   return workspacePath
 }
 
-/** Seed an existing offline project through production Native APIs; project-first-navigation covers creation UI. */
+/** Recreate a legacy collaboration record independently of the code project catalog. */
+export function importLegacyCollaborationProject(control, projectKey, name, path) {
+  return requestExecutor(
+    control,
+    'projects.import_code_project',
+    { project_key: projectKey, name, roots: [path] },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+}
+
 export async function createLocalCollaborationProject(control, contentSelector, projectName) {
   const workspacePath = await prepareLocalProjectRepository(projectName)
   const projectKey = randomUUID()
@@ -505,11 +531,11 @@ export async function createLocalCollaborationProject(control, contentSelector, 
     { projectKey, name: projectName, roots: [workspacePath], runtime: 'codex' },
     DEFAULT_STEP_TIMEOUT_MS
   )
-  const project = await requestExecutor(
+  const project = await importLegacyCollaborationProject(
     control,
-    'projects.import_code_project',
-    { project_key: projectKey, name: projectName, roots: [workspacePath] },
-    DEFAULT_STEP_TIMEOUT_MS
+    projectKey,
+    projectName,
+    workspacePath
   )
   await reloadMainWindow(control, 'The existing offline project did not appear after native import')
   await waitForNativeCollaborationPlatform(control, contentSelector)
@@ -520,37 +546,6 @@ export async function createLocalCollaborationProject(control, contentSelector, 
   await revealCollaborationSidebarElement(control, selector)
   await control.command('click', selector)
   await waitForLocalProjectNavigation(control, contentSelector, projectName)
-}
-
-export async function completeLocalCollaborationFolderImport(control, projectName) {
-  const workspacePath = await prepareLocalProjectRepository(projectName)
-  await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForFolderPickerInitialized(control)
-  await control.command('fill', '[data-testid="device-folder-path-input"]', {
-    value: workspacePath,
-  })
-  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-  await waitForFolderPathReady(control, workspacePath)
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('fill', '[data-testid="local-project-create-name-input"]', {
-    value: projectName,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="confirm-local-project-create-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
-    visible: false,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
 }
 
 async function waitForFolderPathReady(control, expectedPath) {

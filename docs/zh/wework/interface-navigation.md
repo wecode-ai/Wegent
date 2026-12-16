@@ -79,7 +79,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 分享智能体或添加维护者 | 智能体管理页 → 权限与共享，或基本资料 → 维护者 | 云端智能体所有者可为个人或 Wegent 组授权，也可单独为已加入的项目提供资源。见[使用和维护权限](./projects.md#agent-access) |
 | 查找协作模板 | 协作 → 项目 → 模板 | 见[协作模板与配置共享](./projects.md#template-controls) |
 | 查看执行设备 | 协作 → 智能体 → 执行设备 | 查看在线设备、设置[个人默认执行环境](./devices.md#collaboration-device-defaults) |
-| 创建协作项目                    | 协作 → 个人分组 → … → 新建项目                                                             | 未连接云端时默认本地，连接后默认云端；弹窗可选有创建权限的分组，默认使用“个人分组”；弹窗仅配置新项目，不展示文件夹创建或已有项目导入按钮，见[项目入口](./projects.md#workspace-resource-controls)                                                               |
+| 创建协作项目                    | 协作 → 个人分组 → … → 新建项目                                                             | 新项目统一保存在云端，未登录时会提示登录。可选择有创建权限的分组，见[项目入口](./projects.md#workspace-resource-controls)                                                               |
 | 创建分组 | 协作 → 协作分组标题旁的文件夹添加按钮 | 连接云端后可用。见[协作分组及资源操作](./projects.md#workspace-resource-controls) |
 | 管理协作分组 | 协作 → 分组名称旁的 … → 分组设置 | 按分组角色管理成员、资源和权限。见[协作分组及资源操作](./projects.md#workspace-resource-controls) |
 | 打开对话或 Issue 引用           | 输入框或已发送消息 → 点击引用胶囊                                                          | 对话引用在当前任务窗格打开；Issue 引用打开或复用项目空间看板并定位 Issue；地址无法解析时不跳转，目标不可访问时在打开的任务或看板中显示错误，见[与 AI 协作](./tasks.md)                                                                                          |
