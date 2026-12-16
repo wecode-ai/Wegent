@@ -1,4 +1,4 @@
-import { choosePersonalModel } from './agent-recipient-ui.mjs'
+import { choosePersonalModel, verifyPersonalModel } from './agent-recipient-ui.mjs'
 import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { verifyProjectGrant } from './agent-project-grant.mjs'
@@ -370,7 +370,7 @@ async function verifyPersonalOverride(control, agent, { navigate, wait, click, o
     timeoutMs: 5000,
   })
   await wait(control, device, { visible: true, text: cloud })
-  const modelName = await choosePersonalModel(control, { click, wait, capture }, owner, 'owner')
+  const personalModel = await choosePersonalModel(control, { click, wait, capture }, owner, 'owner')
   await control.command('fill', testId('independent-issue-title'), {
     value: 'Override online Agent defaults',
   })
@@ -378,10 +378,7 @@ async function verifyPersonalOverride(control, agent, { navigate, wait, click, o
   await wait(control, testId('independent-issue-actions'), { visible: true })
   await openIssueLinkedTasks(control, target => testId('independent-issue-dialog') + ' ' + target)
   await click(control, 'cloud-todo-create-task')
-  await wait(control, testId('ai-chat-modal') + ' ' + testId('model-selector-button'), {
-    visible: true,
-    text: modelName,
-  })
+  await verifyPersonalModel(control, { click, wait }, personalModel)
   await click(control, 'ai-chat-modal-close')
   await wait(control, testId('ai-chat-modal'), { visible: false })
   await click(control, 'independent-issue-close')

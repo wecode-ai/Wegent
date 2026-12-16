@@ -102,6 +102,27 @@ async function startProviderDevice(environment, request, token) {
   )
 }
 
+async function openModelOptions(control, { click, wait }, trigger) {
+  const menu = byId('model-selector-menu')
+  await control.command('scrollIntoView', trigger)
+  await control.command('clickWhenEnabled', trigger, { visible: true, timeoutMs: 5000 })
+  await wait(control, menu, { visible: true })
+  if (Number(await control.command('getElementCount', menu + '[data-panel="simple"]')) > 0)
+    await click(control, 'model-advanced-toggle')
+  return menu
+}
+
+export async function verifyPersonalModel(control, actions, { name, selection }) {
+  const trigger = byId('ai-chat-modal') + ' ' + byId('model-selector-button')
+  await actions.wait(control, trigger, { visible: true, text: name })
+  const menu = await openModelOptions(control, actions, trigger)
+  const selected =
+    menu + ' [data-control-value=' + JSON.stringify(selection) + '][aria-checked="true"]'
+  await actions.wait(control, selected, { visible: true, timeoutMs: 5000 })
+  await control.command('press', 'body', { key: 'Escape' })
+  await actions.wait(control, menu, { visible: false })
+}
+
 export async function choosePersonalModel(
   control,
   { click, wait, capture },
@@ -112,21 +133,19 @@ export async function choosePersonalModel(
   const name = 'review-model-' + process.pid
   const id = JSON.stringify(['codex', 'cloud', 'user', 'default', owner, name])
   const option = '[data-testid=' + JSON.stringify('model-option-' + id) + ']'
-  const menu = byId('model-selector-menu')
-  await click(control, 'issue-run-model')
-  await wait(control, menu, { visible: true })
-  if (Number(await control.command('getElementCount', menu + '[data-panel="simple"]')) > 0)
-    await click(control, 'model-advanced-toggle')
+  const menu = await openModelOptions(control, { click, wait }, byId('issue-run-model'))
   await wait(control, option, {})
   await control.command('scrollIntoView', option)
   await capture(prefix + '-personal-model-options')
   await control.command('clickWhenEnabled', option, { visible: true })
   await wait(control, option + '[aria-checked="true"]', { visible: true })
+  const selection = await control.command('getAttribute', option, { value: 'data-control-value' })
+  assert.ok(selection, 'The selected personal model must have a scoped selection key')
   await control.command('press', 'body', { key: 'Escape' })
   await wait(control, menu, { visible: false })
   await wait(control, byId('issue-run-model'), { visible: true, text: name })
   await capture(prefix + '-personal-model-selected')
-  return name
+  return { name, selection }
 }
 
 // Repeat in one composer, then re-open the same Issue after each permission change.
