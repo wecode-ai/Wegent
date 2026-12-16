@@ -1,5 +1,5 @@
 import { cloudRunnerModels, type RunnerSelection } from '@wegent/collaboration'
-import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
+import { registerRunnerSelectionHandler, type RunnerSelectionRequest } from '@/lib/runner-selection'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'
@@ -624,9 +624,11 @@ describe('createLocalAppServices', () => {
     })
     if (source === 'native') {
       const choose = vi.fn(
-        async (): Promise<RunnerSelection> => ({
-          model: { ...removed, model_id: assignmentModelName },
-        })
+        async ({ cloud_models }: RunnerSelectionRequest): Promise<RunnerSelection> => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Cloud unavailable')
+          return { model: { ...removed, model_id: assignmentModelName } }
+        }
       )
       const unregister = registerRunnerSelectionHandler(choose)
       try {
@@ -668,11 +670,16 @@ describe('createLocalAppServices', () => {
           'RUNNER_RUNTIME_MISMATCH'
         )
         expect(choose).toHaveBeenCalledOnce()
-        listCloudModels.mockResolvedValueOnce([cloud])
-        choose.mockResolvedValueOnce({ model: replacement })
+        listCloudModels.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce([cloud])
+        choose.mockImplementationOnce(async ({ cloud_models }) => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Offline')
+          await expect(cloud_models()).resolves.toEqual([cloud])
+          return { model: replacement }
+        })
         await execute(input)
         expect(choose).toHaveBeenCalledTimes(2)
-        expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ cloud_models: [cloud] }))
+        expect(listCloudModels).toHaveBeenCalledTimes(3)
         expect(request).toHaveBeenCalledWith(
           'executions.enqueue',
           expect.objectContaining({

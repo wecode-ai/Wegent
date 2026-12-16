@@ -3990,18 +3990,17 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         )
           throw error
         const recovery = error.message.startsWith('ISSUE_RUNNER_CONFLICT:')
-        if (staleModel && !catalog) {
-          // The cloud catalog is optional when replacing an inherited native model offline.
-          catalog = await assignment.models().catch(() => {
-            console.warn('[Wework] Cloud models unavailable during local comment recovery')
-            return undefined
-          })
-          input.cloudModels = catalog?.byKey
-        }
+        const cloudModels =
+          staleModel && !catalog
+            ? async () => {
+                catalog ??= await assignment.models()
+                return catalog.models
+              }
+            : (catalog?.models ?? [])
         const selection = await assignment
           .select({
             environments,
-            cloud_models: catalog?.models ?? [],
+            cloud_models: cloudModels,
             cloud_only: agent.executionPolicy.mode === 'project_pool',
             runtime: agent.runtime,
             execution_policy:
@@ -4016,7 +4015,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           .catch(cause => {
             throw recovery ? error : cause
           })
-        routing = resolveRunnerSelection({ ...input, selection })
+        routing = resolveRunnerSelection({ ...input, cloudModels: catalog?.byKey, selection })
       }
     }
     const preparedEnvironments = Object.entries(project.execution_environment?.devices ?? {})

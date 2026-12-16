@@ -7,7 +7,7 @@ import {
 } from '@wegent/collaboration'
 import type { UnifiedModel } from '@/types/api'
 
-export function assignmentCatalog(models: UnifiedModel[]) {
+function assignmentCatalog(models: UnifiedModel[]) {
   const byKey = new Map<string, UnifiedModel>()
   for (const model of models) {
     for (const runner of cloudRunnerModels([model])) {
@@ -18,18 +18,27 @@ export function assignmentCatalog(models: UnifiedModel[]) {
   return { models, byKey }
 }
 
+/** Share in-flight and successful reads within one operation. A failed read can be retried. */
+export function createAssignmentCatalogLoader(readModels?: () => Promise<UnifiedModel[]>) {
+  let models: Promise<ReturnType<typeof assignmentCatalog>> | undefined
+  return () =>
+    (models ??= (readModels?.() ?? Promise.resolve([])).then(assignmentCatalog).catch(error => {
+      models = undefined
+      throw error
+    }))
+}
+
 /** One assignment shares catalog reads and compatible choices, never another Issue's answers. */
 export function createAssignmentRouting(
   readEnvironments: () => Promise<RunnerEnvironment[]>,
   readModels?: () => Promise<UnifiedModel[]>
 ) {
   let environments: Promise<RunnerEnvironment[]> | undefined
-  let models: Promise<ReturnType<typeof assignmentCatalog>> | undefined
   const choices = new Map<string, Promise<RunnerSelection>>()
   let previous: Promise<RunnerSelection> | undefined
   return {
     environments: () => (environments ??= readEnvironments()),
-    models: () => (models ??= (readModels?.() ?? Promise.resolve([])).then(assignmentCatalog)),
+    models: createAssignmentCatalogLoader(readModels),
     select(request: RunnerSelectionRequest) {
       const { execution_policy: execution, model_policy: model } = request
       const key = JSON.stringify([
