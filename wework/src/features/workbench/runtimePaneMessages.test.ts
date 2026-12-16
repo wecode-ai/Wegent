@@ -1993,6 +1993,103 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
   })
 
+  test('starts a new speed window when output resumes on an existing block after a tool call', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantGenerationStarted = vi.fn()
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantGenerationStarted,
+      onAssistantOutputDelta,
+    })
+
+    // First model call streams on a text block.
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'text-1', type: 'text', content: 'first call', status: 'streaming' },
+    })
+    // A tool block completes, ending the model call.
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      status: 'streaming',
+      toolInputDelta: 'ls',
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      status: 'done',
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
+
+    // The next model call keeps streaming into the SAME text block through
+    // block updates, without a new block.created and without chat chunks.
+    // The speed window must reset for this new call.
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'text-1',
+      contentDelta: 'second call output',
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+    expect(onAssistantOutputDelta).toHaveBeenLastCalledWith('turn-1', {
+      text: 'second call output',
+      reasoning: '',
+      contentMode: 'delta',
+    })
+  })
+
+  test('drops late usage-only chunks from a settled turn', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantUsageUpdated = vi.fn()
+    const onContextUsageUpdated = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantUsageUpdated,
+      onContextUsageUpdated,
+    })
+
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+    })
+    handlers.onChatDone?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      result: {},
+    })
+    expect(onAssistantUsageUpdated).toHaveBeenCalledTimes(0)
+
+    // A usage-only chunk with no identity arrives after the turn settled.
+    // It must not reach the per-turn usage callback; task-level context
+    // usage still updates because it is not turn-scoped.
+    handlers.onChatChunk?.({
+      taskId: 'runtime-task-1',
+      deviceId: 'device-1',
+      turnId: 'turn-1',
+      result: {
+        contextUsage: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 },
+      },
+    })
+    expect(onAssistantUsageUpdated).toHaveBeenCalledTimes(0)
+    expect(onContextUsageUpdated).toHaveBeenCalledTimes(1)
+  })
+
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

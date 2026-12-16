@@ -562,7 +562,10 @@ export function createRuntimeTaskStreamHandlers(
       const reasoningChunk = getReasoningChunk(payload.result);
       if (!identity) {
         if (contextUsage && !payload.content && !reasoningChunk) {
-          if (payload.turnId)
+          // A usage-only chunk can arrive after its turn settled. The
+          // consumer identity check would drop it, but the handler also
+          // skips settled turns so late usage cannot touch metrics at all.
+          if (payload.turnId && !settledAssistantTurnIds.has(payload.turnId))
             handlers.onAssistantUsageUpdated?.(payload.turnId, contextUsage);
           handlers.onContextUsageUpdated?.(contextUsage);
           return;
@@ -957,12 +960,19 @@ export function createRuntimeTaskStreamHandlers(
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
       if (!settled) {
-        recordBlockOutputDelta(
-          identity.subtaskId,
-          payload.blockId,
-          payload.contentDelta,
-        );
-        recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+        // A provider can resume the next model call by streaming into an
+        // existing block, without a new block.created and without chat chunks.
+        // Real output on a block therefore also marks the generation start,
+        // so the speed window resets after the previous call ended at a tool.
+        if (payload.contentDelta || payload.toolInputDelta) {
+          generationStarted(identity.subtaskId);
+          recordBlockOutputDelta(
+            identity.subtaskId,
+            payload.blockId,
+            payload.contentDelta,
+          );
+          recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+        }
       }
       if (fileChanges) {
         rememberStreamedFileChanges(
