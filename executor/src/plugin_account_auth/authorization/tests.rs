@@ -186,6 +186,10 @@ async fn an_old_browser_callback_and_proof_stay_cancelled_when_the_same_owner_re
     let mut persisted = read_attempt(&path).unwrap().unwrap();
     persisted.phase = "authorized".into();
     write(&path, &persisted).unwrap();
+    assert_eq!(
+        mark_login(42, "mail", AuthorizationScope::capture(), None).await,
+        Err(AuthError("plugin_auth_source_busy"))
+    );
     let resumed = AuthorizationAttempt {
         context: persisted.context,
         directory: attempt.directory.clone(),

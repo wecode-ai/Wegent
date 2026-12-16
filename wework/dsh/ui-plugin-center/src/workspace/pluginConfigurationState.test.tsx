@@ -137,6 +137,7 @@ const unavailable: LocalConnectorAuthResult = {
   probeOutcome: 'retryable_failure',
   localAvailable: true,
 }
+const independent = { ...disconnected, localAvailable: true }
 
 test.each([
   [
@@ -158,12 +159,13 @@ test.each([
     'independent local login after a cloud disconnect',
     disconnected,
     { status: 'need_login', actionScope: 'local', localAvailable: false },
-    { purpose: 'local', actionScope: 'local' },
+    { purpose: 'local_with_sync', actionScope: 'managed', preferLocalLogin: true },
     isolated,
   ],
+  ['isolated source only', disconnected, needLogin, { purpose: 'managed_recovery' }, isolated],
   [
     'explicit cloud connection while the CLI is available',
-    unavailable,
+    independent,
     disconnected,
     { purpose: 'managed_recovery', actionScope: 'managed' },
     isolated,
@@ -215,7 +217,7 @@ test.each([
     )
     try {
       request.mockClear().mockResolvedValue(next)
-      if (initial === unavailable) {
+      if (initial === independent) {
         expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
         prompt.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'))
       }
@@ -232,10 +234,17 @@ test.each([
         const target = prompt.mock.calls[0]?.[0].target
         expect(target).toMatchObject(expected)
         expect(target).not.toHaveProperty('reuseLocalAuth')
-        if (expected.purpose === 'local' || initial === unavailable) {
-          expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
+        if (expected.purpose === 'local_with_sync') {
+          expect(connectorHealth.getSnapshot().states.health).toBe('connected')
+          for (const status of [{ ...independent, localSyncPending: true }, unavailable]) {
+            request.mockResolvedValue(status)
+            await connectorHealth.refresh(true)
+            expect(connectorHealth.getSnapshot().states.health).toBe('connected')
+            expect(connectorHealth.getSnapshot().error).toBeNull()
+          }
+        } else if (initial === independent) {
           expect(setPluginDetailActionError).toHaveBeenCalledExactlyOnceWith(null)
-          request.mockResolvedValue({ ...disconnected, localAvailable: true })
+          request.mockResolvedValue(independent)
           await connectorHealth.refresh(true)
           expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
         }

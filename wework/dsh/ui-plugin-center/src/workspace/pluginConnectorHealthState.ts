@@ -122,8 +122,9 @@ export function createPluginConnectorHealthState(key: string) {
             if (
               !binding &&
               target.localAuth?.managedRecovery &&
+              !health.localSyncPending &&
               health.localAvailable === true &&
-              (unavailable || health.reasonCode === 'plugin_auth_disconnected')
+              health.reasonCode === 'plugin_auth_disconnected'
             )
               return [slug, 'local_only', null, binding] as const
             // A healthy CLI alone does not override an explicit disconnect or opt into sync.

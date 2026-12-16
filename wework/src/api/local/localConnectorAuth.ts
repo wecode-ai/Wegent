@@ -87,6 +87,7 @@ export interface LocalConnectorAuthTarget {
   localAuth?: PluginLocalAuthDefinition | null
   pluginRoot?: string | null
   purpose?: 'local' | 'local_with_sync' | 'managed_recovery'
+  preferLocalLogin?: boolean
   actionScope?: 'local' | 'managed'
   accountId?: string | null
   connectionId?: string | null
@@ -135,20 +136,14 @@ export function pluginLocalConnectorAuthTarget(
     : null
 }
 
-/** Isolated OAuth and targeted account recovery need their own authorization proof. */
+/** Targeted recovery needs its own authorization proof. */
 export function canSyncLocalLogin(target: LocalConnectorAuthTarget): boolean {
-  return (
-    target.purpose === 'managed_recovery' &&
-    !target.localAuth?.managedRecovery &&
-    !target.accountId &&
-    !target.connectionId
-  )
+  return target.purpose === 'managed_recovery' && !target.accountId && !target.connectionId
 }
 
 interface LocalConnectorAuthHealthOptions {
   bypassCache?: boolean
   prepareRuntime?: boolean
-  preferLocalLogin?: boolean
 }
 
 export function isPythonRuntimeUnavailableError(error: unknown): boolean {
@@ -173,7 +168,7 @@ const okHealthCache = new Map<string, { validUntil: number; result: LocalConnect
 const pendingHealth = new Map<string, Promise<LocalConnectorAuthResult>>()
 let healthCacheRevision = 0
 
-function healthCacheKey(target: LocalConnectorAuthTarget, preferLocalLogin = false): string {
+function healthCacheKey(target: LocalConnectorAuthTarget): string {
   return JSON.stringify([
     target.marketplaceId ?? null,
     target.pluginKey.trim().toLowerCase(),
@@ -184,7 +179,7 @@ function healthCacheKey(target: LocalConnectorAuthTarget, preferLocalLogin = fal
     target.actionScope ?? null,
     target.accountId ?? null,
     target.connectionId ?? null,
-    preferLocalLogin,
+    target.preferLocalLogin === true,
   ])
 }
 
@@ -211,7 +206,7 @@ async function callLocalConnectorAuth(
       pluginRoot: target.pluginRoot ?? undefined,
       sessionId: sessionId ?? undefined,
       ...(options.prepareRuntime ? { prepareRuntime: true } : {}),
-      ...(options.preferLocalLogin ? { preferLocalLogin: true } : {}),
+      ...(target.preferLocalLogin ? { preferLocalLogin: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
       ...(target.purpose ? { purpose: target.purpose } : {}),
       ...(method === 'start' && target.purpose === 'local_with_sync' && target.reuseLocalAuth
@@ -232,7 +227,7 @@ export function localConnectorAuthHealth(
   target: LocalConnectorAuthTarget,
   healthOptions: LocalConnectorAuthHealthOptions = {}
 ): Promise<LocalConnectorAuthResult> {
-  const key = healthCacheKey(target, healthOptions.preferLocalLogin)
+  const key = healthCacheKey(target)
   const revision = healthCacheRevision
   const cached = okHealthCache.get(key)
   if (
@@ -256,7 +251,11 @@ export function localConnectorAuthHealth(
           reasonCode: 'plugin_auth_owner_changed',
         }
       }
-      if (localQrManageActionFromHealth(result) === 'logout' && !isGithubCliTarget(target)) {
+      if (
+        !result.localSyncPending &&
+        localQrManageActionFromHealth(result) === 'logout' &&
+        !isGithubCliTarget(target)
+      ) {
         okHealthCache.delete(key)
         const now = Date.now()
         const expiry = result.credentialExpiresAt

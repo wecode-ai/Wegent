@@ -75,9 +75,12 @@ fn local_availability(local: &Result<Value, AppIpcError>) -> Value {
     }
 }
 
-fn prefers_local_login(spec: &LocalAuthSpec, payload: &Value) -> bool {
-    payload["preferLocalLogin"] == true
-        && spec.managed_recovery_environment.is_some()
+pub(super) fn prefers_local_login(spec: &LocalAuthSpec, payload: &Value) -> bool {
+    payload["preferLocalLogin"] == true && unbound_profile(spec, payload)
+}
+
+fn unbound_profile(spec: &LocalAuthSpec, payload: &Value) -> bool {
+    spec.managed_recovery_environment.is_some()
         && payload["actionScope"] == "managed"
         && payload["accountId"].is_null()
         && payload["connectionId"].is_null()
@@ -85,8 +88,9 @@ fn prefers_local_login(spec: &LocalAuthSpec, payload: &Value) -> bool {
 
 // An isolated OAuth source is not a CLI session. Only a connector that
 // explicitly identifies its ordinary profile can authorize it independently.
-fn independent_local_profile(health: &Value) -> bool {
+pub(super) fn independent_local_profile(health: &Value) -> bool {
     health["actionScope"] == "local"
+        && health["probeOutcome"] != "retryable_failure"
         && health["managedState"].is_null()
         && health["accountId"].is_null()
         && health["connectionId"].is_null()
@@ -94,7 +98,7 @@ fn independent_local_profile(health: &Value) -> bool {
             || (health["status"] == "ok" && health["localAvailable"] == true))
 }
 
-async fn managed_health(
+pub(super) async fn managed_health(
     root: &Path,
     spec: &LocalAuthSpec,
     payload: &Value,
@@ -106,6 +110,19 @@ async fn managed_health(
             || result["probeOutcome"] == "retryable_failure"
         {
             return Ok(result);
+        }
+        Some(Ok(result))
+    } else if payload["prepareRuntime"] != true
+        && unbound_profile(spec, payload)
+        && local_lifecycle::login_pending(root, &spec.connector_slug)
+    {
+        // A passive detail read must not queue behind the in-flight cloud write.
+        let mut result = probe_local_health(root, spec, payload).await;
+        if let Ok(local) = &mut result {
+            if local["status"] == "ok" && independent_local_profile(local) {
+                local["localSyncPending"] = json!(true);
+                return result;
+            }
         }
         Some(result)
     } else {
@@ -141,7 +158,7 @@ async fn managed_health(
                 || projected["reasonCode"] == "plugin_auth_sync_disabled")
     {
         let result = match local {
-            Some(result) => Ok(result),
+            Some(result) => result,
             None => probe_local_health(root, spec, payload).await,
         };
         local_availability(&result)

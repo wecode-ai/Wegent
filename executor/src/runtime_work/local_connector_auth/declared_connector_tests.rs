@@ -100,6 +100,21 @@ async fn sync_rechecks_the_local_credential_and_rejects_isolated_recovery() {
     let result = health(login.clone()).await.unwrap();
     assert_eq!(result["actionScope"], "local");
     assert_eq!(result["status"], "need_login");
+    let mut sync = login.clone();
+    sync["purpose"] = json!("local_with_sync");
+    sync["reuseLocalAuth"] = json!(true);
+    assert_eq!(start(sync.clone()).await.unwrap()["status"], "need_login");
+    fs::write(
+        root.join("auth.sh"),
+        r#"printf '{"status":"ok","localAvailable":true,"actionScope":"local"}'"#,
+    )
+    .unwrap();
+    assert_eq!(start(sync.clone()).await.unwrap()["status"], "ok");
+    sync["connectionId"] = json!("bound");
+    assert_eq!(
+        start(sync).await.unwrap_err().code,
+        "plugin_auth_invalid_request"
+    );
     login["accountId"] = json!("bound");
     assert!(!health(login)
         .await

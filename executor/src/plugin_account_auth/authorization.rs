@@ -600,6 +600,10 @@ pub(super) async fn mark_login(
         if cancelled.is_some_and(|cancelled| cancelled.has_changed().is_err()) {
             return Err(AuthError("plugin_auth_execution_cancelled"));
         }
+        // An isolated grant owns this migration until it is activated or retired.
+        if read_attempt(&path)?.is_some() {
+            return Err(AuthError("plugin_auth_source_busy"));
+        }
         write_generation(&lock, &new_generation()?)
     })
     .await

@@ -287,8 +287,12 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
         let _operation = QrAuthOperation::begin(&root)?;
         let mut probe = payload;
         probe["prepareRuntime"] = json!(true);
-        let local = health::probe_local_health(&root, &spec, &probe).await?;
-        if local["status"] == "ok" {
+        let local = if spec.managed_recovery_environment.is_some() {
+            health::managed_health(&root, &spec, &probe).await?
+        } else {
+            health::probe_local_health(&root, &spec, &probe).await?
+        };
+        if local["status"] == "ok" && can_register_local_login(&spec, &local) {
             local_lifecycle::queue_login(&root, &spec.connector_slug, scope);
         }
         return Ok(local);
@@ -819,6 +823,12 @@ fn login_sync_scope(target: &Value, spec: &LocalAuthSpec) -> Option<Authorizatio
         .then(AuthorizationScope::capture)
 }
 
+// The renderer selects the login flow. Only the plugin's verified ordinary
+// profile can supply a credential without an isolated recovery proof.
+fn can_register_local_login(spec: &LocalAuthSpec, health: &Value) -> bool {
+    spec.managed_recovery_environment.is_none() || health::independent_local_profile(health)
+}
+
 async fn complete_registration(
     root: &Path,
     spec: &LocalAuthSpec,
@@ -829,6 +839,9 @@ async fn complete_registration(
     sync: Option<AuthorizationScope>,
 ) -> Value {
     if let Some(scope) = sync {
+        if !can_register_local_login(spec, &fallback) {
+            return browser_session_state("error", "plugin_auth_invalid_request", session_id);
+        }
         local_lifecycle::queue_login(root, &spec.connector_slug, scope);
         return fallback;
     }

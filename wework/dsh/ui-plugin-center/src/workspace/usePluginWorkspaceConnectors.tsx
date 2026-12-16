@@ -290,7 +290,6 @@ export function usePluginWorkspaceConnectors({
         return
       }
       let operationTarget = { ...target, ...binding }
-      let localOnly = false
       const githubCli = isGithubCliTarget(target)
       const pluginDisplayName =
         plugin && 'raw' in plugin
@@ -310,23 +309,23 @@ export function usePluginWorkspaceConnectors({
         try {
           const state = localConnectorAuthBySlug[slug]
           const login = !state || state === 'disconnected' || state === 'disabled'
-          const localLogin = canSyncLocalLogin(operationTarget) && (login || state === 'local_only')
-          const preferLocalLogin =
-            login &&
-            !binding &&
-            target.purpose === 'managed_recovery' &&
-            !!target.localAuth?.managedRecovery
-          if (localLogin) operationTarget = { ...target, purpose: 'local_with_sync' }
+          const localLogin =
+            canSyncLocalLogin(operationTarget) &&
+            (login || (state === 'local_only' && !target.localAuth?.managedRecovery))
+          if (localLogin)
+            operationTarget = {
+              ...target,
+              purpose: 'local_with_sync',
+              ...(target.localAuth?.managedRecovery ? { preferLocalLogin: true } : {}),
+            }
           // Reuse and enqueue in one local check; only a missing login opens the dialog.
           const health = localLogin
             ? await localConnectorAuthStart({ ...operationTarget, reuseLocalAuth: true })
             : await localConnectorAuthHealth(operationTarget, {
                 bypassCache: true,
                 prepareRuntime: true,
-                preferLocalLogin,
               })
           if (!detailIsCurrent()) return
-          localOnly = preferLocalLogin && health.actionScope === 'local'
           const nextAction = localQrManageActionFromHealth(health)
           if (
             nextAction === 'retry' ||
@@ -345,20 +344,20 @@ export function usePluginWorkspaceConnectors({
             )
             return
           }
-          if (nextAction === 'wait' || ((localLogin || localOnly) && nextAction === 'logout')) {
-            const state = localOnly ? 'local_only' : localConnectorAuthDisplayState(health)
+          if (nextAction === 'wait' || (localLogin && nextAction === 'logout')) {
+            const state = localConnectorAuthDisplayState(health)
             if (state) connectorHealth.remember(slug, state)
             return
           }
           action = nextAction === 'disabled' ? 'login' : nextAction
-          // A local probe may echo the managed scope without selecting an account.
+          // Isolated recovery requires a proof unless the CLI confirmed an independent profile.
           if (
             !localLogin ||
+            (target.localAuth?.managedRecovery && health.actionScope !== 'local') ||
             (health.actionScope === 'managed' && (health.accountId || health.connectionId))
           ) {
             operationTarget = {
               ...target,
-              ...(localOnly ? { purpose: 'local' as const } : {}),
               ...binding,
               ...(health.actionScope && !binding ? { actionScope: health.actionScope } : {}),
               ...(health.accountId ? { accountId: health.accountId } : {}),
@@ -446,7 +445,7 @@ export function usePluginWorkspaceConnectors({
                 }),
         })
         if (!detailIsCurrent()) return
-        connectorHealth.remember(slug, localOnly ? 'local_only' : 'connected')
+        connectorHealth.remember(slug, 'connected')
         if (githubCli) notifyLocalPluginSkillsChanged()
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return

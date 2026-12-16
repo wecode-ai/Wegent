@@ -156,15 +156,18 @@ describe('localConnectorAuthHealth cache', () => {
     const managed = { ...target, purpose: 'managed_recovery', actionScope: 'managed' } as const
     const local = { status: 'ok', actionScope: 'local', localAvailable: true }
     mocks.requestLocalExecutor.mockResolvedValueOnce(local)
-    await expect(localConnectorAuthHealth(managed, { preferLocalLogin: true })).resolves.toEqual(
+    await expect(localConnectorAuthHealth({ ...managed, preferLocalLogin: true })).resolves.toEqual(
       local
     )
+    const pending = { ...local, localSyncPending: true }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(pending)
+    await expect(localConnectorAuthHealth(managed)).resolves.toEqual(pending)
     mocks.requestLocalExecutor.mockResolvedValueOnce({
       status: 'need_login',
       managedState: 'needs_auth',
     })
     await expect(localConnectorAuthHealth(managed)).resolves.toMatchObject({ status: 'need_login' })
-    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(3)
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(4)
   })
 
   test('expires a managed success before the provider refresh window', async () => {
