@@ -7,69 +7,82 @@
   "upgrade": [
     {
       "sql": [
-        "CREATE TABLE project_workbench_releases (id VARCHAR(64) PRIMARY KEY, app_id BIGINT NOT NULL, version VARCHAR(64) NOT NULL, manifest JSON NOT NULL, digest CHAR(64) NOT NULL, scan_status VARCHAR(16) NOT NULL, scan_report JSON NOT NULL, withdrawn BOOLEAN NOT NULL DEFAULT FALSE, created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), UNIQUE(app_id,version), INDEX ix_workbench_release_page(app_id,withdrawn,version)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_releases (\n\tid VARCHAR(64) NOT NULL, \n\tapp_id BIGINT NOT NULL, \n\tversion VARCHAR(64) NOT NULL, \n\tmanifest JSON NOT NULL, \n\tdigest VARCHAR(64) NOT NULL, \n\tscan_status VARCHAR(16) NOT NULL, \n\tscan_report JSON NOT NULL, \n\twithdrawn BOOL NOT NULL DEFAULT '0', \n\tcreated_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), \n\tPRIMARY KEY (id), \n\tUNIQUE (app_id, version)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_workbench_release_page ON project_workbench_releases (app_id, withdrawn, version)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_assets (release_id VARCHAR(64) NOT NULL, path VARCHAR(255) NOT NULL, content LONGBLOB NOT NULL, PRIMARY KEY(release_id,path)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_assets (\n\trelease_id VARCHAR(64) NOT NULL, \n\tpath VARCHAR(255) NOT NULL, \n\tcontent LONGBLOB NOT NULL, \n\tPRIMARY KEY (release_id, path)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_grants (project_id BIGINT NOT NULL, app_id BIGINT NOT NULL, enabled BOOLEAN NOT NULL, revision BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(project_id,app_id), INDEX(project_id,enabled,app_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_grants (\n\tproject_id BIGINT NOT NULL, \n\tapp_id BIGINT NOT NULL, \n\tenabled BOOL NOT NULL, \n\trevision BIGINT NOT NULL DEFAULT '1', \n\tPRIMARY KEY (project_id, app_id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_workbench_grants ON project_workbench_grants (project_id, enabled, app_id)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_preferences (project_id BIGINT PRIMARY KEY, default_id VARCHAR(64), INDEX(default_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_preferences (\n\tproject_id BIGINT NOT NULL, \n\tdefault_id VARCHAR(64), \n\tPRIMARY KEY (project_id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_project_workbench_preferences_default_id ON project_workbench_preferences (default_id)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_installations (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, app_id BIGINT NOT NULL, release_id VARCHAR(64) NOT NULL, config JSON NOT NULL, previous_config JSON, previous_release_id VARCHAR(64), enabled BOOLEAN NOT NULL DEFAULT TRUE, archived BOOLEAN NOT NULL DEFAULT FALSE, revision BIGINT NOT NULL DEFAULT 1, position BIGINT NOT NULL DEFAULT 0, INDEX(project_id,archived,position,id), INDEX(project_id,app_id), INDEX(release_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_installations (\n\tid VARCHAR(64) NOT NULL, \n\tproject_id BIGINT NOT NULL, \n\tapp_id BIGINT NOT NULL, \n\trelease_id VARCHAR(64) NOT NULL, \n\tconfig JSON NOT NULL, \n\tprevious_config JSON, \n\tprevious_release_id VARCHAR(64), \n\tenabled BOOL NOT NULL DEFAULT '1', \n\tarchived BOOL NOT NULL DEFAULT '0', \n\trevision BIGINT NOT NULL DEFAULT '1', \n\tposition BIGINT NOT NULL DEFAULT '0', \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_project_workbench_installations_release_id ON project_workbench_installations (release_id)",
+        "CREATE INDEX ix_workbench_app ON project_workbench_installations (project_id, app_id)",
+        "CREATE INDEX ix_workbench_order ON project_workbench_installations (project_id, archived, position, id)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_sessions (id CHAR(64) PRIMARY KEY, ticket CHAR(64) NOT NULL UNIQUE, issue_id VARCHAR(64), installation_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, revision BIGINT NOT NULL, grant_revision BIGINT NOT NULL, expires_at BIGINT NOT NULL, INDEX(expires_at), INDEX(installation_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_sessions (\n\tid VARCHAR(64) NOT NULL, \n\tticket VARCHAR(64) NOT NULL, \n\tissue_id VARCHAR(64), \n\tinstallation_id VARCHAR(64) NOT NULL, \n\tuser_id INTEGER NOT NULL, \n\trevision BIGINT NOT NULL DEFAULT '1', \n\tgrant_revision BIGINT NOT NULL, \n\texpires_at BIGINT NOT NULL, \n\tPRIMARY KEY (id), \n\tUNIQUE (ticket)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_project_workbench_sessions_expires_at ON project_workbench_sessions (expires_at)",
+        "CREATE INDEX ix_project_workbench_sessions_installation_id ON project_workbench_sessions (installation_id)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_data (installation_id VARCHAR(64) NOT NULL, subject VARCHAR(90) NOT NULL, collection VARCHAR(100) NOT NULL, item_key VARCHAR(255) NOT NULL, payload JSON NOT NULL, revision BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(installation_id,subject,collection,item_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_data (\n\tinstallation_id VARCHAR(64) NOT NULL, \n\tsubject VARCHAR(90) NOT NULL, \n\tcollection VARCHAR(100) NOT NULL, \n\titem_key VARCHAR(255) NOT NULL, \n\tpayload JSON NOT NULL, \n\trevision BIGINT NOT NULL DEFAULT '1', \n\tPRIMARY KEY (installation_id, subject, collection, item_key)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_links (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, installation_id VARCHAR(64) NOT NULL, issue_id VARCHAR(64) NOT NULL, resource_type VARCHAR(64) NOT NULL, resource_id VARCHAR(255) NOT NULL, resource_json JSON NOT NULL, UNIQUE(installation_id,issue_id,resource_type,resource_id), INDEX(installation_id,resource_type,resource_id), INDEX(project_id,issue_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_links (\n\tid VARCHAR(64) NOT NULL, \n\tproject_id BIGINT NOT NULL, \n\tinstallation_id VARCHAR(64) NOT NULL, \n\tissue_id VARCHAR(64) NOT NULL, \n\tresource_type VARCHAR(64) NOT NULL, \n\tresource_id VARCHAR(255) NOT NULL, \n\tresource_json JSON NOT NULL, \n\tPRIMARY KEY (id), \n\tUNIQUE (installation_id, issue_id, resource_type, resource_id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_workbench_issue ON project_workbench_links (project_id, issue_id)",
+        "CREATE INDEX ix_workbench_resource ON project_workbench_links (installation_id, resource_type, resource_id)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL, user_id INT NOT NULL, event_type VARCHAR(64) NOT NULL, target_id VARCHAR(64), created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), INDEX(project_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_audit (\n\tid BIGINT NOT NULL AUTO_INCREMENT, \n\tproject_id BIGINT NOT NULL, \n\tuser_id INTEGER NOT NULL, \n\tevent_type VARCHAR(64) NOT NULL, \n\ttarget_id VARCHAR(64), \n\tcreated_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_workbench_audit ON project_workbench_audit (project_id, id)"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_operations (installation_id VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, operation_key VARCHAR(64) NOT NULL, digest VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(installation_id,user_id,operation_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_operations (\n\tinstallation_id VARCHAR(64) NOT NULL, \n\tuser_id BIGINT NOT NULL, \n\toperation_key VARCHAR(64) NOT NULL, \n\tdigest VARCHAR(64) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\tupdated_at BIGINT NOT NULL, \n\tPRIMARY KEY (installation_id, user_id, operation_key)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin"
       ]
     },
     {
       "sql": [
-        "CREATE TABLE project_workbench_actions (id VARCHAR(64) PRIMARY KEY, installation_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, project_id BIGINT NOT NULL, revision BIGINT NOT NULL, grant_revision BIGINT NOT NULL, payload JSON NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending', created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), INDEX(installation_id), INDEX ix_workbench_pending(status,created_at,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+        "CREATE TABLE project_workbench_actions (\n\tid VARCHAR(64) NOT NULL, \n\tinstallation_id VARCHAR(64) NOT NULL, \n\tuser_id INTEGER NOT NULL, \n\tproject_id BIGINT NOT NULL, \n\trevision BIGINT NOT NULL, \n\tgrant_revision BIGINT NOT NULL, \n\tpayload JSON NOT NULL, \n\tstatus VARCHAR(32) NOT NULL DEFAULT 'pending', \n\tcreated_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin",
+        "CREATE INDEX ix_project_workbench_actions_installation_id ON project_workbench_actions (installation_id)",
+        "CREATE INDEX ix_workbench_pending ON project_workbench_actions (status, created_at, id)"
       ]
     },
     {
       "sql": [
-        "CREATE INDEX ix_smart_apps_owner_id ON smart_apps (owner_user_id, id)"
+        "CREATE INDEX idx_smart_apps_owner_id ON smart_apps (owner_user_id, id)"
       ]
     }
   ],
   "downgrade": [
     {
       "sql": [
-        "DROP INDEX ix_smart_apps_owner_id ON smart_apps"
+        "DROP INDEX idx_smart_apps_owner_id ON smart_apps"
       ]
     },
     {
