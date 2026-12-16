@@ -119,6 +119,13 @@ export function createPluginConnectorHealthState(key: string) {
             else if (health.accountId || health.connectionId)
               binding = { accountId: health.accountId, connectionId: health.connectionId }
             else if (health.probeOutcome !== 'retryable_failure') binding = undefined
+            if (
+              !binding &&
+              target.localAuth?.managedRecovery &&
+              health.localAvailable === true &&
+              (unavailable || health.reasonCode === 'plugin_auth_disconnected')
+            )
+              return [slug, 'local_only', null, binding] as const
             // A healthy CLI alone does not override an explicit disconnect or opt into sync.
             const previous = snapshot.states[slug]
             const localFirst =

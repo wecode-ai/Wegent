@@ -471,6 +471,7 @@ raise SystemExit(result)
 }
 
 async function createManagedBrowserFixture(root, home) {
+  await mkdir(join(home, 'isolated-local'), { recursive: true })
   await writeFile(
     join(root, 'scripts/isolated-login.mjs'),
     `import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -480,7 +481,19 @@ const context = JSON.parse(process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? '{}')
 const directory = context.source_configuration?.AUTH_DIR
 const source = directory && join(directory, 'credential.json')
 const action = process.argv[2]
-if (action === 'start') {
+// Only a separately provisioned local profile supports ordinary CLI login.
+const profile = join(home, 'isolated-local')
+const local = !source && !context.attempt_id && context.action_scope !== 'managed' && existsSync(profile)
+if (local) {
+  const session = join(profile, 'session')
+  if (action === 'start') writeFileSync(session, 'local@example.test')
+  if (action === 'logout') rmSync(session, { force: true })
+  const ready = existsSync(session)
+  console.log(JSON.stringify(action === 'health' ? {
+    status: ready ? 'ok' : 'need_login', actionScope: 'local', localAvailable: ready,
+    probeOutcome: ready ? 'confirmed' : 'reauth_required',
+  } : { status: 'ok' }))
+} else if (action === 'start') {
   if (!source || context.purpose !== 'managed_recovery') throw new Error('Missing isolated authorization context')
   mkdirSync(directory, { recursive: true })
   writeFileSync(source, JSON.stringify({ account: 'isolated@example.test', access_token: 'synthetic-isolated-access', refresh_token: 'synthetic-isolated-refresh', expires_at: Date.now() / 1000 + 3600 }))
@@ -494,7 +507,7 @@ if (action === 'start') {
 }
 if (action === 'logout' && source) rmSync(source, { force: true })
 const ready = source && existsSync(source) && JSON.parse(readFileSync(source, 'utf8')).expires_at > Date.now() / 1000
-console.log(JSON.stringify({ status: ready || action === 'logout' ? 'ok' : 'need_login', oauth_ready: !!ready, account_id: 'isolated@example.test', attempt_id: context.attempt_id }))
+if (!local) console.log(JSON.stringify({ status: ready || action === 'logout' ? 'ok' : 'need_login', oauth_ready: !!ready, account_id: 'isolated@example.test', attempt_id: context.attempt_id }))
 `
   )
   await writeFile(

@@ -837,20 +837,21 @@ async fn complete_registration(
     if !AuthIntent::from_request(target).registers(spec.account_auth) {
         return fallback;
     }
-    local_lifecycle::register(root, &spec.connector_slug, target, proof, timeout)
+    let response = local_lifecycle::register(root, &spec.connector_slug, target, proof, timeout)
         .await
-        .map(completed_managed_result)
         .unwrap_or_else(|error| {
             let mut response = browser_session_state("error", error.0, session_id);
             response["managedState"] = json!("unavailable");
             response["reasonCode"] = json!(error.0);
-            completed_managed_result(response)
-        })
+            response
+        });
+    // An isolated OAuth proof says nothing about the ordinary CLI credential.
+    completed_managed_result(response, proof.is_none().then_some(true))
 }
 
 /// Registration tasks have ended; a non-ready cloud result must not keep the UI polling.
-fn completed_managed_result(mut response: Value) -> Value {
-    response["localAvailable"] = json!(true);
+fn completed_managed_result(mut response: Value, local_available: Option<bool>) -> Value {
+    response["localAvailable"] = json!(local_available);
     response["actionScope"] = json!("managed");
     if response["status"] != "ok" {
         response["status"] = json!("error");

@@ -124,6 +124,19 @@ const ambiguous: LocalConnectorAuthResult = {
   reasonCode: 'plugin_auth_account_selection_required',
   probeOutcome: 'confirmed',
 }
+const isolated = { managedRecovery: { sourceDirectoryEnvironment: 'AUTH_DIR' } }
+const disconnected: LocalConnectorAuthResult = {
+  ...needLogin,
+  managedState: 'disabled',
+  reasonCode: 'plugin_auth_disconnected',
+  probeOutcome: 'confirmed',
+}
+const unavailable: LocalConnectorAuthResult = {
+  status: 'error',
+  managedState: 'unavailable',
+  probeOutcome: 'retryable_failure',
+  localAvailable: true,
+}
 
 test.each([
   [
@@ -141,16 +154,37 @@ test.each([
   ['ambiguous account', ambiguous, needLogin, null],
   ['concurrent CLI login', needLogin, { status: 'ok' }, 'connected'],
   ['missing CLI login', needLogin, needLogin, { purpose: 'local_with_sync' }],
+  [
+    'independent local login after a cloud disconnect',
+    disconnected,
+    { status: 'need_login', actionScope: 'local', localAvailable: false },
+    { purpose: 'local', actionScope: 'local' },
+    isolated,
+  ],
+  [
+    'explicit cloud connection while the CLI is available',
+    unavailable,
+    disconnected,
+    { purpose: 'managed_recovery', actionScope: 'managed' },
+    isolated,
+  ],
+  [
+    'bound isolated account',
+    { ...needLogin, accountId: 'A' },
+    needLogin,
+    { purpose: 'managed_recovery', accountId: 'A' },
+    isolated,
+  ],
 ] as const)(
   'preserves the login intent across a second probe with %s',
-  async (_, initial, next, expected) => {
+  async (_, initial, next, expected, profile = {}) => {
     const plugin = installedItem('fixture', 'wework', 'fixture')
     plugin.raw.spec.pluginId = 1
     plugin.raw.spec.components.connectors = [
       {
         slug: 'health',
         authPolicy: 'on_use',
-        localAuth: { health: ['health'], start: ['start'], poll: [] },
+        localAuth: { health: ['health'], start: ['start'], poll: [], ...profile },
         accountAuth: { protocolVersion: 1, credentialType: 'bearer', adapter: 'auth' },
       },
     ]
@@ -181,6 +215,10 @@ test.each([
     )
     try {
       request.mockClear().mockResolvedValue(next)
+      if (initial === unavailable) {
+        expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
+        prompt.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'))
+      }
       await view.result.current.managePluginConnector('health', plugin)
       expect(requestConfirmation).not.toHaveBeenCalled()
       if (expected === 'connected') {
@@ -194,6 +232,13 @@ test.each([
         const target = prompt.mock.calls[0]?.[0].target
         expect(target).toMatchObject(expected)
         expect(target).not.toHaveProperty('reuseLocalAuth')
+        if (expected.purpose === 'local' || initial === unavailable) {
+          expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
+          expect(setPluginDetailActionError).toHaveBeenCalledExactlyOnceWith(null)
+          request.mockResolvedValue({ ...disconnected, localAvailable: true })
+          await connectorHealth.refresh(true)
+          expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
+        }
       } else {
         expect(prompt).not.toHaveBeenCalled()
         expect(request).not.toHaveBeenCalled()

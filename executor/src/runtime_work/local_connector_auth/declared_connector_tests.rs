@@ -88,4 +88,20 @@ async fn sync_rechecks_the_local_credential_and_rejects_isolated_recovery() {
     let mut local = target;
     local["purpose"] = json!("local");
     assert_eq!(health(local).await.unwrap()["status"], "need_login");
+
+    // An ordinary, explicitly supported CLI login must work without a broker.
+    let mut login = json!({"pluginKey":"example","connectorSlug":"mail","pluginRoot":root,
+        "purpose":"managed_recovery","actionScope":"managed","preferLocalLogin":true});
+    fs::write(
+        root.join("auth.sh"),
+        r#"printf '{"status":"need_login","localAvailable":false,"actionScope":"local"}'"#,
+    )
+    .unwrap();
+    let result = health(login.clone()).await.unwrap();
+    assert_eq!(result["actionScope"], "local");
+    assert_eq!(result["status"], "need_login");
+    login["accountId"] = json!("bound");
+    assert!(!health(login)
+        .await
+        .is_ok_and(|result| result["actionScope"] == "local"));
 }

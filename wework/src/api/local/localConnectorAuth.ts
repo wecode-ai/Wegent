@@ -148,6 +148,7 @@ export function canSyncLocalLogin(target: LocalConnectorAuthTarget): boolean {
 interface LocalConnectorAuthHealthOptions {
   bypassCache?: boolean
   prepareRuntime?: boolean
+  preferLocalLogin?: boolean
 }
 
 export function isPythonRuntimeUnavailableError(error: unknown): boolean {
@@ -172,7 +173,7 @@ const okHealthCache = new Map<string, { validUntil: number; result: LocalConnect
 const pendingHealth = new Map<string, Promise<LocalConnectorAuthResult>>()
 let healthCacheRevision = 0
 
-function healthCacheKey(target: LocalConnectorAuthTarget): string {
+function healthCacheKey(target: LocalConnectorAuthTarget, preferLocalLogin = false): string {
   return JSON.stringify([
     target.marketplaceId ?? null,
     target.pluginKey.trim().toLowerCase(),
@@ -183,6 +184,7 @@ function healthCacheKey(target: LocalConnectorAuthTarget): string {
     target.actionScope ?? null,
     target.accountId ?? null,
     target.connectionId ?? null,
+    preferLocalLogin,
   ])
 }
 
@@ -197,7 +199,7 @@ async function callLocalConnectorAuth(
   method: 'health' | 'start' | 'poll' | 'cancel' | 'logout',
   target: StartTarget,
   sessionId?: string | null,
-  prepareRuntime = false
+  options: LocalConnectorAuthHealthOptions = {}
 ): Promise<LocalConnectorAuthResult> {
   await ensureLocalExecutorStarted()
   const result = await requestLocalExecutor<LocalConnectorAuthResult>(
@@ -208,7 +210,8 @@ async function callLocalConnectorAuth(
       ...(target.marketplaceId ? { marketplaceId: target.marketplaceId } : {}),
       pluginRoot: target.pluginRoot ?? undefined,
       sessionId: sessionId ?? undefined,
-      ...(prepareRuntime ? { prepareRuntime: true } : {}),
+      ...(options.prepareRuntime ? { prepareRuntime: true } : {}),
+      ...(options.preferLocalLogin ? { preferLocalLogin: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
       ...(target.purpose ? { purpose: target.purpose } : {}),
       ...(method === 'start' && target.purpose === 'local_with_sync' && target.reuseLocalAuth
@@ -227,24 +230,24 @@ async function callLocalConnectorAuth(
 
 export function localConnectorAuthHealth(
   target: LocalConnectorAuthTarget,
-  options: LocalConnectorAuthHealthOptions = {}
+  healthOptions: LocalConnectorAuthHealthOptions = {}
 ): Promise<LocalConnectorAuthResult> {
-  const key = healthCacheKey(target)
+  const key = healthCacheKey(target, healthOptions.preferLocalLogin)
   const revision = healthCacheRevision
   const cached = okHealthCache.get(key)
   if (
     !isGithubCliTarget(target) &&
-    !options.bypassCache &&
-    !options.prepareRuntime &&
+    !healthOptions.bypassCache &&
+    !healthOptions.prepareRuntime &&
     cached != null &&
     Date.now() < cached.validUntil
   ) {
     return Promise.resolve(cached.result)
   }
-  const requestKey = JSON.stringify([key, options.prepareRuntime === true])
+  const requestKey = JSON.stringify([key, healthOptions.prepareRuntime === true])
   const pending = pendingHealth.get(requestKey)
   if (pending) return pending
-  const request = callLocalConnectorAuth('health', target, undefined, options.prepareRuntime).then(
+  const request = callLocalConnectorAuth('health', target, undefined, healthOptions).then(
     result => {
       if (revision !== healthCacheRevision) {
         return {

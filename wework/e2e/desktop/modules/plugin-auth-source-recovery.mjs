@@ -487,6 +487,7 @@ export async function verifyPluginAuthSourceRecovery({
           lateForeignResultsRejected: true,
           expiredSourceEnrollmentRejected: true,
           expiredSameSourceReceiptRejected: true,
+          localBrowserLoginSurvivedBlockedCloudWrite: true,
           firstManagedBrowserOpenedWithoutProjection: true,
           uncommittedExpiredSourceReauthorized: true,
           foregroundQrPreemptedOrdinaryExport: true,
@@ -512,6 +513,48 @@ export async function verifyPluginAuthSourceRecovery({
     await rm(`${gate}.next`, { force: true })
     await rm(expected, { force: true })
     await rm(join(homePath, 'account-auth-export-rejected'), { force: true })
+  }
+}
+
+async function verifyIndependentBrowserLogin({
+  cloud,
+  control,
+  homePath,
+  installedId,
+  connectionFor,
+  auth,
+  manage,
+}) {
+  const assertLocalOnly = async () => {
+    await control.command('waitFor', manage, { enabled: true, text: '连接云端' })
+    await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
+      text: '本机可用，云端尚未授权',
+    })
+    await assertLocalLoginComplete(control)
+  }
+  const lease = await holdPluginWriteLease(cloud, installedId)
+  try {
+    const login = await control.command('waitFor', manage, { enabled: true, text: '登录' })
+    assert.equal(login.trim(), '登录')
+    await control.command('clickWhenEnabled', manage)
+    await assertLocalOnly()
+    await control.command('click', '[data-testid="plugin-detail-back-button"]')
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="plugins-installed-strip-item-${installedId}"]`
+    )
+    await assertLocalOnly()
+    const local = await auth('health', undefined, 'local')
+    assert.equal(local.status, 'ok')
+    assert.equal(local.actionScope, 'local')
+    assert.equal(local.localAvailable, true)
+    assert.notEqual((await connectionFor('isolated'))?.status, 'connected')
+    assert.equal((await auth('logout', undefined, 'local')).status, 'ok')
+    assert.equal((await auth('health', undefined, 'local')).status, 'need_login')
+  } finally {
+    await lease.release()
+    // The following recovery checks require an isolated-only connector.
+    await rm(join(homePath, 'isolated-local'), { recursive: true, force: true })
   }
 }
 
@@ -556,6 +599,16 @@ async function verifyIsolatedBrowserRecovery({
       value => ['ok', 'error'].includes(value.status),
       'Isolated browser registration did not reach a retryable or ready result'
     )
+  const manage = '[data-testid="plugin-connection-manage-connector:isolated"]'
+  await verifyIndependentBrowserLogin({
+    cloud,
+    control,
+    homePath,
+    installedId,
+    connectionFor,
+    auth,
+    manage,
+  })
   const ordinaryToken = 'hold ordinary export during first isolated browser'
   await writeFile(`${gate}.next`, ordinaryToken)
   await rename(`${gate}.next`, gate)
@@ -628,6 +681,7 @@ async function verifyIsolatedBrowserRecovery({
     const rejected = await finish(first)
     assert.equal(rejected.status, 'error', 'The held write lease did not reject staging')
     assert.equal(rejected.retryable, true, 'The rejected stage did not expose a retry')
+    assert.equal(rejected.localAvailable, null, 'Isolated OAuth claimed independent local login')
     assert.equal(JSON.parse(await readFile(attemptPath, 'utf8')).phase, 'transferring')
     const [transfers] = await cloud.queryDatabase(
       `SELECT COUNT(*) AS count FROM kinds WHERE user_id=1 AND kind='ConnectorTransfer'
@@ -657,7 +711,6 @@ async function verifyIsolatedBrowserRecovery({
     assert.equal((await auth('logout')).status, 'ok')
 
     // The detail button must reopen the isolated OAuth source even after a disconnect.
-    const manage = '[data-testid="plugin-connection-manage-connector:isolated"]'
     await until(
       () => control.command('getText', manage),
       text => text.trim() === '登录',

@@ -983,6 +983,7 @@ fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_re
     ] {
         let response = completed_managed_result(
             json!({"status":status,"managedState":"recovering","reasonCode":"plugin_auth_recovery_pending"}),
+            Some(true),
         );
         assert_eq!(response["status"], "error");
         assert_eq!(response["managedState"], "recovering");
@@ -991,8 +992,9 @@ fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_re
         assert_eq!(response["actionScope"], "managed");
         assert_eq!(response["probeOutcome"], "retryable_failure");
     }
-    assert_eq!(
-        completed_managed_result(json!({"status":"ok"}))["status"],
-        "ok"
-    );
+    let isolated = completed_managed_result(json!({"status":"need_login"}), None);
+    assert_eq!(isolated["localAvailable"], Value::Null);
+    assert_eq!(isolated["retryable"], true);
+    let ready = completed_managed_result(json!({"status":"ok"}), None);
+    assert_eq!(ready["status"], "ok");
 }

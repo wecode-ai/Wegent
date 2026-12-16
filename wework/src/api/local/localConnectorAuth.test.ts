@@ -153,14 +153,18 @@ describe('localConnectorAuthHealth cache', () => {
   test('keeps local and managed checks for the same connector separate', async () => {
     const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
     await localConnectorAuthHealth(target)
+    const managed = { ...target, purpose: 'managed_recovery', actionScope: 'managed' } as const
+    const local = { status: 'ok', actionScope: 'local', localAvailable: true }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(local)
+    await expect(localConnectorAuthHealth(managed, { preferLocalLogin: true })).resolves.toEqual(
+      local
+    )
     mocks.requestLocalExecutor.mockResolvedValueOnce({
       status: 'need_login',
       managedState: 'needs_auth',
     })
-    await expect(
-      localConnectorAuthHealth({ ...target, purpose: 'managed_recovery' })
-    ).resolves.toMatchObject({ status: 'need_login' })
-    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    await expect(localConnectorAuthHealth(managed)).resolves.toMatchObject({ status: 'need_login' })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(3)
   })
 
   test('expires a managed success before the provider refresh window', async () => {

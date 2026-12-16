@@ -35,7 +35,9 @@ pub(super) async fn probe_local_health(
     payload: &Value,
 ) -> Result<Value, AppIpcError> {
     let prepare = payload["prepareRuntime"] == true;
-    let prepare_tool = prepare && AuthIntent::from_request(payload) == AuthIntent::LocalWithSync;
+    let prepare_tool = prepare
+        && (AuthIntent::from_request(payload) == AuthIntent::LocalWithSync
+            || prefers_local_login(spec, payload));
     let tool = resolve_auth_tool(spec.tool.as_ref(), prepare_tool).await?;
     if !prepare
         && crate::python_runtime::managed_python_bridge_configured()
@@ -73,11 +75,42 @@ fn local_availability(local: &Result<Value, AppIpcError>) -> Value {
     }
 }
 
+fn prefers_local_login(spec: &LocalAuthSpec, payload: &Value) -> bool {
+    payload["preferLocalLogin"] == true
+        && spec.managed_recovery_environment.is_some()
+        && payload["actionScope"] == "managed"
+        && payload["accountId"].is_null()
+        && payload["connectionId"].is_null()
+}
+
+// An isolated OAuth source is not a CLI session. Only a connector that
+// explicitly identifies its ordinary profile can authorize it independently.
+fn independent_local_profile(health: &Value) -> bool {
+    health["actionScope"] == "local"
+        && health["managedState"].is_null()
+        && health["accountId"].is_null()
+        && health["connectionId"].is_null()
+        && ((health["status"] == "need_login" && health["localAvailable"] == false)
+            || (health["status"] == "ok" && health["localAvailable"] == true))
+}
+
 async fn managed_health(
     root: &Path,
     spec: &LocalAuthSpec,
     payload: &Value,
 ) -> Result<Value, AppIpcError> {
+    let local = if prefers_local_login(spec, payload) {
+        let result = probe_local_health(root, spec, payload).await?;
+        if independent_local_profile(&result)
+            || result["status"] == "error"
+            || result["probeOutcome"] == "retryable_failure"
+        {
+            return Ok(result);
+        }
+        Some(result)
+    } else {
+        None
+    };
     let managed = account_lifecycle_target(root, spec, "status", payload).await;
     let mut projected = match managed {
         Ok(Some(projected)) => projected,
@@ -107,7 +140,11 @@ async fn managed_health(
                 || projected["reasonCode"] == "plugin_auth_disconnected"
                 || projected["reasonCode"] == "plugin_auth_sync_disabled")
     {
-        local_availability(&probe_local_health(root, spec, payload).await)
+        let result = match local {
+            Some(result) => Ok(result),
+            None => probe_local_health(root, spec, payload).await,
+        };
+        local_availability(&result)
     } else {
         Value::Null
     };
