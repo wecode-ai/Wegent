@@ -1,4 +1,4 @@
-import { revealCollaborationSidebarElement } from './collaboration-sidebar-navigation.mjs'
+import { openCollaborationCatalog } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { REMOTE_DOCKER_DEVICE_ID } from './shared.mjs'
 import { verifyCloudRegistrationDeletionRace } from './collaboration-device-registration-race.mjs'
@@ -77,11 +77,7 @@ export async function verifyCollaborationDeviceCleanup({
       .workspace_ids.includes(String(space.id))
   )
   await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-  await revealCollaborationSidebarElement(
-    control,
-    scoped('[data-testid="collaboration-primary-devices"]')
-  )
-  await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+  await openCollaborationCatalog(control, 'devices')
   await control.command(
     'waitFor',
     scoped(`[data-testid="collaboration-devices-row-${original.id}"]`),
@@ -166,11 +162,7 @@ export async function verifyCollaborationDeviceCleanup({
   )
   await verifyCloudRegistrationDeletionRace(cloud, ownerId)
   await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-  await revealCollaborationSidebarElement(
-    control,
-    scoped('[data-testid="collaboration-primary-devices"]')
-  )
-  await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+  await openCollaborationCatalog(control, 'devices')
   await control.command(
     'waitFor',
     scoped(`[data-testid="collaboration-devices-row-${original.id}"]`),

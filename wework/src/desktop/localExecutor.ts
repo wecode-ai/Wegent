@@ -42,6 +42,7 @@ export interface LocalExecutorStatus {
   running: boolean
   ready?: boolean
   deviceId?: string
+  deviceName?: string
   deviceRouteId?: string
   runtimeInstanceId?: string
   codexInitializeElapsedMs?: number
@@ -593,6 +594,10 @@ export function ensureLocalExecutorAvailable(
           running: true,
           ready: true,
           deviceId: description.device_id,
+          deviceName:
+            typeof description.device_name === 'string'
+              ? description.device_name.trim() || undefined
+              : undefined,
           deviceRouteId: description.device_route_id?.trim() || undefined,
           runtimeInstanceId: description.runtime_instance_id,
           version: description.version,

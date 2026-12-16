@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
@@ -56,6 +57,7 @@ export function useAgentRouting(
     defer?: boolean
   } = {}
 ) {
+  const { t } = useTranslation('common')
   const [traceId] = useState(createModelLoadingTrace)
   const [activated, setActivated] = useState(!defer)
   const [environmentPickerOpen, setEnvironmentPickerOpen] = useState(false)
@@ -271,13 +273,14 @@ export function useAgentRouting(
     },
     [setDraft]
   )
-  const error =
-    [
-      catalog.status === 'error' ? errorMessage(catalog.error) : null,
-      cloudCatalog.status === 'error' ? errorMessage(cloudCatalog.error) : null,
-    ]
-      .filter(Boolean)
-      .join(' · ') || null
+  const cloudError =
+    cloudEnabled && cloudCatalog.status === 'error'
+      ? t(
+          cloudCatalog.error instanceof Error && cloudCatalog.error.name === 'TimeoutError'
+            ? 'workbench.runner_cloud_models_timeout'
+            : 'workbench.runner_cloud_models_failed'
+        )
+      : null
   return {
     changed: !initializedDraft.unchanged,
     activated,
@@ -301,7 +304,11 @@ export function useAgentRouting(
     loading,
     environmentLoading,
     nativeLoading,
-    error,
+    error: catalog.status === 'error' ? t('workbench.runner_environment_load_failed') : null,
+    reloadEnvironments: environmentResource.reload,
+    cloudError,
+    cloudRefreshing: cloudEnabled && cloudCatalog.status === 'loading',
+    reloadCloudModels: cloudResource.reload,
     modelAvailable,
     persistedModelSupported,
     valid:

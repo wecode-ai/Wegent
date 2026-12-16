@@ -347,6 +347,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.runner.acp_provider.auth.status" => self.antigravity_auth_status(payload),
             "runtime.runner.acp_provider.auth.complete" => self.complete_antigravity_auth(payload),
             "runtime.runner.acp_provider.auth.cancel" => self.cancel_antigravity_auth(payload),
+            "runtime.runner.acp_provider.usage" => self.antigravity_usage_rpc(payload).await,
             _ => Err(AppIpcError::new(
                 "unsupported_method",
                 format!("Unsupported runtime RPC method: {method}"),

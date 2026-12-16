@@ -206,7 +206,7 @@ export async function verifyGroupNativeMatrix(ctx: Context) {
   }
   await page.goto(projectPath)
   await selectCollaborationProjectView(page, 'manage')
-  const groupId = await createCollaborationGroup(page, `Native release ${suffix}`, {
+  const groupId = await createCollaborationGroup(page, projectId, `Native release ${suffix}`, {
     agentIds: [leader.wegentTeamId, ...cases.map(cell => cell.teamId)].map(String),
     humanId: '',
     leader: { id: String(leader.wegentTeamId), type: 'agent' },

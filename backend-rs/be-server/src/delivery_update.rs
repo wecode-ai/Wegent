@@ -41,7 +41,9 @@ struct NewFile {
     content_type: Option<String>,
 }
 
-struct ContentKeys<'a> {
+struct PreparedContent<'a> {
+    has_notes: bool,
+    message_count: u64,
     markdown: &'a str,
     chat: Option<&'a str>,
     manifest: &'a str,
@@ -323,6 +325,13 @@ async fn update_delivery(
             return Err(storage_error());
         }
     }
+    let content = PreparedContent {
+        markdown: &markdown_key,
+        chat: chat_key.as_deref(),
+        manifest: &manifest_key,
+        has_notes: !input.markdown.trim().is_empty(),
+        message_count: message_count(input.chat.as_ref()) as u64,
+    };
     let result = state
         .mysql
         .with_transaction(async |tx| {
@@ -332,11 +341,7 @@ async fn update_delivery(
                 &item.cloud_project_id,
                 &input,
                 &new_assets,
-                ContentKeys {
-                    markdown: &markdown_key,
-                    chat: chat_key.as_deref(),
-                    manifest: &manifest_key,
-                },
+                content,
             )
             .await
         })
@@ -368,19 +373,33 @@ async fn update_delivery(
     )
 }
 
+fn message_count(chat: Option<&Value>) -> usize {
+    chat.and_then(|value| value.get("messages")?.as_array())
+        .map_or(0, |messages| {
+            messages
+                .iter()
+                .filter(|message| {
+                    message["content"].is_string()
+                        && (message["role"].is_string() || message["sender"]["type"].is_string())
+                })
+                .count()
+        })
+}
+
 async fn commit_update<T: MysqlTransaction>(
     tx: &mut T,
     delivery: &DeliveryRow,
     project_id: &str,
     input: &Update,
     assets: &[Asset],
-    keys: ContentKeys<'_>,
+    content: PreparedContent<'_>,
 ) -> brz_mysql::MysqlResult<()> {
     let changed = tx.execute(
         "UPDATE loop_items SET title = ?, markdown_object_key = ?, chat_object_key = ?, manifest_object_key = ?,
+         metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.has_notes', ?, '$.message_count', ?),
          version = version + 1, updated_at = UTC_TIMESTAMP() WHERE id = ? AND resource_type = 'delivery'
          AND status = 'delivered' AND version = ? AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
-        (input.title.trim(), keys.markdown, keys.chat.unwrap_or(""), keys.manifest, delivery.id.as_str(), input.version),
+        (input.title.trim(), content.markdown, content.chat.unwrap_or(""), content.manifest, content.has_notes, content.message_count, delivery.id.as_str(), input.version),
     ).await?;
     if changed.rows_affected != 1 {
         return Err(MysqlError::InvalidQuery {

@@ -129,8 +129,10 @@ async def annotate_queue(
 ) -> None:
     """Explain current waiting conditions without changing the persisted intent."""
     from app.schemas.runner_routing import ExecutionPolicy
+    from app.services.project_runner_grants import checked_offer
     from app.services.runner_routing import (
         _candidates,
+        _require_runner_access,
         automatic_execution,
         eligible_runner,
     )
@@ -147,6 +149,12 @@ async def annotate_queue(
         if execution.status != "queued":
             continue
         try:
+            _require_runner_access(
+                db, execution.cloud_project_id, execution.assigner_user_id
+            )
+            offer = checked_offer(
+                db, execution.cloud_project_id, execution.agent_id, snapshot
+            )
             candidates = _candidates(
                 db,
                 ExecutionPolicy.model_validate(snapshot["execution_policy"]),
@@ -154,6 +162,7 @@ async def annotate_queue(
                 execution.assigner_user_id,
                 execution.agent_id,
                 automatic=automatic_execution(execution),
+                offered_device=offer,
             )
             candidates = [
                 device

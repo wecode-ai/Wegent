@@ -107,10 +107,13 @@ export async function materializeTemplateAgents(
 ): Promise<{
   drafts: ProjectCreateCollaborationGroupDraft[]
   agentIds: Set<string>
+  createdBindings: Map<string, string>
 }> {
   const definitions = referencedTemplateAgents(document, drafts)
   const routings = await validateTemplateAgentRouting(document, drafts, resolveRouting)
   const bindings = new Map<string, string>()
+  // A group can reference a Team ID while the project leader requires a binding ID.
+  const createdBindings = new Map<string, string>()
   try {
     for (const agent of definitions) {
       const id = templateAgentId(agent.key)
@@ -126,7 +129,9 @@ export async function materializeTemplateAgents(
             executionMode: agent.executionMode ?? 'auto',
             workspacePolicy: agent.workspacePolicy ?? 'project',
           })
-      bindings.set(id, String(created.team_id ?? created.id))
+      const resourceId = String(created.team_id ?? created.id)
+      bindings.set(id, resourceId)
+      createdBindings.set(resourceId, created.id)
     }
   } catch (cause) {
     if (bindings.size) throw new PartialTemplateApplyError(partialMessage, { cause })
@@ -139,7 +144,8 @@ export async function materializeTemplateAgents(
     return { ...member, id }
   }
   return {
-    agentIds: new Set(bindings.values()),
+    agentIds: new Set(createdBindings.keys()),
+    createdBindings,
     drafts: drafts.map(group => ({
       ...group,
       leader: bind(group.leader),

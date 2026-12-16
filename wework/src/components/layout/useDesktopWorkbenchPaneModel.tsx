@@ -13,6 +13,7 @@ import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  modelForNewChatToolSwitch,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
@@ -448,10 +449,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     toolMenuOpen ||
       (!paneContext.currentRuntimeTask && paneContext.paneActive && paneContext.paneVisible)
   )
+  const canSwitchTools = paneContext.experimentalFeaturesEnabled && !paneContext.currentRuntimeTask
   const toolIndex = useMemo(() => {
     const tools = conversationExecutionTools(
       paneContext.paneModelChat.models,
-      providerInstances ?? []
+      providerInstances ?? [],
+      canSwitchTools
     )
     for (const provider of localFallbackProviders) {
       if (!tools.has(provider.id)) {
@@ -465,7 +468,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       }
     }
     return tools
-  }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders])
+  }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders, canSwitchTools])
   const nativeFallbackRuntimes = useMemo(() => {
     if (
       localFallbackProviders.length === 0 &&
@@ -508,7 +511,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     panelState.setCentralHarnessError(null)
     setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id })
     if (tool.id !== modelTool?.id && tool.preferredModel) {
-      paneContext.paneModelChat.setSelectedModel(tool.preferredModel)
+      paneContext.paneModelChat.setSelectedModel(
+        modelForNewChatToolSwitch(ownershipKey, paneContext.paneModelChat.selectedModel, tool)
+      )
     }
   }
   const harnessActions = useDesktopPaneHarnessActions({

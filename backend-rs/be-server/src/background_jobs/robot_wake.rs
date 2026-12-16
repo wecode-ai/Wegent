@@ -340,7 +340,9 @@ async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i
     for (agent, route) in runner_routes(&row.agent_id, &selection) {
         let policy = &route["execution_policy"];
         let fixed = super::super::project::authority::integer(&policy["environment_id"]);
-        let mut allowed = routing::allowed_devices(app, &row.cloud_project_id, agent).await?;
+        let mut allowed =
+            routing::allowed_for_route_on(&mut &app.mysql, &row.cloud_project_id, agent, route)
+                .await?;
         if policy["mode"] == "fixed" {
             allowed.retain(|id| Some(*id) == fixed);
             if !row.automatic() {

@@ -29,14 +29,14 @@ it('navigates multiple options, contains Escape in the picker and restores its t
     return (
       <DialogSurface onClose={closeDialog} render={<div role="dialog" ref={ref} />}>
         <AutomaticProcessingTargetPicker
-          kind="agent"
           kindLabel="Agent"
           icon={Bot}
           options={[
-            { id: 'a', name: 'Alpha' },
-            { id: 'b', name: 'Beta' },
+            { targetKind: 'agent', targetId: 'a', name: 'Alpha' },
+            { targetKind: 'collaboration_group', targetId: 'b', name: 'Beta' },
           ]}
-          selectedId="a"
+          selectedId="agent:a"
+          selectedName="Alpha"
           onSelect={select}
           translate={createCollaborationTranslator('en')}
         />
@@ -49,12 +49,16 @@ it('navigates multiple options, contains Escape in the picker and restores its t
   )!
   const option = (id: string) =>
     container.querySelector<HTMLButtonElement>(
-      `[data-testid="automatic-processing-target-option-agent-${id}"]`
+      `[data-testid="automatic-processing-target-option-${id === 'a' ? 'agent' : 'collaboration_group'}-${id}"]`
     )!
   const key = async (value: string) =>
     act(async () => {
       document.activeElement!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true })
+        new KeyboardEvent('keydown', {
+          key: value,
+          bubbles: true,
+          cancelable: true,
+        })
       )
     })
   await act(async () => trigger.click())
@@ -83,7 +87,7 @@ it('navigates multiple options, contains Escape in the picker and restores its t
   expect(closeDialog).not.toHaveBeenCalled()
   await act(async () => trigger.click())
   await act(async () => option('b').click())
-  expect(select).toHaveBeenCalledExactlyOnceWith('b')
+  expect(select).toHaveBeenCalledExactlyOnceWith('collaboration_group:b')
   expect(document.activeElement).toBe(trigger)
   await key('Escape')
   expect(closeDialog).toHaveBeenCalledOnce()

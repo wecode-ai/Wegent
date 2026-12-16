@@ -118,6 +118,7 @@ impl wegent_project_coordination::RunnerCloudModels for RunnerCloudModels {
         user_id: i32,
         model: &Value,
         viewer: Option<&wegent_identity::auth::UserRow>,
+        project_model_id: Option<i64>,
     ) -> Result<(), CloudModelDenial> {
         // `require_cloud_model` is wrapped in `execution_resource_scope()`, so
         // the catalog and proxy resolution inside it withhold department
@@ -142,13 +143,19 @@ impl wegent_project_coordination::RunnerCloudModels for RunnerCloudModels {
             redis: self.redis.as_ref(),
             entity_resolvers: &resolvers,
         };
-        let config = crate::llm_proxy::resolve_model_config(
+        let (config, _, _) = crate::llm_proxy::resolve_model_config_with_spec(
             &lookup,
             user,
             &reference.name,
             &reference.model_type,
             &reference.namespace,
             reference.resource_user_id,
+            project_model_id.map(|kind_id| {
+                crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
+                    kind_id,
+                    preferred: None,
+                }
+            }),
         )
         .await
         .map_err(|_| CloudModelDenial::Denied)?;

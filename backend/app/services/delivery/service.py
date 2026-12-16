@@ -50,6 +50,25 @@ MAX_MARKDOWN_BYTES = 2 * 1024 * 1024
 MAX_CHAT_BYTES = 10 * 1024 * 1024
 
 
+def _message_count(chat: dict[str, Any] | None) -> int:
+    messages = (chat or {}).get("messages")
+    if not isinstance(messages, list):
+        return 0
+    return sum(
+        1
+        for message in messages
+        if isinstance(message, dict)
+        and isinstance(message.get("content"), str)
+        and (
+            isinstance(message.get("role"), str)
+            or (
+                isinstance(message.get("sender"), dict)
+                and isinstance(message["sender"].get("type"), str)
+            )
+        )
+    )
+
+
 def _safe_relative_path(value: str) -> str:
     normalized = value.replace("\\", "/").strip("/")
     path = PurePosixPath(normalized)
@@ -126,6 +145,10 @@ class DeliveryService:
                 ),
                 source_task_snapshot=source_snapshot,
                 status="draft",
+                metadata_json={
+                    "has_notes": bool(values.markdown.strip()),
+                    "message_count": _message_count(chat_snapshot),
+                },
                 markdown_object_key=markdown_key,
                 chat_object_key=chat_key,
             )

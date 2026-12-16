@@ -16,9 +16,8 @@ import {
   modelHarnessUpstream,
 } from '../../../electron/src/host/model-interface-runtime'
 import type { McpAppRequest } from '@/api/mcpApps'
-import { requestRunnerSelection } from '@/lib/runner-selection'
+import { createAssignmentRouting } from './assignmentRouting'
 import {
-  cloudRunnerModels,
   requiresCloudModelCatalog,
   resolveRunnerSelection,
   runnerModelKey,
@@ -195,6 +194,7 @@ import {
   readLocalWorkspaceTextFile,
 } from '@/desktop/localWorkspaceFiles'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
+import { LOCAL_EXECUTOR_PLACEHOLDER } from '@/lib/workbench-device'
 import { normalizeModelOptionAliases } from '@/lib/model-ui'
 import {
   isNativeSupervisorSelection,
@@ -253,6 +253,7 @@ import {
   createExternalIssueApi,
   createLocalDeliveryApi,
   createLocalLoopItemExecutionApi,
+  localCommentContext,
   createLocalProjectChatAgentApi,
   type LocalProjectChatAgent,
 } from './localDelivery'
@@ -642,7 +643,7 @@ function localDeviceFromStatus(status: LocalExecutorStatus): DeviceInfo {
     id: 0,
     device_id: deviceId,
     ...(identityUnresolved ? { local_identity_unresolved: true } : {}),
-    name: 'Local Executor',
+    name: status.deviceName || LOCAL_EXECUTOR_PLACEHOLDER,
     status: online ? ('online' as const) : ('offline' as const),
     is_default: true,
     device_type: 'local' as const,
@@ -1919,7 +1920,7 @@ function normalizeRuntimeWorkDeviceId(
         stringValue(workspaceRecord.deviceName) ??
         stringValue(workspaceRecord.device_name) ??
         workspace.deviceName ??
-        'Local Executor',
+        LOCAL_EXECUTOR_PLACEHOLDER,
       deviceStatus:
         stringValue(workspaceRecord.deviceStatus) ??
         stringValue(workspaceRecord.device_status) ??
@@ -2059,7 +2060,7 @@ function adaptRuntimeWorkListResponse(
       id: workspaceId,
       projectId: null,
       deviceId: workspaceDeviceId,
-      deviceName: remoteHostId ?? 'Local Executor',
+      deviceName: remoteHostId ?? LOCAL_EXECUTOR_PLACEHOLDER,
       deviceStatus: workspaceDeviceId === localDeviceId ? 'online' : 'offline',
       available: workspaceDeviceId === localDeviceId,
       workspacePath,
@@ -3882,16 +3883,15 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     }
   }
   const localRunnerEnvironments = async (
-    projectId: string | undefined,
+    localProject: CloudProject | Promise<CloudProject> | null,
     inventoryOnly = false
   ): Promise<RunnerEnvironment[]> => {
-    const [status, catalog, projects] = await Promise.all([
+    const [status, catalog, project] = await Promise.all([
       bootstrapStatus(),
       readRunnerCatalog(inventoryOnly),
-      projectId ? deliveryApi.listCloudProjects() : null,
+      localProject,
     ])
     const device = localDeviceFromStatus(status)
-    const project = projects?.items.find(item => String(item.id) === projectId)
     return [
       {
         id: device.device_id,
@@ -3900,18 +3900,23 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         owner_type: 'user',
         owner_id: String(LOCAL_USER.id),
         status: device.status === 'online' ? 'online' : 'offline',
-        project_authorized: Boolean(project?.execution_environment?.devices?.[device.device_id]),
+        // The local executor owns its projects. Prepared directories are only a cache.
+        project_authorized: project?.project_store === 'local',
         ...catalog,
       },
     ]
   }
-  const listRunnerEnvironments = (projectId?: string) => localRunnerEnvironments(projectId)
+  const listRunnerEnvironments = (projectId?: string, inventoryOnly = false) =>
+    localRunnerEnvironments(
+      projectId ? deliveryApi.getCloudProject(projectId) : null,
+      inventoryOnly
+    )
   const localProjectChatAgentApi = createLocalProjectChatAgentApi(
     request,
     LOCAL_USER.id,
     listRunnerEnvironments,
     deps.listCloudModels,
-    projectId => localRunnerEnvironments(projectId, true),
+    projectId => listRunnerEnvironments(projectId, true),
     () => readRunnerCatalog()
   )
   const assignmentRequestWithLocalDevice: RequestWithLocalDevice = (method, data, options) =>
@@ -3945,18 +3950,28 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     task: CloudLoopItem,
     group?: NonNullable<CloudProject['collaboration_groups']>[number],
     selectedModel = assignmentModels(agent)[0],
-    runnerSelection?: RunnerSelection
+    runnerSelection?: RunnerSelection,
+    assignment = createAssignmentRouting(
+      () => localRunnerEnvironments(project),
+      deps.listCloudModels
+    ),
+    comment?: { model?: RunnerSelection['model'] | null }
   ) => {
-    const environments = agent.executionPolicy ? await listRunnerEnvironments(projectId) : []
-    const cloudModels =
+    // A fresh discussion has no conversation to resume. Never substitute the
+    // device default for an Issue's user-selected model.
+    const inheritedModel =
+      !runnerSelection && agent.modelPolicy?.mode === 'user_select' ? comment?.model : undefined
+    if (inheritedModel) runnerSelection = { model: inheritedModel }
+    const environments = agent.executionPolicy ? await assignment.environments() : []
+    let catalog =
       agent.executionPolicy && requiresCloudModelCatalog(agent.modelPolicy, runnerSelection)
-        ? await (deps.listCloudModels?.() ?? Promise.resolve([]))
-        : []
+        ? await assignment.models()
+        : undefined
     let routing: ReturnType<typeof resolveRunnerSelection> | null = null
     if (agent.executionPolicy && agent.modelPolicy) {
       const input = {
         environments,
-        cloudModels: cloudRunnerModels(cloudModels),
+        cloudModels: catalog?.byKey,
         executionPolicy: agent.executionPolicy,
         modelPolicy: agent.modelPolicy,
         runtime: agent.runtime,
@@ -3965,34 +3980,49 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         defaultEnvironmentId: getLocalUser().preferences?.default_execution_target,
       }
       try {
+        if (comment && agent.modelPolicy.mode === 'user_select' && !runnerSelection?.model)
+          throw new Error('RUNNER_MODEL_REQUIRED: select a model for this discussion')
         routing = resolveRunnerSelection(input)
       } catch (error) {
+        if (!(error instanceof Error)) throw error
+        const staleModel =
+          inheritedModel &&
+          /^(RUNNER_MODEL_UNAVAILABLE|RUNNER_RUNTIME_MISMATCH):/.test(error.message)
         if (
-          runnerSelection ||
-          !(error instanceof Error) ||
-          !/^(RUNNER_SELECTION_REQUIRED|RUNNER_MODEL_REQUIRED|ISSUE_RUNNER_CONFLICT):/.test(
-            error.message
-          )
+          !staleModel &&
+          (runnerSelection ||
+            !/^(RUNNER_SELECTION_REQUIRED|RUNNER_MODEL_REQUIRED|ISSUE_RUNNER_CONFLICT):/.test(
+              error.message
+            ))
         )
           throw error
         const recovery = error.message.startsWith('ISSUE_RUNNER_CONFLICT:')
-        const selection = await requestRunnerSelection({
-          environments,
-          cloud_models: cloudModels,
-          cloud_only: agent.executionPolicy.mode === 'project_pool',
-          runtime: agent.runtime,
-          execution_policy:
-            task.runner_binding && !recovery
-              ? { mode: 'fixed', environment_id: task.runner_binding.environment_id }
-              : agent.executionPolicy,
-          model_policy: agent.modelPolicy,
-          ...(recovery
-            ? { recovery_from_environment_id: task.runner_binding?.environment_id }
-            : {}),
-        }).catch(cause => {
-          throw recovery ? error : cause
-        })
-        routing = resolveRunnerSelection({ ...input, selection })
+        const cloudModels =
+          staleModel && !catalog
+            ? async () => {
+                catalog ??= await assignment.models()
+                return catalog.models
+              }
+            : (catalog?.models ?? [])
+        const selection = await assignment
+          .select({
+            environments,
+            cloud_models: cloudModels,
+            cloud_only: agent.executionPolicy.mode === 'project_pool',
+            runtime: agent.runtime,
+            execution_policy:
+              task.runner_binding && !recovery
+                ? { mode: 'fixed', environment_id: task.runner_binding.environment_id }
+                : agent.executionPolicy,
+            model_policy: agent.modelPolicy,
+            ...(recovery
+              ? { recovery_from_environment_id: task.runner_binding?.environment_id }
+              : {}),
+          })
+          .catch(cause => {
+            throw recovery ? error : cause
+          })
+        routing = resolveRunnerSelection({ ...input, cloudModels: catalog?.byKey, selection })
       }
     }
     const preparedEnvironments = Object.entries(project.execution_environment?.devices ?? {})
@@ -4031,13 +4061,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         routing?.model.source !== 'cloud' && runnerModelKey(item) === runnerModelKey(routing!.model)
     )
     const cloudModel =
-      routing?.model.source === 'cloud'
-        ? cloudModels.find(item =>
-            cloudRunnerModels([item]).some(
-              candidate => runnerModelKey(candidate) === runnerModelKey(routing!.model)
-            )
-          )
-        : null
+      routing?.model.source === 'cloud' ? catalog?.byKey.get(runnerModelKey(routing.model)) : null
     // The discovery catalog hides models the admin took offline. Resolve the
     // saved reference through the single-model endpoint so the execution
     // fields (upstream protocol, token limits) come from the current row.
@@ -4055,7 +4079,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     const cloudFields = assignmentCloudExecutionFields(savedCloudModel, routing?.model)
     const groupContext = group
       ? [
-          `协作小组：${group.name}`,
+          `团队：${group.name}`,
           group.description ? `小组说明：${group.description}` : '',
           group.instructions ? `协作规则：${group.instructions}` : '',
           project.workflow_definition
@@ -4146,9 +4170,9 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       assigneeId,
       runnerSelection,
     }) {
-      const [projects, task] = await Promise.all([
-        deliveryApi.listCloudProjects(),
-        deliveryApi.getLoopItem(itemId),
+      const [project, task] = await Promise.all([
+        deliveryApi.getCloudProject(projectId),
+        deliveryApi.getLoopItem(itemId, projectId),
       ])
       const projectAgents = await localProjectChatAgentApi.list(String(projectId), {
         forceRefresh: true,
@@ -4159,17 +4183,10 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           : await localProjectChatAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID, {
               forceRefresh: true,
             })
-      const agents = [
-        ...projectAgents,
-        ...workspaceAgents.filter(
-          workspaceAgent =>
-            !projectAgents.some(projectAgent => projectAgent.id === workspaceAgent.id)
-        ),
-      ]
-      const project = projects.items.find(candidate => String(candidate.id) === String(projectId))
-      if (!project) throw new Error(`Local project '${projectId}' is unavailable`)
+      const agents = new Map(workspaceAgents.map(agent => [agent.id, agent]))
+      for (const agent of projectAgents) agents.set(agent.id, agent)
       if (assigneeType === 'agent') {
-        const agent = agents.find(candidate => candidate.id === assigneeId)
+        const agent = agents.get(assigneeId)
         if (!agent || agent.status !== 'active') {
           throw new Error(`Local agent '${assigneeId}' is unavailable`)
         }
@@ -4190,10 +4207,14 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       )
       if (!group) throw new Error(`Collaboration group '${assigneeId}' is unavailable`)
       if (group.leader.kind === 'human') return { runnerSelection }
+      const assignment = createAssignmentRouting(
+        () => localRunnerEnvironments(project),
+        deps.listCloudModels
+      )
       const references = [group.leader, ...group.members].filter(member => member.kind === 'agent')
       const memberRuntimeProfiles = await Promise.all(
         Array.from(new Set(references.map(member => member.id))).map(async memberId => {
-          const agent = agents.find(candidate => candidate.id === memberId)
+          const agent = agents.get(memberId)
           if (!agent || agent.status !== 'active') {
             throw new Error(`Collaboration member '${memberId}' is unavailable`)
           }
@@ -4207,7 +4228,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
                 task,
                 group,
                 undefined,
-                runnerSelection
+                runnerSelection,
+                assignment
               )
             : null
           const modelRuntimeProfiles = routedPayload
@@ -4239,7 +4261,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       const managerRuntimeRequest =
         group.leader.kind === 'agent'
           ? await (async () => {
-              const manager = agents.find(candidate => candidate.id === group.leader.id)
+              const manager = agents.get(group.leader.id)
               if (!manager || manager.status !== 'active') {
                 throw new Error(`Collaboration manager '${group.leader.id}' is unavailable`)
               }
@@ -4252,7 +4274,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
                 task,
                 group,
                 undefined,
-                runnerSelection
+                runnerSelection,
+                assignment
               )
             })()
           : null
@@ -4270,12 +4293,11 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     currentUser: localParticipationIdentity.currentUser,
     viewerUserIds: localParticipationIdentity.viewerUserIds,
     async prepareExecution({ projectId, taskId, agentId, text, runnerSelection }) {
-      const [projects, task, agents] = await Promise.all([
-        deliveryApi.listCloudProjects(),
-        deliveryApi.getLoopItem(taskId),
+      const [project, context, agents] = await Promise.all([
+        deliveryApi.getCloudProject(projectId),
+        localCommentContext(request, projectId, taskId, agentId),
         localProjectChatAgentApi.list(projectId),
       ])
-      const project = projects.items.find(item => String(item.id) === projectId)
       const agent = agents.find(item => item.id === agentId && item.status === 'active')
       if (!project || !agent) throw new Error('Project or agent is unavailable')
       const payload = await assignmentRuntimePayload(
@@ -4284,10 +4306,12 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         agent,
         'direct',
         project,
-        task,
+        context.task,
         undefined,
         undefined,
-        runnerSelection as RunnerSelection | undefined
+        runnerSelection as RunnerSelection | undefined,
+        undefined,
+        context
       )
       return { ...payload, message: text }
     },

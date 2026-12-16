@@ -174,7 +174,9 @@ Remote Docker devices are for connecting a self-managed server or container host
 
 Each user can create at most one cloud device. If a cloud device already exists, the add-device dialog disables cloud device creation while still allowing remote Docker command generation.
 
-In Wework, open **Settings** -> **Connections**, or click **Add device** on Wegent's **AI devices** page, then select **Remote Docker device** and generate the startup command. Command generation creates credentials only; it does not pre-register an offline Device record. The device appears in the separate **Remote devices** group only after the Executor successfully registers.
+Run `docker version` on the remote host and check the **Server** version. We recommend Docker Engine 20.10.10 or later. Older versions may fail to start the container.
+
+On Wegent's **AI devices** page, select **Add Device** → **Remote Device** for setup instructions. In Wework, open **Settings** → **Connections** → **Add device** and generate the startup command under **Remote Docker device**. Command generation only creates credentials. The device appears in the separate **Remote devices** group after the Executor successfully registers.
 
 The generated command contains parameters like:
 

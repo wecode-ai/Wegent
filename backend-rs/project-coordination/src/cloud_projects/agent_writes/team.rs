@@ -27,14 +27,21 @@ pub(super) async fn get(mysql: &impl Mysql, id: i64) -> Result<Option<KindRow>, 
 
 async fn share(
     mysql: &impl Mysql,
-    scope: &Scope<'_>,
+    user: i32,
+    project_id: i64,
     workspace: i64,
     team_id: i64,
+    project_only: bool,
 ) -> Result<(), FastApiError> {
+    let (target, target_id) = if project_only {
+        ("project", project_id)
+    } else {
+        ("workspace", workspace)
+    };
     let lookup = format!(
         "SELECT {MEMBERSHIP_COLUMNS} FROM resource_members \
         WHERE resource_members.resource_type = 'Team' AND resource_members.resource_id = {team_id} \
-        AND resource_members.entity_type = 'workspace' AND resource_members.entity_id = '{workspace}'"
+        AND resource_members.entity_type = '{target}' AND resource_members.entity_id = '{target_id}'"
     );
     if mysql
         .fetch_optional::<_, _, members::MembershipRow>(
@@ -48,35 +55,31 @@ async fn share(
     {
         return Ok(());
     }
-    let user = scope.user.id;
-    let workspace_kind = active_kind(mysql, workspace, "CollaborationWorkspace")
-        .await?
-        .ok_or_else(|| FastApiError::not_found("Workspace not found"))?;
-    if workspace_kind.user_id != i64::from(user)
-        && !members::approved_membership(mysql, "Workspace", workspace, user)
-            .await
-            .map_err(internal_error)?
-            .as_ref()
-            .is_some_and(approved)
-    {
-        return Err(FastApiError::forbidden("Insufficient permission"));
+    if !project_only {
+        let workspace_kind = active_kind(mysql, workspace, "CollaborationWorkspace")
+            .await?
+            .ok_or_else(|| FastApiError::not_found("Workspace not found"))?;
+        if workspace_kind.user_id != i64::from(user)
+            && !members::approved_membership(mysql, "Workspace", workspace, user)
+                .await
+                .map_err(internal_error)?
+                .as_ref()
+                .is_some_and(approved)
+        {
+            return Err(FastApiError::forbidden("Insufficient permission"));
+        }
     }
     let unavailable = || unprocessable("Agent is not available to this user");
     let team = active_kind(mysql, team_id, "Team")
         .await?
         .ok_or_else(unavailable)?;
-    if team.user_id != 0 {
-        // Membership management checks the resource independently of visibility.
-        let resource = active_kind(mysql, team_id, "Team")
-            .await?
-            .ok_or_else(unavailable)?;
-        if resource.user_id != i64::from(user) {
-            let permission = members::approved_membership(mysql, "Team", team_id, user)
-                .await
-                .map_err(internal_error)?;
-            if !permission.is_some_and(|m| has_permission(&m.role, "Maintainer")) {
-                return Err(FastApiError::forbidden("No permission to add members"));
-            }
+    // Membership management checks the resource independently of visibility.
+    if team.user_id != 0 && team.user_id != i64::from(user) {
+        let permission = members::approved_membership(mysql, "Team", team_id, user)
+            .await
+            .map_err(internal_error)?;
+        if !permission.is_some_and(|m| has_permission(&m.role, "Maintainer")) {
+            return Err(FastApiError::forbidden("No permission to add members"));
         }
     }
     mysql
@@ -85,7 +88,7 @@ async fn share(
                 "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, \
         entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, \
         reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, \
-        updated_at) VALUES ('Team', {team_id}, 'workspace', '{workspace}', '', 0, \
+        updated_at) VALUES ('Team', {team_id}, '{target}', '{target_id}', '', 0, \
         'Developer', 'approved', {user}, 0, 0, '1970-01-01 00:00:00', 0, now(), now(), \
         now()) AS new ON DUPLICATE KEY UPDATE `role`='Developer', status='approved', \
         invited_by_user_id={user}, updated_at=now()"
@@ -124,26 +127,26 @@ async fn active_kind(
 
 pub(super) async fn binding(
     mysql: &impl Mysql,
-    scope: &Scope<'_>,
+    project_id: i64,
+    workspace_id: Option<i64>,
     team: Option<i64>,
     loaded: Option<KindRow>,
-    share_with_workspace: bool,
+    project_only: bool,
 ) -> Result<KindRow, FastApiError> {
     let id = team.ok_or_else(revoked)?;
-    let wk = scope
-        .workspace_id
-        .ok_or_else(|| FastApiError::not_found("Project not found"))?;
-    if share_with_workspace {
-        share(mysql, scope, wk, id).await?;
-    }
+    let wk = workspace_id.ok_or_else(|| FastApiError::not_found("Project not found"))?;
+
     members::workspace_kind(mysql, Some(wk))
         .await
         .map_err(internal_error)?
         .filter(|w| w.kind == "CollaborationWorkspace" && w.is_active)
         .ok_or_else(|| FastApiError::not_found("Project not found"))?;
-    let grant = permissions::team_grant(mysql, id, wk)
-        .await
-        .map_err(internal_error)?;
+    let grant = if project_only {
+        permissions::project_team_grant(mysql, id, &project_id.to_string()).await
+    } else {
+        permissions::team_grant(mysql, id, wk).await
+    }
+    .map_err(internal_error)?;
     let team = match loaded {
         Some(row) if row.id == id => Some(row),
         _ => get(mysql, id).await?,
@@ -154,8 +157,10 @@ pub(super) async fn binding(
         if !approved(&grant) {
             return Err(revoked());
         }
+    } else if project_only {
+        return Err(revoked());
     } else {
-        let bindings = permissions::team_bound_agents(mysql, &scope.project_id.to_string(), id)
+        let bindings = permissions::team_bound_agents(mysql, &project_id.to_string(), id)
             .await
             .map_err(internal_error)?;
         if !bindings.iter().any(|agent| {
@@ -179,16 +184,46 @@ fn reference(value: &Value) -> Option<(&str, &str)> {
     ))
 }
 
+pub(super) async fn authorize_binding(
+    mysql: &impl Mysql,
+    user: i32,
+    project_id: i64,
+    workspace_id: Option<i64>,
+    meta: &Value,
+    input: &Input,
+) -> Result<KindRow, FastApiError> {
+    let id = meta["wegent_team_id"].as_i64();
+    let project_only = meta["authorization_version"] == 3;
+    if input.share_with_workspace || input.share_with_project {
+        share(
+            mysql,
+            user,
+            project_id,
+            workspace_id.ok_or_else(cloud_project_not_found)?,
+            id.ok_or_else(revoked)?,
+            project_only,
+        )
+        .await?;
+    }
+    // Recheck authorization under execution scope after any grant mutations.
+    binding(mysql, project_id, workspace_id, id, None, project_only).await
+}
+
 pub(super) async fn authorize(
     mysql: &impl Mysql,
     scope: &Scope<'_>,
     meta: &Value,
-    share_with_workspace: bool,
+    input: &Input,
 ) -> Result<(), FastApiError> {
-    let id = meta["wegent_team_id"].as_i64();
-    binding(mysql, scope, id, None, share_with_workspace).await?;
-    // Recheck authorization under execution scope after any grant mutations.
-    let team = binding(mysql, scope, id, None, false).await?;
+    let team = authorize_binding(
+        mysql,
+        scope.user.id,
+        scope.project_id,
+        scope.workspace_id,
+        meta,
+        input,
+    )
+    .await?;
     let members = team.json.0["spec"]["members"]
         .as_array()
         .ok_or_else(|| invalid(format!("Team '{}' configuration is invalid", team.name)))?;

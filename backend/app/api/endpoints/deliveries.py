@@ -184,16 +184,20 @@ def _selected_event_automation_id(
 
 
 def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
-    metadata = delivery.metadata_json
+    metadata = (
+        delivery.metadata_json if isinstance(delivery.metadata_json, dict) else {}
+    )
     correlation_id = (
         metadata.get("delivery_correlation_id")
-        if delivery.status == "delivered" and isinstance(metadata, dict)
+        if delivery.status == "delivered"
         else None
     )
     return DeliveryResponse.model_validate(
         {
             "id": delivery.id,
             "title": delivery.title or "",
+            "has_notes": metadata.get("has_notes"),
+            "message_count": metadata.get("message_count"),
             "version": delivery.version,
             "loop_item_id": delivery.loop_item_id,
             "created_by_user_id": delivery.created_by_user_id,

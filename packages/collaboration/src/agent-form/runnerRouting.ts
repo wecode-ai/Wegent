@@ -246,7 +246,7 @@ function isPersistedCloudReference(
 /** Resolve a local execution using the same rules as the server queue. */
 export function resolveRunnerSelection(input: {
   environments: RunnerEnvironment[]
-  cloudModels?: RunnerModel[]
+  cloudModels?: RunnerModel[] | ReadonlyMap<string, unknown>
   executionPolicy: AgentExecutionPolicy
   modelPolicy: AgentModelPolicy
   runtime: RunnerModelIdentity['runtime']
@@ -317,17 +317,16 @@ export function resolveRunnerSelection(input: {
   const selectedModel = runnerModelIdentity(model)
   if (model.source === 'native' && policy.mode !== 'fixed')
     throw new Error('RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment')
-  const catalogCloudModel = (input.cloudModels ?? []).some(
-    item => runnerModelKey(item) === runnerModelKey(model!)
-  )
-  if (
-    model.source === 'cloud' &&
-    !catalogCloudModel &&
-    !isPersistedCloudReference(input.modelPolicy, model)
-  )
-    throw new Error(
-      'RUNNER_MODEL_UNAVAILABLE: the cloud model is unavailable or no longer authorized'
-    )
+  if (model.source === 'cloud' && !isPersistedCloudReference(input.modelPolicy, model)) {
+    const key = runnerModelKey(model)
+    const available = Array.isArray(input.cloudModels)
+      ? input.cloudModels.some(item => runnerModelKey(item) === key)
+      : input.cloudModels?.has(key)
+    if (!available)
+      throw new Error(
+        'RUNNER_MODEL_UNAVAILABLE: the cloud model is unavailable or no longer authorized'
+      )
+  }
   candidates = candidates.filter(item => runnerSupportsModel(item, selectedModel))
   if (!candidates.length)
     throw new Error('RUNNER_MODEL_UNAVAILABLE: no authorized environment supports this model')

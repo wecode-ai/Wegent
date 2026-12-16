@@ -64,6 +64,16 @@ async fn assistant_shares_preserve_cross_account_boundaries() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn collaboration_agent_access_is_scoped_to_the_active_owner() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        crate::collaboration_agent_access::tests::verify(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
 async fn connector_authorization_resolves_an_alternate_published_slug() -> Result<()> {
     use wegent_connector_apps::{ConnectorAppAvailability, connector_app_availability};
 

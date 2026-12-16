@@ -11,13 +11,29 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-fn native_runtime(shell: &Value) -> Option<&'static str> {
+pub(crate) fn native_runtime(shell: &Value) -> Option<&'static str> {
     match shell.as_str()? {
         "Codex" => Some("codex"),
         "ClaudeCode" => Some("claude_code"),
         "ACP" => Some("acp"),
         _ => None,
     }
+}
+
+pub(crate) fn additional_skills(merged: &ghost::MergedGhostCapabilities) -> Vec<Value> {
+    merged
+        .skills
+        .iter()
+        .map(|name| {
+            let namespace = merged
+                .skill_refs
+                .get(name)
+                .and_then(|v| v["namespace"].as_str())
+                .or_else(|| merged.skill_namespaces.get(name).and_then(Value::as_str))
+                .unwrap_or("default");
+            json!({"name":name,"namespace":namespace})
+        })
+        .collect()
 }
 
 fn config_metadata(raw: &Value) -> Value {
@@ -258,7 +274,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
     }
     let team_id = authority::integer(&config["wegent_team_id"])
         .context("Project Agent has an invalid Team binding")?;
-    let team = authority::team(&state.mysql, &agent.cloud_project_id, team_id).await?;
+    let team = authority::team_for_agent(&state.mysql, agent, team_id).await?;
     readiness(state, &team, execution_user, None).await?;
     let members = team.json.0["spec"]["members"]
         .as_array()
@@ -362,7 +378,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
         };
         (name, kind.to_owned())
     };
-    let additional:Vec<_>=merged.skills.iter().map(|name|json!({"name":name,"namespace":merged.skill_refs.get(name).and_then(|v|v["namespace"].as_str()).or_else(||merged.skill_namespaces.get(name).and_then(Value::as_str)).unwrap_or("default")})).collect();
+    let additional = additional_skills(&merged);
     let prompt = [
         own.spec["systemPrompt"].as_str().unwrap_or("").trim(),
         member["prompt"].as_str().unwrap_or(""),
