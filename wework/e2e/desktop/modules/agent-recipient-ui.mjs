@@ -421,6 +421,25 @@ export async function prepareIssueActors(request, cloud) {
     agent,
     owner,
     recipientStory,
+    async createDeviceOnlyAgent(device) {
+      const name = 'review-with-device-' + process.pid
+      const deviceBot = await request(
+        '/api/bots',
+        'POST',
+        {
+          name,
+          shell_name: 'Codex',
+          namespace: 'default',
+          execution_policy: { mode: 'fixed', environment_id: String(device.id) },
+          model_policy: { mode: 'user_select' },
+          agent_config: {},
+          system_prompt: 'Review the Issue on the designated device.',
+        },
+        cloud.authToken,
+        201
+      )
+      return createAgent(name, deviceBot.id)
+    },
     leader,
   }
 }

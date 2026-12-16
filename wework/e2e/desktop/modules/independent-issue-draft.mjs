@@ -253,6 +253,8 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     JSON.parse(await control.command('getTestIdOrder', discovery)).filter(id =>
       id.startsWith('collaboration-agents-row-')
     )
+  const deviceOnly = 'collaboration-agents-row-' + sharing.deviceOnlyAgent
+  await wait(control, section + ' ' + testId(deviceOnly), { visible: true })
   const allCards = await cards()
   const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
   assert.ok(allCards.includes(supplied))
@@ -268,8 +270,7 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     await wait(control, testId(id) + `[aria-pressed="${pressed}"]`, { visible: true })
     const filtered = await cards()
     if (key === 'device' && pressed) {
-      assert.equal(filtered.length, 1)
-      assert.notEqual(filtered[0], supplied)
+      assert.deepEqual(filtered, [deviceOnly])
     } else if (key === 'model' && pressed) assert.deepEqual(filtered, [])
     else if (key === 'device') assert.deepEqual(filtered, [supplied])
     else assert.deepEqual(filtered, allCards)

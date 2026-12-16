@@ -65,7 +65,8 @@ export async function createIssueDispatchMockModel(
         kind: 'Model',
         metadata: { name: modelName, namespace: 'default' },
         spec: {
-          ...(protocol ? { protocol } : {}),
+          protocol: protocol ?? 'openai',
+          isWeworkAvailable: true,
           modelConfig: {
             env: {
               model: 'openai',
@@ -261,20 +262,21 @@ export async function createProjectAgent(page: Page, name: string): Promise<Proj
   await expect(
     page.locator('[data-testid^="project-agent-row-"]').filter({ hasText: name })
   ).toBeVisible()
-  const agents = await page.evaluate(async () => {
-    const projectId = new URL(window.location.href).pathname.split('/projects/')[1]?.split('/')[0]
-    const response = await fetch(
-      `/api/v1/cloud-projects/${encodeURIComponent(projectId || '')}/chat-agents`,
-      { cache: 'no-store' }
-    )
-    if (!response.ok) throw new Error(`Unable to read created project agent: ${response.status}`)
-    return (await response.json()) as ProjectAgent[]
-  })
+  const agents = await webApi<ProjectAgent[]>(
+    page,
+    `/api/v1/cloud-projects/${encoded(projectId)}/chat-agents`
+  )
   const agent = agents.find(candidate => candidate.name === name)
   if (!agent) throw new Error(`Created project agent ${name} was not returned by the project API`)
-  expect(agent).toMatchObject({
-    executionPolicy: { mode: 'user_select' },
-    modelPolicy: { mode: 'user_select' },
+  // Project bindings inherit routing from the team unless the project overrides it.
+  expect(agent).toMatchObject({ executionPolicy: null, modelPolicy: null })
+  const team = await webApi<{ bots: Array<{ bot: unknown }> }>(
+    page,
+    `/api/teams/${agent.wegentTeamId}`
+  )
+  expect(team.bots[0].bot).toMatchObject({
+    execution_policy: { mode: 'user_select' },
+    model_policy: { mode: 'user_select' },
   })
   return agent
 }
