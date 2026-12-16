@@ -280,7 +280,12 @@ export function createStandInCloudPeerClient({
         // Return to the offline device before exercising the shared pending stop.
         await setPrimaryDevice(CLOUD_DEVICE_ID)
         await reloadMainWindow(control)
-        await control.command('navigate', 'body', { value: '/cloud-work' })
+        // The control bridge reconnects before the restored assistant route mounts.
+        await control.command(
+          'clickWhenEnabled',
+          `${testId('stand-in-instance-recovery')} ${testId('stand-in-open-device-management')}`,
+          { timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS }
+        )
         await control.command('clickWhenEnabled', testId('stand-in-instance-stop'), {
           timeoutMs: uiTimeoutMs,
         })

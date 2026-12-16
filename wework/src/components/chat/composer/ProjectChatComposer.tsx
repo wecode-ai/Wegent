@@ -21,7 +21,7 @@ import {
 } from './ComposerTextarea'
 import { ProjectWorkBar } from './ProjectWorkBar'
 import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import type { CloudProject } from '@/api/deliveries'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
 import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
@@ -121,7 +121,7 @@ interface ProjectChatComposerProps {
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   projectWork?: ProjectWorkControls
   projectPhrases?: QuickPhrase[]
-  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  sequenceMenu?: MessageSequenceMenu
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -139,7 +139,6 @@ interface ProjectChatComposerProps {
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
-  messageSequenceAction?: ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -221,7 +220,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onListLocalApps,
       projectWork,
       projectPhrases,
-      onSelectQuickPhraseGroup,
+      sequenceMenu,
       showProjectWorkBar = true,
       showExecutionTools = true,
       showModelSelector,
@@ -237,7 +236,6 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       toolbarLeadingContext,
-      messageSequenceAction,
       projectWorkBarMiddleContext,
       projectWorkBar,
       projectWorkBarTrailingContext,
@@ -515,7 +513,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
                   : undefined
               }
               onQuickPhraseSelect={handleQuickPhraseSelect}
-              onSelectQuickPhraseGroup={onSelectQuickPhraseGroup}
+              sequenceMenu={sequenceMenu}
               projectPhrases={projectPhrases}
               onSubmit={toolbarProps.onSubmit}
               sendKey={sendKey}
@@ -523,7 +521,6 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               leadingContext={
                 <>
                   {toolbarLeadingContext}
-                  {messageSequenceAction}
                   <div ref={setPredictionStatusTarget} className="empty:hidden" />
                 </>
               }

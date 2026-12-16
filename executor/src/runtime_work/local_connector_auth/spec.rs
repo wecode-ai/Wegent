@@ -7,6 +7,7 @@ use std::path::{Component, Path};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AuthIntent {
     Local,
+    LocalWithSync,
     // Older clients register an existing login without requesting recovery proof.
     Legacy,
     ManagedRecovery,
@@ -16,6 +17,11 @@ impl AuthIntent {
     pub(super) fn from_request(payload: &Value) -> Self {
         if payload["purpose"] == "local" || payload["actionScope"] == "local" {
             Self::Local
+        } else if payload["purpose"] == "local_with_sync"
+            && payload["accountId"].is_null()
+            && payload["connectionId"].is_null()
+        {
+            Self::LocalWithSync
         } else if payload["purpose"] == "managed_recovery" || payload["actionScope"] == "managed" {
             Self::ManagedRecovery
         } else {

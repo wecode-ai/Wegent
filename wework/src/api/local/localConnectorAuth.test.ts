@@ -93,6 +93,17 @@ describe('localQrManageActionFromHealth', () => {
     expect(localQrManageActionFromHealth({ status: 'need_login', managedState: 'disabled' })).toBe(
       'disabled'
     )
+    const disabled = {
+      status: 'need_login',
+      managedState: 'disabled',
+      reasonCode: 'plugin_auth_sync_disabled',
+      localAvailable: true,
+    } as const
+    expect(localConnectorAuthDisplayState(disabled)).toBe('local_only')
+    expect(localConnectorAuthDisplayState({ ...disabled, localAvailable: false })).toBe('disabled')
+    expect(
+      localConnectorAuthDisplayState({ ...disabled, reasonCode: 'plugin_auth_disconnected' })
+    ).toBe('disabled')
     expect(
       localConnectorAuthDisplayState({
         status: 'need_login',
@@ -142,14 +153,21 @@ describe('localConnectorAuthHealth cache', () => {
   test('keeps local and managed checks for the same connector separate', async () => {
     const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
     await localConnectorAuthHealth(target)
+    const managed = { ...target, purpose: 'managed_recovery', actionScope: 'managed' } as const
+    const local = { status: 'ok', actionScope: 'local', localAvailable: true }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(local)
+    await expect(localConnectorAuthHealth({ ...managed, preferLocalLogin: true })).resolves.toEqual(
+      local
+    )
+    const pending = { ...local, localSyncPending: true }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(pending)
+    await expect(localConnectorAuthHealth(managed)).resolves.toEqual(pending)
     mocks.requestLocalExecutor.mockResolvedValueOnce({
       status: 'need_login',
       managedState: 'needs_auth',
     })
-    await expect(
-      localConnectorAuthHealth({ ...target, purpose: 'managed_recovery' })
-    ).resolves.toMatchObject({ status: 'need_login' })
-    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    await expect(localConnectorAuthHealth(managed)).resolves.toMatchObject({ status: 'need_login' })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(4)
   })
 
   test('expires a managed success before the provider refresh window', async () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 
@@ -13,6 +13,47 @@ export async function until(read, accept, message, timeoutMs = 10_000) {
     await new Promise(resolve => setTimeout(resolve, 100))
   } while (Date.now() < deadline)
   throw new Error(message)
+}
+
+/** Start at the current end of the log and consume only newly completed lines. */
+export async function observePluginLog(path) {
+  let file = await open(path, 'r')
+  let offset = (await file.stat()).size
+  let remainder = ''
+  const buffer = Buffer.alloc(64 * 1024)
+  const read = async () => {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+    offset += bytesRead
+    const lines = (remainder + buffer.toString('utf8', 0, bytesRead)).split('\n')
+    remainder = lines.pop().slice(-512)
+    if (bytesRead < buffer.length) {
+      const current = await stat(path)
+      const opened = await file.stat()
+      if (current.ino !== opened.ino || current.dev !== opened.dev || current.size < offset) {
+        await file.close()
+        file = await open(path, 'r')
+        offset = 0
+        remainder = ''
+      }
+    }
+    return lines
+  }
+  return { read, close: () => file.close() }
+}
+
+export async function expectPluginLog(path, text, trigger, timeoutMs = 10_000) {
+  const log = await observePluginLog(path)
+  try {
+    await trigger()
+    await until(
+      log.read,
+      lines => lines.some(line => line.includes(text)),
+      `Missing ${text} in ${path}`,
+      timeoutMs
+    )
+  } finally {
+    await log.close()
+  }
 }
 
 export async function pluginApi(cloud, path, method = 'GET', { signal } = {}) {

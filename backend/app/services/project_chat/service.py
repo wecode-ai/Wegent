@@ -76,7 +76,7 @@ from app.services.loop_item_status_history import (
     write_status_change,
 )
 from app.services.loop_item_unread import advance_content_revision
-from app.services.loop_items.access import can_view_item
+from app.services.loop_items.access import can_view_item, item_access_from_project
 from app.services.loop_items.change_requests import update_change_request_source
 from app.services.notification_copy import comment_preview
 from app.services.project_chat.agent_permissions import (
@@ -2704,6 +2704,21 @@ class ProjectChatService:
         task_id: str | None,
         required_role: BaseRole,
     ) -> LoopItem:
+        from app.services.loop_items.service import loop_item_service
+
+        def require_task_access(
+            task: LoopItem, project_access: CloudProjectAccess | None
+        ) -> CloudProjectAccess:
+            # Writes recheck membership after acquiring the Issue row lock.
+            access = (
+                item_access_from_project(db, task, user_id, project_access)
+                if required_role == BaseRole.Viewer
+                else None
+            )
+            return loop_item_service._require_item_access(
+                db, task, user_id, access=access
+            )
+
         task = None
         try:
             access = require_cloud_project_role(
@@ -2712,14 +2727,12 @@ class ProjectChatService:
         except HTTPException as cause:
             if cause.status_code != status.HTTP_404_NOT_FOUND or task_id is None:
                 raise
-            from app.services.loop_items.service import loop_item_service
-
             task = loop_item_service._get_item_row(
                 db, task_id, for_update=required_role != BaseRole.Viewer
             )
             if str(task.cloud_project_id) != str(project_id):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Project task not found")
-            access = loop_item_service._require_item_access(db, task, user_id)
+            access = require_task_access(task, None)
         project = access.project
         if task_id is None:
             if not has_permission(access.role, required_role):
@@ -2741,8 +2754,6 @@ class ProjectChatService:
                 )
             return project
         if task is None:
-            from app.services.loop_items.service import loop_item_service
-
             query = db.query(LoopItem).filter(
                 LoopItem.id == task_id,
                 LoopItem.cloud_project_id == project_id,
@@ -2754,7 +2765,7 @@ class ProjectChatService:
             task = query.first()
             if task is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Project task not found")
-            access = loop_item_service._require_item_access(db, task, user_id)
+            access = require_task_access(task, access)
         if not has_permission(access.role, required_role):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permission")
         return project

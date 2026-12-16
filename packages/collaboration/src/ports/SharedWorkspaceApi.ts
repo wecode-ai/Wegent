@@ -889,6 +889,7 @@ export type AgentGrantQuery =
   | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
 
 export interface CollaborationAgentAccess {
+  agreements?: import("./AgentAgreements").AgentAgreements
   resourceOptions?(
     teamId: number | undefined,
     signal?: AbortSignal,
@@ -912,7 +913,7 @@ export interface CollaborationAgentAccess {
 
 export interface SharedCollaborationResourcesApi {
   agentAccess?: CollaborationAgentAccess
-  list(options?: { market?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
+  list(options?: { market?: boolean; discovery?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
   listIssueGroups?(projectId?: string, groupId?: number): Promise<
     Pick<import('../types').CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>[]
   >;

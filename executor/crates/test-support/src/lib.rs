@@ -98,6 +98,29 @@ pub fn with_codex_bundled_catalog(script: &str) -> String {
     )
 }
 
+/// Install a shell fixture that supports the native model catalog command.
+pub fn write_codex_fixture(path: &std::path::Path, script: &str) {
+    std::fs::write(path, with_codex_bundled_catalog(script)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Keep macOS first-launch validation of the generated script outside the RPC deadline.
+    #[cfg(target_os = "macos")]
+    {
+        let catalog = std::process::Command::new(path)
+            .args(["debug", "models", "--bundled"])
+            .output()
+            .unwrap();
+        assert!(catalog.status.success());
+        assert_eq!(
+            std::str::from_utf8(&catalog.stdout).unwrap().trim(),
+            CODEX_BUNDLED_CATALOG
+        );
+    }
+}
+
 /// Restores one environment variable when a test finishes.
 pub struct ScalarEnv {
     key: &'static str,

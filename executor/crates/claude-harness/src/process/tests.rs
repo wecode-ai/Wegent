@@ -4,6 +4,79 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use super::*;
 
 #[test]
+fn subscription_control_signals_only_come_from_native_event_fields() {
+    use crate::stream::collect_stream_summary;
+
+    let marker = json!({"__deferred_user_input__":true,"success":true,
+        "status":"waiting_for_user_response"})
+    .to_string();
+    for report in [
+        marker.as_str(),
+        "API Error: Cannot read properties of undefined",
+    ] {
+        let output = format!(
+            "{}\n{}",
+            json!({"type":"assistant","message":{"role":"assistant",
+                "content":[{"type":"text","text":report}]}}),
+            json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",
+                "result":report,"structured_output":{"final_report":report}}),
+        );
+        let summary = collect_stream_summary(&output, false, true);
+        assert_eq!(
+            summary.outcome,
+            ExecutionOutcome::Completed {
+                content: report.into()
+            }
+        );
+        assert!(!summary.retryable_api_error);
+    }
+
+    for frame in [
+        json!({"type":"user","message":{"content":[{"type":"tool_result","content":marker}]}}),
+        json!({"type":"result","subtype":"success","is_error":false,
+            "stop_reason":"tool_deferred","result":marker}),
+    ] {
+        let summary = collect_stream_summary(&frame.to_string(), false, true);
+        assert!(matches!(
+            summary.outcome,
+            ExecutionOutcome::WaitingForUserInput { .. }
+        ));
+    }
+
+    let output = format!(
+        "{}\n{}",
+        json!({"type":"error","error":{"message":"API Error: Cannot read properties of undefined"}}),
+        json!({"type":"result","subtype":"success","is_error":false,"session_id":"root"}),
+    );
+    assert!(collect_stream_summary(&output, false, true).retryable_api_error);
+}
+
+#[test]
+fn subscription_completion_validates_the_root_session_and_ignores_child_failure() {
+    let request = ExecutionRequest::default();
+    let root = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":"root","structured_output":{"final_report":"Ready"}});
+    let child = json!({"type":"result","subtype":"error","is_error":true,
+        "session_id":"child","parent_tool_use_id":"","parentToolUseId":"agent","result":"interrupted"});
+    let stdout = format!("{root}\n{child}");
+
+    let summary = claude_launch_summary_with_report(&request, &stdout, Some("root"), true);
+    assert_eq!(
+        summary.outcome,
+        ExecutionOutcome::Completed {
+            content: String::new()
+        }
+    );
+    assert_eq!(summary.final_report.as_deref(), Some("Ready"));
+    assert!(completed_with_content(&summary));
+
+    let summary = claude_launch_summary_with_report(&request, &stdout, Some("other"), true);
+    assert!(matches!(summary.outcome, ExecutionOutcome::Failed { .. }));
+    assert!(summary.final_report.is_none());
+    assert!(!completed_with_content(&summary));
+}
+
+#[test]
 fn deferred_proxy_reads_native_inline_mcp_configuration() {
     let config =
         json!({"mcpServers":{"healthy":{"type":"http", "url":"${WEGENT_MCP_MANAGED_abc}"}}});

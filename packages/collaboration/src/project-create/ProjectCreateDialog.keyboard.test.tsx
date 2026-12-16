@@ -10,29 +10,26 @@ let container: HTMLDivElement
 let root: Root
 
 function Harness({ generation = false }: { generation?: boolean }) {
-  const [open, setOpen] = useState(false)
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null)
   return (
     <>
       <ProjectCreationAction
         testId="create-project"
         className=""
-        supportsLocalImport
         messages={{
           addProject: '新建项目',
-          blankProject: '新建空白项目',
-          addFolder: '添加文件夹',
-          importExistingProject: '导入项目',
         }}
-        onSelect={() => setOpen(true)}
+        onSelect={setOpener}
       />
       <button data-testid="background-action">Background</button>
-      {open && (
+      {opener && (
         <ProjectCreateDialog
+          returnFocus={opener}
           targets={[{ location: 'local', create: vi.fn() }]}
           defaultLocation="local"
           allowDingTalkAITable={false}
           labels={projectCreateLabels['zh-CN']}
-          onClose={() => setOpen(false)}
+          onClose={() => setOpener(null)}
           onCreated={vi.fn()}
           resourceSetup={{
             location: 'local',
@@ -84,7 +81,6 @@ beforeEach(async () => {
   root = createRoot(container)
   await act(async () => root.render(<Harness />))
   await click('create-project')
-  await click('create-project-blank')
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -97,7 +93,6 @@ afterEach(async () => {
 it('closes the group-model dialog with Escape while preserving the project draft', async () => {
   await act(async () => root.render(<Harness key="generation" generation />))
   await click('create-project')
-  await click('create-project-blank')
   const name = get('cloud-project-name') as HTMLInputElement
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
   await act(async () => {
@@ -125,7 +120,7 @@ it('closes the group-model dialog with Escape while preserving the project draft
   expect(document.activeElement).toBe(get('collaboration-project-create-add-collaborator'))
 })
 
-it('names the project dialog, contains Tab, and restores its stable menu opener after Escape', async () => {
+it('names the project dialog, contains Tab, and restores its stable opener after Escape', async () => {
   const dialog = get('collaboration-project-create-dialog')
   expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toBe(
     projectCreateLabels['zh-CN'].title

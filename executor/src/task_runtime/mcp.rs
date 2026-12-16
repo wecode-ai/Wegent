@@ -25,6 +25,7 @@ use crate::protocol::ExecutionRequest;
 
 mod assignment_notifications;
 mod batch;
+mod collaborators;
 #[cfg(test)]
 mod issue_access_tests;
 
@@ -1212,6 +1213,16 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if matches!(
+        name,
+        collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE
+    ) && !should_use_backend
+    {
+        return text_result(
+            "Issue participants require a connected cloud project".into(),
+            true,
+        );
+    }
     if name == "update_space"
         && arguments
             .get("project")
@@ -2081,12 +2092,7 @@ async fn local_update_issue_status(
 }
 
 fn is_locally_routed_project(runtime: &TaskRuntime, project_id: &str, tool_name: &str) -> bool {
-    let project = runtime
-        .list_projects()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|project| project.id == project_id);
-    project.is_some_and(|project| {
+    runtime.get_project(project_id).is_ok_and(|project| {
         project.metadata["project_store"].as_str() == Some("local")
             || (project.metadata["task_provider"].as_str() == Some("dingtalk_aitable")
                 && is_dingtalk_read_tool(tool_name))
@@ -2554,6 +2560,9 @@ async fn call_backend_tool(
         "list_human_requests" => client.get(format!("{base}/loop-items/{}/human-requests",encode_segment(task_id()?))),
         "set_human_request_blocking" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"operation":"set_blocking","version":arguments["version"],"blocks_progress":arguments["blocks_progress"],"runtime_device_id":arguments["runtime_device_id"],"runtime_task_id":human_request_runtime_task_id(grant)?})),
         "assign_human_request" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"version":arguments["version"],"recipient_user_id":arguments["recipient_user_id"],"blocks_progress":arguments["blocks_progress"]})),
+        collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE => {
+            collaborators::request(&client, &base, context, name, task_id()?, arguments)?
+        }
         "list_board_item_comments" => client
             .get(format!(
                 "{base}/cloud-projects/{}/loop-items/{}/activity-comments",
@@ -3785,6 +3794,7 @@ fn build_tools() -> Vec<Value> {
             }),
         ),
     ];
+    tools.extend(collaborators::tools());
     tools.extend(batch::tools());
     tools
 }
@@ -3812,7 +3822,11 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         return Some(BoardToolCategory::Execution);
     }
     match name {
-        "list_space_members"
+        collaborators::SEARCH
+        | collaborators::LIST
+        | collaborators::ADD
+        | collaborators::REMOVE
+        | "list_space_members"
         | "search_space_member_candidates"
         | "add_space_member"
         | "update_space_member"
@@ -5282,6 +5296,10 @@ mod tests {
             .collect::<Vec<_>>();
 
         let personal = [
+            collaborators::SEARCH,
+            collaborators::LIST,
+            collaborators::ADD,
+            collaborators::REMOVE,
             "list_space_members",
             "search_space_member_candidates",
             "add_space_member",

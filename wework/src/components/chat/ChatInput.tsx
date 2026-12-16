@@ -9,7 +9,7 @@ import type { RuntimeMessageSequenceStep } from '@/api/runtimeMessageSequence'
 import { Button } from '@/components/ui/button'
 import { X } from 'lucide-react'
 import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/plugins/pluginTrial'
 import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
@@ -232,7 +232,7 @@ export interface ChatInputProps {
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
   projectPhrases?: QuickPhrase[]
-  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  sequenceMenu?: MessageSequenceMenu
   messageSequenceTarget?: ComposerMessageSequenceTarget
   sequenceQueueOnly?: boolean
   projectChat?: ProjectChatControls
@@ -390,7 +390,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     collapseWhenIdle = false,
     alwaysShowComposerToolbar = false,
     projectPhrases,
-    onSelectQuickPhraseGroup,
+    sequenceMenu,
     messageSequenceTarget,
     sequenceQueueOnly = false,
     projectChat,
@@ -719,6 +719,14 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onReturn: () => window.requestAnimationFrame(() => composerRef.current?.focus()),
     projectPhrases: projectQuickPhrases,
   })
+
+  const availableMenu = sequenceMenu ?? messageSequence?.menu
+  const editingQueuedStep = Boolean(activeQueuedEdit)
+  const desktopSequenceMenu = useMemo(
+    () =>
+      editingQueuedStep && availableMenu ? { ...availableMenu, onOpen: undefined } : availableMenu,
+    [availableMenu, editingQueuedStep]
+  )
 
   const handleSetPlanMode = () => {
     if (goalDraftActive) {
@@ -1180,7 +1188,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               }
             }
             projectPhrases={projectQuickPhrases}
-            onSelectQuickPhraseGroup={onSelectQuickPhraseGroup ?? messageSequence?.onSelectGroup}
+            sequenceMenu={desktopSequenceMenu}
             showProjectWorkBar={showProjectWorkBar}
             showExecutionTools={showExecutionTools}
             showModelSelector={showModelSelector}
@@ -1249,7 +1257,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
-            messageSequenceAction={activeQueuedEdit ? undefined : messageSequence?.action}
           />
           {queueResumeDialog}
           {modelSwitchWarningDialog}
@@ -1344,7 +1351,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           showPauseButton={showPauseButton}
           onPause={onPause}
           projectPhrases={projectQuickPhrases}
-          onSelectQuickPhraseGroup={onSelectQuickPhraseGroup ?? messageSequence?.onSelectGroup}
+          sequenceMenu={sequenceMenu}
         />
         {queueResumeDialog}
         {modelSwitchWarningDialog}

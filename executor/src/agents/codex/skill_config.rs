@@ -40,10 +40,7 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, "config/batchWrite", &params)
             .await?;
-        let _pending = PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        };
+        let _pending = handle.pending_request(request_id);
         Self::send_request_and_wait(
             "config/batchWrite",
             params,

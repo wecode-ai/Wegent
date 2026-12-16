@@ -153,6 +153,13 @@ def require_item_access(
     except HTTPException as cause:
         if cause.status_code != status.HTTP_404_NOT_FOUND:
             raise
+    return item_access_from_project(db, item, user_id, access)
+
+
+def item_access_from_project(
+    db: Session, item: LoopItem, user_id: int, access: CloudProjectAccess | None
+) -> CloudProjectAccess:
+    """Apply current Issue invitations to this user's checked project access."""
     if access is not None and has_permission(access.role, BaseRole.Developer):
         return access
     parents = (

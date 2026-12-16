@@ -451,6 +451,14 @@ export function createDesktopScenario({
       const { teams } = await rpc('runtime.stand_in.personal.get', { userId })
       const sourceTeam = teams.find(team => team.name === TEAM_NAME)
       assert.equal(sourceTeam.memberRoutes[roleId].executionDeviceId, CLOUD_DEVICE_ID)
+      const openTeamConversation = async () => {
+        await click('stand-in-teams-open')
+        await click(`stand-in-team-open-${sourceTeam.id}`)
+        await control.command('waitFor', input + '[contenteditable="true"]', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
       const teamTaskId = `stand-in-team-chat-${userId}-${sourceTeam.id}-@primary`
       const readTeamBranches = () =>
         rpc('runtime.stand_in.role_task.branches', { userId, taskId: teamTaskId })
@@ -501,8 +509,7 @@ export function createDesktopScenario({
                 timeoutMs: uiTimeoutMs,
               })
               await captureScreenshot(control, '01-role-device-offline.png', ROOT)
-              await click('stand-in-teams-open')
-              await click(`stand-in-team-open-${sourceTeam.id}`)
+              await openTeamConversation()
               await control.command('fill', input, { value: TEAM_REQUEST })
               await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
               await control.command('waitFor', CHAT, {
@@ -560,8 +567,7 @@ export function createDesktopScenario({
       const previousPid = cloud.remoteExecutor.pid
       try {
         await cloud.updateRuntimeSettings({ max_concurrent_stand_in_tasks: 1 })
-        await click('stand-in-teams-open')
-        await click(`stand-in-team-open-${sourceTeam.id}`)
+        await openTeamConversation()
         for (const [index, work] of TEAM_RESTART_WORK.entries()) {
           await control.command('fill', input, { value: work.request })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
@@ -715,8 +721,7 @@ export function createDesktopScenario({
         JSON.stringify({ local: localContinuation, remote: remoteContinuation }, null, 2)
       )
       assert.ok(!(await control.command('getText', CHAT)).includes(TEAM_RESULT))
-      await click('stand-in-teams-open')
-      await click(`stand-in-team-open-${sourceTeam.id}`)
+      await openTeamConversation()
       await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
         text: TEAM_RESULT,
         timeoutMs: modelResponseTimeoutMs,

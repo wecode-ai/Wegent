@@ -16,7 +16,6 @@ import {
   PinOff,
   Plus,
   Settings,
-  SquarePen,
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
@@ -73,7 +72,7 @@ export function CollaborationPlatformNavigation({
   onRetryNavigation(): Promise<void>
   canCreateWorkspace: boolean
   onCreateWorkspace(): void
-  onCreateProject(workspaceId: string, mode: 'blank' | 'folder' | 'existing'): void
+  onCreateProject(workspaceId: string): void
   onCreateStandaloneProject(location: CollaborationDomain): void
   onArchiveProject(project: CollaborationProject): void
   footer?: React.ReactNode
@@ -256,37 +255,10 @@ export function CollaborationPlatformNavigation({
             isDefault &&
             (host.capabilities.projectLocation ?? domain) === 'local' &&
             !localWorkspace,
-          ...(isDefault
-            ? {
-                onSelect: () =>
-                  onCreateStandaloneProject(host.capabilities.projectLocation ?? domain),
-              }
-            : {
-                children: [
-                  {
-                    label: messages.blankProject,
-                    icon: SquarePen,
-                    testId: 'collaboration-workspace-nav-create-blank-project',
-                    onSelect: () => onCreateProject(candidate.id, 'blank'),
-                  },
-                  ...(candidate.location === 'local' && localWorkspace && host.renderProjectImporter
-                    ? [
-                        {
-                          label: messages.addFolder,
-                          icon: FolderPlus,
-                          testId: 'collaboration-workspace-nav-add-folder',
-                          onSelect: () => onCreateProject(localWorkspace!.id, 'folder'),
-                        },
-                        {
-                          label: messages.importExistingProject,
-                          icon: FolderOpen,
-                          testId: 'collaboration-workspace-nav-import-existing-project',
-                          onSelect: () => onCreateProject(localWorkspace!.id, 'existing'),
-                        },
-                      ]
-                    : []),
-                ],
-              }),
+          onSelect: () =>
+            isDefault
+              ? onCreateStandaloneProject(host.capabilities.projectLocation ?? domain)
+              : onCreateProject(candidate.id),
         },
         ...(canOpen
           ? [
@@ -468,7 +440,6 @@ export function CollaborationPlatformNavigation({
     <aside
       className={`collaboration-platform-sidebar collaboration-platform-sidebar-${host.capabilities.sidebarPresentation ?? 'full'}${projectSettings ? ' collaboration-platform-sidebar-settings' : ''}${mobileNavigationOpen ? ' is-mobile-open' : ''}`}
       data-testid="collaboration-platform-sidebar"
-      data-workbench={workbench || undefined}
       data-navigation-expanded={mobileNavigationOpen}
     >
       {fullSidebar || projectSettings ? (
@@ -507,7 +478,7 @@ export function CollaborationPlatformNavigation({
               host={navigationHost}
               messages={messages}
               locale={locale}
-              workbench={workbench}
+              homeLabel={workbench ? navigationMessages[locale].myWork : messages.personalHome}
             />
           </>
         ) : null}
@@ -590,7 +561,7 @@ export function CollaborationPlatformNavigation({
               ) : null}
               <div className="collaboration-workspace-section-heading">
                 <span className="collaboration-workspace-section-title">
-                  {workbench ? messages.collaborationSpaces : messages.projects}
+                  {messages.collaborationSpaces}
                 </span>
                 <div className="collaboration-workspace-section-actions">
                   {createWorkspaceButton}
@@ -612,6 +583,7 @@ export function CollaborationPlatformNavigation({
         </div>
         {fullSidebar && !workbench ? (
           <CollaborationManagementNavigation
+            includeAgents={!projectFirst}
             domain={domain}
             host={navigationHost}
             messages={messages}

@@ -74,13 +74,14 @@ pub(super) async fn run_streaming_command_output<S>(
     sink: S,
     builder: ResponsesEventBuilder,
     task: (String, String),
-    session: stream_session::SessionRecorder,
+    turn: (stream_session::SessionRecorder, Option<SharedOutputText>),
     environment: &dyn ChildEnvironment,
 ) -> CommandOutcome
 where
     S: EventSink,
 {
     let (task_id, subtask_id) = task;
+    let (session, output_text) = turn;
     let approval = if crate::permission::interactive(&spec) {
         match crate::permission::handler() {
             Some(handler) => Some(handler),
@@ -140,7 +141,10 @@ where
             sink,
             builder,
             (task_id.clone(), subtask_id.clone()),
-            debug_stdout_path,
+            StreamingOutputOptions {
+                debug_stdout_path,
+                output_text,
+            },
             (session, approval),
         ),
     )
@@ -180,13 +184,44 @@ pub(super) fn command_from_spec(spec: &CommandSpec, environment: &dyn ChildEnvir
     command
 }
 
+#[derive(Default)]
+pub(super) struct StreamingOutputOptions {
+    pub(super) debug_stdout_path: Option<PathBuf>,
+    pub(super) output_text: Option<SharedOutputText>,
+}
+
+struct OutputTextLease {
+    shared: Option<SharedOutputText>,
+    state: ClaudeOutputTextState,
+}
+
+impl OutputTextLease {
+    fn take(options: &mut StreamingOutputOptions) -> Self {
+        let shared = options.output_text.take();
+        let mut state = shared
+            .as_ref()
+            .map(|state| std::mem::take(&mut *state.lock().unwrap()))
+            .unwrap_or_default();
+        state.finish_segment();
+        Self { shared, state }
+    }
+}
+
+impl Drop for OutputTextLease {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.as_ref() {
+            *shared.lock().unwrap() = std::mem::take(&mut self.state);
+        }
+    }
+}
+
 pub(super) async fn run_prepared_streaming_command<S>(
     mut command: Command,
     stdin: Option<String>,
     sink: S,
     builder: ResponsesEventBuilder,
     task_ids: (String, String),
-    debug_stdout_path: Option<PathBuf>,
+    output_options: StreamingOutputOptions,
     session: (
         stream_session::SessionRecorder,
         Option<Arc<dyn crate::permission::ToolApproval>>,
@@ -291,7 +326,7 @@ where
             sink,
             builder,
             (stdout_task_id, stdout_subtask_id),
-            debug_stdout_path,
+            output_options,
             Some(session.clone()),
             permission,
         ))
@@ -365,7 +400,7 @@ pub(super) async fn read_streaming_stdout<R, S>(
     sink: S,
     builder: ResponsesEventBuilder,
     task: (String, String),
-    debug_stdout_path: Option<PathBuf>,
+    mut options: StreamingOutputOptions,
     session: Option<stream_session::SessionRecorder>,
     mut permission: Option<crate::permission::PermissionSession>,
 ) -> StreamingStdoutOutcome
@@ -375,10 +410,12 @@ where
 {
     let (task_id, subtask_id) = task;
     let mut output = String::new();
-    let mut debug_stdout_file =
-        debug_stdout_path.and_then(|path| open_debug_claude_stdout_file(&path).ok());
+    let mut text_lease = OutputTextLease::take(&mut options);
+    let output_text_state = &mut text_lease.state;
+    let mut debug_stdout_file = options
+        .debug_stdout_path
+        .and_then(|path| open_debug_claude_stdout_file(&path).ok());
     let mut anonymous_block_count = 0usize;
-    let mut output_text_state = ClaudeOutputTextState::default();
     let mut tool_uses: HashMap<String, ClaudeToolUse> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
     let mut line_number = 0usize;
@@ -497,7 +534,7 @@ where
                 message_blocks,
                 &mut tool_uses,
                 &mut anonymous_block_count,
-                &mut output_text_state,
+                output_text_state,
                 !async_tasks.has_active_task(),
                 &task_id,
                 &subtask_id,
@@ -523,7 +560,7 @@ where
             &dispatcher,
             &builder,
             &text,
-            &mut output_text_state,
+            output_text_state,
             &task_id,
             &subtask_id,
         );

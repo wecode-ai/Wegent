@@ -9,9 +9,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
@@ -263,6 +260,56 @@ async fn runtime_sidebar_semantic_rpcs_update_project_state() {
         json!(["t2", "t1"])
     );
     assert_eq!(state["pinned-thread-ids"], json!(["t2", "t1"]));
+    let invalid_type_error = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.sync_remote",
+            "payload": {
+                "projects": [],
+                "retainedHostIds": [7]
+            }
+        }))
+        .await
+        .expect_err("non-string retainedHostIds element must be rejected");
+    assert_eq!(invalid_type_error.code, "bad_request");
+
+    let blank_host_error = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.sync_remote",
+            "payload": {
+                "projects": [],
+                "retainedHostIds": ["   "]
+            }
+        }))
+        .await
+        .expect_err("blank retainedHostIds element must be rejected");
+    assert_eq!(blank_host_error.code, "bad_request");
+
+    let state_after_invalid =
+        read_json_file(&executor_home.join("runtime-work/project-state.json"));
+    assert_eq!(
+        state_after_invalid["remote-projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let prune_response = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.sync_remote",
+            "payload": {
+                "projects": [],
+                "retainedHostIds": []
+            }
+        }))
+        .await
+        .expect("remote host pruning should succeed");
+    assert_eq!(prune_response["accepted"], true);
+    let pruned_state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
+    assert_eq!(pruned_state["remote-projects"], json!([]));
+    assert_eq!(pruned_state["project-order"], json!(["p2", "p1"]));
+    assert!(pruned_state.get("active-remote-project-id").is_none());
+    assert!(pruned_state.get("selected-remote-host-id").is_none());
     assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
 }
 
@@ -2046,17 +2093,7 @@ done
         log_path.display(),
         threads
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::write_codex_fixture(&path, &content);
     path
 }
 

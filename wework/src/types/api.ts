@@ -542,11 +542,17 @@ export interface RuntimeRemoteProjectRegistration {
   roots?: string[]
   defaultProjectSpace?: RuntimeProjectSpaceRef | null
   aiSettings?: RuntimeProjectAiSettings | null
+  accountScope?: string | null
 }
 
 export interface RuntimeRemoteProjectsSyncRequest {
   deviceId: string
   projects: RuntimeRemoteProjectRegistration[]
+  incremental?: boolean
+  removedProjectIds?: string[]
+  accountScope?: string
+  retainedHostIds?: string[]
+  removedHostIds?: string[]
 }
 
 export interface RuntimeProjectActivateRequest {

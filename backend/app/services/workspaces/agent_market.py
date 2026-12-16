@@ -5,11 +5,25 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from threading import Lock
+from time import monotonic
 
-from sqlalchemy import Integer, case, cast, literal, select, tuple_
+from sqlalchemy import (
+    JSON,
+    Integer,
+    case,
+    cast,
+    func,
+    literal,
+    select,
+    tuple_,
+    type_coerce,
+)
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
+from app.models.loop_item_execution import LoopItemExecution
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.models.user import User
@@ -127,7 +141,10 @@ def _grants(
 
 @trace_sync("workspace.agent_market", tracer_name="backend")
 def list_agent_market(
-    db: Session, user_id: int, project_id: str | None = None
+    db: Session,
+    user_id: int,
+    project_id: str | None = None,
+    include_activity: bool = False,
 ) -> list[dict[str, object]]:
     """Read each visible Team once, independent of how many workspaces use it."""
     grants, roles = _grants(db, user_id) if project_id is None else ({}, {})
@@ -191,9 +208,14 @@ def list_agent_market(
     rows = db.execute(query).all()
     leaders = {row.id: _leader(row.user_id, row.members) for row in rows}
     routing = _routing(db, {key for key in leaders.values() if key})
-    agents = []
+    agents: list[dict[str, object]] = []
     no_access = _Access()
     empty = (False, False, "")
+    counts = (
+        _activity.snapshot(db)
+        if include_activity and project_id is None and rows
+        else None
+    )
     for row in rows:
         key = leaders[row.id]
         device, model, shell = routing.get(key, empty) if key else empty
@@ -231,4 +253,68 @@ def list_agent_market(
                 "has_fixed_model": model,
             }
         )
+        if counts is not None:
+            agents[-1]["completed_tasks_30d"] = counts.get(row.id, 0)
     return agents
+
+
+def _recent_completions(db: Session) -> dict[int, int]:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    run = LoopItemExecution
+    # Native runners use zero for dispatch. Attribute them to the immutable
+    # assignment snapshot, even after the project binding changes.
+    payload = type_coerce(
+        case(
+            (func.json_valid(run.execution_payload) == 1, run.execution_payload),
+            else_="{}",
+        ),
+        JSON,
+    )
+    native_team = func.coalesce(
+        payload["runtime_selection"]["team_ref"].as_integer(),
+        payload["team_ref"].as_integer(),
+    )
+    team = case((run.team_id == 0, native_team), else_=run.team_id).label(
+        "activity_team"
+    )
+    query = (
+        select(team, func.count(run.loop_item_id.distinct()))
+        .where(
+            run.status == "completed",
+            run.completed_at.between(now - timedelta(days=30), now),
+            run.loop_item_id != "",
+        )
+        .group_by("activity_team")
+    )
+    return {
+        key: count
+        for key, count in db.execute(query)
+        if isinstance(key, int) and key > 0
+    }
+
+
+class _MarketActivity:
+    """Share one rolling snapshot per worker. Never cache catalog visibility."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._expires = 0.0
+        self._counts: dict[int, int] = {}
+        self._bind: object = None
+
+    def snapshot(self, db: Session) -> dict[int, int]:
+        bind = db.get_bind()
+        # Serve the previous snapshot to readers while one worker refreshes it.
+        if not self._lock.acquire(blocking=self._bind is not bind):
+            return self._counts
+        try:
+            if self._bind is not bind or monotonic() >= self._expires:
+                self._counts = _recent_completions(db)
+                self._bind = bind
+                self._expires = monotonic() + 3600
+            return self._counts
+        finally:
+            self._lock.release()
+
+
+_activity = _MarketActivity()
