@@ -2,6 +2,7 @@ import {
   listenEmbeddedBrowserAnnotationState,
   listenEmbeddedBrowserAnnotationRequests,
   listenEmbeddedBrowserCloseRequests,
+  listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserResizeRequests,
   listenEmbeddedBrowserInvalidTlsCertificates,
   listenEmbeddedBrowserLocalFilePreview,
@@ -186,6 +187,25 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
     })
   )
   retain(listenEmbeddedBrowserAnnotationState(model.actions.applyAnnotationState))
+  retain(
+    listenEmbeddedBrowserFindRequests(request => {
+      if (!model.observed || !model.options.active) return
+      if (
+        request.label !== model.options.label ||
+        (model.runtime.nativeLabel !== null && request.nativeLabel !== model.runtime.nativeLabel)
+      ) {
+        return
+      }
+      if (!model.canUsePageFind || (model.state.annotationMode && !model.internalExtensionPage)) {
+        return
+      }
+      if (request.action === 'open') {
+        model.actions.openFindBar()
+      } else if (model.state.findOpen) {
+        model.actions.stepFind(request.action === 'next' ? 1 : -1)
+      }
+    })
+  )
   retain(
     listenEmbeddedBrowserAnnotationRequests(request => {
       if (!model.observed) return

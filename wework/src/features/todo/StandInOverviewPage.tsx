@@ -1192,6 +1192,16 @@ export function StandInOverviewPage({
                 }}
                 // The retained chat subscribes before the overview handles a new sidebar entry.
                 active={active && view.entryRequestKey === entryRequestKey}
+                searchActive={
+                  active &&
+                  view.entryRequestKey === entryRequestKey &&
+                  profile === null &&
+                  review === null &&
+                  !viewedProposalId &&
+                  !guideOpen &&
+                  !detailsAnchor &&
+                  !delegationAnchor
+                }
                 key={JSON.stringify([
                   activeConversationDevice,
                   standInConversationTaskId(

@@ -6,6 +6,7 @@ export function BrowserFindBar(props: {
   query: string
   result: BrowserFindState | null
   unavailable: boolean
+  focusRequest?: number
   onQueryChange: (query: string) => void
   onStep: (direction: 1 | -1) => void
   onClose: () => void

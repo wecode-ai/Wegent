@@ -92,6 +92,7 @@ interface BrowserEntry {
   bounds: BrowserBounds
   visible: boolean
   rightWorkspacePanel: boolean
+  pageFindEnabled: boolean
   requestedUrl: string | null
   requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
@@ -116,6 +117,7 @@ interface BrowserOpenInput {
   visible: boolean
   navigateExisting: boolean
   rightWorkspacePanel?: boolean
+  pageFindEnabled?: boolean
   viewportObserver?: { id: string; windowLabel: string }
 }
 
@@ -132,6 +134,7 @@ export interface BrowserHostEvent {
     | 'page-state'
     | 'popup'
     | 'annotation-request'
+    | 'find-request'
     | 'toggle-panel-request'
     | 'close-panel-tab-request'
   payload: Record<string, unknown>
@@ -535,6 +538,7 @@ export class EmbeddedBrowserManager {
       bounds: validBounds(input.bounds),
       visible: input.visible,
       rightWorkspacePanel: input.rightWorkspacePanel ?? false,
+      pageFindEnabled: input.pageFindEnabled ?? false,
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
@@ -551,12 +555,7 @@ export class EmbeddedBrowserManager {
     }
     contents.on('before-input-event', (event, input) => {
       // Keep ordinary typing and Option-only text input in the guest.
-      if (
-        entry.rightWorkspacePanel &&
-        input.type === 'keyDown' &&
-        !input.isComposing &&
-        (input.meta || input.control)
-      ) {
+      if (input.type === 'keyDown' && !input.isComposing && (input.meta || input.control)) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
           code: input.code,
@@ -565,27 +564,46 @@ export class EmbeddedBrowserManager {
           altKey: input.alt,
           shiftKey: input.shift,
         })
-        const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
-        const configuredShortcut = windowLabel
-          ? this.rightPanelShortcuts.get(windowLabel)
-          : undefined
-        // Keyboard events inside a webview do not bubble to the workspace's key handler.
-        const toggle =
-          key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
-          key === configuredShortcut
-        const close =
-          (process.platform === 'darwin' && key === 'Command+W') ||
-          (process.platform === 'win32' && key === 'Control+W')
-        if ((toggle || close) && contents.isFocused()) {
+        const findOpen =
+          entry.pageFindEnabled &&
+          entry.visible &&
+          contents.isFocused() &&
+          key === (process.platform === 'darwin' ? 'Command+F' : 'Control+F')
+        if (findOpen) {
           event.preventDefault()
           if (!input.isAutoRepeat) {
-            this.emit(toggle ? 'toggle-panel-request' : 'close-panel-tab-request', {
+            this.emit('find-request', {
               label: entry.label,
               nativeLabel: entry.nativeLabel,
+              action: 'open',
             })
             contents.hostWebContents?.focus()
           }
           return
+        }
+        if (entry.rightWorkspacePanel) {
+          const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
+          const configuredShortcut = windowLabel
+            ? this.rightPanelShortcuts.get(windowLabel)
+            : undefined
+          // Keyboard events inside a webview do not bubble to the workspace's key handler.
+          const toggle =
+            key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
+            key === configuredShortcut
+          const close =
+            (process.platform === 'darwin' && key === 'Command+W') ||
+            (process.platform === 'win32' && key === 'Control+W')
+          if ((toggle || close) && contents.isFocused()) {
+            event.preventDefault()
+            if (!input.isAutoRepeat) {
+              this.emit(toggle ? 'toggle-panel-request' : 'close-panel-tab-request', {
+                label: entry.label,
+                nativeLabel: entry.nativeLabel,
+              })
+              contents.hostWebContents?.focus()
+            }
+            return
+          }
         }
       }
       const isBareF12 =
@@ -726,6 +744,7 @@ export class EmbeddedBrowserManager {
     entry.bounds = validBounds(input.bounds)
     entry.visible = input.visible
     entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
+    entry.pageFindEnabled = input.pageFindEnabled ?? entry.pageFindEnabled
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url

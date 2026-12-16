@@ -70,6 +70,7 @@ export interface TemporaryChatPanelProps {
   /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
   allowRequestUserInput?: boolean
   active?: boolean
+  searchActive?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode

@@ -666,6 +666,7 @@ export function createElectronCapabilityRouter(
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),

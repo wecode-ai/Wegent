@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { useDOMEvent, useElementGeometry } from '@wegent/collaboration/dom-events'
+import { useDOMEvent, useElementGeometry, useWindowEvent } from '@wegent/collaboration/dom-events'
 import {
   createWorkspaceBrowserSession,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
@@ -120,6 +120,7 @@ export function useWorkspaceBrowserPanelSession({
   useDOMEvent('document', 'pointerout', source.recheckOverlay, { capture: true })
   useDOMEvent('document', 'focusin', source.recheckOverlay, { capture: true })
   useDOMEvent('document', 'focusout', source.recheckOverlay, { capture: true })
+  useWindowEvent('keydown', source.actions.handleWindowKeyDown, { enabled: active, capture: true })
   const state = useSyncExternalStore(observation.subscribe, source.getSnapshot, source.getSnapshot)
 
   return { state, source, browserPanelRef, bindPanel, bindHost, bindAddressInput }

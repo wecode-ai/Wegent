@@ -33,6 +33,7 @@ export const EMBEDDED_BROWSER_AGENT_STATE_EVENT = 'wework:embedded-browser-agent
 export const EMBEDDED_BROWSER_AGENT_CURSOR_EVENT = 'wework:embedded-browser-agent-cursor'
 export const EMBEDDED_BROWSER_POPUP_EVENT = 'wework:embedded-browser-popup'
 export const EMBEDDED_BROWSER_ANNOTATION_STATE_EVENT = 'wework:embedded-browser-annotation-state'
+export const EMBEDDED_BROWSER_FIND_OPENED_EVENT = 'wework:embedded-browser-find-opened'
 
 export function browserDiagnosticUrl(value: string): string {
   try {
@@ -170,6 +171,12 @@ export interface EmbeddedBrowserInvalidTlsCertificateEvent {
   port: number
 }
 
+export interface EmbeddedBrowserFindRequest {
+  label: string
+  nativeLabel: string
+  action: 'open' | 'next' | 'previous'
+}
+
 interface ElectronBrowserHostEvent {
   sequence: number
   type:
@@ -178,6 +185,7 @@ interface ElectronBrowserHostEvent {
     | 'annotation-request'
     | 'close-request'
     | 'download'
+    | 'find-request'
     | 'local-file-preview'
     | 'open-request'
     | 'resize-request'
@@ -235,6 +243,13 @@ export function listenEmbeddedBrowserAnnotationRequests(
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   return listenElectronBrowserEvents('annotation-request', handler)
+}
+
+export function listenEmbeddedBrowserFindRequests(
+  handler: (request: EmbeddedBrowserFindRequest) => void
+): Promise<UnlistenFn> | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('find-request', handler)
 }
 
 export function listenEmbeddedBrowserAnnotationState(
@@ -495,7 +510,8 @@ export async function openEmbeddedBrowser(
   readyWhenHidden = true,
   navigateExisting = true,
   viewportObserverId?: string,
-  rightWorkspacePanel = false
+  rightWorkspacePanel = false,
+  pageFindEnabled = false
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -505,6 +521,7 @@ export async function openEmbeddedBrowser(
     readyWhenHidden,
     navigateExisting,
     rightWorkspacePanel,
+    pageFindEnabled,
     ...(viewportObserverId && {
       viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
     }),

@@ -11,7 +11,7 @@ import {
 } from './conversationSearchInput'
 import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import type {
   ConversationSearchTarget,
   ScrollableMessageAreaProps,
@@ -27,6 +27,7 @@ import {
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
 import { getPlatform } from '@/lib/platform'
+import { EMBEDDED_BROWSER_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
 import { isImeComposingEvent } from '@/lib/ime'
 import {
   conversationMatchKey,
@@ -410,16 +411,28 @@ export function useConversationFind(
     },
     [input]
   )
-  const close = useCallback(() => {
-    setOpen(false)
-    const request = input.change('')
-    setPublishedSnapshot({ request, result: EMPTY_RESULT })
-    setSelected({ index: 0 })
-    const element = focusOwner.element
-    setFocusOwner({ conversationKey, element: null })
-    if (focusOwner.conversationKey === conversationKey && element?.isConnected)
-      element.focus({ preventScroll: true })
-  }, [conversationKey, focusOwner, input])
+  const dismiss = useCallback(
+    (restoreFocus: boolean) => {
+      setOpen(false)
+      const request = input.change('')
+      setPublishedSnapshot({ request, result: EMPTY_RESULT })
+      setSelected({ index: 0 })
+      const element = focusOwner.element
+      setFocusOwner({ conversationKey, element: null })
+      if (restoreFocus && focusOwner.conversationKey === conversationKey && element?.isConnected)
+        element.focus({ preventScroll: true })
+    },
+    [conversationKey, focusOwner, input]
+  )
+  const close = useCallback(() => dismiss(true), [dismiss])
+  useDOMEvent(
+    'window',
+    EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+    () => {
+      if (open) dismiss(false)
+    },
+    { enabled: active && open }
+  )
   const step = useCallback(
     (direction: 1 | -1) => {
       if (matches.length)
@@ -449,8 +462,9 @@ export function useConversationFind(
         )
       )
         return
+      const platform = getPlatform()
       const primary =
-        getPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+        platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
         event.preventDefault()
         event.stopPropagation()
@@ -463,6 +477,18 @@ export function useConversationFind(
         if (selection && !/[\r\n]/.test(selection)) changeQuery(selection)
         setOpen(true)
         setFocusRequest(current => current + 1)
+      } else if (
+        open &&
+        ((primary && !event.altKey && event.key.toLowerCase() === 'g') ||
+          (platform !== 'mac' &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            event.key === 'F3'))
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        submit(event.shiftKey ? -1 : 1)
       } else if (open && event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

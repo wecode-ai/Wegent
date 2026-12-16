@@ -278,6 +278,7 @@ export interface BrowserSessionState {
   invalidTlsCertificate: EmbeddedBrowserInvalidTlsCertificateEvent | null
   zoomPercent: number
   findOpen: boolean
+  findFocusRequest: number
   findQuery: string
   findResult: BrowserFindState | null
   findUnavailable: boolean
@@ -415,6 +416,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     invalidTlsCertificate: null,
     zoomPercent: BROWSER_ZOOM_DEFAULT_PERCENT,
     findOpen: false,
+    findFocusRequest: 0,
     findQuery: '',
     findResult: null,
     findUnavailable: false,

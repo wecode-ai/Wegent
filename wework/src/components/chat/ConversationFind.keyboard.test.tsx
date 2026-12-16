@@ -1,5 +1,12 @@
 import { act, cleanup, fireEvent, renderHook } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { EMBEDDED_BROWSER_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
+import { createBrowserActions } from '@/components/layout/workspace-panels/workspaceBrowserActions'
+import {
+  createBrowserSessionInitial,
+  type BrowserSessionModel,
+  type BrowserSessionOptions,
+} from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 import { useConversationFind } from './useConversationFind'
 
 vi.mock('@/lib/platform', () => ({ getPlatform: () => 'mac' }))
@@ -120,4 +127,141 @@ test('inactive panes ignore shortcuts and unmount releases the keyboard binding'
   const after = new KeyboardEvent('keydown', { key: 'f', metaKey: true, cancelable: true })
   fireEvent(window, after)
   expect(after.defaultPrevented).toBe(false)
+})
+
+test('Cmd+G and Shift+Cmd+G step between matches while find is open', () => {
+  const messages = [
+    { id: 'm1', role: 'user' as const, content: 'needle one', createdAt: '2026-01-01T00:00:00Z' },
+    {
+      id: 'm2',
+      role: 'assistant' as const,
+      content: 'needle two',
+      createdAt: '2026-01-01T00:00:01Z',
+    },
+  ]
+  const { result } = renderHook(() =>
+    useConversationFind({ conversationKey: 'a', messages, loading: false }, true)
+  )
+  act(() => {
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  })
+  act(() => {
+    result.current.changeQuery('needle')
+  })
+  act(() => {
+    result.current.submit(1)
+  })
+  expect(result.current.result).toEqual({ matches: 2, active: 1, isCapped: false })
+  act(() => {
+    fireEvent.keyDown(window, { key: 'g', metaKey: true })
+  })
+  expect(result.current.result.active).toBe(2)
+  act(() => {
+    fireEvent.keyDown(window, { key: 'g', metaKey: true, shiftKey: true })
+  })
+  expect(result.current.result.active).toBe(1)
+})
+
+test('open searchable browser page takes Cmd+F over conversation find and closes existing conversation find', () => {
+  const options: BrowserSessionOptions = {
+    active: true,
+    hideToolbar: false,
+    label: 'workspace-browser-collaboration-1',
+    browserTabId: 'workspace-browser-collaboration-1',
+    codeCommentCount: 0,
+    codeCommentContexts: [],
+    geometry: null,
+    t: ((key: string) => key) as BrowserSessionOptions['t'],
+  }
+  const initial = createBrowserSessionInitial(options)
+  let browserState = {
+    ...initial.state,
+    currentUrl: 'https://example.com',
+    pageUrl: 'https://example.com',
+  }
+  const model = {
+    get state() {
+      return browserState
+    },
+    options,
+    runtime: initial.runtime,
+    dom: { host: null, addressInput: null },
+    observed: true,
+    electronRuntime: true,
+    embeddedBrowserAvailable: true,
+    get activePageUrl() {
+      return browserState.pageUrl ?? browserState.currentUrl
+    },
+    internalExtensionPage: false,
+    embeddedBrowserOccluded: false,
+    pendingCommentContextCount: 0,
+    hasQueuedTweaks: false,
+    originalViewEnabled: false,
+    get canUsePageFind() {
+      return Boolean(browserState.pageUrl ?? browserState.currentUrl)
+    },
+    set(key: keyof typeof browserState, update: unknown) {
+      const value =
+        typeof update === 'function'
+          ? (update as (current: unknown) => unknown)(browserState[key])
+          : update
+      browserState = { ...browserState, [key]: value }
+    },
+    dispatchOcclusion: vi.fn(),
+  } as unknown as BrowserSessionModel
+  const browserActions = createBrowserActions(model)
+  ;(model as unknown as { actions: typeof browserActions }).actions = browserActions
+
+  const { result } = renderHook(() => useConversationFind(props, true))
+
+  // First open conversation find while browser is inactive/closed, then open browser find.
+  const conversationInput = inputIn().input
+  const browserInput = inputIn().input
+  conversationInput.focus()
+  act(() => {
+    fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
+  })
+  expect(result.current.open).toBe(true)
+
+  // Now browser panel becomes active and attaches its capture listener.
+  window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  try {
+    browserInput.focus()
+    act(() => {
+      fireEvent.keyDown(window, { key: 'f', metaKey: true })
+    })
+    expect(browserState.findOpen).toBe(true)
+    expect(browserState.findFocusRequest).toBe(1)
+    expect(result.current.open).toBe(false)
+    // Closing conversation find via browser-find takeover must not steal focus back to conversation.
+    expect(browserInput).toHaveFocus()
+
+    // Repeated Cmd+F increments browser focusRequest and keeps conversation find closed.
+    act(() => {
+      fireEvent.keyDown(window, { key: 'f', metaKey: true })
+    })
+    expect(browserState.findFocusRequest).toBe(2)
+    expect(result.current.open).toBe(false)
+
+    // Escape closes browser find.
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' })
+    })
+    expect(browserState.findOpen).toBe(false)
+  } finally {
+    window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  }
+
+  // Direct event notification also dismisses conversation find without stealing focus.
+  conversationInput.focus()
+  act(() => {
+    fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
+  })
+  expect(result.current.open).toBe(true)
+  browserInput.focus()
+  act(() => {
+    window.dispatchEvent(new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT))
+  })
+  expect(result.current.open).toBe(false)
+  expect(browserInput).toHaveFocus()
 })

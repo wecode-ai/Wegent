@@ -1,10 +1,13 @@
-import type { KeyboardEvent, PointerEvent } from 'react'
+import type { PointerEvent } from 'react'
 import {
   clearEmbeddedBrowserData,
+  EMBEDDED_BROWSER_FIND_OPENED_EVENT,
   evalEmbeddedBrowserJson,
   setEmbeddedBrowserAgentControlPaused,
   type EmbeddedBrowserDataKind,
 } from '@/lib/embedded-browser'
+import { isImeComposingEvent } from '@/lib/ime'
+import { getPlatform } from '@/lib/platform'
 import {
   formatBrowserAgentActionLabel,
   formatBrowserAgentApprovalReason,
@@ -141,6 +144,8 @@ export function createBrowserActions(model: BrowserSessionModel) {
   }
   const openFindBar = (): void => {
     model.set('findOpen', true)
+    model.set('findFocusRequest', current => current + 1)
+    window.dispatchEvent(new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT))
     if (!model.runtime.nativeBrowserOpen) return
     // Mirror Codex: prefill the find query with the current page selection.
     void evalEmbeddedBrowserJson<string | null>(
@@ -160,7 +165,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.set('findQuery', '')
     model.set('findResult', null)
     model.set('findUnavailable', false)
-    void clearEmbeddedBrowserFind(model.options.label)
+    if (model.runtime.nativeBrowserOpen) void clearEmbeddedBrowserFind(model.options.label)
   }
   const stepFind = (direction: 1 | -1): void => {
     if (!model.state.findQuery) return
@@ -250,12 +255,54 @@ export function createBrowserActions(model: BrowserSessionModel) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
   }
-  const handleBrowserKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (!(event.metaKey || event.ctrlKey)) return
-    if (event.key.toLowerCase() !== 'f') return
-    if (model.canUsePageFind && model.embeddedBrowserAvailable) {
+  const handleWindowKeyDown = (event: KeyboardEvent): void => {
+    if (
+      !model.observed ||
+      !model.options.active ||
+      event.defaultPrevented ||
+      isImeComposingEvent(event)
+    )
+      return
+    if (
+      !model.canUsePageFind ||
+      !model.embeddedBrowserAvailable ||
+      (model.state.annotationMode && !model.internalExtensionPage)
+    )
+      return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (
+      target?.closest(
+        '.cm-editor, .xterm, [data-editor-search-surface], [data-pierre-editor-surface], dialog[open], [role="dialog"]'
+      )
+    )
+      return
+    const workbench = target?.closest('[data-active-workbench-pane]')
+    if (workbench && workbench.getAttribute('data-active-workbench-pane') !== 'true') return
+    const platform = getPlatform()
+    const primary =
+      platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+    if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
       event.preventDefault()
+      event.stopPropagation()
       model.actions.openFindBar()
+      return
+    }
+    if (!model.state.findOpen) return
+    if (
+      (primary && !event.altKey && event.key.toLowerCase() === 'g') ||
+      (platform !== 'mac' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key === 'F3')
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      model.actions.stepFind(event.shiftKey ? -1 : 1)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      model.actions.closeFindBar()
     }
   }
   return {
@@ -280,6 +327,6 @@ export function createBrowserActions(model: BrowserSessionModel) {
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
-    handleBrowserKeyDown,
+    handleWindowKeyDown,
   }
 }

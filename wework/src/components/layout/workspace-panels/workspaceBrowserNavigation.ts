@@ -332,7 +332,8 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
           visible || !model.options.active,
           !requestId,
           observer?.id,
-          model.options.browserTabId.startsWith('browser:')
+          model.options.browserTabId.startsWith('browser:'),
+          true
         )
         const pageState = await (observer?.trackOpen(opening) ?? opening)
         if (isAbandoned()) {

@@ -56,6 +56,9 @@ import {
 } from '@wegent/collaboration/conversation'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
+import { ConversationFindBar } from '@/components/chat/ConversationFindBar'
+import { useConversationFind } from '@/components/chat/useConversationFind'
+import { useTemporaryChatSearch } from './useTemporaryChatSearch'
 import {
   RequestUserInputCard,
   type RequestUserInputPayload,
@@ -135,6 +138,13 @@ import type {
 } from '@/types/api'
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
 
+const EMPTY_SEARCH_CONVERSATION = { messages: [] }
+
+function EmptyConversationFind({ active }: { active: boolean }) {
+  const find = useConversationFind(EMPTY_SEARCH_CONVERSATION, active)
+  return <ConversationFindBar find={find} />
+}
+
 interface ConversationSessionConfirmation {
   sessionKey: string | null
   modelKey: string
@@ -203,6 +213,7 @@ export function TemporaryChatPanel({
   onHistorySourceAvailabilityChange,
   focusRequestKey,
   active = true,
+  searchActive = false,
 }: TemporaryChatPanelProps) {
   const hideProcessing = hideProcessingRequested || isAssistantView
   const { t, i18n } = useTranslation('common')
@@ -219,6 +230,7 @@ export function TemporaryChatPanel({
     cancelRuntimePaneTask,
     subscribeRuntimeTaskStream,
     loadRuntimeTranscriptForPane,
+    searchRuntimeTranscriptForPane,
     loadTurnFileChangesDiff,
     revertTurnFileChanges,
     refreshWorkLists,
@@ -1190,6 +1202,15 @@ export function TemporaryChatPanel({
   const showStarter = Boolean(
     renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
   )
+  const findActive = Boolean(active && searchActive)
+  const conversationSearch = useTemporaryChatSearch({
+    active: findActive,
+    address,
+    hideProcessing,
+    hasHistorySource: Boolean(historySource),
+    searchRuntimeTranscript: searchRuntimeTranscriptForPane,
+    loadRuntimeTranscript: loadRuntimeTranscriptForPane,
+  })
   const showComposer =
     active &&
     scopedHistory.available &&
@@ -1422,6 +1443,12 @@ export function TemporaryChatPanel({
       <ScrollableMessageArea
         trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
+        searchActive={findActive && !showStarter}
+        onSearchTranscript={conversationSearch.onSearchTranscript}
+        onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
+        searchPage={conversationSearch.searchPage}
+        onLoadSearchContext={conversationSearch.onLoadSearchContext}
+        onReleaseSearchPage={conversationSearch.onReleaseSearchPage}
         onFillSelectionToAnswer={onFillSelectionToAnswer}
         messageTarget={messageTarget}
         messages={presentation.messages}
@@ -1529,6 +1556,7 @@ export function TemporaryChatPanel({
   return (
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
       {layout}
+      {messageCount === 0 ? <EmptyConversationFind active={findActive} /> : null}
     </ImageEditProvider>
   )
 }

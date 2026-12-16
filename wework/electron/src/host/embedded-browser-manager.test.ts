@@ -1149,6 +1149,74 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
   })
 
+  test('forwards page-find shortcuts from focused visible browser guests and focuses host', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const host = Object.assign(new FakeWebContents(), { focus: vi.fn() })
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    const contents = Object.assign(new FakeWebContents(), {
+      isFocused: vi.fn(() => true),
+      hostWebContents: host,
+    })
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    const input = {
+      label: 'workspace-browser-collaboration-1',
+      url: 'https://example.com',
+      bounds: { x: 0, y: 0, width: 640, height: 480 },
+      visible: true,
+      navigateExisting: true,
+      rightWorkspacePanel: false,
+      pageFindEnabled: true,
+    }
+    manager.attach(input.label, contents as unknown as WebContents)
+    try {
+      const state = await manager.open(input)
+      const findKey = {
+        key: 'f',
+        code: 'KeyF',
+        meta: process.platform === 'darwin',
+        control: process.platform !== 'darwin',
+      }
+      const findEvents = () => events.filter(event => event.type === 'find-request')
+
+      expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...findKey, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(contents.hostWebContents.focus).toHaveBeenCalledTimes(1)
+      expect(findEvents().map(event => event.payload)).toEqual([
+        { label: input.label, nativeLabel: state.nativeLabel, action: 'open' },
+      ])
+
+      for (const extra of [
+        { isComposing: true },
+        { shift: true },
+        { alt: true },
+        { type: 'keyUp' },
+      ]) {
+        expect(
+          emitBeforeInput(contents, { ...findKey, ...extra }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+
+      manager.setBounds(input.label, input.bounds, false)
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+
+      manager.setBounds(input.label, input.bounds, true)
+      contents.isFocused.mockReturnValue(false)
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+
+      contents.isFocused.mockReturnValue(true)
+      await manager.open({ ...input, pageFindEnabled: false })
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+      expect(findEvents()).toHaveLength(1)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('shows the browser context menu and routes its actions', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []
