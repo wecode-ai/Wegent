@@ -199,6 +199,7 @@ class SmartApp(Base):
 
     __table_args__ = (
         UniqueConstraint("owner_user_id", "name", name="uniq_smart_app_owner_name"),
+        Index("ix_smart_apps_owner_id", "owner_user_id", "id"),
         Index("idx_smart_apps_catalog", "status", "source_type", "featured_rank"),
         {
             "comment": "Smart app marketplace catalog identities",

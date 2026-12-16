@@ -833,3 +833,15 @@ In the Issue comment composer toolbar, use the **Assignment mode** branch icon a
 In Issue details, the action row beneath each top-level comment places **Create child Issue** beside **Reply**; replies within a thread retain their own **Create child Issue** action. Use the action on any existing visible comment, including comments with or without mentions. The popover pre-fills an editable title from the comment and lets you choose an assignee before clicking **Create** (or **Cancel** to dismiss); confirming also adds a discussion reply linking to the new child. Current Issue edit and comment permissions apply; mentions grant no additional access. Children retain the stricter of parent visibility and the project default so copied comments do not become project-public.
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
+
+<a id="project-workbenches"></a>
+
+## Project workbenches
+
+In **Collaboration**, open a cloud project. Use **Workbench** above the project content to switch between **Native collaboration** and enabled apps. Native collaboration keeps the board, files and project settings available. Each app controls its own layout and may request native Issue details, a member picker or the project assistant when authorized. Local projects and personal tasks do not show the switcher.
+
+Project administrators can use **Manage workbenches** beside the switcher or open **Native collaboration → Project settings → Workbenches → Manage workbenches**. Install an available release, review capabilities and configuration, then choose the default. Publishers can import a build directory, publish and grant access to this project. Project members need no personal installation. External accounts still require individual authorization.
+
+Administrators can configure, reorder, change versions, roll back, disable or uninstall apps. Opening a project uses its default workbench. Direct Issue links keep native details available. Switching workbenches does not change the project default. If an app fails to load, retry or switch back to native collaboration.
+
+Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.

@@ -16,7 +16,11 @@ import {
 } from '@wegent/collaboration/templates'
 
 import { CollaborationPage } from '@/features/collaboration/CollaborationPage'
-import { collaborationLocationPath } from '@/features/collaboration/routes'
+import {
+  collaborationLocationPath,
+  workbenchPath,
+  parseWorkbenchLocation,
+} from '@/features/collaboration/routes'
 import { apiClient } from '@/apis/client'
 
 // jsdom does not expose the browser structured-clone API used by template localization.
@@ -584,5 +588,27 @@ describe('CollaborationPage platform routing', () => {
       expect(capturedHost?.projectTemplateRequest?.document).toEqual(record.document)
     )
     expect(screen.queryByTestId('template-request-retry')).not.toBeInTheDocument()
+  })
+  describe('project workbench navigation', () => {
+    it('round-trips opaque locations without interpreting app paths as host routes', () => {
+      const target = { installationId: 'app-1', loc: '/folder/详情?view=manage#item' }
+      const url = new URL(workbenchPath('/project', target), 'https://example.com')
+      expect(url.pathname).toBe('/project')
+      expect(parseWorkbenchLocation(url.searchParams)).toEqual(target)
+      url.searchParams.set('view', 'board')
+      expect(parseWorkbenchLocation(url.searchParams)).toEqual({ native: true })
+      expect(parseWorkbenchLocation(new URLSearchParams())).toEqual({})
+    })
+
+    it('preserves workbench intent through legacy project redirects', async () => {
+      mockPathname = '/collaboration/project%201'
+      mockSearchParams = new URLSearchParams('workbench=abc&loc=page-2')
+      render(<CollaborationPage />)
+      await waitFor(() =>
+        expect(mockReplace).toHaveBeenCalledWith(
+          '/collaboration/workspaces/workspace%201/projects/project%201?workbench=abc&loc=page-2'
+        )
+      )
+    })
   })
 })

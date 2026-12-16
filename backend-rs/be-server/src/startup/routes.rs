@@ -313,6 +313,9 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         }),
     });
     let project = Arc::new(wegent_project_coordination::ProjectState {
+        workbench_events: Arc::new(crate::socketio::handlers::WorkbenchEvents(
+            app.socketio_redis.clone(),
+        )),
         execution_cancellations: Arc::new(crate::background_jobs::robot::ProjectCancellations(
             Arc::clone(&app),
         )),

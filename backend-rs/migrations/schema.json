@@ -1,5 +1,5 @@
 {
-  "revision": "c9f6ea420d17",
+  "revision": "e740c65d931b",
   "tables": [
     {
       "table": "background_executions",
@@ -295,10 +295,65 @@
       ]
     },
     {
+      "table": "project_workbench_releases",
+      "statements": [
+        "CREATE TABLE project_workbench_releases (id VARCHAR(64) PRIMARY KEY, app_id BIGINT NOT NULL, version VARCHAR(64) NOT NULL, manifest JSON NOT NULL, digest CHAR(64) NOT NULL, scan_status VARCHAR(16) NOT NULL, scan_report JSON NOT NULL, withdrawn BOOLEAN NOT NULL DEFAULT FALSE, created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), UNIQUE(app_id,version), INDEX ix_workbench_release_page(app_id,withdrawn,version)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_assets",
+      "statements": [
+        "CREATE TABLE project_workbench_assets (release_id VARCHAR(64) NOT NULL, path VARCHAR(255) NOT NULL, content LONGBLOB NOT NULL, PRIMARY KEY(release_id,path)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_grants",
+      "statements": [
+        "CREATE TABLE project_workbench_grants (project_id BIGINT NOT NULL, app_id BIGINT NOT NULL, enabled BOOLEAN NOT NULL, revision BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(project_id,app_id), INDEX(project_id,enabled,app_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_preferences",
+      "statements": [
+        "CREATE TABLE project_workbench_preferences (project_id BIGINT PRIMARY KEY, default_id VARCHAR(64), INDEX(default_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_installations",
+      "statements": [
+        "CREATE TABLE project_workbench_installations (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, app_id BIGINT NOT NULL, release_id VARCHAR(64) NOT NULL, config JSON NOT NULL, previous_config JSON, previous_release_id VARCHAR(64), enabled BOOLEAN NOT NULL DEFAULT TRUE, archived BOOLEAN NOT NULL DEFAULT FALSE, revision BIGINT NOT NULL DEFAULT 1, position BIGINT NOT NULL DEFAULT 0, INDEX(project_id,archived,position,id), INDEX(project_id,app_id), INDEX(release_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_sessions",
+      "statements": [
+        "CREATE TABLE project_workbench_sessions (id CHAR(64) PRIMARY KEY, ticket CHAR(64) NOT NULL UNIQUE, issue_id VARCHAR(64), installation_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, revision BIGINT NOT NULL, grant_revision BIGINT NOT NULL, expires_at BIGINT NOT NULL, INDEX(expires_at), INDEX(installation_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_data",
+      "statements": [
+        "CREATE TABLE project_workbench_data (installation_id VARCHAR(64) NOT NULL, subject VARCHAR(90) NOT NULL, collection VARCHAR(100) NOT NULL, item_key VARCHAR(255) NOT NULL, payload JSON NOT NULL, revision BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(installation_id,subject,collection,item_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_links",
+      "statements": [
+        "CREATE TABLE project_workbench_links (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, installation_id VARCHAR(64) NOT NULL, issue_id VARCHAR(64) NOT NULL, resource_type VARCHAR(64) NOT NULL, resource_id VARCHAR(255) NOT NULL, resource_json JSON NOT NULL, UNIQUE(installation_id,issue_id,resource_type,resource_id), INDEX(installation_id,resource_type,resource_id), INDEX(project_id,issue_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_audit",
+      "statements": [
+        "CREATE TABLE project_workbench_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL, user_id INT NOT NULL, event_type VARCHAR(64) NOT NULL, target_id VARCHAR(64), created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), INDEX(project_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
       "table": "smart_apps",
       "statements": [
         "CREATE TABLE smart_apps (\n\tid BIGINT NOT NULL COMMENT 'Smart app primary key' AUTO_INCREMENT, \n\towner_user_id BIGINT NOT NULL COMMENT 'Owner user ID; 0 means platform-owned official app' DEFAULT '0', \n\tname VARCHAR(100) NOT NULL COMMENT 'Canonical Smart app name from manifest' DEFAULT '', \n\tdisplay_name VARCHAR(200) NOT NULL COMMENT 'Human-readable Smart app title' DEFAULT '', \n\tsummary VARCHAR(500) NOT NULL COMMENT 'Short marketplace summary' DEFAULT '', \n\tdescription_md VARCHAR(8192) NOT NULL COMMENT 'Markdown marketplace description, limited to 8192 characters' DEFAULT '', \n\tsource_type VARCHAR(20) NOT NULL COMMENT 'Publisher source: official or user' DEFAULT 'user', \n\tvisibility VARCHAR(20) NOT NULL COMMENT 'Distribution scope: public, restricted, or private' DEFAULT 'restricted', \n\tstatus VARCHAR(20) NOT NULL COMMENT 'Catalog lifecycle status: draft or published' DEFAULT 'draft', \n\ttags_json JSON NOT NULL COMMENT 'Marketplace tag IDs as a JSON array' DEFAULT ('[]'), \n\ticon_storage_key VARCHAR(500) NOT NULL COMMENT 'Object-storage key for the active icon' DEFAULT '', \n\tscreenshots_json JSON NOT NULL COMMENT 'Object-storage keys for screenshots as a JSON array' DEFAULT ('[]'), \n\textensions_json JSON NOT NULL COMMENT 'Versioned namespaced application extension fields' DEFAULT ('{}'), \n\tlatest_release_id BIGINT NOT NULL COMMENT 'Latest published release ID; 0 means no release' DEFAULT '0', \n\tfeatured_rank BIGINT NOT NULL COMMENT 'Marketplace featured rank; 0 means not featured' DEFAULT '0', \n\tis_listed BOOL NOT NULL COMMENT 'Whether the Smart app is listed in the WeWork marketplace' DEFAULT '1', \n\tcreated_at DATETIME(6) NOT NULL COMMENT 'Creation time' DEFAULT CURRENT_TIMESTAMP(6), \n\tupdated_at DATETIME(6) NOT NULL COMMENT 'Last update time' DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), \n\tpublished_at DATETIME(6) NOT NULL COMMENT 'First publish time; epoch means unpublished' DEFAULT '1970-01-01 00:00:00.000000', \n\tPRIMARY KEY (id), \n\tCONSTRAINT uniq_smart_app_owner_name UNIQUE (owner_user_id, name)\n)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='Smart app marketplace catalog identities'",
-        "CREATE INDEX idx_smart_apps_catalog ON smart_apps (status, source_type, featured_rank)"
+        "CREATE INDEX idx_smart_apps_catalog ON smart_apps (status, source_type, featured_rank)",
+        "CREATE INDEX ix_smart_apps_owner_id ON smart_apps (owner_user_id, id)"
       ]
     },
     {
@@ -470,6 +525,18 @@
         "CREATE INDEX ix_wiki_contents_generation_id ON wiki_contents (generation_id)",
         "CREATE INDEX ix_wiki_contents_id ON wiki_contents (id)",
         "CREATE INDEX ix_wiki_contents_type ON wiki_contents (type)"
+      ]
+    },
+    {
+      "table": "project_workbench_operations",
+      "statements": [
+        "CREATE TABLE project_workbench_operations (installation_id VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, operation_key VARCHAR(64) NOT NULL, digest VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(installation_id,user_id,operation_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_workbench_actions",
+      "statements": [
+        "CREATE TABLE project_workbench_actions (id VARCHAR(64) PRIMARY KEY, installation_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, project_id BIGINT NOT NULL, revision BIGINT NOT NULL, grant_revision BIGINT NOT NULL, payload JSON NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending', created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), INDEX(installation_id), INDEX ix_workbench_pending(status,created_at,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
       ]
     }
   ]

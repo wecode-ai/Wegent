@@ -19,6 +19,7 @@ mod admission;
 mod chat;
 mod device;
 mod runtime;
+pub(crate) use runtime::WorkbenchEvents;
 mod terminal;
 
 use admission::AuthenticatedUser;

@@ -46,6 +46,32 @@ describe('createProjectChatClient', () => {
     vi.restoreAllMocks()
   })
 
+  it('resyncs a workbench on reconnect and retains shared rooms until the last frame closes', async () => {
+    const client = createProjectChatClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    onReconnect.mockReturnValue(vi.fn())
+    const channel = 'workbench:data:shared'
+    socket.emit.mockImplementation((_event, _payload, ack) => ack?.({ ok: true, result: [channel] }))
+    const notify = vi.fn()
+    const close = client.watchWorkbench!('session-a', notify)
+    const closeOther = client.watchWorkbench!('session-b', vi.fn())
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('ready'))
+    const receive = socket.on.mock.calls.find(([event]) => event === 'wework:workbench:invalidate')![1]
+    receive({ channel: 'workbench:data:other' })
+    expect(notify).toHaveBeenCalledTimes(1)
+    receive({ channel })
+    expect(notify).toHaveBeenLastCalledWith('data')
+    onReconnect.mock.calls[0][0]()
+    await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith('resync'))
+    close()
+    expect(socket.emit).not.toHaveBeenCalledWith('wework:workbench:unwatch', [channel])
+    closeOther()
+    expect(socket.emit).toHaveBeenCalledWith('wework:workbench:unwatch', [channel])
+  })
+
   it('exposes authenticated reconnect notifications for failed subscriptions', () => {
     const callback = vi.fn()
     const stop = vi.fn()

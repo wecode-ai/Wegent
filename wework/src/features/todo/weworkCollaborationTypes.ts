@@ -1,6 +1,6 @@
 import { type PersonalHomeIssueDetailContext } from './WeworkPersonalHome'
 
-import { type Dispatch, type SetStateAction } from 'react'
+import { type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
   type CollaborationPlatformLocation,
   type CollaborationProjectRendererWorkspaceContext,
@@ -33,6 +33,7 @@ import type {
 import { type LocatedProjectSpace } from './projectSpaceSelection'
 
 export interface WeworkCollaborationPlatformProps {
+  projectContentRoute?: string
   user: User
   devices?: DeviceInfo[]
   localProjects: ProjectWithTasks[]
@@ -63,8 +64,10 @@ export interface WeworkCollaborationPlatformProps {
   onLogout?: () => void
 }
 export interface WeworkSharedProjectProps {
+  projectContentRoute?: string
   workspaceActive?: boolean
   personalIssue?: PersonalHomeIssueDetailContext
+  workbenchSettings?: { label: string; content: ReactNode }
   api: SharedWorkspaceApi
   projectCatalogApi?: SharedWorkspaceApi['projects']
   detailServices?: ProjectSpaceDetailServices

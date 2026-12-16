@@ -1,0 +1,131 @@
+{
+  "revision": "e740c65d931b",
+  "parents": [
+    "c9f6ea420d17"
+  ],
+  "source": "20261216_e740c65d931b_project_workbenches.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_releases (id VARCHAR(64) PRIMARY KEY, app_id BIGINT NOT NULL, version VARCHAR(64) NOT NULL, manifest JSON NOT NULL, digest CHAR(64) NOT NULL, scan_status VARCHAR(16) NOT NULL, scan_report JSON NOT NULL, withdrawn BOOLEAN NOT NULL DEFAULT FALSE, created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), UNIQUE(app_id,version), INDEX ix_workbench_release_page(app_id,withdrawn,version)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_assets (release_id VARCHAR(64) NOT NULL, path VARCHAR(255) NOT NULL, content LONGBLOB NOT NULL, PRIMARY KEY(release_id,path)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_grants (project_id BIGINT NOT NULL, app_id BIGINT NOT NULL, enabled BOOLEAN NOT NULL, revision BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(project_id,app_id), INDEX(project_id,enabled,app_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_preferences (project_id BIGINT PRIMARY KEY, default_id VARCHAR(64), INDEX(default_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_installations (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, app_id BIGINT NOT NULL, release_id VARCHAR(64) NOT NULL, config JSON NOT NULL, previous_config JSON, previous_release_id VARCHAR(64), enabled BOOLEAN NOT NULL DEFAULT TRUE, archived BOOLEAN NOT NULL DEFAULT FALSE, revision BIGINT NOT NULL DEFAULT 1, position BIGINT NOT NULL DEFAULT 0, INDEX(project_id,archived,position,id), INDEX(project_id,app_id), INDEX(release_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_sessions (id CHAR(64) PRIMARY KEY, ticket CHAR(64) NOT NULL UNIQUE, issue_id VARCHAR(64), installation_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, revision BIGINT NOT NULL, grant_revision BIGINT NOT NULL, expires_at BIGINT NOT NULL, INDEX(expires_at), INDEX(installation_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_data (installation_id VARCHAR(64) NOT NULL, subject VARCHAR(90) NOT NULL, collection VARCHAR(100) NOT NULL, item_key VARCHAR(255) NOT NULL, payload JSON NOT NULL, revision BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(installation_id,subject,collection,item_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_links (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, installation_id VARCHAR(64) NOT NULL, issue_id VARCHAR(64) NOT NULL, resource_type VARCHAR(64) NOT NULL, resource_id VARCHAR(255) NOT NULL, resource_json JSON NOT NULL, UNIQUE(installation_id,issue_id,resource_type,resource_id), INDEX(installation_id,resource_type,resource_id), INDEX(project_id,issue_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_audit (id BIGINT AUTO_INCREMENT PRIMARY KEY, project_id BIGINT NOT NULL, user_id INT NOT NULL, event_type VARCHAR(64) NOT NULL, target_id VARCHAR(64), created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), INDEX(project_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_operations (installation_id VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, operation_key VARCHAR(64) NOT NULL, digest VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(installation_id,user_id,operation_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE project_workbench_actions (id VARCHAR(64) PRIMARY KEY, installation_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, project_id BIGINT NOT NULL, revision BIGINT NOT NULL, grant_revision BIGINT NOT NULL, payload JSON NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending', created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), INDEX(installation_id), INDEX ix_workbench_pending(status,created_at,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE INDEX ix_smart_apps_owner_id ON smart_apps (owner_user_id, id)"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX ix_smart_apps_owner_id ON smart_apps"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_actions"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_operations"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_audit"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_links"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_data"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_sessions"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_installations"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_preferences"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_grants"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_assets"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE project_workbench_releases"
+      ]
+    }
+  ]
+}

@@ -91,6 +91,15 @@ export function renderCollaborationAppSettings({
             />
           ),
         },
+        ...(host.workbenchSettings
+          ? [
+              {
+                id: 'workbenches',
+                testId: 'collaboration-project-settings-workbenches',
+                ...host.workbenchSettings,
+              },
+            ]
+          : []),
         ...createProjectParticipantSections({
           translate: translate,
           membersContent: (

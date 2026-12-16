@@ -428,6 +428,7 @@ function CollaborationPlatformAppContent({
           showProjectBack={false}
           host={{
             settingsPages: host.settingsPages,
+            workbenchSettings: selectedProject ? host.workbenchSettings?.(selectedProject) : undefined,
             onInvitedIssueViewed: host.onInvitedIssueViewed,
             capabilities: {
               automation: host.capabilities.automation,
@@ -445,6 +446,9 @@ function CollaborationPlatformAppContent({
                 projectId: location.projectId,
                 issueId: location.issueId,
                 projectView: location.view,
+                ...(host.renderProjectWorkbench && location.view === 'board' && !location.issueId
+                  ? { explicitBoard: true }
+                  : {}),
                 projectSettingsSection: location.projectSettingsSection,
                 workspaceView: 'projects',
               }),
@@ -464,6 +468,26 @@ function CollaborationPlatformAppContent({
           onCreateTask={onCreateTask}
         />
       )
+    if (
+      selectedProject?.project_store === 'backend' &&
+      host.renderProjectWorkbench &&
+      host.location.projectView !== 'manage' &&
+      !renderProject &&
+      !isIssuePage &&
+      !invitedRouteMatches
+    ) {
+      content = host.renderProjectWorkbench(
+        selectedProject,
+        <ProjectWorkbench
+          host={host}
+          domain={collaborationDomain}
+          projectsLabel={messages.projects}
+          projectSurface
+        >
+          {content}
+        </ProjectWorkbench>
+      )
+    }
   } else if (host.location.projectId) {
     // Opening one project holds the frame instead of painting the workspace
     // home while the project's workspace is still on its way.
