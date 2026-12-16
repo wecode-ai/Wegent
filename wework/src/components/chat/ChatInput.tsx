@@ -717,6 +717,14 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     projectPhrases: projectQuickPhrases,
   })
 
+  const availableMenu = sequenceMenu ?? messageSequence?.menu
+  const editingQueuedStep = Boolean(activeQueuedEdit)
+  const desktopSequenceMenu = useMemo(
+    () =>
+      editingQueuedStep && availableMenu ? { ...availableMenu, onOpen: undefined } : availableMenu,
+    [availableMenu, editingQueuedStep]
+  )
+
   const handleSetPlanMode = () => {
     if (goalDraftActive) {
       onCancelGoalDraft?.()
@@ -1177,7 +1185,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               }
             }
             projectPhrases={projectQuickPhrases}
-            sequenceMenu={activeQueuedEdit ? undefined : (sequenceMenu ?? messageSequence?.menu)}
+            sequenceMenu={desktopSequenceMenu}
             showProjectWorkBar={showProjectWorkBar}
             showExecutionTools={showExecutionTools}
             showModelSelector={showModelSelector}

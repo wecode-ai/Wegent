@@ -12,7 +12,7 @@ import { Button as ControlButton } from '../markdown/Button'
 
 export interface MessageSequenceMenu {
   hasDraft: boolean
-  onOpen(): void
+  onOpen?(): void
   onSelectGroup(group: QuickPhraseGroup): void
 }
 
@@ -165,7 +165,7 @@ export function QuickPhraseMenu({
     }
   }
   const actions: SearchableSelectAction[] = []
-  if (messageSequence) {
+  if (messageSequence?.onOpen) {
     actions.push({
       testId: 'composer-message-sequence',
       label: messageSequence.hasDraft

@@ -1239,7 +1239,21 @@ describe('ChatInput', () => {
         },
       },
     }
-    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />)
+    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />, {
+      wrapper: ({ children }) => (
+        <AppPreferencesContext.Provider
+          value={{
+            loaded: true,
+            preferences: {
+              ...defaultAppPreferences,
+              quickPhrases: [{ id: 'saved', title: 'Saved', steps: [delivered, pending] }],
+            },
+          }}
+        >
+          {children}
+        </AppPreferencesContext.Provider>
+      ),
+    })
 
     expect(screen.getByTestId('composer-message-sequence-queue')).toHaveTextContent(pending.content)
     expect(screen.queryByTestId('conversation-queue-row-first')).not.toBeInTheDocument()
@@ -1258,6 +1272,14 @@ describe('ChatInput', () => {
 
     rerender(<ChatInput {...props} />)
     expect(screen.getByTestId('chat-message-input')).toHaveValue(props.value)
+    await userEvent.click(screen.getByTestId('queue-more-button-second'))
+    await userEvent.click(screen.getByTestId('queue-edit-button-second'))
+    await userEvent.click(screen.getByTestId('quick-phrase-button'))
+    expect(screen.queryByTestId('composer-message-sequence')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('quick-phrase-option-saved'))
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(pending.content)
+    await userEvent.click(screen.getByTestId('cancel-sequence-composer-edit'))
+    expect(screen.getByTestId('sequence-content-1')).toHaveValue(delivered.content)
   })
 
   test('renders queued messages and guidance controls above the composer', async () => {
