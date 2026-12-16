@@ -546,7 +546,10 @@ pub async fn load(state: &IssueStore<'_>, project: &Node, id: &str, user: i64) -
         project.metadata.0["task_provider"].as_str(),
         Some("github" | "gitlab")
     ) {
-        return store::get(state.mysql, "task", id)
+        // Dispatch may run inline immediately after Issue creation.
+        return state
+            .mysql
+            .with_transaction(async |tx| store::get_on(&mut &mut *tx, "task", id).await)
             .await?
             .filter(|issue| issue.cloud_project_id == project.id)
             .context("Automation task carrier is unavailable");
