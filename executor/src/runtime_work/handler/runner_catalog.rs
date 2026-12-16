@@ -205,8 +205,8 @@ impl RuntimeWorkRpcHandler {
             catalog
         };
         let mut provider_instances = catalog.instance_descriptors();
-        match super::providers::acp_catalog(false, true) {
-            Ok((instances, models)) => {
+        match tokio::task::spawn_blocking(|| super::providers::acp_catalog(false, true)).await {
+            Ok(Ok((instances, models))) => {
                 if instances
                     .iter()
                     .any(|instance| instance["available"] == true)
@@ -216,7 +216,7 @@ impl RuntimeWorkRpcHandler {
                 provider_instances.extend(instances);
                 catalog.models.extend(models);
             }
-            Err(_) => catalog.errors.push("acp_provider_store_unavailable"),
+            Ok(Err(_)) | Err(_) => catalog.errors.push("acp_provider_store_unavailable"),
         }
         // Shutdown may interrupt discovery after an earlier catalog was published.
         // Preserve the persisted catalog instead of returning an incomplete snapshot.
