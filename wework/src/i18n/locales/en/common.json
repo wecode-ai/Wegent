@@ -4484,6 +4484,8 @@
     "message_sequence_move_down": "Move message {{number}} down",
     "message_sequence_remove": "Remove message {{number}}",
     "message_sequence_attach": "Attach files to message {{number}}",
+    "message_sequence_open": "Send in order…",
+    "message_sequence_resume": "Continue editing message group…",
     "message_sequence_action": "Send in order",
     "message_sequence_group": "Message group",
     "message_sequence_normal_only": "This conversation tool can only send Normal messages in order. Switch the marked messages to Normal to send the group.",
