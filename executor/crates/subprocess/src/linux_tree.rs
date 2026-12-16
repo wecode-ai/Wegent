@@ -1,6 +1,7 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashSet, VecDeque},
     fs,
+    sync::OnceLock,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,27 +27,26 @@ pub(super) fn capture_root(pid: Option<u32>) -> Option<LinuxProcessIdentity> {
 }
 
 pub(super) fn terminate_descendants(root: LinuxProcessIdentity) {
-    if root.pid == 0 {
+    if root.pid == 0 || !child_index_available() {
         return;
     }
-    // A descendant may have forked during the previous scan.
+    // A procfs children read can omit live siblings when another child exits.
+    // Retry even an empty snapshot, but stop if the guarded root disappears.
     for _ in 0..3 {
-        if !root_matches(root) {
+        if !read_proc_stat(root.pid).is_some_and(|stat| stat.start_ticks == root.start_ticks) {
             return;
         }
-        let descendants = descendant_identities(root, std::process::id());
-        if descendants.is_empty() {
-            break;
-        }
+        let descendants = verified_descendants(
+            root,
+            std::process::id(),
+            read_direct_children,
+            read_proc_stat,
+        );
         // Signal leaves first to minimize reparenting while walking the snapshot.
         for descendant in descendants.into_iter().rev() {
             signal_verified_process(descendant);
         }
     }
-}
-
-fn root_matches(root: LinuxProcessIdentity) -> bool {
-    read_proc_stat(root.pid).is_some_and(|stat| stat.start_ticks == root.start_ticks)
 }
 
 pub(super) fn signal_verified_process(target: LinuxProcessIdentity) {
@@ -82,77 +82,88 @@ pub(super) fn signal_verified_process(target: LinuxProcessIdentity) {
     let _ = unsafe { libc::close(pidfd) };
 }
 
-fn descendant_identities(root: LinuxProcessIdentity, own_pid: u32) -> Vec<LinuxProcessIdentity> {
-    let Ok(entries) = fs::read_dir("/proc") else {
+fn child_index_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| match fs::File::open("/proc/thread-self/children") {
+        Ok(_) => true,
+        Err(error) => {
+            wegent_runtime_logging::log_executor_event(
+                "Linux detached descendant cleanup needs readable procfs children lists (CONFIG_PROC_CHILDREN)",
+                &[("error", error.to_string())],
+            );
+            false
+        }
+    })
+}
+
+fn read_direct_children(parent: u32) -> Vec<(LinuxProcessIdentity, bool)> {
+    let Ok(threads) = fs::read_dir(format!("/proc/{parent}/task")) else {
         return Vec::new();
     };
-    let mut children: HashMap<u32, Vec<(LinuxProcessIdentity, bool)>> = HashMap::new();
-    let mut saw_matching_root = false;
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
+    let mut candidates = Vec::new();
+    // Any thread can fork. Read this process's kernel child indexes instead of
+    // probing the stat file for every process on the host. Missing child lists
+    // (including kernels without CONFIG_PROC_CHILDREN) are best-effort misses.
+    for thread in threads.flatten() {
+        let Ok(children) = fs::read_to_string(thread.path().join("children")) else {
             continue;
         };
-        let Ok(raw) = fs::read(entry.path().join("stat")) else {
-            continue;
-        };
-        let Some(stat) = parse_stat(&String::from_utf8_lossy(&raw)) else {
-            continue;
-        };
-        if pid == root.pid {
-            if stat.start_ticks != root.start_ticks {
-                return Vec::new();
-            }
-            saw_matching_root = true;
-            continue;
+        for child in children.split_ascii_whitespace() {
+            let Ok(pid) = child.parse::<u32>() else {
+                continue;
+            };
+            let Some(stat) = read_proc_stat(pid).filter(|stat| stat.ppid == parent) else {
+                continue;
+            };
+            candidates.push((
+                LinuxProcessIdentity {
+                    pid,
+                    start_ticks: stat.start_ticks,
+                },
+                stat.live,
+            ));
         }
-        children.entry(stat.ppid).or_default().push((
-            LinuxProcessIdentity {
-                pid,
-                start_ticks: stat.start_ticks,
-            },
-            stat.live,
-        ));
     }
-    if !saw_matching_root {
-        return Vec::new();
-    }
-
-    verified_descendants(root, own_pid, children, read_proc_stat)
+    candidates
 }
 
 fn verified_descendants(
     root: LinuxProcessIdentity,
     own_pid: u32,
-    mut children: HashMap<u32, Vec<(LinuxProcessIdentity, bool)>>,
+    mut read_children: impl FnMut(u32) -> Vec<(LinuxProcessIdentity, bool)>,
     mut read_stat: impl FnMut(u32) -> Option<ProcStat>,
 ) -> Vec<LinuxProcessIdentity> {
     let mut descendants = Vec::new();
     let mut queue = VecDeque::from([root]);
+    let mut seen = HashSet::from([0, root.pid, own_pid]);
     while let Some(parent) = queue.pop_front() {
-        let Some(mut candidates) = children.remove(&parent.pid) else {
+        if !read_stat(parent.pid).is_some_and(|stat| stat.start_ticks == parent.start_ticks) {
             continue;
-        };
+        }
+        let mut candidates = read_children(parent.pid);
         candidates.retain_mut(|(child, live)| {
+            if seen.contains(&child.pid) {
+                return false;
+            }
             let Some(stat) = read_stat(child.pid) else {
                 return false;
             };
             *live = stat.live;
             stat.start_ticks == child.start_ticks && stat.ppid == parent.pid
         });
+        if candidates.is_empty() {
+            continue;
+        }
         // Check the parent's identity after reading the child edges so a
         // numeric PPID is only accepted for the parent's recorded lifetime.
         if !read_stat(parent.pid).is_some_and(|stat| stat.start_ticks == parent.start_ticks) {
             continue;
         }
         for (identity, live) in candidates {
-            if identity.pid == root.pid {
+            if !seen.insert(identity.pid) {
                 continue;
             }
-            if live && identity.pid != own_pid {
+            if live {
                 descendants.push(identity);
             }
             queue.push_back(identity);
@@ -186,7 +197,9 @@ fn parse_stat(stat: &str) -> Option<ProcStat> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_stat, verified_descendants, LinuxProcessIdentity, ProcStat};
+    use super::{
+        parse_stat, read_direct_children, verified_descendants, LinuxProcessIdentity, ProcStat,
+    };
     use std::collections::HashMap;
 
     fn identity(pid: u32, start_ticks: u64) -> LinuxProcessIdentity {
@@ -208,25 +221,41 @@ mod tests {
         let child = identity(30, 300);
         let sibling = identity(40, 400);
         let sibling_child = identity(50, 500);
-        let snapshot = HashMap::from([
-            (root.pid, vec![(parent, true), (sibling, true)]),
-            (parent.pid, vec![(child, true)]),
-            (sibling.pid, vec![(sibling_child, true)]),
-        ]);
-        // The parent matches when observed as a child of the root. Its
-        // identity no longer matches when its own children are considered.
-        let mut parent_stats = [live_stat(root.pid, 200), live_stat(1, 350)].into_iter();
+        for changes_during_listing in [false, true] {
+            let mut snapshot = HashMap::from([
+                (root.pid, vec![(parent, true), (sibling, true)]),
+                (parent.pid, vec![(child, true)]),
+                (sibling.pid, vec![(sibling_child, true)]),
+            ]);
+            let parent_live = live_stat(root.pid, 200);
+            let mut parent_stats = vec![parent_live];
+            if changes_during_listing {
+                parent_stats.push(parent_live);
+            }
+            parent_stats.push(live_stat(1, 350));
+            let mut parent_stats = parent_stats.into_iter();
 
-        let descendants = verified_descendants(root, 99, snapshot, |pid| match pid {
-            10 => Some(live_stat(1, 100)),
-            20 => parent_stats.next(),
-            30 => Some(live_stat(parent.pid, 300)),
-            40 => Some(live_stat(root.pid, 400)),
-            50 => Some(live_stat(sibling.pid, 500)),
-            _ => None,
-        });
+            let descendants = verified_descendants(
+                root,
+                99,
+                |pid| snapshot.remove(&pid).unwrap_or_default(),
+                |pid| match pid {
+                    10 => Some(live_stat(1, 100)),
+                    20 => parent_stats.next(),
+                    30 => Some(live_stat(parent.pid, 300)),
+                    40 => Some(live_stat(root.pid, 400)),
+                    50 => Some(live_stat(sibling.pid, 500)),
+                    _ => None,
+                },
+            );
 
-        assert_eq!(descendants, [parent, sibling, sibling_child]);
+            assert_eq!(descendants, [parent, sibling, sibling_child]);
+            assert_eq!(
+                snapshot.contains_key(&parent.pid),
+                !changes_during_listing,
+                "skip lookup for an already reused PID, and prune a changed parent after lookup"
+            );
+        }
     }
 
     #[test]
@@ -237,7 +266,7 @@ mod tests {
         let stable = identity(40, 400);
         let disappeared = identity(50, 500);
         let nested = identity(60, 600);
-        let snapshot = HashMap::from([
+        let mut snapshot = HashMap::from([
             (
                 root.pid,
                 vec![
@@ -250,16 +279,48 @@ mod tests {
             (changed_identity.pid, vec![(nested, true)]),
         ]);
 
-        let descendants = verified_descendants(root, 99, snapshot, |pid| match pid {
-            10 => Some(live_stat(1, 100)),
-            20 => Some(live_stat(1, 200)),
-            30 => Some(live_stat(root.pid, 301)),
-            40 => Some(live_stat(root.pid, 400)),
-            60 => Some(live_stat(changed_identity.pid, 600)),
-            _ => None,
-        });
+        let descendants = verified_descendants(
+            root,
+            99,
+            |pid| snapshot.remove(&pid).unwrap_or_default(),
+            |pid| match pid {
+                10 => Some(live_stat(1, 100)),
+                20 => Some(live_stat(1, 200)),
+                30 => Some(live_stat(root.pid, 301)),
+                40 => Some(live_stat(root.pid, 400)),
+                60 => Some(live_stat(changed_identity.pid, 600)),
+                _ => None,
+            },
+        );
 
         assert_eq!(descendants, [stable]);
+    }
+
+    #[test]
+    fn reads_children_spawned_by_a_nonleader_thread() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (pid_tx, pid_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let _ = pid_tx.send(child.id());
+            let _ = stop_rx.recv();
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        let pid = pid_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let children = read_direct_children(std::process::id());
+        drop(stop_tx);
+        worker.join().unwrap();
+
+        assert!(children
+            .iter()
+            .any(|(child, live)| child.pid == pid && *live));
     }
 
     fn sample_stat(

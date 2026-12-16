@@ -23,6 +23,7 @@ pub use windows_batch::shell_command as windows_shell_command;
 
 /// Tracks a child tree for cleanup on cancellation. On Linux the root must
 /// still be alive for detached descendants to be reachable via their parents.
+/// Detached cleanup uses per-thread procfs child lists and pidfds where available.
 pub struct ProcessTreeGuard {
     #[cfg(windows)]
     pid: Option<u32>,
