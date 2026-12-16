@@ -29,12 +29,6 @@ export const defaultRoutingPolicy: RuntimeProviderRoutingPolicy = {
   formatAgentModelLabel(_model, _selectedModel, fallbackName) {
     return fallbackName
   },
-  formatAgentModelOptionPrefix() {
-    return ''
-  },
-  filterEnvironmentAccountLabel(model) {
-    return model.account_label
-  },
 }
 
 export function createDefaultConversationPolicy(

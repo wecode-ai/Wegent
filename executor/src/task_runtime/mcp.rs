@@ -1152,13 +1152,7 @@ async fn call_individual_tool(
     if context.managed_manager && matches!(name, "submit_workflow_plan" | "update_issue_status") {
         if name == "update_issue_status" {
             arguments = match normalize_issue_status_decision(&arguments, grant) {
-                Ok(mut decision) => {
-                    // The MCP signature defaults an omitted comment to an empty string.
-                    if decision["comment"].is_null() {
-                        decision.as_object_mut().unwrap().remove("comment");
-                    }
-                    decision
-                }
+                Ok(decision) => decision,
                 Err(error) => return text_result(error, true),
             };
         }
@@ -2188,19 +2182,23 @@ fn normalize_issue_status_decision(
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "reason is required".to_owned())?;
-    Ok(json!({
+    let mut decision = json!({
         "idempotency_key": arguments
             .get("idempotency_key")
             .cloned()
             .unwrap_or_else(|| json!(grant.map(|value| value.task_id.as_str()).unwrap_or_default())),
         "target_status": status,
         "reason": reason,
-        "comment": arguments
-            .get("comment")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty()),
-    }))
+    });
+    if let Some(comment) = arguments
+        .get("comment")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        decision["comment"] = json!(comment);
+    }
+    Ok(decision)
 }
 
 struct BackendToolContext<'a> {
@@ -2236,23 +2234,18 @@ async fn call_backend_tool(
             .as_deref()
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "Collaboration manager agent identity is missing".to_owned())?;
-        let decision = normalize_issue_status_decision(arguments, Some(grant))?;
+        let mut decision = normalize_issue_status_decision(arguments, Some(grant))?;
+        decision["loop_item_id"] = json!(item_id);
+        decision["dispatch_id"] = json!(dispatch_id);
+        decision["manager_agent_id"] = json!(manager_agent_id);
+        decision["manager_runtime_task_id"] = json!(grant.task_id);
+        decision["manager_turn_id"] = json!(grant.manager_turn_id);
         let response = client
             .post(format!(
                 "{base}/cloud-projects/{project_id}/executions/manager-decision"
             ))
             .bearer_auth(context.auth_token)
-            .json(&json!({
-                "loop_item_id": item_id,
-                "dispatch_id": dispatch_id,
-                "manager_agent_id": manager_agent_id,
-                "idempotency_key": decision.get("idempotency_key"),
-                "manager_runtime_task_id": grant.task_id,
-                "manager_turn_id": grant.manager_turn_id,
-                "target_status": decision.get("target_status"),
-                "reason": decision.get("reason"),
-                "comment": decision.get("comment"),
-            }))
+            .json(&decision)
             .send()
             .await
             .map_err(|error| error.to_string())?;
@@ -4669,6 +4662,11 @@ mod tests {
             "/api/v1/cloud-projects/12/executions/manager-decision",
             post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert_eq!(headers.get("authorization").unwrap(), "Bearer task-token");
+                if body["idempotency_key"] == "decision-2" {
+                    assert!(body.get("comment").is_none());
+                    assert_eq!(body["target_status"], "completed");
+                    return Json(json!({"item":{"id":"ISSUE-1","status":"completed"}}));
+                }
                 assert_eq!(
                     body,
                     json!({
@@ -4728,6 +4726,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(decision["status"], "in_review");
+        let completed = call_backend_tool(
+            &context,
+            "update_issue_status",
+            &json!({
+                "status": "completed",
+                "reason": "Delivery verified",
+                "idempotency_key": "decision-2",
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(completed["status"], "completed");
         server.abort();
     }
 

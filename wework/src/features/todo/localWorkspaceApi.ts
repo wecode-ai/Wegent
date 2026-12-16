@@ -1,7 +1,7 @@
 import { resolveRunnerSelection, runnerModelKey } from '@wegent/collaboration'
 import { createAssignmentCatalogLoader } from '@/api/local/assignmentRouting'
 import { isKnownRuntimeProviderId } from '@/providers'
-import { requestRunnerSelection } from '@/lib/runner-selection'
+import { requestRunnerSelection } from '@wegent/collaboration/runner-selection'
 import {
   mapAutomationExecutionCatalog,
   type CollaborationExecutionEnvironmentConfig,

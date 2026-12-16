@@ -1,4 +1,7 @@
-import { requestRunnerSelection, runnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  resolveRunnerSelectionBody,
+  runnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { removeToken } from './auth'
 import { redirectToLogin } from '@/features/auth/redirect'
 import { createRequestId } from '@/lib/request-id'
@@ -321,18 +324,8 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
         typeof init.body === 'string' &&
         ['POST', 'PATCH'].includes(init.method ?? '')
       ) {
-        const selection = await requestRunnerSelection(selectionRequest).catch(cause => {
-          throw selectionRequest.recovery_from_environment_id ? error : cause
-        })
-        const body = JSON.parse(init.body) as Record<string, unknown>
-        delete body.runnerSelection
-        delete body.runner_selection
-        return request<T>(
-          endpoint,
-          { ...init, body: JSON.stringify({ ...body, runner_selection: selection }) },
-          requestOptions,
-          true
-        )
+        const body = await resolveRunnerSelectionBody(error, JSON.parse(init.body))
+        return request<T>(endpoint, { ...init, body: JSON.stringify(body) }, requestOptions, true)
       }
       throw error
     }

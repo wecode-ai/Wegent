@@ -1,4 +1,4 @@
-import { useTranslation } from '@/hooks/useTranslation'
+import { useRunnerUi } from './runnerUi'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
@@ -16,9 +16,8 @@ import {
   type AgentModelPolicy,
   type RunnerEnvironment,
   type RunnerModelIdentity,
-} from '@wegent/collaboration'
-import type { UnifiedModel } from '@/types/api'
-import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
+} from './runnerRouting'
+import type { UnifiedModel } from '@wegent/chat-core/models'
 
 const EMPTY_ENVIRONMENTS: RunnerEnvironment[] = []
 const EMPTY_MODELS: UnifiedModel[] = []
@@ -57,8 +56,9 @@ export function useAgentRouting(
     defer?: boolean
   } = {}
 ) {
-  const { t } = useTranslation('common')
-  const [traceId] = useState(createModelLoadingTrace)
+  const { t, diagnostics } = useRunnerUi()
+  const [traceId] = useState(() => diagnostics?.createModelLoadingTrace() ?? '')
+  const logModelLoading = diagnostics?.logModelLoading
   const [activated, setActivated] = useState(!defer)
   const [environmentPickerOpen, setEnvironmentPickerOpen] = useState(false)
   const activate = useCallback(() => setActivated(true), [])
@@ -73,13 +73,13 @@ export function useAgentRouting(
         },
         {
           success(environments) {
-            logModelLoading(traceId, 'agent.runner_inventory_loaded', {
+            logModelLoading?.(traceId, 'agent.runner_inventory_loaded', {
               environments: environments.length,
             })
           },
         }
       ),
-    [api, projectId, traceId]
+    [api, projectId, traceId, logModelLoading]
   )
   const catalog = useSyncExternalStore(
     activated ? environmentResource.subscribe : subscribeIdleResource,
@@ -111,7 +111,7 @@ export function useAgentRouting(
   )
   const setModelMode = useCallback(
     (mode: 'fixed' | 'user_select') => {
-      logModelLoading(traceId, 'agent.model_mode_selected', { fixed: mode === 'fixed' })
+      logModelLoading?.(traceId, 'agent.model_mode_selected', { fixed: mode === 'fixed' })
       setDraft(current => ({
         ...current,
         modelMode: mode,
@@ -120,11 +120,11 @@ export function useAgentRouting(
         unchanged: false,
       }))
     },
-    [setDraft, traceId]
+    [setDraft, traceId, logModelLoading]
   )
   const setModel = useCallback(
     (model: RunnerModelIdentity | null) => {
-      logModelLoading(traceId, 'agent.model_selected', { selected: model !== null })
+      logModelLoading?.(traceId, 'agent.model_selected', { selected: model !== null })
       setDraft(current => ({
         ...current,
         model,
@@ -133,7 +133,7 @@ export function useAgentRouting(
         unchanged: false,
       }))
     },
-    [setDraft, traceId]
+    [setDraft, traceId, logModelLoading]
   )
 
   let initializedDraft = draft
@@ -180,13 +180,13 @@ export function useAgentRouting(
         },
         {
           success(result) {
-            logModelLoading(traceId, 'agent.native_catalog_loaded', {
+            logModelLoading?.(traceId, 'agent.native_catalog_loaded', {
               models: result.models.length,
             })
           },
         }
       ),
-    [api, projectId, selectedEnvironment, traceId]
+    [api, projectId, selectedEnvironment, traceId, logModelLoading]
   )
   const nativeEnabled = activated && !cloudOnly && Boolean(selectedEnvironment)
   const nativeCatalog = useSyncExternalStore(

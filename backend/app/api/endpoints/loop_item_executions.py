@@ -84,6 +84,7 @@ from app.services.loop_items.access import visible_item_filter
 from app.services.loop_items.service import loop_item_service
 from app.services.project_chat.push import push_project_chat_message
 from app.services.project_chat.service import project_chat_service
+from app.services.runner_cloud_models import batch_cloud_catalogs
 from app.services.runtime_profiles import runtime_profile_service
 from app.services.workspaces.storage import workspace_id_for_project
 
@@ -427,6 +428,7 @@ def enqueue_execution_batch(
     )
 
 
+@batch_cloud_catalogs()
 def admit_collaboration_batch(
     db: Session,
     project_id: int,
@@ -537,6 +539,8 @@ def admit_collaboration_batch(
         runner_selection = origin.get("runner_selection")
     else:
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
+        if values.runner_selection is not None:
+            runner_selection = values.runner_selection.model_dump(exclude_none=True)
         sender_id, sender_name = str(current_user.id), current_user.user_name
         server_dispatch = True
     request_digest = hashlib.sha256(
@@ -545,6 +549,7 @@ def admit_collaboration_batch(
                 current_user.id,
                 sender_id,
                 [c.model_dump(mode="json") for c in values.items],
+                *([runner_selection] if not manager and runner_selection else []),
             ],
             sort_keys=True,
             separators=(",", ":"),
@@ -725,6 +730,7 @@ def admit_collaboration_batch(
                             else {}
                         ),
                         "dispatch_role": "member",
+                        "automatic": manager is not None,
                         "runner_selection": runner_selection,
                         "dispatch_task_id": item.id,
                         "manager_agent_id": manager.id if manager else None,

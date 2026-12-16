@@ -180,9 +180,12 @@ def prepare_assignment(
                 effective_context.get("automatic", effective_context.get("run_id"))
             ),
             session_environment_id=session_environment_id,
-            # The assignment stores the model selection; it must keep working
-            # after an admin hides that model from new selections.
-            allow_hidden_models=True,
+            # Human leaders select a model for this round. AI leaders reuse
+            # the assignment's persisted selection.
+            allow_hidden_models=not (
+                effective_context.get("dispatch_role") == "member"
+                and not effective_context.get("manager_agent_id")
+            ),
         )
         runtime_selection["runner_routing"] = routing.snapshot()
         # Native selectors and the actual owner are materialized at claim time.

@@ -90,6 +90,8 @@ export async function createProviderNativeResources(
         kind: 'Model',
         metadata: { name: modelName, namespace: 'default' },
         spec: {
+          protocol: 'openai',
+          isWeworkAvailable: true,
           modelConfig: {
             env: {
               model: 'openai',
