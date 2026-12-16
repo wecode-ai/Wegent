@@ -15,6 +15,7 @@ import type {
   CollaborationOwnedAgent,
   CollaborationWorkspace,
 } from '../types'
+import type { AgentProject } from './ProjectAgentPages'
 import { marketPermissions } from './agentMarketModel'
 import { agentTeamMessages } from './agentTeamMessages'
 import { AgentTeamRoleEditor } from './AgentTeamRoleEditor'
@@ -34,6 +35,9 @@ import styles from './AgentTeamPanel.module.css'
 
 interface TeamProps {
   agent?: CollaborationOwnedAgent
+  project?: Pick<AgentProject, 'id' | 'agents' | 'refresh'> & {
+    agentId: string
+  }
   draftName?: string
   startAdding?: boolean
   onEditBasics?(): void
@@ -76,6 +80,17 @@ function TeamFeedback({ locale, retry }: { locale: CollaborationLocale; retry?: 
 export function AgentTeamPanel(props: TeamProps) {
   const { agent, onCreateAgent } = props
   const [startAdding, setStartAdding] = useState(props.startAdding ?? false)
+  if (props.project)
+    return (
+      <div className={styles.panel} data-testid="agent-team-panel">
+        <ScopedTeam
+          key={props.project.agentId}
+          {...props}
+          scopeId={props.project.id}
+          startAdding={startAdding}
+        />
+      </div>
+    )
   if (agent)
     return (
       <ExistingTeam
@@ -211,7 +226,8 @@ function ExistingTeam(props: ExistingTeamProps) {
   )
 }
 
-type ScopedTeamProps = ExistingTeamProps & {
+type ScopedTeamProps = TeamProps & {
+  startAdding: boolean
   scopeId: string
   workspace?: CollaborationWorkspace
 }
@@ -225,21 +241,25 @@ function ScopedTeam(props: ScopedTeamProps) {
     [target, scopeId]
   )
   const userId = props.host.currentUser?.id
+  const projectAgents = props.project?.agents
+  const workspaceParticipants = useMemo(
+    () => workspace && createTeamParticipants(api, scopeId, userId),
+    [api, scopeId, userId, workspace]
+  )
   const participants = useMemo(
     () =>
-      workspace
-        ? createTeamParticipants(api, scopeId, userId)
-        : createAsyncResource(scopeId, async () => {
-            const [members, agents] = await Promise.all([
-              api.members.list(scopeId),
-              api.agents.list(scopeId),
-            ])
-            return {
-              members: members.filter(member => member.can_be_assignee !== false),
-              agents: agents.filter(row => row.status === 'active'),
-            }
-          }),
-    [api, scopeId, userId, workspace]
+      workspaceParticipants ??
+      createAsyncResource(scopeId, async () => {
+        const [members, agents] = await Promise.all([
+          api.members.list(scopeId),
+          projectAgents ?? api.agents.list(scopeId),
+        ])
+        return {
+          members: members.filter(member => member.can_be_assignee !== false),
+          agents: agents.filter(row => row.status === 'active'),
+        }
+      }),
+    [api, scopeId, workspaceParticipants, projectAgents]
   )
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const roster = useSyncExternalStore<ReturnType<typeof participants.getSnapshot>>(
@@ -249,10 +269,13 @@ function ScopedTeam(props: ScopedTeamProps) {
   // Project assignments reference project agent IDs, never cloud team IDs.
   const leaderId = useMemo(
     () =>
-      workspace
+      props.project?.agentId ??
+      (workspace && agent
         ? collaborationGroupAgentId(agent)
-        : roster.data?.agents.find(row => row.team_id === agent.team_id)?.id,
-    [workspace, roster.data, agent]
+        : agent?.team_id
+          ? roster.data?.agents.find(row => row.team_id === agent.team_id)?.id
+          : undefined),
+    [workspace, roster.data, agent, props.project?.agentId]
   )
   const candidates = useMemo(() => {
     if (!roster.data) return
@@ -319,7 +342,7 @@ function ScopedTeam(props: ScopedTeamProps) {
         key={team?.id ?? 'solo'}
         {...props}
         groups={snapshot.data}
-        participants={'api' in participants ? participants : undefined}
+        participants={workspaceParticipants}
         candidates={candidates}
         team={team}
         refreshGroups={resource.reload}
@@ -336,6 +359,7 @@ function ScopedTeam(props: ScopedTeamProps) {
           )
           select(saved.id)
           props.host.notify?.(copy.saved, 'success')
+          void props.project?.refresh()
         }}
       />
     </>
@@ -358,6 +382,7 @@ function TeamDetails({
   scopeId,
   leaderId,
   startAdding,
+  draftName,
   onEditBasics,
 }: ScopedTeamProps & {
   team?: CollaborationGroup
@@ -374,6 +399,7 @@ function TeamDetails({
   const leaderKey = 'agent:' + leaderId
   const mayManage = !workspace || canManageWorkspaceTeams(workspace)
   const leader = candidates.get(leaderKey)
+  const name = draftName?.trim() || agent?.name || copy.unnamed
   const roles = useMemo(() => teamRoles(team, candidates, copy.unknown), [team, candidates, copy])
   const [selected, select] = useState<string | undefined>(
     startAdding && leader && !team && mayManage ? 'new' : undefined
@@ -403,7 +429,7 @@ function TeamDetails({
             ...roster,
           })
         : await target.createCollaborationGroup!(scopeId, {
-            name: firstTeamName(agent.name || copy.unnamed, groups),
+            name: firstTeamName(name, groups),
             leader,
             coordinationMode: 'manager',
             ...roster,
@@ -418,7 +444,7 @@ function TeamDetails({
     <div className={styles.split}>
       <TeamTree
         copy={copy}
-        name={agent.name}
+        name={name}
         onAdd={canEdit ? () => select('new') : undefined}
         roles={roles}
         selected={adding ? 'new' : role?.id}
@@ -443,7 +469,7 @@ function TeamDetails({
           <>
             <LeadSummary
               copy={copy}
-              name={agent.name}
+              name={name}
               agent={agent}
               hasRoles={roles.size > 0}
               onEditBasics={onEditBasics}

@@ -246,4 +246,57 @@ export async function verifyLocalBasicDefaultSave(control, timeoutMs, proxy) {
   )
   await control.command('click', '[data-testid="cloud-project-chat-agent-cancel"]')
   assertNativeCatalogRequests(proxy.requests.slice(start), true)
+  await verifyProjectAssistants(control, agentId, timeoutMs)
+}
+
+// A project owner can create a lead and assign the existing local agent in one visit.
+async function verifyProjectAssistants(control, helperId, timeoutMs) {
+  const lead = `Local lead-${process.pid}`
+  const role = 'Reviewer'
+  const duty = 'Check the submitted report'
+  const selector = id => `[data-testid="${id}"]`
+  const click = id => control.command('clickWhenEnabled', selector(id))
+  const close = async () => {
+    await click('cloud-project-chat-agent-cancel')
+    await control.command('waitFor', selector('cloud-project-chat-agent-editor'), {
+      visible: false,
+    })
+  }
+  await openProjectAgentCreator(control, scoped(selector('project-agent-add')), timeoutMs)
+  await control.command('fill', selector('cloud-project-chat-agent-display-name'), { value: lead })
+  await control.command('waitFor', selector('cloud-project-chat-agent-save') + ':enabled')
+  await click('agent-studio-tab-team')
+  await click('agent-team-add-role')
+  await control.command('waitFor', selector('agent-team-role-name'), { visible: true })
+  await control.command('fill', selector('agent-team-role-name'), { value: role })
+  await control.command('fill', selector('agent-team-role-duty'), { value: duty })
+  await click('agent-team-assignee')
+  await click(`agent-team-assign-agent-${helperId}`)
+  await click('agent-team-save-role')
+  const roleId = await waitForTestIdByText(
+    control,
+    selector('agent-team-panel'),
+    'agent-team-role-agent-role-',
+    role
+  )
+  await close()
+
+  const row = await waitForTestIdByText(
+    control,
+    scoped(selector('project-agent-list')),
+    'project-agent-row-',
+    lead
+  )
+  await projectAgentAction(control, CONTENT, row.slice('project-agent-row-'.length), 'edit')
+  await click('agent-studio-tab-team')
+  await click(roleId)
+  await control.command(
+    'waitFor',
+    `${selector('agent-team-assignee')}[data-value="agent:${helperId}"]`,
+    {
+      visible: true,
+    }
+  )
+  assert.equal(await control.command('getValue', selector('agent-team-role-duty')), duty)
+  await close()
 }
