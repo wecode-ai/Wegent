@@ -1037,7 +1037,6 @@ async function measureConcurrentTasks({
   streamMilestones,
   nativePhaseSampling,
   concurrentTrace,
-  settleGarbageCollection,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params, requestId) =>
@@ -1127,9 +1126,6 @@ async function measureConcurrentTasks({
     'pane-activity'
   )
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
-  // Reclaim detached single-task and setup heap before opening the concurrent window
-  // so V8's delayed MemoryReducer major GC is not attributed to tenTaskCpuPercent.
-  await settleGarbageCollection?.()
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()
   // Native stack sampling starts before releasing the measured streams.
@@ -1853,12 +1849,6 @@ export function createDesktopScenario({
           evaluate(`(${readRendererAnimations.toString()})()`).catch(() => ({ unavailable: true }))
         if (capture && threadTiming)
           idleAnimations = { before: await readAnimations(), after: null }
-        const settleGarbageCollection = async () => {
-          await command('HeapProfiler.collectGarbage')
-          await evaluate(
-            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
-          )
-        }
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -1867,7 +1857,10 @@ export function createDesktopScenario({
         try {
           // Finish trace setup before collecting warmup garbage. Its variable startup cost
           // otherwise shifts the idle window into V8's delayed memory-reduction cycle.
-          await settleGarbageCollection()
+          await command('HeapProfiler.collectGarbage')
+          await evaluate(
+            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+          )
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
           idleStart = await sampleCpu()
@@ -2153,7 +2146,6 @@ export function createDesktopScenario({
           streamMilestones,
           nativePhaseSampling,
           concurrentTrace,
-          settleGarbageCollection,
         })
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
