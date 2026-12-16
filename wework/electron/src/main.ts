@@ -947,7 +947,9 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
     delete params.disablewebsecurity
     delete params.webpreferences
     webPreferences.nodeIntegration = false
-    webPreferences.nodeIntegrationInSubFrames = false
+    // Required with sandbox + contextIsolation so the browser session's frame preload runs inside
+    // embedded browser iframes (form draft protection and subframe media revocation). Node stays off.
+    webPreferences.nodeIntegrationInSubFrames = !isolatedSurface
     webPreferences.nodeIntegrationInWorker = false
     webPreferences.contextIsolation = true
     webPreferences.sandbox = true
@@ -1018,6 +1020,12 @@ ipcMain.on('wework:browser-navigation-committed', (event, payload: unknown) => {
 
 ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
   if (!event.senderFrame || !state || typeof state !== 'object') return
+  if (
+    event.senderFrame !== event.sender.mainFrame &&
+    (event.senderFrame.origin === 'null' ||
+      event.senderFrame.origin !== event.sender.mainFrame.origin)
+  )
+    return
   embeddedBrowser?.setMediaActivity(
     event.sender.id,
     'camera' in state && state.camera === true,
@@ -1027,6 +1035,7 @@ ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
 })
 
 ipcMain.on('wework:browser-annotation-event', (event, payload: unknown) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return
   browserAnnotations?.handleRuntimeEvent(event.sender.id, payload)
 })
 

@@ -609,99 +609,101 @@ function selectElement(element: Element, point?: { x: number; y: number }) {
   })
 }
 
-document.addEventListener(
-  'keydown',
-  event => {
-    if (state.mode === 'off' || !event.isTrusted) return
-    if (
-      event.code === 'Space' &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.isComposing
-    ) {
+if (window.top === window) {
+  document.addEventListener(
+    'keydown',
+    event => {
+      if (state.mode === 'off' || !event.isTrusted) return
       if (
-        (rootHost && event.composedPath().includes(rootHost)) ||
-        (event.target instanceof Element &&
-          event.target.closest(
-            'input,textarea,button,select,[contenteditable=true],[role=textbox]'
-          ))
-      )
+        event.code === 'Space' &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.isComposing
+      ) {
+        if (
+          (rootHost && event.composedPath().includes(rootHost)) ||
+          (event.target instanceof Element &&
+            event.target.closest(
+              'input,textarea,button,select,[contenteditable=true],[role=textbox]'
+            ))
+        )
+          return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (!interacting) {
+          interacting = true
+          renderImmediately()
+        }
         return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      if (!interacting) {
-        interacting = true
-        renderImmediately()
       }
-      return
-    }
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    if (state.draft) {
-      emit('close-draft')
-      closeDraftLocally()
-      return
-    }
-    emit('stop-annotation')
-  },
-  true
-)
-
-function endInteraction() {
-  if (selecting) {
-    selecting = false
-    scheduleRender()
-  }
-  if (interacting) {
-    interacting = false
-    renderImmediately()
-  }
-}
-window.addEventListener('blur', endInteraction)
-window.addEventListener(
-  'keyup',
-  event => {
-    if (event.code === 'Space' && event.isTrusted) endInteraction()
-  },
-  true
-)
-document.addEventListener(
-  'click',
-  event => {
-    if (state.mode === 'off' || interacting || !event.isTrusted) return
-    const path = event.composedPath()
-    if (rootHost && path.includes(rootHost)) return
-    if (
-      pendingPageClick &&
-      Math.abs(pendingPageClick.x - event.clientX) < 1 &&
-      Math.abs(pendingPageClick.y - event.clientY) < 1
-    ) {
-      pendingPageClick = null
+      if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopImmediatePropagation()
-      return
-    }
-    const target = path.find(candidate => candidate instanceof Element) as Element | undefined
-    if (!target) return
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    selectElement(target, { x: event.clientX, y: event.clientY })
-  },
-  true
-)
+      if (state.draft) {
+        emit('close-draft')
+        closeDraftLocally()
+        return
+      }
+      emit('stop-annotation')
+    },
+    true
+  )
 
-document.addEventListener(
-  'pointerleave',
-  () => {
-    if (!hoveredElement && !pointerPosition) return
-    hoveredElement = null
-    pointerPosition = null
-    scheduleRender()
-  },
-  true
-)
+  function endInteraction() {
+    if (selecting) {
+      selecting = false
+      scheduleRender()
+    }
+    if (interacting) {
+      interacting = false
+      renderImmediately()
+    }
+  }
+  window.addEventListener('blur', endInteraction)
+  window.addEventListener(
+    'keyup',
+    event => {
+      if (event.code === 'Space' && event.isTrusted) endInteraction()
+    },
+    true
+  )
+  document.addEventListener(
+    'click',
+    event => {
+      if (state.mode === 'off' || interacting || !event.isTrusted) return
+      const path = event.composedPath()
+      if (rootHost && path.includes(rootHost)) return
+      if (
+        pendingPageClick &&
+        Math.abs(pendingPageClick.x - event.clientX) < 1 &&
+        Math.abs(pendingPageClick.y - event.clientY) < 1
+      ) {
+        pendingPageClick = null
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
+      const target = path.find(candidate => candidate instanceof Element) as Element | undefined
+      if (!target) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      selectElement(target, { x: event.clientX, y: event.clientY })
+    },
+    true
+  )
+
+  document.addEventListener(
+    'pointerleave',
+    () => {
+      if (!hoveredElement && !pointerPosition) return
+      hoveredElement = null
+      pointerPosition = null
+      scheduleRender()
+    },
+    true
+  )
+}
 
 function scheduleGeometry(event?: Event) {
   if (!draftAnchor && state.mode === 'off' && !hasLivePreviews()) return
@@ -721,50 +723,58 @@ function scheduleGeometry(event?: Event) {
     refreshMarkers(true)
   })
 }
-for (const eventName of ['scroll', 'resize'])
-  globalThis.addEventListener(eventName, scheduleGeometry, true)
-globalThis.visualViewport?.addEventListener('scroll', scheduleGeometry)
-globalThis.visualViewport?.addEventListener('resize', scheduleGeometry)
 
-ipcRenderer.on('wework:browser-annotation-command', (_event: unknown, command: RuntimeCommand) => {
-  if (command.type === 'sync' && command.state) {
-    setAnnotationLocale(command.state.locale ?? navigator.language)
-    const starting = state.mode === 'off' && command.state.mode !== 'off'
-    const incomingDraftIdentity = command.state.draft ? editorIdentity(command.state.draft) : null
-    if (submittedDraftIdentity && incomingDraftIdentity === submittedDraftIdentity) {
-      state = { ...command.state, draft: null }
-    } else {
-      submittedDraftIdentity = null
-      state = command.state
-    }
-    draftAnchor = state.draft?.anchor ?? null
-    if (state.mode === 'off') {
-      selecting = false
-      interacting = false
-      hiddenMarkers = false
-      hoveredElement = null
-      pointerPosition = null
-    }
-    if (
-      state.mode !== 'off' &&
-      !draftAnchor &&
-      (starting || command.point) &&
-      selectText(command.point ?? undefined)
-    )
-      return
-    if (command.point) {
-      const target = deepestElementAtPoint(command.point.x, command.point.y)
-      if (target) {
-        selectElement(target, command.point)
-        return
+if (window.top === window) {
+  for (const eventName of ['scroll', 'resize'])
+    globalThis.addEventListener(eventName, scheduleGeometry, true)
+  globalThis.visualViewport?.addEventListener('scroll', scheduleGeometry)
+  globalThis.visualViewport?.addEventListener('resize', scheduleGeometry)
+
+  ipcRenderer.on(
+    'wework:browser-annotation-command',
+    (_event: unknown, command: RuntimeCommand) => {
+      if (command.type === 'sync' && command.state) {
+        setAnnotationLocale(command.state.locale ?? navigator.language)
+        const starting = state.mode === 'off' && command.state.mode !== 'off'
+        const incomingDraftIdentity = command.state.draft
+          ? editorIdentity(command.state.draft)
+          : null
+        if (submittedDraftIdentity && incomingDraftIdentity === submittedDraftIdentity) {
+          state = { ...command.state, draft: null }
+        } else {
+          submittedDraftIdentity = null
+          state = command.state
+        }
+        draftAnchor = state.draft?.anchor ?? null
+        if (state.mode === 'off') {
+          selecting = false
+          interacting = false
+          hiddenMarkers = false
+          hoveredElement = null
+          pointerPosition = null
+        }
+        if (
+          state.mode !== 'off' &&
+          !draftAnchor &&
+          (starting || command.point) &&
+          selectText(command.point ?? undefined)
+        )
+          return
+        if (command.point) {
+          const target = deepestElementAtPoint(command.point.x, command.point.y)
+          if (target) {
+            selectElement(target, command.point)
+            return
+          }
+        }
+        renderImmediately()
+        if (command.renderRequestId !== null && command.renderRequestId !== undefined) {
+          emit('runtime-rendered', { renderRequestId: command.renderRequestId })
+        }
       }
     }
-    renderImmediately()
-    if (command.renderRequestId !== null && command.renderRequestId !== undefined) {
-      emit('runtime-rendered', { renderRequestId: command.renderRequestId })
-    }
-  }
-})
+  )
+}
 
 function observePage() {
   const needsObservation =
@@ -804,5 +814,7 @@ function initializeRuntime() {
   })
 }
 
-if (document.documentElement) initializeRuntime()
-else document.addEventListener('DOMContentLoaded', initializeRuntime, { once: true })
+if (window.top === window) {
+  if (document.documentElement) initializeRuntime()
+  else document.addEventListener('DOMContentLoaded', initializeRuntime, { once: true })
+}

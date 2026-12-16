@@ -377,7 +377,7 @@ export interface BrowserSwitchTabIndex<T extends string> {
   readonly updateCount: number
   search(
     openTabs: readonly T[],
-    activeView: T,
+    activeView: string,
     states: BrowserStatesMap,
     query: string
   ): Array<{ id: T; title: string; url: string }>
@@ -444,7 +444,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
     get updateCount() {
       return index.updateCount
     },
-    search(openTabs: readonly T[], activeView: T, states: BrowserStatesMap, query: string) {
+    search(openTabs: readonly T[], activeView: string, states: BrowserStatesMap, query: string) {
       sync(openTabs, states)
       if (!query.trim()) {
         const hits: Array<{ id: T; title: string; url: string }> = []

@@ -527,6 +527,7 @@ export class EmbeddedBrowserManager {
       webPreferences: {
         session: session.fromPartition(EMBEDDED_BROWSER_PARTITION),
         nodeIntegration: false,
+        nodeIntegrationInSubFrames: true,
         contextIsolation: true,
         sandbox: true,
         webSecurity: true,
