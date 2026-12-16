@@ -307,6 +307,17 @@ function reduceWorkspaceState(
     case 'issue-detail-loaded':
       return { ...state, selectedIssue: action.issue, selectedIssueLoad: null }
     case 'issue-load-failed':
+      if (action.unavailable) {
+        return {
+          ...state,
+          selectedIssue: null,
+          selectedIssueLoad: { issueId: action.issueId, status: 'unavailable' },
+          comments: [],
+          assignments: [],
+          executions: [],
+          loading: false,
+        }
+      }
       return {
         ...state,
         selectedIssueLoad: { issueId: action.issueId, status: 'failed' },

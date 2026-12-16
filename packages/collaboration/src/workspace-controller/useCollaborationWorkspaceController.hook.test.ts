@@ -265,6 +265,19 @@ describe('useCollaborationWorkspaceController location effects', () => {
     })
   })
 
+  it.each([403, 404])('stops at an inaccessible Issue (%i) without loading the project', async status => {
+    const api = createApi()
+    api.issues.get = vi.fn().mockRejectedValue({ status })
+    const location = { projectId: projectA.id, issueId: issueA.id, view: 'board' as const }
+    const render = () => RenderControllerFixture(api, location).state
+    render()
+    await vi.waitFor(() => expect(render().selectedIssueLoad?.status).toBe('unavailable'))
+    expect(render().loading).toBe(false)
+    expect(render().error).toBeNull()
+    expect(api.projects.get).not.toHaveBeenCalled()
+    expect(api.issues.getBoardSnapshot).not.toHaveBeenCalled()
+  })
+
   it('loads an invited Issue without requesting project authority', async () => {
     const api = createApi()
     const invited = { ...issueA, invited_only: true, can_edit: true }
