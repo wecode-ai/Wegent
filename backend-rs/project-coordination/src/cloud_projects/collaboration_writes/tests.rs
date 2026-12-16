@@ -98,3 +98,52 @@ fn malformed_path_and_body_use_the_application_validation_envelope() {
     assert_eq!(body["errors"][0]["type"], "model_attributes_type");
     assert_eq!(body["errors"][0]["loc"], json!(["body"]));
 }
+
+#[test]
+fn model_override_belongs_to_the_agent_member_and_rejects_credentials() {
+    let mut body = definition();
+    let model = json!({"runtime":"codex","provider":"local","model_id":"review","source":"native","cloud_model":null});
+    body["members"][1]["model_override"] = model.clone();
+    assert_eq!(
+        create(body.clone()).payload["spec"]["members"][1]["model_override"],
+        model
+    );
+    body["members"][0]["model_override"] = model;
+    assert!(
+        Input::parse(body.clone(), false)
+            .unwrap()
+            .0
+            .merge(None, &Value::Null, 0)
+            .is_err()
+    );
+    body["members"][1]["model_override"]["api_key"] = json!("invalid");
+    assert!(Input::parse(body, false).is_err());
+}
+
+#[test]
+fn project_management_does_not_allow_overriding_another_owners_agent() {
+    let agent = |owner, namespace: &str, visible| ModelEditor {
+        team: Some("2".into()),
+        owner,
+        namespace: Some(namespace.into()),
+        visible,
+    };
+    assert!(
+        required_namespaces(vec![agent(Some(7), "default", 1)], 1, 7)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(required_namespaces(vec![agent(Some(8), "default", 1)], 1, 7).is_err());
+    assert!(required_namespaces(vec![agent(Some(7), "default", 0)], 1, 7).is_err());
+    assert!(required_namespaces(vec![agent(None, "deleted", 1)], 1, 7).is_err());
+    assert!(required_namespaces(vec![], 1, 7).is_err());
+    assert_eq!(
+        required_namespaces(
+            vec![agent(Some(8), "team", 1), agent(Some(9), "team", 1)],
+            2,
+            7
+        )
+        .unwrap(),
+        ["team"]
+    );
+}

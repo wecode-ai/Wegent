@@ -187,8 +187,7 @@ export function IndependentIssueEditor({
   const { projects, byId } = useMemo(() => {
     const projects = (projectPage?.items ?? []).filter(
       project =>
-        canDelegateIssueInProject(project) &&
-        (!sharing || project.project_store === 'backend')
+        canDelegateIssueInProject(project) && (!sharing || project.project_store === 'backend')
     )
     return {
       projects,
@@ -405,6 +404,12 @@ export function IndependentIssueEditor({
       )}
     </div>
   )
+  const [selectedAgent, selectAgent] = useState<number>()
+  const issueAgents = useMemo(() => people.filter(person => person.kind === 'agent'), [people])
+  const currentAgent =
+    issueAgents.find(agent => agent.id === selectedAgent) ??
+    issueAgents.find(agent => agent.id === draft.assignee_resource?.id) ??
+    issueAgents[0]
   const executionSettings = (
     <>
       {renderExecutionSettings && (!delegation || !draft.assignee_resource) && (
@@ -417,21 +422,55 @@ export function IndependentIssueEditor({
           </CollapsibleTrigger>
           <CollapsiblePanel>
             <div className="grid min-w-0 gap-2 pt-2">
-              <span className="text-sm text-text-secondary">
-                {t(
-                  projectId
-                    ? 'issue_creation.project_device_settings'
-                    : 'workbench.runner_personal_default'
-                )}
-              </span>
-              {renderExecutionSettings(projectId, busy)}
-              <p className="text-xs text-text-secondary">
-                {t(
-                  projectId
-                    ? 'issue_creation.project_device_settings_hint'
-                    : 'issue_creation.personal_runner_hint'
-                )}
-              </p>
+              {!projectId && currentAgent ? (
+                <>
+                  <SelectRoot
+                    value={String(currentAgent.id)}
+                    onValueChange={value => {
+                      if (value) selectAgent(Number(value))
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label={t('issue_creation.process_with')}
+                      data-testid="issue-binding-agent"
+                    />
+                    <SelectContent>
+                      {issueAgents.map(agent => (
+                        <SelectItem
+                          data-testid={'issue-binding-agent-' + agent.id}
+                          value={String(agent.id)}
+                          key={agent.id}
+                        >
+                          {agent.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </SelectRoot>
+                  {renderExecutionSettings('', busy, {
+                    ...currentAgent,
+                    kind: 'agent',
+                    team_id: currentAgent.id,
+                  })}
+                </>
+              ) : (
+                <>
+                  <span className="text-sm text-text-secondary">
+                    {t(
+                      projectId
+                        ? 'issue_creation.project_device_settings'
+                        : 'workbench.runner_personal_default'
+                    )}
+                  </span>
+                  {renderExecutionSettings(projectId, busy)}
+                  <p className="text-xs text-text-secondary">
+                    {t(
+                      projectId
+                        ? 'issue_creation.project_device_settings_hint'
+                        : 'issue_creation.personal_runner_hint'
+                    )}
+                  </p>
+                </>
+              )}
             </div>
           </CollapsiblePanel>
         </CollapsibleRoot>

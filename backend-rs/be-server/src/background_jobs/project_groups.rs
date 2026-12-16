@@ -43,7 +43,19 @@ pub(crate) async fn runner_requirements(
             continue;
         }
         let agent = resolve_agent(&state.mysql, project_id, &member_id(member)).await?;
-        let config = agents::compile(state, &agent, user).await?;
+        if requirements.contains_key(&agent.id) {
+            continue;
+        }
+        let mut config = agents::compile(state, &agent, user).await?;
+        let has_override = group["owner_type"] == "project" && member["model_override"].is_object();
+        if has_override {
+            if !config["execution_policy"].is_object()
+                || member["model_override"]["runtime"] != config["runtime"]
+            {
+                bail!("RUNNER_RUNTIME_MISMATCH: Review the collaboration member model")
+            }
+            config["model_policy"] = json!({"mode":"user_select"});
+        }
         if !config["execution_policy"].is_object() {
             continue;
         }
@@ -55,6 +67,9 @@ pub(crate) async fn runner_requirements(
             {
                 choices[key] = selection[key].clone();
             }
+        }
+        if has_override {
+            choices["model"] = member["model_override"].clone();
         }
         let route = routing::resolve(
             state,

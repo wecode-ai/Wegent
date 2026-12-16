@@ -111,6 +111,14 @@ fn active_route_inventory_selects_all_independent_issue_operations() {
         (http::Method::GET, "/api/v1/personal-issues/one"),
         (
             http::Method::GET,
+            "/api/v1/personal-issues/one/agents/7/binding",
+        ),
+        (
+            http::Method::PATCH,
+            "/api/v1/personal-issues/one/agent-bindings",
+        ),
+        (
+            http::Method::GET,
             "/api/v1/personal-issues/one/agents/7/runs",
         ),
         (

@@ -12,6 +12,7 @@ import { DialogSurface } from '../controls/DialogSurface'
 import { ConfirmDialog } from './ConfirmDialog'
 import type {
   IndependentIssue,
+  IssueCreationInput,
   IssueResourceParticipant,
   PersonalIssuesApi,
   TaskIssueShareDraft,
@@ -52,6 +53,7 @@ const action =
   'min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 md:min-h-8'
 
 export type IndependentIssueDialogProps = {
+  bindings?: IssueCreationInput['bindings']
   collaborationApi?: SharedWorkspaceApi
   attachments?: SharedWorkspaceAttachmentsApi
   commentSendKey?: 'enter' | 'cmd_enter'
@@ -110,6 +112,7 @@ export function IndependentIssueDialog(props: IndependentIssueDialogProps) {
 
 function IndependentIssueDialogContent({
   state,
+  bindings,
   api,
   collaborationApi,
   attachments,
@@ -517,7 +520,7 @@ function IndependentIssueDialogContent({
                   }
                   const requestId = shareDraft?.requestId ?? attachmentRequestId.current
                   return state.save(
-                    input,
+                    bindings ? { ...input, bindings } : input,
                     !issue && requestId
                       ? async (body, projectId, projectStatus) =>
                           api.createShared(

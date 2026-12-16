@@ -78,6 +78,10 @@ Use **Saved in** to store the agent in your personal resources or a Wegent group
 
 In a local or cloud project, open **Project settings → Project members** and select **Assistants** while creating or editing an agent. For a new agent, fill in the basic profile and select **Create agent to add collaborators**. This saves the agent and opens the role editor. Assignments apply only to the current project.
 
+When adding an existing agent, select **Configure environment and model** to choose project resources. The person who added the agent can change these settings under **Project members → More** with project management access. You can select an offered device and model independently. The choices apply only to this project.
+
+Under **Assistants**, select a role to see **Run model** below **Default assignee**. If you can edit the assigned agent, you can override a fixed model and select **Save role**. All roles assigned to that agent within this team share the override. Select **Use project settings** to clear it.
+
 Select a card under **I maintain** to edit an agent. Creation and editing share the same page, with controls based on your permissions. Existing local agents stay on this device.
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.
@@ -781,6 +785,8 @@ Local project space Issues have no corresponding Wegent webpage, so this action 
 <a id="independent-issues"></a>
 
 ## Independent Issues and My issues
+
+When creating or editing an independent issue, add an agent and open **Runtime (optional)**. Select a device and model for each agent. You can pair your device with an offered model or an offered device with your model. Saved settings are private to you and apply to that agent in this issue.
 
 Open an independent or project Issue from **Collaboration → My work → Participating**. Both use the same details panel on the right. Choose **All properties** below the title to see who created the Issue and when. Select the participants to view the list or add people if permitted. Expand **My tasks** to see linked tasks and available actions.
 

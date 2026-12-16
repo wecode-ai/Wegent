@@ -444,7 +444,10 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     cancelRemoval(agent: ProjectAgentConfigurationRecord) {
       if (owned() && state.pendingRemoval?.id === agent.id) publish({ pendingRemoval: null })
     },
-    async addExistingAgent(expectedVersion = state.composerVersion) {
+    async addExistingAgent(
+      expectedVersion = state.composerVersion,
+      binding?: import('./ProjectBindingFields').ProjectBinding
+    ) {
       if (
         !state.composerOpen ||
         state.mode !== 'existing' ||
@@ -463,7 +466,10 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       )
         return
       const owner = generation
-      if ((await addAgent(createResourceAgentBindingInput(selected, scope))) && owned(owner)) {
+      if (
+        (await addAgent({ ...createResourceAgentBindingInput(selected, scope), ...binding })) &&
+        owned(owner)
+      ) {
         if (expectedVersion === state.composerVersion) publish({ selectedTeamId: '' })
         closeComposer(false, expectedVersion)
       }

@@ -126,8 +126,8 @@ async fn write(
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             let mut meta = input.metadata(initial.clone(), creator)?;
-            if input.changes_policy() {
-                binding::validate_policies(&query, &scope, &meta).await?;
+            if input.changes_policy() && meta["runtime"] != "wegent" {
+                binding::validate_policies(&query, &scope, &meta, &meta["runtime"]).await?;
             }
             let team_backed = meta["runtime"] == "wegent";
             let project_only = meta["authorization_version"] == 3;

@@ -333,9 +333,15 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
             "RUNNER_CONFIGURATION_REQUIRED: Review the migrated agent's environment and model policies"
         )
     }
-    let policy_model = &spec["model_policy"]["model"];
+    // Explicit project bindings take precedence over legacy Bot defaults.
+    if !config["execution_policy"].is_object() && !config["model_policy"].is_object() {
+        for key in ["execution_policy", "model_policy"] {
+            config[key] = spec[key].clone();
+        }
+    }
+    let policy_model = &config["model_policy"]["model"];
     let cloud = &policy_model["cloud_model"];
-    let has_policy = spec["execution_policy"].is_object();
+    let has_policy = config["execution_policy"].is_object();
     let has_cloud = policy_model["source"] == "cloud" && cloud.is_object();
     let mut model_options = json!({});
     let (model_name, model_type) = if has_policy {
@@ -398,11 +404,6 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
     });
     config["additional_skills"] = json!(additional);
     config["mcp_servers"] = json!(merged.mcp_servers);
-    for key in ["execution_policy", "model_policy"] {
-        if spec[key].is_object() {
-            config[key] = spec[key].clone();
-        }
-    }
     Ok(config)
 }
 

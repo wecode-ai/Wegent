@@ -1,4 +1,4 @@
-import { resolveRunnerSelection, runnerModelKey } from '@wegent/collaboration'
+import { groupAgentModels, resolveRunnerSelection, runnerModelKey } from '@wegent/collaboration'
 import { createAssignmentCatalogLoader } from '@/api/local/assignmentRouting'
 import { isKnownRuntimeProviderId } from '@/providers'
 import { requestRunnerSelection } from '@wegent/collaboration/runner-selection'
@@ -426,15 +426,11 @@ export function createLocalWorkspaceApi(
       if (!rule.enabled || rule.targetKind === 'human') continue
       const group =
         rule.targetKind === 'collaboration_group' ? groups.get(rule.targetId) : undefined
-      const ids = group
-        ? [group.leader, ...group.members]
-            .filter(item => item.kind === 'agent')
-            .map(item => item.id)
-        : [rule.targetId]
-      const members = [...new Set(ids)].map(id => {
+      const ids = group ? groupAgentModels(group) : new Map([[rule.targetId, undefined]])
+      const members = Array.from(ids, ([id, model]) => {
         const agent = agents.get(id)
         if (!agent) throw new Error(`Automation agent '${id}' is unavailable`)
-        return agent
+        return model ? { ...agent, modelPolicy: { mode: 'fixed' as const, model } } : agent
       })
       for (const agent of members) {
         if (!agent.executionPolicy || !agent.modelPolicy) continue

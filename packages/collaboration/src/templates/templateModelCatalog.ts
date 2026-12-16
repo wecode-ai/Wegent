@@ -24,7 +24,7 @@ export function createTemplateModelSources(
   const cloud = createAsyncResource(
     'template-cloud-models',
     () =>
-      (runtime !== 'acp' && host.listTemplateCloudAgentModels?.(runtime, projectId)) ||
+      (runtime !== 'acp' && host.listTemplateCloudAgentModels?.(runtime, projectId, location)) ||
       Promise.resolve([] as RunnerModel[])
   )
   let previousNative: RunnerModel[] | undefined

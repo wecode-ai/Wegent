@@ -260,6 +260,24 @@ async function verifyRecipientRuns(control, actions) {
   await wait(control, byId('issue-run-model-readonly'), { visible: true, text: name })
   await actions.absent('issue-run-device')
   await actions.absent('issue-run-model')
+  // A recipient can independently replace both offers without modifying the sharing grant.
+  await click(control, 'issue-run-device-source')
+  await wait(control, byId('issue-run-device'), {
+    visible: true,
+    text: '当前设备',
+    timeoutMs: 5000,
+  })
+  await click(control, 'issue-run-model-source')
+  await choosePersonalModel(control, actions, story.recipient, 'recipient-own-resources')
+  await sendTurn('own-resources')
+  await click(control, 'issue-run-model-source')
+  await wait(control, byId('issue-run-model-readonly'), {
+    visible: true,
+    text: name,
+    timeoutMs: 5000,
+  })
+  await click(control, 'issue-run-device-source')
+  await wait(control, peer, { visible: true, text: 'provider-' + process.pid, timeoutMs: 5000 })
   await sendTurn(3)
   await close('recipient-both-closed')
   await withdrawModel()

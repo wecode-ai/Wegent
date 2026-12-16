@@ -28,7 +28,7 @@ fn valid_environment_id(value: &Value) -> bool {
     })
 }
 
-fn model_identity(model: &mut Value, location: &[&str]) -> Result<(), FastApiError> {
+pub(super) fn model_identity(model: &mut Value, location: &[&str]) -> Result<(), FastApiError> {
     if native_shell(&model["runtime"]).is_none()
         || !["provider", "model_id"].iter().all(|k| {
             model[*k].as_str().is_some_and(|s| {

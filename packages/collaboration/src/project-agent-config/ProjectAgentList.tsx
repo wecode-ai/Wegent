@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { agentTeamMessages } from '../platform/agentTeamMessages'
+import { EditProjectBinding, deferredBinding } from './ProjectBindingFields'
 import { CornerDownRight } from 'lucide-react'
 import { projectAgentTree } from './projectAgentTree'
 import { useMemo, useState, useContext } from 'react'
@@ -255,6 +257,8 @@ export function ProjectAgentList(props: Props) {
   )
   const ordered = tree?.order ?? agents
   const copy = agentMarketMessages[pages?.locale ?? 'zh-CN']
+  const [editingBinding, setEditingBinding] = useState<string>()
+  const bindingCopy = agentTeamMessages[pages?.locale ?? translate.locale ?? 'zh-CN']
   const [profile, setProfile] = useState<string>()
   const [cursor, setCursor] = useState({ query: '', index: 0 })
   const filter = query.trim().toLocaleLowerCase()
@@ -279,16 +283,20 @@ export function ProjectAgentList(props: Props) {
       const select = translate('todo.project_run_choose', '委托时选择')
       return {
         offer,
-        device: offer.hasFixedDevice
-          ? copy.projectDevice
-          : agent.executionPolicy || agent.executionDeviceId
-            ? details.device
-            : select,
-        model: offer.hasFixedModel
-          ? copy.projectModel
-          : agent.modelPolicy || agent.model
-            ? details.model
-            : select,
+        device:
+          offer.hasFixedDevice &&
+          !agent.executionPolicy?.environment_id &&
+          agent.executionPolicy?.mode !== 'project_pool'
+            ? copy.projectDevice
+            : agent.executionPolicy || agent.executionDeviceId
+              ? details.device
+              : select,
+        model:
+          offer.hasFixedModel && !agent.modelPolicy?.model
+            ? copy.projectModel
+            : agent.modelPolicy || agent.model
+              ? details.model
+              : select,
       }
     },
     [catalog, deviceNames, translate, props.local, copy]
@@ -343,6 +351,22 @@ export function ProjectAgentList(props: Props) {
         ? translate('todo.project_can_delegate', '可委托')
         : translate('todo.project_agent_joined', '已加入'))
     const { actions, edit } = managementActions(agent, props, requestStatus)
+    const canBind =
+      props.canManage &&
+      agent.createdByUserId != null &&
+      agent.createdByUserId === pages?.host.currentUser?.id &&
+      !props.local &&
+      scope === 'project' &&
+      agent.wegentTeamId != null &&
+      agent.status === 'active' &&
+      agent.canUse &&
+      props.host?.listTemplateAgentEnvironments
+    if (canBind)
+      actions.push({
+        testId: 'project-agent-binding-' + id,
+        label: bindingCopy.binding,
+        onSelect: () => setEditingBinding(id),
+      })
     const menu: ActionMenuItem[] = [
       {
         testId: 'project-agent-details-' + id,
@@ -367,6 +391,30 @@ export function ProjectAgentList(props: Props) {
         translate={translate}
       />
     )
+    if (editingBinding === id && canBind && props.host)
+      return (
+        <div key={id}>
+          <h3>{displayName}</h3>
+          <EditProjectBinding
+            key={agent.version}
+            host={props.host}
+            projectId={projectId}
+            copy={bindingCopy}
+            initial={{
+              executionPolicy: agent.executionPolicy ?? deferredBinding.executionPolicy,
+              modelPolicy: agent.modelPolicy ?? deferredBinding.modelPolicy,
+            }}
+            offeredDevice={offer?.hasFixedDevice}
+            offeredModel={offer?.hasFixedModel}
+            cancel={() => setEditingBinding(undefined)}
+            save={async value => {
+              await props.api.agents.update(projectId, id, { version: agent.version, ...value })
+              await props.resource.finishAgentChange()
+              setEditingBinding(undefined)
+            }}
+          />
+        </div>
+      )
     return (
       <div
         key={id}

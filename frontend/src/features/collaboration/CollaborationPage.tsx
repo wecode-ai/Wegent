@@ -40,6 +40,10 @@ import {
   BrowserPersonalHomeIssue,
   createPersonalIssueTranslator,
   IndependentIssueDialog,
+  type IndependentIssueDialogProps,
+  type IssueBindingHost,
+  IssueBindingFields,
+  useIssueBindings,
   PersonalIssuesView,
   PersonalIssueTranslation,
 } from '@wegent/collaboration/platform'
@@ -486,7 +490,8 @@ export function CollaborationPage({
             select: open,
           }}
           renderIndependentIssue={drawer => (
-            <IndependentIssueDialog
+            <WebIndependentIssueDialog
+              locale={locale}
               key={drawer.issueId}
               {...drawer}
               api={webPersonalIssuesApi}
@@ -764,7 +769,8 @@ export function CollaborationPage({
               renderShell={shell => <CollaborationWebShell {...shell} />}
             />
             {user && issueCreation?.scope === accountScope ? (
-              <IndependentIssueDialog
+              <WebIndependentIssueDialog
+                locale={locale}
                 api={webPersonalIssuesApi}
                 collaborationApi={api}
                 issueId={null}
@@ -791,5 +797,38 @@ export function CollaborationPage({
         </IssueWorkbenchScope>
       </GitAccountConfigurationProvider>
     </CollaborationTheme>
+  )
+}
+
+const issueBindingHost: IssueBindingHost = {
+  models: webProjectAgentConfigurationHost,
+  devices: async () => (await deviceApis.getAllDevices()).items,
+  offers: team => apiClient.get('/v1/collaboration-agents/' + team + '/routing'),
+}
+
+function WebIndependentIssueDialog(props: IndependentIssueDialogProps) {
+  const { bindings, bind } = useIssueBindings(props.issueId)
+  return (
+    <IndependentIssueDialog
+      {...props}
+      bindings={bindings}
+      renderExecutionSettings={(projectId, busy, resource) => {
+        if (projectId || resource?.kind !== 'agent' || !resource.team_id) return null
+        const team = resource.team_id
+        return (
+          <IssueBindingFields
+            key={team}
+            team={team}
+            issueId={props.issueId}
+            api={props.api}
+            host={issueBindingHost}
+            locale={props.locale ?? 'en'}
+            busy={busy}
+            value={bindings?.get(team)}
+            onChange={value => bind(team, value)}
+          />
+        )
+      }}
+    />
   )
 }

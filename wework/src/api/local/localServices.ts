@@ -18,6 +18,7 @@ import {
 import type { McpAppRequest } from '@/api/mcpApps'
 import { createAssignmentRouting } from './assignmentRouting'
 import {
+  groupAgentModels,
   requiresCloudModelCatalog,
   resolveRunnerSelection,
   runnerModelKey,
@@ -4211,24 +4212,24 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         () => localRunnerEnvironments(project),
         deps.listCloudModels
       )
-      const references = [group.leader, ...group.members].filter(member => member.kind === 'agent')
       const memberRuntimeProfiles = await Promise.all(
-        Array.from(new Set(references.map(member => member.id))).map(async memberId => {
+        Array.from(groupAgentModels(group), async ([memberId, model]) => {
           const agent = agents.get(memberId)
           if (!agent || agent.status !== 'active') {
             throw new Error(`Collaboration member '${memberId}' is unavailable`)
           }
+          if (model && !agent.executionPolicy) throw new Error('RUNNER_CONFIGURATION_REQUIRED')
           const routedPayload = agent.executionPolicy
             ? await assignmentRuntimePayload(
                 projectId,
                 itemId,
-                agent,
+                model ? { ...agent, modelPolicy: { mode: 'user_select' } } : agent,
                 'member',
                 project,
                 task,
                 group,
                 undefined,
-                runnerSelection,
+                model ? { ...runnerSelection, model } : runnerSelection,
                 assignment
               )
             : null
