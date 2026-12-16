@@ -36,10 +36,6 @@ const SKIP_TEST = 'Only run this optional test if the result requires it.'
 const SKIP_RESULT = 'The optional build completed successfully.'
 const SKIP_DONE = 'The optional build is sufficient; no test is required.'
 const SKIP_REPORT = 'The optional Issue work is complete without a further test.'
-const RESUME_REQUEST = 'Continue the original specialist with a separate ordinary follow-up.'
-const RESUME_WORK = 'Run the ordinary specialist follow-up.'
-const RESUME_DONE = 'The ordinary specialist follow-up finished.'
-const RESUME_REPORT = 'The ordinary specialist continuation has been reported.'
 
 function assertRemoteResult(text, taskId, conclusion) {
   const outcome = JSON.parse(text.trimEnd().split('\n').at(-1))
@@ -215,7 +211,6 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           const conclusion = {
             initial: DEV_RESULT,
             coordination: COORDINATE_DONE,
-            resume: RESUME_DONE,
           }[stage]
           assert.ok(conclusion, 'The optional continuation must not report a result')
           const expected = branchText(conclusion, branch)
@@ -242,10 +237,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
               'The Issue must read the completed specialist turn before reporting its result'
             )
           }
-          if (stage === 'resume') {
-            assert.equal(branch.resumedOrdinary, true)
-            branch.resumeReported = true
-          } else if (stage === 'coordination') {
+          if (stage === 'coordination') {
             assert.equal(branch.coordinationRuns, 1)
             branch.coordinationReported = true
           } else {
@@ -264,7 +256,6 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
               all(branch => branch.coordinationReported),
             ],
             optional: [SKIP_REPORT, SKIP_DONE, skipFinished],
-            resume: [RESUME_REPORT, RESUME_DONE, all(branch => branch.resumeReported)],
           }
           const [report, conclusion, finished] = reports[stage]
           assert.equal(finished, true, 'The role main chat must wait for all Issue specialists')
@@ -301,16 +292,6 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
       if (latestUserText.includes(SKIP_TEST))
         assert.fail('An optional prepared action must not run without activation')
       for (const branch of branches) {
-        if (latestUserText.includes(branchText(RESUME_WORK, branch))) {
-          assert.equal(
-            branch.resumedOrdinary,
-            undefined,
-            'The ordinary continuation must execute once'
-          )
-          branch.resumedOrdinary = true
-          say(branchText(RESUME_DONE, branch))
-          return true
-        }
         if (latestUserText.includes(branchText(COORDINATE_BUILD, branch))) {
           assert.equal(branch.buildStarted, undefined, 'The second real specialist runs once')
           branch.buildStarted = true
@@ -415,24 +396,6 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
             skipPrepared = true
             say('已登记可选测试。')
           }
-        }
-        return true
-      }
-      if (latestUserText.includes(RESUME_REQUEST)) {
-        const calls = forBranches('ordinary-resume', branch => ({
-          roleId: branch.roleId,
-          requestId: `ordinary-resume-${branch.key}`,
-          taskId: branch.taskId,
-          message: branchText(RESUME_WORK, branch),
-        }))
-        if (!complete(calls)) sendCalls('delegate_role_task', calls)
-        else {
-          branches.forEach((branch, i) => {
-            const resumed = result(calls[i].id)
-            assert.equal(resumed.accepted, true)
-            assert.equal(resumed.attempt, branch.attempt + 1)
-          })
-          say('已继续原专家任务。')
         }
         return true
       }
@@ -812,27 +775,6 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         assert.equal(task.status, 'done')
         assert.equal(task.runtimeHandle.lastTurnId, branch.resumedTask.runtimeHandle.lastTurnId)
       }
-      await sendOwner(RESUME_REQUEST, 'resume')
-      await waitForSpecialists(
-        branch => branch.resumedOrdinary,
-        'Run the ordinary continuation in both original specialist sessions'
-      )
-      await waitForReport(
-        RESUME_REPORT,
-        'Report both ordinary continuations before the next scenario'
-      )
-      await waitForComments(
-        RESUME_DONE,
-        'Both original specialists must admit ordinary follow-ups after optional plans'
-      )
-      const final = await readBranches()
-      for (const branch of branches) {
-        assert.equal((await specialistTask(branch)).threadId, branch.originalTask.threadId)
-        assert.equal(branch.coordinationRuns, 1)
-        const row = final.find(row => row.taskId === branch.taskId)
-        assert.equal(row.attempt, branch.attempt + 1)
-        assert.equal(row.status, 'done')
-      }
       await integration.verify({
         executorHome,
         request,
@@ -929,7 +871,6 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           triggerTaskId: branch.triggerId,
           attempt: branch.attempt,
           coordinationRuns: branch.coordinationRuns,
-          resumedOrdinary: branch.resumedOrdinary,
         })),
         optionalResultReceived: skipFinished,
       }

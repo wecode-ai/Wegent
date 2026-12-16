@@ -22,6 +22,10 @@ export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
   // saturated four-vCPU runner (CPU >= 90% in 42 of 61 samples, load1 18.35) in run
   // 49577841078, hitting the 900s watchdog right after writing final evidence.
   'stand-in-cloud-device',
+  // Shares both local and remote Executors with dual-repo worktree coordination.
+  // Hit the 900s watchdog on a saturated four-vCPU runner (CPU >= 90% in 54/60
+  // samples) in run 49364358961; isolate it across both full and narrow selections.
+  'stand-in-assignment-notifications',
 ])
 
 export const LINUX_CORE_HISTORY_CHECKPOINT = 'running-conversation-history'

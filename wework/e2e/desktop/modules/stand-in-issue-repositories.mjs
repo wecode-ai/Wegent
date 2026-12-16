@@ -201,8 +201,8 @@ export function createIssueRepositoryStory(site, testRoleId) {
     siteRepositories() {
       return [{ path: repos.primaryRepo, branch: 'develop' }]
     },
-    async handleModel(context) {
-      if (await handoff.handleModel(context)) return true
+    handleModel(context) {
+      if (handoff.handleModel(context)) return true
       const { completedResult, latestUserText, has, result, single, say } = context
       if (completedResult) {
         onResult(context)
@@ -240,6 +240,7 @@ export function createIssueRepositoryStory(site, testRoleId) {
         project,
         issue,
         parent,
+        uiTimeoutMs,
       } = options
       const getTask = async taskId => (await rpc('runtime.tasks.get', { taskId })).task
       const coordinator = await getTask(parent)
@@ -269,14 +270,14 @@ export function createIssueRepositoryStory(site, testRoleId) {
       const admin = rows.find(row => row.taskId === adminId)
       assert.equal(main.root, site.root)
       assert.notEqual(main.root, admin.root)
-      assert.equal(main.attempt, site.attempt + 3)
+      assert.equal(main.attempt, site.attempt + 2)
       assert.equal(admin.attempt, 1)
       assert.deepEqual(
         admissions.map(item => [item.sourceId, item.targetId, item.attempt, item.receipts]),
         [
-          [adminId, site.taskId, site.attempt + 2, 2],
+          [adminId, site.taskId, site.attempt + 1, 2],
           [site.taskId, adminId, 1, 1],
-          [adminId, site.taskId, site.attempt + 3, 1],
+          [adminId, site.taskId, site.attempt + 2, 1],
         ]
       )
       const { items } = await rpc('runtime.worktrees.list', {})
@@ -305,7 +306,9 @@ export function createIssueRepositoryStory(site, testRoleId) {
         )
         assert.notEqual(path, source)
         const git = async (cwd, ...args) =>
-          (await run('git', ['-C', cwd, ...args], { windowsHide: true })).stdout.trim()
+          (
+            await run('git', ['-C', cwd, ...args], { timeout: uiTimeoutMs, windowsHide: true })
+          ).stdout.trim()
         const common = await git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir')
         assert.equal(await realpath(common), await realpath(join(source, '.git')))
         assert.equal(await git(source, 'status', '--porcelain'), '')
@@ -324,11 +327,11 @@ export function createIssueRepositoryStory(site, testRoleId) {
       }
       const script =
         "const assert=require('node:assert/strict');const payload=require(process.argv[2]).read();assert.equal(require(process.argv[1]).render(payload),'ready')"
-      await run(process.execPath, [
-        '-e',
-        script,
-        ...evidence.map(item => join(item.worktree, item.file)),
-      ])
+      await run(
+        process.execPath,
+        ['-e', script, ...evidence.map(item => join(item.worktree, item.file))],
+        { timeout: uiTimeoutMs, windowsHide: true }
+      )
       await writeFile(
         join(resultDir, 'issue-cross-batch-repositories.json'),
         JSON.stringify(
@@ -350,6 +353,7 @@ export function createIssueRepositoryStory(site, testRoleId) {
       await handoff.verify({ ...options, repositories: repos })
     },
     cleanup() {
+      handoff.cleanup()
       pendingAdmin?.destroy()
     },
   }

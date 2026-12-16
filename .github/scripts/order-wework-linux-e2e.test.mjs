@@ -430,7 +430,7 @@ test('Cloud balancing fills idle workers beside one long checkpoint', () => {
   const seconds = {
     'conversation-state': 680,
     'model-routing': 350,
-    'stand-in-assignment-notifications': 320,
+    'stand-in-notifications': 320,
     'stand-in-plugin-bridge': 300,
     'workspace-attachments': 260,
     'stand-in': 220,

@@ -1461,7 +1461,11 @@ async function main() {
         executorBinary ?? control.guard(buildExecutor()),
         control.guard(cloudEnvironment.startBackend()),
       ])
-      if (desktopScenario?.preparesBundledRuntime && !configuredElectronCoreRuntimeRoot) {
+      if (
+        desktopScenario?.preparesBundledRuntime &&
+        !configuredElectronCoreRuntimeRoot &&
+        process.env.WEWORK_E2E_APP_BIN
+      ) {
         // A single checkpoint has no shard cache. Install the same verified package
         // while its services start, and finish both operations before teardown.
         const [services, runtime] = await Promise.allSettled([

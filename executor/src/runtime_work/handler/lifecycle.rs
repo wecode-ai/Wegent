@@ -784,9 +784,15 @@ mod publication_tests {
     #[test]
     fn native_turn_settlement_emits_deferred_remote_role_result_hint() {
         let directory = tempfile::tempdir().unwrap();
+        let _guard = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            directory.path().to_str().unwrap(),
+        );
         let (events, mut receiver) = broadcast::channel(16);
         let mut handler = RuntimeWorkRpcHandler::with_event_sender("cloud", "/bin/false", events);
         handler.store = RuntimeWorkStore::new(directory.path().join("index.json"));
+        handler.task_store_path = Arc::new(directory.path().join("tasks.sqlite"));
 
         let setup_task = |handler: &RuntimeWorkRpcHandler, task_id: &str| {
             let mut link =

@@ -41,7 +41,7 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
   const qa = { key: 'test', roleId: testRoleId, brief: QA }
   const admin = { key: 'operations', roleId: site.roleId, brief: ADMIN }
   const originals = [dev, qa]
-  let repos, phase, verifyInitial
+  let repos, phase
   const executions = []
   const admissions = []
   const check = (id, script, marker) => ({
@@ -134,20 +134,10 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
     say('本批任务已派发。')
   }
 
-  async function callback({
-    latestUserText,
-    parent,
-    has,
-    result,
-    single,
-    say,
-    onReport,
-    sendCalls,
-  }) {
+  function callback({ latestUserText, parent, has, result, single, say, onReport, sendCalls }) {
     if (latestUserText.includes(parent)) {
       const report = phase === 'initial' ? INITIAL : FINAL
       assert.equal(executions.length, phase === 'initial' ? 2 : 5)
-      if (phase === 'initial') await verifyInitial()
       onReport(report)
       return say(report)
     }
@@ -193,14 +183,17 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
   }
 
   return {
-    async handleModel(context) {
+    handleModel(context) {
       if (!phase) return false
       const { latestUserText: text, completedResult } = context
-      if (completedResult) await callback(context)
+      if (completedResult) callback(context)
       else if (text.includes(START)) dispatch(context, originals)
       else if (text.includes(CHANGE)) dispatch(context, [admin])
       else return worker(context, step(text), executions)
       return true
+    },
+    cleanup() {
+      phase = undefined
     },
     async verify({
       repositories,
@@ -219,9 +212,14 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
     }) {
       repos = repositories
       phase = 'initial'
-      const getTask = async id => (await rpc('runtime.tasks.get', { taskId: id })).task
-      const row = task => requestRow(executorHome, task.id)
-      verifyInitial = async () => {
+      try {
+        const getTask = async id => (await rpc('runtime.tasks.get', { taskId: id })).task
+        const row = task => requestRow(executorHome, task.id)
+        await request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`, {
+          body: START,
+          mentions: mention(),
+        })
+        await waitForReport(INITIAL, 'Finish both original site tasks after a real Issue mention')
         for (const task of originals) {
           const record = row(task)
           assert.equal(record.intent.issueDelegationGrant.coordination, null)
@@ -242,102 +240,110 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
             join(qa.original.workspacePath, 'test.cjs'),
             join(dev.original.workspacePath, 'site.cjs'),
           ],
-          { timeout: uiTimeoutMs }
+          { timeout: uiTimeoutMs, windowsHide: true }
         )
-      }
-      await request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`, {
-        body: START,
-        mentions: mention(),
-      })
-      await waitForReport(INITIAL, 'Finish both original site tasks after a real Issue mention')
-      phase = 'result'
-      await sendOwner(CHANGE, 'handoff')
-      // No owner input or prepared action follows the second dispatch.
-      for (const [i, [id, target]] of [
-        ['operations-state', admin],
-        ['original-adaptation', dev],
-        ['original-retest', qa],
-      ].entries()) {
-        // The parent reads the real result and confirms both admission receipts
-        // before the specialist's execution can be judged against its own budget.
-        await until(
-          async () => (i === 0 ? admin.id : admissions[i - 1]?.target),
-          taskId => Boolean(taskId) && taskId === target.id,
-          `Accept ${id} on the expected specialist task`
-        )
-        await until(
-          async () => executions[i + 2],
-          value => value === id,
-          `Run ${id} once from the preceding result`,
-          uiTimeoutMs
-        )
-      }
-      await waitForReport(FINAL, 'Report the completed cross-batch adaptation and original retest')
-      assert.deepEqual(
-        admissions.map(item => [item.source, item.target]),
-        [
-          [admin.id, dev.id],
-          [dev.id, qa.id],
-        ]
-      )
-      const backend = row(admin)
-      assert.notEqual(backend.root, dev.root)
-      assert.equal(backend.intent.issueDelegationGrant.coordination.taskId, admin.id)
-      const evidence = []
-      for (const task of [admin, ...originals]) {
-        const saved = row(task)
-        const actual = await getTask(task.id)
-        assert.equal(actual.status, 'done')
-        assert.equal(saved.intent.sourceTaskId, parent)
-        assert.equal(saved.intent.targetDevice, site.device)
-        assert.equal(saved.intent.roleId, task.roleId)
-        assert.equal(saved.intent.issueDelegationGrant.coordination.taskId, task.id)
-        assert.equal(saved.pendingPreparedCoordination, undefined)
-        if (task !== admin) {
-          assert.equal(saved.root, task.root)
-          assert.equal(actual.threadId, task.original.threadId)
-          assert.equal(actual.workspacePath, task.original.workspacePath)
-          assert.equal(saved.attempt, 1)
-          assert.equal(saved.coordinatedResult.triggerTaskId, task === dev ? admin.id : dev.id)
-          assert.equal(saved.coordinatedResult.triggerAttempt, task === dev ? 0 : 1)
+        phase = 'result'
+        await sendOwner(CHANGE, 'handoff')
+        // No owner input or prepared action follows the second dispatch.
+        for (const [i, [id, target]] of [
+          ['operations-state', admin],
+          ['original-adaptation', dev],
+          ['original-retest', qa],
+        ].entries()) {
+          // The parent reads the real result and confirms both admission receipts
+          // before the specialist's execution can be judged against its own budget.
+          await until(
+            async () => (i === 0 ? admin.id : admissions[i - 1]?.target),
+            taskId => Boolean(taskId) && taskId === target.id,
+            `Accept ${id} on the expected specialist task`
+          )
+          await until(
+            async () => executions[i + 2],
+            value => value === id,
+            `Run ${id} once from the preceding result`,
+            uiTimeoutMs
+          )
         }
-        const source = task === admin ? repos.secondaryRepo : repos.primaryRepo
-        assert.equal(actual.workspaceKind, 'worktree')
-        assert.notEqual(await realpath(actual.workspacePath), await realpath(source))
-        const gitDir = (
-          await run('git', [
-            '-C',
-            actual.workspacePath,
-            'rev-parse',
-            '--path-format=absolute',
-            '--git-common-dir',
-          ])
-        ).stdout.trim()
-        assert.equal(await realpath(gitDir), await realpath(join(source, '.git')))
-        evidence.push({
-          taskId: task.id,
-          roleId: task.roleId,
-          threadId: actual.threadId,
-          workspace: actual.workspacePath,
-          root: saved.root,
-          attempt: saved.attempt ?? 0,
-        })
-      }
-      await run(process.execPath, [
-        '-e',
-        'require(process.argv[1])(require(process.argv[2]).render,require(process.argv[3]).read())',
-        join(evidence[2].workspace, 'test.cjs'),
-        join(evidence[1].workspace, 'site.cjs'),
-        join(evidence[0].workspace, 'admin.cjs'),
-      ])
-      await writeFile(
-        join(resultDir, 'issue-cross-batch-handoff.json'),
-        JSON.stringify(
-          { issueId: issue.id, parent, executions, admissions, tasks: evidence },
-          null,
-          2
+        await waitForReport(
+          FINAL,
+          'Report the completed cross-batch adaptation and original retest'
         )
-      )
+        assert.deepEqual(
+          admissions.map(item => [item.source, item.target]),
+          [
+            [admin.id, dev.id],
+            [dev.id, qa.id],
+          ]
+        )
+        const backend = row(admin)
+        assert.notEqual(backend.root, dev.root)
+        assert.equal(backend.intent.issueDelegationGrant.coordination.taskId, admin.id)
+        const evidence = []
+        for (const task of [admin, ...originals]) {
+          const saved = row(task)
+          const actual = await getTask(task.id)
+          assert.equal(actual.status, 'done')
+          assert.equal(saved.intent.sourceTaskId, parent)
+          assert.equal(saved.intent.targetDevice, site.device)
+          assert.equal(saved.intent.roleId, task.roleId)
+          assert.equal(saved.intent.issueDelegationGrant.coordination.taskId, task.id)
+          assert.equal(saved.pendingPreparedCoordination, undefined)
+          if (task !== admin) {
+            assert.equal(saved.root, task.root)
+            assert.equal(actual.threadId, task.original.threadId)
+            assert.equal(actual.workspacePath, task.original.workspacePath)
+            assert.equal(saved.attempt, 1)
+            assert.equal(saved.coordinatedResult.triggerTaskId, task === dev ? admin.id : dev.id)
+            assert.equal(saved.coordinatedResult.triggerAttempt, task === dev ? 0 : 1)
+          }
+          const source = task === admin ? repos.secondaryRepo : repos.primaryRepo
+          assert.equal(actual.workspaceKind, 'worktree')
+          assert.notEqual(await realpath(actual.workspacePath), await realpath(source))
+          const gitDir = (
+            await run(
+              'git',
+              [
+                '-C',
+                actual.workspacePath,
+                'rev-parse',
+                '--path-format=absolute',
+                '--git-common-dir',
+              ],
+              { timeout: uiTimeoutMs, windowsHide: true }
+            )
+          ).stdout.trim()
+          assert.equal(await realpath(gitDir), await realpath(join(source, '.git')))
+          evidence.push({
+            taskId: task.id,
+            roleId: task.roleId,
+            threadId: actual.threadId,
+            workspace: actual.workspacePath,
+            root: saved.root,
+            attempt: saved.attempt ?? 0,
+          })
+        }
+        await run(
+          process.execPath,
+          [
+            '-e',
+            'require(process.argv[1])(require(process.argv[2]).render,require(process.argv[3]).read())',
+            join(evidence[2].workspace, 'test.cjs'),
+            join(evidence[1].workspace, 'site.cjs'),
+            join(evidence[0].workspace, 'admin.cjs'),
+          ],
+          { timeout: uiTimeoutMs, windowsHide: true }
+        )
+        await writeFile(
+          join(resultDir, 'issue-cross-batch-handoff.json'),
+          JSON.stringify(
+            { issueId: issue.id, parent, executions, admissions, tasks: evidence },
+            null,
+            2
+          )
+        )
+      } finally {
+        phase = undefined
+      }
     },
   }
 }

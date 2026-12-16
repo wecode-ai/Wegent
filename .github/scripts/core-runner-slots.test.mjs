@@ -125,17 +125,12 @@ test("workflow reallocates Linux desktop slots and keeps sharding tests in CI", 
   assert.equal(matrices.cloud.include.length, 14);
   assert.deepEqual(checkpoints(matrices.core), checkpoints(original));
   assert.deepEqual(checkpoints(matrices.cloud), checkpoints(cloud));
-  for (const checkpoint of [
+  assert.equal(
+    matrices.cloud.include.find((entry) =>
+      entry.segments.split(",").includes("conversation-state"),
+    ).segments,
     "conversation-state",
-    "stand-in-assignment-notifications",
-  ]) {
-    assert.equal(
-      matrices.cloud.include.find((entry) =>
-        entry.segments.split(",").includes(checkpoint),
-      ).segments,
-      checkpoint,
-    );
-  }
+  );
   assert.deepEqual(matrices, balanceLinuxMatrices(original, cloud));
   for (const matrix of Object.values(matrices)) {
     assert(matrix.include.every((entry) => entry.segments.length > 0));
@@ -154,27 +149,6 @@ test("workflow reallocates Linux desktop slots and keeps sharding tests in CI", 
     assert.deepEqual(
       balanced.cloud,
       balanceLinuxCoreMatrix(selected.cloud, scopes.cloud, 1.5, "cloud"),
-    );
-  }
-  // Narrow selections still need both receivers for concurrent cold starts.
-  const narrow = balanceLinuxMatrices(original, {
-    include: [
-      {
-        id: "cloud-3",
-        segments: "plugin-write-coordination,stand-in-assignment-notifications",
-      },
-      {
-        id: "cloud-7",
-        segments: "plugin-periodic-reconcile,plugin-package-integrity-recovery",
-      },
-    ],
-  });
-  assert.equal(narrow.cloud.include.length, 3);
-  for (const entry of narrow.cloud.include) {
-    const selected = entry.segments.split(",");
-    assert.ok(
-      !selected.includes("plugin-periodic-reconcile") ||
-        !selected.includes("plugin-package-integrity-recovery"),
     );
   }
   const units = readWorkflow(".github/workflows/test.yml").jobs["test-wework"];

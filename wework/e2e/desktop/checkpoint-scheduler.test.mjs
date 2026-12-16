@@ -130,6 +130,7 @@ for (const checkpoint of [
   'runtime-load-performance',
   'cloud-model-recovery',
   'stand-in-cloud-device',
+  'stand-in-assignment-notifications',
 ]) {
   test(`isolates ${checkpoint} from other Electron workloads`, async () => {
     const started = []
