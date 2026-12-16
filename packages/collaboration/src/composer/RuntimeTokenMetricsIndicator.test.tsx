@@ -44,18 +44,16 @@ async function render(snapshot: RuntimeTokenMetricsSnapshot) {
   );
 }
 
-async function renderInComposer(snapshot: RuntimeTokenMetricsSnapshot) {
+async function renderEnglish(snapshot: RuntimeTokenMetricsSnapshot) {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () =>
     root!.render(
-      <div data-testid="project-chat-composer" data-composer-anchor="true">
-        <RuntimeTokenMetricsIndicator
-          snapshot={snapshot}
-          translate={createCollaborationTranslator("zh-CN")}
-        />
-      </div>,
+      <RuntimeTokenMetricsIndicator
+        snapshot={snapshot}
+        translate={createCollaborationTranslator("en")}
+      />,
     ),
   );
 }
@@ -142,12 +140,31 @@ it("shows token details only in the popover", async () => {
   expect(query("runtime-token-summary")?.textContent).not.toContain("26.9m");
 });
 
-it("anchors the popover to the enclosing composer surface", async () => {
-  await renderInComposer(baseSnapshot);
+it("opens above the metric trigger aligned to the end", async () => {
+  await render(baseSnapshot);
   await act(async () => query("runtime-token-metrics-trigger")!.click());
 
   const popover = query("runtime-token-metrics-popover");
   expect(popover).not.toBeNull();
   expect(popover?.getAttribute("data-side")).toBe("top");
   expect(popover?.getAttribute("data-align")).toBe("end");
+});
+
+it("keeps the English summary and popover copy concise", async () => {
+  await renderEnglish(baseSnapshot);
+
+  expect(query("runtime-token-summary")?.textContent).toBe(
+    "~32 tok/s · 99% cache hit",
+  );
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+
+  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
+    "Latest call",
+  );
+  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
+    "About 32 tok/s",
+  );
+  expect(query("runtime-token-metrics-note")?.textContent).toBe(
+    "Estimated over the last second.",
+  );
 });
