@@ -157,12 +157,13 @@ export async function verifyBrowserBoundariesAndBookmarks({
     timeoutMs,
   })
 
-  await run('browser_navigate', {
-    tabId: bmTab.tabId,
-    documentId: bmTab.documentId,
-    url: bookmarkUrlB,
-    timeoutMs: 8_000,
-  })
+  await control.command('submit', BROWSER_INPUT, { value: bookmarkUrlB })
+  await waitForValue(
+    () => run('browser_tab', { tabId: bmTab.tabId }),
+    tab => Boolean(tab?.documentId) && tab.documentId !== bmTab.documentId && !tab.loading,
+    'Temporary bookmark tab did not commit navigation to second page',
+    timeoutMs
+  )
   await waitForInputValue(
     control,
     bookmarkUrlB,
