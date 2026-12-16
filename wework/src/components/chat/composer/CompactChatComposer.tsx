@@ -374,7 +374,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
 
     const canExpandInput = explicitLineCount > 4 || (geometry?.elements[0]?.scrollHeight ?? 0) > 124
     const showRuntimeTokenMetrics = Boolean(
-      runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && composerWidth >= 680
+      runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && composerWidth >= 640
     )
 
     const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (

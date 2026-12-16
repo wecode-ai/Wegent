@@ -94,7 +94,7 @@ export interface ComposerToolbarProps {
 }
 
 const COMPACT_TOOLBAR_WIDTH = 475
-const LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH = 680
+const LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH = 640
 
 export function ComposerToolbar({
   translate: t,

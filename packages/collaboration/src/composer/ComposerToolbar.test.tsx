@@ -63,7 +63,7 @@ test("hides secondary status actions before hiding the model selector", () => {
       ),
     );
 
-  setWidth(710);
+  setWidth(670);
   expect(
     container.querySelector('[data-testid="status-action"]'),
   ).not.toBeNull();
@@ -76,7 +76,7 @@ test("hides secondary status actions before hiding the model selector", () => {
       ?.getAttribute("data-low-priority-status-actions"),
   ).toBe("visible");
 
-  setWidth(679);
+  setWidth(639);
   expect(container.querySelector('[data-testid="status-action"]')).toBeNull();
   expect(
     container.querySelector('[data-testid="model-action"]'),
@@ -88,7 +88,7 @@ test("hides secondary status actions before hiding the model selector", () => {
   ).toBe("hidden");
 
   // Back above the threshold: the status action returns.
-  setWidth(710);
+  setWidth(670);
   expect(
     container.querySelector('[data-testid="status-action"]'),
   ).not.toBeNull();
