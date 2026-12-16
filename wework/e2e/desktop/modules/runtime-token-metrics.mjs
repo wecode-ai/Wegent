@@ -21,6 +21,14 @@ import {
 
 const PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS'
 const COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_DONE'
+const SECOND_PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND'
+const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND_DONE'
+// A rendered measurement, for example "~48 tok/s · 缓存命中 0%". The speed has to
+// be a real number so a broken delta path cannot pass on the cache label alone.
+const MEASURED_SPEED = /~\d+(?:\.\d+)? tok\/s/
+// The fixture reports 4,096 input tokens with no cached tokens, so the cache
+// rate must be exactly 0% and the cached count exactly 0.
+const COLD_CACHE = /(?:缓存命中|cache) 0%/
 const TRIGGER = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-token-metrics-trigger"]`
 const SUMMARY = `${TRIGGER} [data-testid^="runtime-token-summary"]`
 const POPOVER = '[data-testid="runtime-token-metrics-popover"]'
@@ -42,13 +50,19 @@ export function createRuntimeTokenMetricsChecks({
       .runtimeTokenMetricsEnabled
   return {
     async handleModelRequest(body, response, id) {
-      if (!latestModelInputText(body).includes(PROMPT)) return false
-      const stream = streamingEvents(id, COMPLETION, 'final_answer')
+      const prompt = latestModelInputText(body)
+      const completion = prompt.includes(SECOND_PROMPT)
+        ? SECOND_COMPLETION
+        : prompt.includes(PROMPT)
+          ? COMPLETION
+          : null
+      if (!completion) return false
+      const stream = streamingEvents(id, completion, 'final_answer')
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       response.flushHeaders()
       response.write(sse(stream.start))
       // Spread the deltas over time so the trailing speed window has real data.
-      for (const chunk of COMPLETION.match(/.{1,8}/g) ?? []) {
+      for (const chunk of completion.match(/.{1,8}/g) ?? []) {
         response.write(sse(textDeltaEvents(stream.itemId, chunk)))
         await new Promise(resolve => setTimeout(resolve, 20))
       }
@@ -73,11 +87,12 @@ export function createRuntimeTokenMetricsChecks({
       )
       const summary = await waitForValue(
         () => control.command('getText', SUMMARY),
-        text => /tok\/s|缓存命中|cache/i.test(text),
-        'The runtime metrics indicator never rendered a measurement',
+        text => MEASURED_SPEED.test(text) && COLD_CACHE.test(text),
+        'The runtime metrics indicator never rendered a measured speed and cache rate',
         uiTimeoutMs
       )
-      assert.match(summary, /tok\/s|缓存命中|cache/i)
+      assert.match(summary, MEASURED_SPEED)
+      assert.match(summary, COLD_CACHE, 'The reported cache rate was not the expected 0%')
 
       await control.command('click', TRIGGER)
       await waitForSnapshot(
@@ -86,7 +101,12 @@ export function createRuntimeTokenMetricsChecks({
         'The runtime metrics popover did not open',
         uiTimeoutMs
       )
-      const popover = await control.command('getText', POPOVER)
+      const popover = await waitForValue(
+        () => control.command('getText', POPOVER),
+        text => MEASURED_SPEED.test(text) || /~\d/.test(text),
+        'The popover did not show a measured output speed',
+        uiTimeoutMs
+      )
       assert.match(popover, /输出速度|Output speed/, 'The popover omitted output speed')
       assert.match(popover, /缓存读取|Cache read/, 'The popover omitted cached input tokens')
       await control.command('press', 'body', { key: 'Escape' })
@@ -98,7 +118,9 @@ export function createRuntimeTokenMetricsChecks({
       )
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
       // The settled snapshot must survive the popover interaction.
-      assert.match(await control.command('getText', SUMMARY), /tok\/s|缓存命中|cache/i)
+      const settled = await control.command('getText', SUMMARY)
+      assert.match(settled, MEASURED_SPEED, 'The settled summary lost its speed')
+      assert.match(settled, COLD_CACHE, 'The settled summary lost its cache rate')
 
       // The metric is the lowest-priority composer chrome: it hides in a narrow
       // composer and comes back once the window widens again.
@@ -167,12 +189,25 @@ export function createRuntimeTokenMetricsChecks({
         true,
         'Re-enabling the metric display did not persist to disk'
       )
+      // Disabling cleared the snapshots, so restoration needs a fresh measured
+      // turn before the indicator can render anything.
+      await openNewChatWithE2EModel(control, uiTimeoutMs)
+      await control.command('fill', COMPOSER_SELECTOR, { value: SECOND_PROMPT })
+      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
       await waitForSnapshot(
         control,
         summaryVisible,
         'Re-enabling the preference did not restore the runtime metrics indicator',
         uiTimeoutMs
       )
+      const restored = await waitForValue(
+        () => control.command('getText', SUMMARY),
+        text => MEASURED_SPEED.test(text) && COLD_CACHE.test(text),
+        'The indicators did not measure again after the preference was re-enabled',
+        uiTimeoutMs
+      )
+      assert.match(restored, MEASURED_SPEED)
+      assert.match(restored, COLD_CACHE)
     },
   }
 }

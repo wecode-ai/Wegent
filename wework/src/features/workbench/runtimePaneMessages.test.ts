@@ -687,6 +687,51 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantSettled).toHaveBeenCalledWith('provisional-turn', 'succeeded')
   })
 
+  test('attributes renamed completion usage to the lifecycle turn', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantUsageUpdated = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantUsageUpdated,
+    })
+
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'provisional-turn',
+      deviceId: 'device-1',
+    })
+    handlers.onChatDone?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'canonical-turn',
+      deviceId: 'device-1',
+      result: {
+        contextUsage: {
+          total: {
+            totalTokens: 120,
+            inputTokens: 100,
+            cachedInputTokens: 80,
+            outputTokens: 20,
+            reasoningOutputTokens: 0,
+          },
+          last: {
+            totalTokens: 120,
+            inputTokens: 100,
+            cachedInputTokens: 80,
+            outputTokens: 20,
+            reasoningOutputTokens: 0,
+          },
+          modelContextWindow: 100_000,
+        },
+      },
+    })
+
+    expect(onAssistantUsageUpdated).toHaveBeenCalledTimes(1)
+    expect(onAssistantUsageUpdated.mock.calls[0][0]).toBe('provisional-turn')
+  })
+
   test('ignores a canonical start that arrives after its aliased turn settled', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

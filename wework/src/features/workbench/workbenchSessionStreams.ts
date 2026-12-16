@@ -149,6 +149,24 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     if (!runtimeTokenMetricsTaskHasListeners(address)) return null
     return task.turnId
   }
+  /**
+   * A tab that takes over an already started stream never sees the opening
+   * start callback, so it has to take a reference on first contact. Otherwise
+   * closing the previous tab would clear metrics for a turn that is still
+   * streaming here.
+   */
+  const adoptTokenMetricsTask = (
+    address: RuntimeTaskAddress
+  ): SharedTokenMetricTask | undefined => {
+    if (!runtimeTokenMetricsCollectionEnabled()) return undefined
+    const key = runtimeConversationKey(address)
+    const task = sharedTokenMetricTasks.get(key)
+    if (!task) return undefined
+    // Steady-state deltas hit this on every callback, so skip the bookkeeping
+    // once this tab already holds a reference.
+    if (!retainedMetricKeys.has(key)) acquireSharedTokenMetricTask(address, retainedMetricKeys)
+    return task
+  }
   const handlers: RuntimeConversationStreamHandlers = {
     onMessageAction: (...args) => {
       if (owner.isHeld()) owner.operations.applyCanonicalRuntimeAction(...args)
@@ -181,11 +199,13 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onAssistantOutputDelta: (address, turnId, output) => {
       if (!owner.isHeld()) return
+      adoptTokenMetricsTask(address)
       if (activeTokenMetricsTurn(address) === turnId)
         recordRuntimeTokenOutput({ address, turnId }, output)
     },
     onAssistantGenerationStarted: (address, turnId) => {
       if (!owner.isHeld()) return
+      adoptTokenMetricsTask(address)
       if (activeTokenMetricsTurn(address) === turnId)
         resetRuntimeTokenMetricsOutputWindow({ address, turnId })
     },
@@ -232,13 +252,14 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       // with the active turn, so this path only keeps the baseline for the next
       // model call while no turn is active.
       if (runtimeTokenMetricsCollectionEnabled()) {
-        const task = sharedTokenMetricTasks.get(runtimeConversationKey(address))
+        const task = adoptTokenMetricsTask(address)
         if (task && !activeTokenMetricsTurn(address)) task.baselineUsage = usage
       }
       owner.operations.updateCanonicalRuntimeContextUsage(address, usage)
     },
     onAssistantUsageUpdated: (address, turnId, usage) => {
       if (!owner.isHeld()) return
+      adoptTokenMetricsTask(address)
       if (activeTokenMetricsTurn(address) === turnId)
         recordRuntimeTokenUsage({ address, turnId }, usage)
     },

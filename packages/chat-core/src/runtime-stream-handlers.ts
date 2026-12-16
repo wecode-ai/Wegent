@@ -688,12 +688,16 @@ export function createRuntimeTaskStreamHandlers(
         blockCount: blocks?.length ?? 0,
       });
       const allowProviderAlias = !payload.task?.executionState;
-      startAssistantTurn(
-        resolveLifecycleTurnId(identity.subtaskId, allowProviderAlias),
+      const lifecycleTurnId = resolveLifecycleTurnId(
+        identity.subtaskId,
+        allowProviderAlias,
       );
+      startAssistantTurn(lifecycleTurnId);
       if (payload.result.contextUsage) {
+        // Usage belongs to the same lifecycle identity that started the turn,
+        // or the identity check in the consumer drops it.
         handlers.onAssistantUsageUpdated?.(
-          identity.subtaskId,
+          lifecycleTurnId,
           payload.result.contextUsage,
         );
         handlers.onContextUsageUpdated?.(payload.result.contextUsage);
