@@ -49,9 +49,13 @@ export function useRuntimeTaskLifecycleReadStore() {
   return store
 }
 
-export function useRuntimeTaskSidebarSnapshot() {
+export function useRuntimeTaskSidebarSnapshot(enabled = true) {
   const store = useRuntimeTaskLifecycleReadStore()
-  return useSyncExternalStore(store.subscribe, store.getSidebarSnapshot, store.getSidebarSnapshot)
+  return useSyncExternalStore(
+    enabled ? store.subscribe : subscribeIdleResource,
+    store.getSidebarSnapshot,
+    store.getSidebarSnapshot
+  )
 }
 
 export function useRuntimeTaskLifecycle(

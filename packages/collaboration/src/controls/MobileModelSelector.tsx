@@ -7,6 +7,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import { useCollaborationPortalTheme } from '../theme'
 import { DialogSurface } from './DialogSurface'
 import { ModelAutomaticReasoningOption } from './ModelAutomaticReasoningOption'
+import type { PersistentModeControl } from './PersistentModeButton'
 import { TextField as ControlInput } from './TextField'
 import {
   modelProviderId,
@@ -30,6 +31,7 @@ interface MobileModelSelectorProps {
   controlsBelowModels: ModelControlConfig[]
   renderMobileControlSection(control: ModelControlConfig): ReactNode
   supportsReasoningControl: boolean
+  persistentMode?: PersistentModeControl
   familyGroups: ReturnType<typeof groupModelsByFamily>
   activeGroup: ReturnType<typeof groupModelsByFamily>[number] | null | undefined
   activateMobileFamily(id: string): void
@@ -52,6 +54,7 @@ export function MobileModelSelector({
   controlsBelowModels,
   renderMobileControlSection,
   supportsReasoningControl,
+  persistentMode,
   familyGroups,
   activeGroup,
   activateMobileFamily,
@@ -130,7 +133,9 @@ export function MobileModelSelector({
         <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-5">
           <div className="mb-5 shrink-0 space-y-4">
             {controlsAboveFamilies.map(renderMobileControlSection)}
-            {!supportsReasoningControl && <ModelAutomaticReasoningOption translate={t} />}
+            {!supportsReasoningControl && (
+              <ModelAutomaticReasoningOption translate={t} persistentMode={persistentMode} />
+            )}
           </div>
 
           <div className="scrollbar-none -mx-5 mb-5 shrink-0 overflow-x-auto px-5">

@@ -3,7 +3,13 @@ import { controlOption } from '../controls/recipes'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
 import { Check, Search } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
-import { getModelDisplayLabel, getModelUiMetadata, groupModelsByFamily } from '../controls/model-ui'
+import {
+  getModelDisplayLabel,
+  getModelUiMetadata,
+  groupModelsByFamily,
+  modelSelectionKey,
+} from '../controls/model-ui'
+import { modelProviderId } from '../controls/model-selector-utils'
 import type { CollaborationTranslate } from '../i18n'
 
 export interface SlashModelMenuProps {
@@ -22,10 +28,6 @@ export interface SlashModelMenuProps {
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   onClose: () => void
   getCompatibilityDisabledMessage: (model: UnifiedModel) => string | undefined
-}
-
-function modelKey(model: UnifiedModel): string {
-  return `${model.type}:${model.name}`
 }
 
 function modelUiText(model: UnifiedModel): Record<string, unknown> {
@@ -98,9 +100,22 @@ export function SlashModelMenu({
     () => groupModelsByFamily(models).flatMap(group => group.models),
     [models]
   )
-  const filteredModels = useMemo(
-    () => filterModels(orderedModels, query, selectedModelOptions, resolveLabel),
-    [orderedModels, query, resolveLabel, selectedModelOptions]
+  const filteredModelIndex = useMemo(() => {
+    const filtered = filterModels(orderedModels, query, selectedModelOptions, resolveLabel)
+    const entries = filtered.map(model => ({ model, key: modelSelectionKey(model) }))
+    const indexByKey = new Map<string, number>()
+    const modelByKey = new Map<string, UnifiedModel>()
+    entries.forEach(({ model, key }, index) => {
+      if (!indexByKey.has(key)) {
+        indexByKey.set(key, index)
+        modelByKey.set(key, model)
+      }
+    })
+    return { entries, indexByKey, modelByKey }
+  }, [orderedModels, query, resolveLabel, selectedModelOptions])
+  const selectedModelKey = useMemo(
+    () => (selectedModel ? modelSelectionKey(selectedModel) : null),
+    [selectedModel]
   )
 
   function handleSelect(model: UnifiedModel) {
@@ -115,7 +130,7 @@ export function SlashModelMenu({
     <div data-testid="slash-model-menu" className={className}>
       <Combobox<string>
         open
-        value={selectedModel ? modelKey(selectedModel) : null}
+        value={selectedModelKey}
         query={query}
         filter={false}
         autoHighlight="always"
@@ -126,10 +141,10 @@ export function SlashModelMenu({
           }
         }}
         onHighlight={next =>
-          onSelectedIndexChange(filteredModels.findIndex(model => modelKey(model) === next))
+          onSelectedIndexChange(next ? (filteredModelIndex.indexByKey.get(next) ?? -1) : -1)
         }
         onValueChange={next => {
-          const model = filteredModels.find(model => modelKey(model) === next)
+          const model = next ? filteredModelIndex.modelByKey.get(next) : undefined
           if (model && !model.compatibilityDisabled) handleSelect(model)
         }}
         onOpenChange={next => {
@@ -147,26 +162,26 @@ export function SlashModelMenu({
           />
         </label>
 
-        {filteredModels.length > 0 ? (
+        {filteredModelIndex.entries.length > 0 ? (
           <ComboboxList
             aria-label={searchPlaceholder}
             data-testid="slash-model-list"
             className="py-1"
           >
-            {filteredModels.map(model => {
-              const selected =
-                model.name === selectedModel?.name && model.type === selectedModel?.type
+            {filteredModelIndex.entries.map(({ model, key }) => {
+              const selected = key === selectedModelKey
               const disabledMessage = getCompatibilityDisabledMessage(model)
               const disabled = Boolean(model.compatibilityDisabled)
               const description = disabledMessage || modelDescription(model, resolveLabel)
 
               return (
                 <ComboboxItem
-                  key={modelKey(model)}
+                  key={key}
                   render={<button type="button" />}
-                  value={modelKey(model)}
+                  value={key}
                   label={getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
                   data-testid={`slash-model-option-${model.name}`}
+                  data-model-provider-id={modelProviderId(model)}
                   aria-disabled={disabled}
                   title={disabledMessage}
                   onClick={() => {

@@ -323,7 +323,7 @@ export function ComposerToolbar({
                 <span className="h-3.5 w-3.5 rounded-sm bg-current" aria-hidden="true" />
               </ControlButton>
             </Tooltip>
-          ) : isStreaming && canSend ? (
+          ) : isStreaming && canSend && followUpBehavior !== 'send-only' ? (
             <ComposerSendGroup>
               <ComposerSendButton
                 label={primaryBusyLabel}
