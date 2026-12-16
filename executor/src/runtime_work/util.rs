@@ -393,10 +393,15 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
     };
     if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(stored_origin) {
         // An Issue continuation retains the original host-selected result recipient.
-        if let Some(report) = runtime_handle.pointer("/executionRequest/standInReportTo") {
-            request
-                .extra
-                .insert("standInReportTo".into(), report.clone());
+        match runtime_handle.pointer("/executionRequest/standInReportTo") {
+            Some(report) => {
+                request
+                    .extra
+                    .insert("standInReportTo".into(), report.clone());
+            }
+            None => {
+                request.extra.remove("standInReportTo");
+            }
         }
     }
     if matches!(
@@ -1440,7 +1445,6 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("standInReportTo");
-        request.extra.remove("standInReportTo");
         restore_origin(&mut request, &handle);
         assert!(!request.extra.contains_key("standInReportTo"));
     }

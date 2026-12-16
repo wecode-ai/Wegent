@@ -911,6 +911,20 @@ async fn accepted_assignment_is_not_revalidated_when_multiple_roles_match() {
         error.code, "cloud_unavailable",
         "Reassignment must revalidate"
     );
+    // A higher-priority role tombstone must not short-circuit an eligible lower-priority role.
+    let tombstone_task = handler.stand_in_task_id(&configs[0], &reassigned);
+    handler
+        .store
+        .mark_deleted_archived_task_ids([tombstone_task])
+        .unwrap();
+    let error = handler
+        .start_cloud_assignment_attempt(&configs, &reassigned, false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code, "cloud_unavailable",
+        "High-priority tombstone must not skip eligibility check for other matching roles"
+    );
 }
 
 #[tokio::test]

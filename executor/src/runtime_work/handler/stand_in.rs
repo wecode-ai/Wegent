@@ -758,28 +758,25 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let matched = super::personal_stand_in::match_personal_roles(configs, issue);
-        if matched.roles.is_empty() {
+        if matched.automatic_role.is_none() {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
         // A concurrent dispatch can finish while we wait for the issue gate.
         // Check the actual owner before consulting per-role history and tombstones:
         // eligibility at assignment time can differ from today's role priority.
-        let handled_role = (matched.roles.len() > 1)
-            .then(|| {
-                self.store
-                    .accepted_matching_role(&matched.roles, issue, binding)
+        let handled_role = if matched.roles.len() > 1 {
+            self.store
+                .accepted_matching_role(&matched.roles, issue, binding)
+        } else {
+            matched.automatic_role.filter(|role| {
+                self.stand_in_assignment_is_handled(
+                    role,
+                    &self.stand_in_task_id(role, issue),
+                    binding,
+                )
             })
-            .flatten()
-            .or_else(|| {
-                matched.automatic_role.filter(|role| {
-                    self.stand_in_assignment_is_handled(
-                        role,
-                        &self.stand_in_task_id(role, issue),
-                        binding,
-                    )
-                })
-            });
+        };
         if let Some(role) = handled_role {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
             // A caller that queued intent before waiting must settle its binding.
@@ -828,6 +825,21 @@ impl RuntimeWorkRpcHandler {
             }));
             return Ok(());
         };
+        if matched.roles.len() > 1
+            && self.stand_in_assignment_is_handled(
+                eligible_role,
+                &self.stand_in_task_id(eligible_role, issue),
+                binding,
+            )
+        {
+            self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
+            return if has_dispatch_intent {
+                self.reconcile_accepted_stand_in_binding(eligible_role, issue, binding)
+                    .await
+            } else {
+                Ok(())
+            };
+        }
         let existing = self
             .runtime_http(
                 reqwest::Method::GET,

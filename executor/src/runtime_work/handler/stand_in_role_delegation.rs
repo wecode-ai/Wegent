@@ -1260,66 +1260,78 @@ impl RuntimeWorkRpcHandler {
                 (guard, settings, issue, allowed)
             } else {
                 // Verify cloud/mention Issue access without holding the account processing gate;
-                // retry if the gate was contended so the verified Issue snapshot stays current.
-                loop {
-                    if creates_branch
-                        && store
-                            .stand_in_role_cancellation(&identity.task_id, identity.user)
-                            .map_err(super::stand_in::settings_error)?
-                            .is_some()
-                    {
-                        return Err(AppIpcError::new(
-                            "delegation_cancelled",
-                            "This branch was cancelled",
-                        ));
-                    }
-                    let initial_settings = store
-                        .personal_stand_in(identity.user, &self.device_id)
-                        .map_err(super::stand_in::settings_error)?;
-                    let (issue, allowed) = self
-                        .validate_issue_task_source(
-                            &store,
-                            &actor,
-                            &initial_settings,
-                            identity.user,
-                            None,
-                        )
-                        .await?;
-                    let Ok(guard) = gate.try_lock() else {
-                        drop(gate.lock().await);
-                        continue;
-                    };
-                    if creates_branch
-                        && store
-                            .stand_in_role_cancellation(&identity.task_id, identity.user)
-                            .map_err(super::stand_in::settings_error)?
-                            .is_some()
-                    {
-                        return Err(AppIpcError::new(
-                            "delegation_cancelled",
-                            "This branch was cancelled",
-                        ));
-                    }
-                    let settings = store
-                        .personal_stand_in(identity.user, &self.device_id)
-                        .map_err(super::stand_in::settings_error)?;
-                    if settings["version"] != initial_settings["version"] {
-                        return Err(role_settings_changed());
-                    }
-                    if !self
-                        .store
-                        .read_task(&actor.local_task_id, |link| {
-                            !matches!(link.status.as_str(), "archived" | "cancelled")
-                                && link.runtime_handle["origin"] == actor.runtime_handle["origin"]
-                                && link.runtime_handle["executionRequest"]
-                                    == actor.runtime_handle["executionRequest"]
-                        })
-                        .unwrap_or(false)
-                    {
-                        return Err(denied());
-                    }
-                    break (Some(guard), settings, issue, allowed);
-                }
+                // serialize per-user cloud revalidation inside a bounded budget so concurrent
+                // delegations stay O(N) instead of triggering O(N^2) stampedes on contention.
+                let verify_gate =
+                    self.task_send_gate(&format!("stand-in-verify:{}", identity.user));
+                role_issue_budget(None)
+                    .read(&actor.local_task_id, "verify_issue_delegation", async {
+                        let _verify = verify_gate.lock().await;
+                        loop {
+                            if gate.try_lock().is_err() {
+                                drop(gate.lock().await);
+                            }
+                            if creates_branch
+                                && store
+                                    .stand_in_role_cancellation(&identity.task_id, identity.user)
+                                    .map_err(super::stand_in::settings_error)?
+                                    .is_some()
+                            {
+                                return Err(AppIpcError::new(
+                                    "delegation_cancelled",
+                                    "This branch was cancelled",
+                                ));
+                            }
+                            let initial_settings = store
+                                .personal_stand_in(identity.user, &self.device_id)
+                                .map_err(super::stand_in::settings_error)?;
+                            let (issue, allowed) = self
+                                .validate_issue_task_source(
+                                    &store,
+                                    &actor,
+                                    &initial_settings,
+                                    identity.user,
+                                    None,
+                                )
+                                .await?;
+                            let Ok(guard) = gate.try_lock() else {
+                                drop(gate.lock().await);
+                                continue;
+                            };
+                            if creates_branch
+                                && store
+                                    .stand_in_role_cancellation(&identity.task_id, identity.user)
+                                    .map_err(super::stand_in::settings_error)?
+                                    .is_some()
+                            {
+                                return Err(AppIpcError::new(
+                                    "delegation_cancelled",
+                                    "This branch was cancelled",
+                                ));
+                            }
+                            let settings = store
+                                .personal_stand_in(identity.user, &self.device_id)
+                                .map_err(super::stand_in::settings_error)?;
+                            if settings["version"] != initial_settings["version"] {
+                                return Err(role_settings_changed());
+                            }
+                            if !self
+                                .store
+                                .read_task(&actor.local_task_id, |link| {
+                                    !matches!(link.status.as_str(), "archived" | "cancelled")
+                                        && link.runtime_handle["origin"]
+                                            == actor.runtime_handle["origin"]
+                                        && link.runtime_handle["executionRequest"]
+                                            == actor.runtime_handle["executionRequest"]
+                                })
+                                .unwrap_or(false)
+                            {
+                                return Err(denied());
+                            }
+                            return Ok((Some(guard), settings, issue, allowed));
+                        }
+                    })
+                    .await?
             };
             if has_prepare_after || issue_scope::trusted_issue_dispatch(&actor, caller_command) {
                 validate_coordination_assignment(&actor, &issue)?;

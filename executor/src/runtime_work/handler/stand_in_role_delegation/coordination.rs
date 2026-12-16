@@ -460,6 +460,7 @@ impl RuntimeWorkRpcHandler {
             let authority = issue_scope::history_authority(actor, &issue);
             Ok::<_, AppIpcError>((settings, authority, issue))
         };
+        let verify_gate = (!local).then(|| self.task_send_gate(&format!("stand-in-verify:{user}")));
         role_issue_budget(None)
             .read(&actor.local_task_id, "verify_issue_activation", async {
                 // Local assignment reads are synchronous. Preserve the FIFO position of
@@ -472,7 +473,19 @@ impl RuntimeWorkRpcHandler {
                 }
                 // Never wait for a cloud response under either gate. A contended
                 // gate invalidates the preceding proof, including on a replay.
+                // Serialize per-user cloud revalidation so concurrent activations stay O(N).
+                let _verify = verify_gate
+                    .as_ref()
+                    .expect("cloud verify gate")
+                    .lock()
+                    .await;
                 loop {
+                    if gate.try_lock().is_err() {
+                        drop(gate.lock().await);
+                    }
+                    if self.turn_queue_operation.try_lock().is_err() {
+                        drop(self.turn_queue_operation.lock().await);
+                    }
                     let (settings, authority, issue) = verify().await?;
                     let Ok(processing) = gate.try_lock() else {
                         drop(gate.lock().await);

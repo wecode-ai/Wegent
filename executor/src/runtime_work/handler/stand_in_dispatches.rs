@@ -32,21 +32,43 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(Vec::new());
         }
-        let matching = if manual {
-            configs.iter().collect()
+        let pending: Vec<&Value> = if manual {
+            configs
+                .iter()
+                // Admit new work only on its selected device. Existing reservations
+                // remain eligible; a rejected repeat cannot replace an older intent.
+                .filter(|config| self.stand_in_issue_runs_here(config, issue))
+                .filter(|config| {
+                    let task_id = self.stand_in_task_id(config, issue);
+                    !self.stand_in_assignment_is_handled(config, &task_id, binding)
+                })
+                .collect()
         } else {
-            super::personal_stand_in::automatic_assignment_roles(configs, issue)
+            let matched = super::personal_stand_in::match_personal_roles(configs, issue);
+            if matched.roles.len() > 1
+                && self
+                    .store
+                    .accepted_matching_role(&matched.roles, issue, binding)
+                    .is_some()
+            {
+                return Ok(Vec::new());
+            }
+            // Do not fall back to lower-priority roles before `/assignments` checks
+            // `enabledAfter`: otherwise a remote-device or tombstoned higher-priority
+            // role would queue a durable single-role intent for a lower-priority role.
+            matched
+                .automatic_role
+                .filter(|config| {
+                    self.stand_in_issue_runs_here(config, issue)
+                        && !self.stand_in_assignment_is_handled(
+                            config,
+                            &self.stand_in_task_id(config, issue),
+                            binding,
+                        )
+                })
+                .into_iter()
+                .collect()
         };
-        let pending: Vec<&Value> = matching
-            .into_iter()
-            // Admit new work only on its selected device. Existing reservations
-            // remain eligible; a rejected repeat cannot replace an older intent.
-            .filter(|config| self.stand_in_issue_runs_here(config, issue))
-            .filter(|config| {
-                let task_id = self.stand_in_task_id(config, issue);
-                !self.stand_in_assignment_is_handled(config, &task_id, binding)
-            })
-            .collect();
         if pending.is_empty() {
             return Ok(Vec::new());
         }

@@ -53,14 +53,22 @@ pub(super) fn verified_issue_membership(
     if !next["followupRequestId"].is_string()
         || next["roleId"] == "@primary"
         || previous.get("ownerDelegationGrant").is_some()
+        || previous["issueDelegationGrant"]
+            .get("coordination")
+            .is_some_and(|value| !value.is_null())
         || next["roleDelegation"]["team"] == true
         || next["roleDelegation"]["ancestors"] != json!([next["sourceTaskId"]])
         || next["roleDelegation"]["roles"] != json!([scope["standInId"], next["roleId"]])
         || membership["taskId"] != id
+        || !membership["operations"]
+            .as_array()
+            .is_some_and(|ops| !ops.is_empty() && ops.iter().all(|op| op.is_string()))
         || scope["userId"] != user
         || scope["runtimeTaskId"] != next["sourceTaskId"]
         || scope["deviceId"] != next["sourceDevice"]
-        || !scope["humanAssignmentId"].is_string()
+        || !scope["humanAssignmentId"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
         || grant["userId"] != user
         || grant["root"] != next["roleDelegation"]["root"]
         || grant["rootTaskId"] != next["sourceTaskId"]
@@ -135,11 +143,36 @@ mod tests {
                 "scope":{"userId":7,"deviceId":"desktop","runtimeTaskId":"parent",
                     "standInId":"owner","humanAssignmentId":"assigned","projectStore":"cloud",
                     "cloudProjectId":"project","loopItemId":"issue"}}});
-        for key in ["taskId", "scope"] {
-            let mut changed = next.clone();
-            changed["issueDelegationGrant"]["coordination"][key] = json!("other");
+        for invalid in [
+            {
+                let mut changed = next.clone();
+                changed["issueDelegationGrant"]["coordination"]["taskId"] = json!("other");
+                changed
+            },
+            {
+                let mut changed = next.clone();
+                changed["issueDelegationGrant"]["coordination"]["scope"] = json!("other");
+                changed
+            },
+            {
+                let mut changed = next.clone();
+                changed["issueDelegationGrant"]["coordination"]["scope"]["humanAssignmentId"] =
+                    json!("");
+                changed
+            },
+            {
+                let mut changed = next.clone();
+                changed["issueDelegationGrant"]["coordination"]["operations"] = json!("continue");
+                changed
+            },
+            {
+                let mut changed = next.clone();
+                changed["issueDelegationGrant"]["coordination"]["operations"] = json!([]);
+                changed
+            },
+        ] {
             assert!(matches!(
-                reserve(&changed, 1),
+                reserve(&invalid, 1),
                 Err(TaskRuntimeError::VersionConflict)
             ));
         }
@@ -156,6 +189,28 @@ mod tests {
             reserve(&changed, 2),
             Err(TaskRuntimeError::VersionConflict)
         ));
+        // Once coordination membership is bound, later turns cannot rebind assignment or widen operations.
+        for mutation in [
+            {
+                let mut rebound = next.clone();
+                rebound["followupRequestId"] = json!("rebind-turn");
+                rebound["issueDelegationGrant"]["coordination"]["scope"]["humanAssignmentId"] =
+                    json!("new-assignment");
+                rebound
+            },
+            {
+                let mut widened = next.clone();
+                widened["followupRequestId"] = json!("widen-turn");
+                widened["issueDelegationGrant"]["coordination"]["operations"] =
+                    json!(["status", "continue", "admin"]);
+                widened
+            },
+        ] {
+            assert!(matches!(
+                reserve(&mutation, 2),
+                Err(TaskRuntimeError::VersionConflict)
+            ));
+        }
     }
 
     #[test]
