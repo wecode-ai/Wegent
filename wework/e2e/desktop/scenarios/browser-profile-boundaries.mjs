@@ -6,9 +6,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { waitForValue } from '../modules/wait.mjs'
 
 const ACTIVE_WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
-const BROWSER_INPUT = `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-url-input"]`
-const MORE_BUTTON = `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-more-button"]`
-const RESUME_BUTTON = `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-agent-resume-button"]`
+const ACTIVE_BROWSER_PANEL = `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-panel"]:not(.hidden)`
+const BROWSER_INPUT = `${ACTIVE_BROWSER_PANEL} [data-testid="workspace-browser-url-input"]`
+const MORE_BUTTON = `${ACTIVE_BROWSER_PANEL} [data-testid="workspace-browser-more-button"]`
+const RESUME_BUTTON = `${ACTIVE_BROWSER_PANEL} [data-testid="workspace-browser-agent-resume-button"]`
 const BOOKMARK_TITLE = '研发文档 AI Bookmark'
 const EXTENSION_NAME = 'E2E Smoke Extension'
 
