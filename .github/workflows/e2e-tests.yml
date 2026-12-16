@@ -2289,6 +2289,29 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: uv run pytest tests/models/test_wework_file_delivery_migration.py -n 0 --no-cov
 
+      - name: Verify coordinate subscription notification protocol
+        if: matrix.deviceChecks
+        working-directory: ./backend
+        env:
+          DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
+          E2E_API_URL: http://localhost:8000
+          E2E_EXECUTOR_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || needs.build-executor-e2e-runtime.outputs.image }}
+          E2E_REPORT_DIR: ${{ runner.temp }}/coordinate-subscription-notification
+          E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTHONPATH: ..:.
+        run: |
+          export E2E_TEST_SHA="$(git rev-parse HEAD)"
+          test "$E2E_TEST_SHA" = "$E2E_EXPECTED_SHA"
+          uv run --no-sync python tests/e2e/subscription_execution_notification_directives.py --coordinate
+
+      - name: Upload coordinate subscription notification results
+        if: always() && matrix.deviceChecks
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coordinate-subscription-notification
+          path: ${{ runner.temp }}/coordinate-subscription-notification/
+          retention-days: 14
+
       - name: Run Executor E2E tests
         env:
           E2E_EXECUTOR_PROJECT: ${{ matrix.project }}

@@ -46,7 +46,7 @@ async fn native_partial_text_and_thinking_are_emitted_before_snapshots_and_eof()
         RecordingSink(sender),
         ResponsesEventBuilder::new("1", "2", "test"),
         ("1".into(), "2".into()),
-        None,
+        StreamingOutputOptions::default(),
         None,
         None,
     ));
@@ -112,6 +112,26 @@ async fn native_partial_text_and_thinking_are_emitted_before_snapshots_and_eof()
 }
 
 #[tokio::test]
+async fn structured_report_receipts_are_not_displayed_by_the_stdout_reader() {
+    let report = json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output":{"final_report":"Ready"}})
+    .to_string();
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let outcome = read_streaming_stdout(
+        report.as_bytes(),
+        RecordingSink(sender),
+        ResponsesEventBuilder::new("1", "2", "test"),
+        ("1".into(), "2".into()),
+        StreamingOutputOptions::default(),
+        None,
+        None,
+    )
+    .await;
+    assert!(matches!(outcome, StreamingStdoutOutcome::Success(_)));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn native_compaction_emits_only_the_completed_root_boundary() {
     let boundary = json!({
         "type":"system",
@@ -158,7 +178,7 @@ async fn native_compaction_emits_only_the_completed_root_boundary() {
         RecordingSink(sender),
         ResponsesEventBuilder::new("1", "2", "test"),
         ("1".into(), "2".into()),
-        None,
+        StreamingOutputOptions::default(),
         None,
         None,
     )
@@ -249,7 +269,7 @@ async fn assert_native_partial_boundaries(omit_root_ids: bool) {
         RecordingSink(sender),
         ResponsesEventBuilder::new("1", "2", "test"),
         ("1".into(), "2".into()),
-        None,
+        StreamingOutputOptions::default(),
         None,
         None,
     )
