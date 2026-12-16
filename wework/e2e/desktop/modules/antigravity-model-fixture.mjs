@@ -20,7 +20,7 @@ function promptText(message) {
   return (message.content ?? []).map(part => part.text ?? '').join('\n')
 }
 
-function shellCall(tools, command, bypassSandbox = false) {
+function shellCall(tools, command, bypassSandbox = false, id = 'call_wework_shell') {
   const shell = tools.find(({ function: tool }) => tool?.name === 'run_command')?.function
   assert.ok(shell?.parameters?.properties?.CommandLine, 'Antigravity must advertise run_command')
   if (bypassSandbox) {
@@ -31,7 +31,7 @@ function shellCall(tools, command, bypassSandbox = false) {
   }
   return {
     index: 0,
-    id: 'call_wework_shell',
+    id,
     type: 'function',
     function: {
       name: shell.name,
@@ -92,6 +92,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
   const models = new Set()
   const toolResults = new Set()
   const reviewDecisions = new Set()
+  let shellCallCount = 0
   return {
     requests,
     set desktopUrl(url) {
@@ -204,7 +205,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
       }
       if (marker) {
         models.add(`${marker}:${body.model}`)
-        if (toolResult?.tool_call_id === 'call_wework_shell') toolResults.add(marker)
+        if (toolResult?.tool_call_id?.startsWith('call_wework_shell')) toolResults.add(marker)
       }
       if (command && !toolResult && body.tools?.length) {
         const bypassSandbox =
@@ -213,7 +214,16 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
         writeCompletion(
           response,
           body,
-          { tool_calls: [shellCall(body.tools, command, bypassSandbox)] },
+          {
+            tool_calls: [
+              shellCall(
+                body.tools,
+                command,
+                bypassSandbox,
+                `call_wework_shell_${++shellCallCount}`
+              ),
+            ],
+          },
           'tool_calls'
         )
       } else {

@@ -8,6 +8,7 @@ import type {
 
 interface Aliases {
   users: string[]
+  userSet: ReadonlySet<string>
   assistants: string[]
 }
 
@@ -85,9 +86,23 @@ function aliases(turn: Turn): Aliases {
       assistants.push(item.id)
     }
   }
-  const ids = { users: Array.from(users), assistants }
+  const ids = { users: Array.from(users), userSet: users, assistants }
   identities.set(turn, ids)
   return ids
+}
+
+export function haveConflictingUserMessageIds(left: Turn, right: Turn): boolean {
+  const leftAliases = aliases(left)
+  const rightAliases = aliases(right)
+  if (!leftAliases.users.length || !rightAliases.users.length) return false
+  const [smaller, larger] =
+    leftAliases.users.length <= rightAliases.users.length
+      ? [leftAliases.users, rightAliases.userSet]
+      : [rightAliases.users, leftAliases.userSet]
+  for (const id of smaller) {
+    if (larger.has(id)) return false
+  }
+  return true
 }
 
 export function runtimeConversationTurnClientUserMessageIds(turn: Turn) {
