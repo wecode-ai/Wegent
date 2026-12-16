@@ -10,7 +10,13 @@ import { createWorkbenchSessionState } from './workbenchSessionState'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { readCachedDeviceList } from './workbenchCloudStatus'
 import { qualifyLocalRuntimeWork } from '@/lib/local-runtime-sidebar-identity'
-import { AmbiguousExecutorIdentityError } from '@/lib/workbench-device'
+import {
+  AmbiguousExecutorIdentityError,
+  attachDeletedDeviceIds,
+  attachRegisteredDeviceIds,
+  readDeletedDeviceIds,
+} from '@/lib/workbench-device'
+import { createDeviceApi } from '@/api/devices'
 import { runtimeProjectUiId, standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import * as refreshHelpers from './workbenchDataRefreshHelpers'
@@ -1496,7 +1502,9 @@ describe('useWorkbenchDataRefresh', () => {
       listDevices: vi
         .fn()
         .mockResolvedValueOnce([remoteDevice('remote-a')])
-        .mockResolvedValue([remoteDevice('remote-b')]),
+        .mockResolvedValueOnce([remoteDevice('remote-b')])
+        .mockResolvedValueOnce([remoteDevice('remote-b')])
+        .mockRejectedValue(new Error('Cloud unavailable')),
       listRuntimeWork: vi
         .fn()
         .mockResolvedValueOnce(workA)
@@ -1639,5 +1647,714 @@ describe('useWorkbenchDataRefresh', () => {
     expect(readCachedDeviceList(workbenchCacheScope('', LOCAL_USER.id))[0].name).toBe(
       'Current transport'
     )
+  })
+
+  test('drops merged remote aliases when cloud device is deleted, disables pruning immediately on device failure, and skips redundant work refreshes when unchanged', async () => {
+    const scope = workbenchCacheScope('', LOCAL_USER.id)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+      runtime_instance_id: 'shared-runtime',
+    }
+    const mergedCloudDevice: DeviceInfo = {
+      id: 2,
+      device_id: 'cloud-alias',
+      app_device_id: 'app-alias',
+      socket_device_id: 'socket-alias',
+      name: 'Cloud Alias',
+      status: 'online',
+      is_default: false,
+      device_type: 'cloud',
+      runtime_instance_id: 'shared-runtime',
+    }
+    const localWorkWithMergedRemote: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/merged',
+            name: 'Merged Remote',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-alias',
+              remoteHostId: 'cloud-alias',
+              remoteAccountScope: scope,
+              deviceName: 'Cloud Alias',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/merged',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    let currentCloudDevices: DeviceInfo[] = [mergedCloudDevice]
+    let pendingTeams: ReturnType<typeof deferred<never[]>> | null = null
+    let pendingWork: ReturnType<typeof deferred<RuntimeWorkListResponse>> | null = null
+    let failNextCloudDevices = false
+    const cloudBackgroundApi = {
+      listTeams: vi
+        .fn()
+        .mockImplementation(() => (pendingTeams ? pendingTeams.promise : Promise.resolve([]))),
+      listDevices: vi.fn().mockImplementation(async () => {
+        if (failNextCloudDevices) throw new Error('cloud devices down')
+        return currentCloudDevices
+      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(() =>
+          pendingWork
+            ? pendingWork.promise
+            : Promise.resolve({ projects: [], chats: [], totalTasks: 0 })
+        ),
+    }
+    const hook = setup(
+      vi.fn().mockResolvedValue(localWorkWithMergedRemote),
+      vi.fn().mockResolvedValue([localDevice]),
+      { cloudBackgroundApi } as WorkbenchServices
+    )
+    await waitFor(() =>
+      expect(
+        hook.result.current.state.devices[0]?.runtime_routes?.map(route => route.kind)
+      ).toEqual(['local-ipc', 'cloud-relay'])
+    )
+    expect(hook.result.current.state.runtimeWork?.projects.map(item => item.project.name)).toEqual([
+      'Merged Remote',
+    ])
+
+    // Unchanged cloud device refresh must not dispatch a new runtimeWork reference.
+    const runtimeWorkBeforeNoOp = hook.result.current.state.runtimeWork
+    await act(async () => {
+      await hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    expect(hook.result.current.state.runtimeWork).toBe(runtimeWorkBeforeNoOp)
+
+    // Deleting the merged cloud device drops its stale remote aliases from the local record
+    // and marks the remote project for pruning.
+    currentCloudDevices = []
+    await act(async () => {
+      await hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    expect(hook.result.current.state.devices[0]?.runtime_routes?.map(route => route.kind)).toEqual([
+      'local-ipc',
+    ])
+    expect(hook.result.current.state.runtimeWork?.projects).toEqual([])
+    expect(hook.result.current.getRemoteHostRetention()).toEqual({
+      accountScope: scope,
+      retainedHostIds: [],
+      removedHostIds: ['cloud-alias'],
+    })
+
+    // When a full refresh encounters a device discovery failure, pruning is disabled immediately
+    // even while teams and runtimeWork requests are still pending.
+    pendingTeams = deferred()
+    pendingWork = deferred()
+    failNextCloudDevices = true
+    let refreshPromise!: Promise<void>
+    act(() => {
+      refreshPromise = hook.result.current.refreshWorkLists()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+    await act(async () => {
+      pendingTeams!.resolve([])
+      pendingWork!.resolve({ projects: [], chats: [], totalTasks: 0 })
+      await refreshPromise
+    })
+  })
+
+  test('prunes deleted hosts despite stale cloud cache, honors authoritative deletedDeviceIds for unscoped legacy mirrors, and preserves unscoped mirrors across cache-less account switches', async () => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    const scope = workbenchCacheScope('', LOCAL_USER.id)
+    // Seed stale cached remote runtime work for cloud-cached-deleted BEFORE bootstrap:
+    // stale cache must not prevent initial deletion confirmation.
+    writeCachedRemoteRuntimeWork(scope, {
+      projects: [
+        {
+          project: {
+            key: '/repo/cached-deleted',
+            name: 'Stale Cached Deleted Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-cached-deleted',
+              remoteHostId: 'cloud-cached-deleted',
+              remoteAccountScope: scope,
+              deviceName: 'Cached Deleted Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/cached-deleted',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    })
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+    }
+    const existingCloudDevice: DeviceInfo = {
+      id: 2,
+      device_id: 'cloud-existing',
+      name: 'Existing Cloud',
+      status: 'online',
+      is_default: false,
+      device_type: 'cloud',
+    }
+    let localWork: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/existing',
+            name: 'Existing Remote',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-existing',
+              remoteHostId: 'cloud-existing',
+              remoteAccountScope: scope,
+              deviceName: 'Existing Cloud',
+              deviceStatus: 'online',
+              workspacePath: '/repo/existing',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/cached-deleted',
+            name: 'Stale Cached Deleted Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-cached-deleted',
+              remoteHostId: 'cloud-cached-deleted',
+              remoteAccountScope: scope,
+              deviceName: 'Cached Deleted Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/cached-deleted',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/legacy',
+            name: 'Legacy Unscoped Remote',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'legacy-deleted-host',
+              remoteHostId: 'legacy-deleted-host',
+              deviceName: 'Legacy Deleted',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/legacy',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    let pendingDevices: ReturnType<typeof deferred<DeviceInfo[]>> | null = null
+    const cloudBackgroundApi = {
+      listTeams: vi.fn().mockResolvedValue([]),
+      listDevices: vi
+        .fn()
+        .mockImplementation(() =>
+          pendingDevices
+            ? pendingDevices.promise
+            : Promise.resolve(
+                attachDeletedDeviceIds([existingCloudDevice], ['legacy-deleted-host'])
+              )
+        ),
+      listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+    }
+    const hook = setup(
+      vi.fn().mockImplementation(async () => localWork),
+      vi.fn().mockResolvedValue([localDevice]),
+      { cloudBackgroundApi } as WorkbenchServices
+    )
+    // Authoritative deletedDeviceIds prunes owned legacy unscoped mirror AND stale cloud cache
+    // does not block initial deletion confirmation of cloud-cached-deleted.
+    await waitFor(() =>
+      expect(hook.result.current.getRemoteHostRetention()).toEqual({
+        accountScope: scope,
+        retainedHostIds: ['cloud-existing'],
+        removedHostIds: ['cloud-cached-deleted', 'legacy-deleted-host'],
+      })
+    )
+    expect(
+      readCachedRemoteRuntimeWork(scope).projects.map(project => project.project.key)
+    ).not.toContain('/repo/cached-deleted')
+
+    // Remove pruned projects from local work and simulate a stale device fetch racing with a newly registered device.
+    localWork = {
+      ...localWork,
+      projects: localWork.projects.filter(
+        item => item.project.key !== '/repo/legacy' && item.project.key !== '/repo/cached-deleted'
+      ),
+    }
+    await act(async () => {
+      await hook.result.current.refreshWorkLists({ refreshDevices: false, syncCloud: false })
+    })
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+
+    pendingDevices = deferred<DeviceInfo[]>()
+    let staleDeviceRefresh!: Promise<void>
+    act(() => {
+      staleDeviceRefresh = hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    // While the stale device snapshot (without cloud-new) is in flight, cloud-new registers locally.
+    localWork = {
+      ...localWork,
+      projects: [
+        ...localWork.projects,
+        {
+          project: {
+            key: '/repo/new-device',
+            name: 'New Device Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-new',
+              remoteHostId: 'cloud-new',
+              remoteAccountScope: scope,
+              deviceName: 'New Cloud',
+              deviceStatus: 'online',
+              workspacePath: '/repo/new-device',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+    }
+    await act(async () => {
+      await hook.result.current.refreshWorkLists({ refreshDevices: false, syncCloud: false })
+    })
+    await act(async () => {
+      pendingDevices!.resolve([existingCloudDevice])
+      pendingDevices = null
+      await staleDeviceRefresh
+    })
+    // Stale snapshot predated cloud-new, so cloud-new must NOT be marked confirmed deleted.
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+    hook.unmount()
+
+    // Cache-less cross-account switch: clear ALL localStorage and sessionStorage, then log into
+    // another account whose authoritative deletedDeviceIds does not include other-legacy-host.
+    // The unscoped legacy mirror belonging to the previous account must NOT be marked for pruning.
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    const multiAccountWork: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/unscoped-other',
+            name: 'Unscoped Legacy Other',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'other-legacy-host',
+              remoteHostId: 'other-legacy-host',
+              deviceName: 'Other Legacy',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/unscoped-other',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    const multiHook = setup(
+      vi.fn().mockResolvedValue(multiAccountWork),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices: vi
+            .fn()
+            .mockImplementation(async () => attachDeletedDeviceIds([], ['unrelated-deleted-host'])),
+          listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+        },
+      } as WorkbenchServices
+    )
+    await waitFor(() =>
+      expect(multiHook.result.current.cloudWorkStatus.deviceInventory).toBe('empty')
+    )
+    expect(multiHook.result.current.state.runtimeWork?.projects).toEqual([])
+    expect(multiHook.result.current.getRemoteHostRetention()).toBeUndefined()
+    multiHook.unmount()
+  })
+
+  test('hides previous-account scoped remote projects even when device discovery fails and requests deletedDeviceIds only for unscoped mirrors', async () => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    const currentScope = workbenchCacheScope('', LOCAL_USER.id)
+    const previousAccountScope = workbenchCacheScope('', LOCAL_USER.id + 99)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+    }
+    const workWithForeignAndLocal: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: { key: '/repo/local', name: 'Local Project' },
+          deviceWorkspaces: [
+            {
+              deviceId: 'local-device',
+              deviceName: 'Local Executor',
+              deviceStatus: 'online',
+              workspacePath: '/repo/local',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/prev-account',
+            name: 'Previous Account Cloud',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-prev-account',
+              remoteHostId: 'cloud-prev-account',
+              remoteAccountScope: previousAccountScope,
+              deviceName: 'Previous Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/prev-account',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/current-account',
+            name: 'Current Account Cloud',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-current-account',
+              remoteHostId: 'cloud-current-account',
+              remoteAccountScope: currentScope,
+              deviceName: 'Current Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/current-account',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    const failingListDevices = vi.fn().mockRejectedValue(new Error('gateway unavailable'))
+    const failingHook = setup(
+      vi.fn().mockResolvedValue(workWithForeignAndLocal),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices: failingListDevices,
+          listRuntimeWork: vi.fn().mockRejectedValue(new Error('gateway unavailable')),
+        },
+      } as WorkbenchServices
+    )
+    await waitFor(() =>
+      expect(failingHook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    expect(failingHook.result.current.state.runtimeWork?.projects.map(p => p.project.key)).toEqual([
+      '/repo/local',
+      '/repo/current-account',
+    ])
+    // Steady state with no unscoped legacy mirrors must not pass deletedDeviceIds.
+    expect(failingListDevices).toHaveBeenCalled()
+    expect(failingListDevices.mock.calls[0]?.[0]?.deletedDeviceIds).toBeUndefined()
+    expect(failingHook.result.current.getRemoteHostRetention()).toBeUndefined()
+    failingHook.unmount()
+
+    // Bootstrap race: local work resolves AFTER initial cloud device discovery and carries an
+    // unscoped legacy host, triggering one targeted follow-up lookup with only that host ID.
+    const delayedLocalWork = deferred<RuntimeWorkListResponse>()
+    const targetedListDevices = vi
+      .fn()
+      .mockImplementation(async (options?: { deletedDeviceIds?: readonly string[] }) => {
+        if (options?.deletedDeviceIds?.includes('legacy-old-host')) {
+          return attachDeletedDeviceIds([], ['legacy-old-host'])
+        }
+        return []
+      })
+    const raceHook = setup(
+      vi.fn().mockImplementation(() => delayedLocalWork.promise),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices: targetedListDevices,
+          listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+        },
+      } as WorkbenchServices
+    )
+    await waitFor(() => expect(targetedListDevices).toHaveBeenCalledTimes(1))
+    expect(targetedListDevices.mock.calls[0]?.[0]?.deletedDeviceIds).toBeUndefined()
+
+    act(() => {
+      delayedLocalWork.resolve({
+        projects: [
+          {
+            project: {
+              key: '/repo/legacy-old',
+              name: 'Legacy Old Remote',
+              kind: 'remote',
+              source: 'remote_project',
+            },
+            deviceWorkspaces: [
+              {
+                deviceId: 'legacy-old-host',
+                remoteHostId: 'legacy-old-host',
+                deviceName: 'Legacy Old',
+                deviceStatus: 'offline',
+                workspacePath: '/repo/legacy-old',
+                workspaceSource: 'remote',
+                available: false,
+                mapped: true,
+                tasks: [],
+              },
+            ],
+            totalTasks: 0,
+          },
+        ],
+        chats: [],
+        totalTasks: 0,
+      })
+    })
+
+    await waitFor(() =>
+      expect(raceHook.result.current.getRemoteHostRetention()).toEqual({
+        accountScope: currentScope,
+        retainedHostIds: [],
+        removedHostIds: ['legacy-old-host'],
+      })
+    )
+    expect(targetedListDevices).toHaveBeenCalledTimes(2)
+    expect(targetedListDevices.mock.calls[1]?.[0]?.deletedDeviceIds).toEqual(['legacy-old-host'])
+    raceHook.unmount()
+  })
+
+  test('retains projects of registered App devices with disabled remote access and batches extra deletedDeviceIds with deleted_only=true', async () => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    const currentScope = workbenchCacheScope('', LOCAL_USER.id)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+    }
+    const localWork: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/app-peer',
+            name: 'App Peer Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'app-record-42',
+              remoteHostId: 'app-record-42',
+              remoteAccountScope: currentScope,
+              deviceName: 'Peer Desktop',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/app-peer',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+
+    let appDeviceRegistered = true
+    const listDevices = vi.fn().mockImplementation(async () => {
+      const visible: DeviceInfo[] = []
+      if (appDeviceRegistered) {
+        // App device disabled remote access: filtered from selectable devices,
+        // but still registered on the backend.
+        attachRegisteredDeviceIds(visible, ['app-record-42', 'peer-app-logical'])
+      }
+      return visible
+    })
+    const hook = setup(
+      vi.fn().mockResolvedValue(localWork),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices,
+          listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+        },
+      } as WorkbenchServices
+    )
+
+    await waitFor(() => expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('empty'))
+    expect(hook.result.current.state.runtimeWork?.projects.map(p => p.project.key)).toEqual([
+      '/repo/app-peer',
+    ])
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+
+    // Once the App device is genuinely deleted on the backend, it disappears from
+    // registeredDeviceIds and gets confirmed for pruning.
+    appDeviceRegistered = false
+    await act(async () => {
+      await hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    await waitFor(() =>
+      expect(hook.result.current.getRemoteHostRetention()).toEqual({
+        accountScope: currentScope,
+        retainedHostIds: [],
+        removedHostIds: ['app-record-42'],
+      })
+    )
+    hook.unmount()
+
+    // Verify createDeviceApi reuses the first full device inventory and sends only
+    // deleted_only=true queries for subsequent candidate batches, skipping active aliases.
+    const requestedPaths: string[] = []
+    const activeAppDevice: DeviceInfo = {
+      id: 77,
+      device_id: 'cand-070',
+      execution_target_id: 'app-record-77',
+      socket_device_id: 'app-record-77',
+      name: 'Active App Peer',
+      status: 'online',
+      is_default: false,
+      device_type: 'app',
+      bind_shell: 'claudecode',
+    }
+    const mockClient = {
+      get: vi.fn(async (path: string) => {
+        requestedPaths.push(path)
+        const query = new URLSearchParams(path.split('?')[1] ?? '')
+        const ids = (query.get('deleted_device_ids') ?? '').split(',').filter(Boolean)
+        if (query.get('deleted_only') === 'true') {
+          return {
+            items: [],
+            total: 0,
+            deleted_device_ids: ids.filter(id => id === 'cand-120' || id === 'cand-070'),
+          }
+        }
+        return {
+          items: [activeAppDevice],
+          total: 1,
+          deleted_device_ids: ids.filter(id => id === 'cand-001'),
+        }
+      }),
+    }
+    const deviceApi = createDeviceApi(
+      mockClient as unknown as Parameters<typeof createDeviceApi>[0]
+    )
+    const candidates = Array.from(
+      { length: 140 },
+      (_, idx) => `cand-${String(idx).padStart(3, '0')}`
+    )
+    const fetched = await deviceApi.listDevices({ deletedDeviceIds: candidates })
+
+    expect(fetched).toHaveLength(1)
+    expect(fetched[0].device_id).toBe('cand-070')
+    expect(readDeletedDeviceIds(fetched)).toEqual(['cand-001', 'cand-120'])
+    expect(requestedPaths).toHaveLength(3)
+    expect(requestedPaths[0]).not.toContain('deleted_only=true')
+    expect(requestedPaths[1]).toContain('deleted_only=true')
+    expect(requestedPaths[2]).toContain('deleted_only=true')
+    // Active alias cand-070 discovered in the first full response must not be re-queried.
+    expect(requestedPaths.slice(1).join('&')).not.toContain('cand-070')
   })
 })

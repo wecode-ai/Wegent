@@ -345,13 +345,15 @@
   transform: translateX(50%);
 }
 
-.step:first-of-type .stepLabel {
+.step:first-of-type:not(:last-of-type) .stepLabel {
   inset-inline-start: 0;
+  text-align: start;
   transform: none;
 }
 
-.step:last-of-type .stepLabel {
+.step:last-of-type:not(:first-of-type) .stepLabel {
   inset-inline-start: auto;
   inset-inline-end: 0;
+  text-align: end;
   transform: none;
 }

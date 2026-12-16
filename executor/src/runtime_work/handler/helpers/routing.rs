@@ -322,6 +322,7 @@ fn codex_project_workspaces(project_index: &CodexGlobalProjectIndex) -> Vec<Runt
             updated_at: now,
             workspace_source: project.kind.clone(),
             remote_host_id: project.remote_host_id.clone(),
+            remote_account_scope: project.remote_account_scope.clone(),
             project_key: project.key.clone(),
             project_kind: project.kind.clone(),
             project_source: project.source.clone(),

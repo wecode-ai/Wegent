@@ -1055,7 +1055,7 @@ function redisCliBinary(
   )
 }
 
-async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = {}) {
+async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot, requestQuit } = {}) {
   if (!app) return
   if (forceSnapshot) {
     await crashOwnedProcessTree(app, forceSnapshot)
@@ -1074,7 +1074,7 @@ async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = 
     }
     if (shutdownSnapshot) {
       try {
-        await stopOwnedProcessTree(app, shutdownSnapshot)
+        await stopOwnedProcessTree(app, shutdownSnapshot, { requestQuit })
       } catch (error) {
         if (error instanceof InvalidOwnedProcessSnapshotError) {
           // Omitted descendants cannot be authorized by a degraded snapshot.
@@ -1085,6 +1085,9 @@ async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = 
       }
       return
     }
+  }
+  await requestQuit?.()
+  if (!app.launcher) {
     await stopProcessGroup(app)
     return
   }
