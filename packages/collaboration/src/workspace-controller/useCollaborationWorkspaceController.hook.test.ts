@@ -174,7 +174,8 @@ function RenderControllerFixture(
   location: CollaborationLocation,
   myWorkEnabled?: boolean,
   initialProject?: CollaborationProject,
-  loadProjectOnLocation = true
+  loadProjectOnLocation = true,
+  onProjectChange?: (project: CollaborationProject) => void
 ): CollaborationWorkspaceController {
   hookRuntime.beginRender()
   const controller = useCollaborationWorkspaceController({
@@ -183,6 +184,7 @@ function RenderControllerFixture(
     messages,
     initialProject,
     loadProjectOnLocation,
+    onProjectChange,
     ...(myWorkEnabled === undefined ? {} : { myWorkEnabled }),
     pollIntervalMs: 0,
   })
@@ -388,6 +390,26 @@ describe('useCollaborationWorkspaceController location effects', () => {
     expect(api.projects.list).not.toHaveBeenCalled()
     expect(api.projects.get).not.toHaveBeenCalled()
     expect(api.issues.getBoardSnapshot).toHaveBeenCalledExactlyOnceWith(projectA.id)
+  })
+
+  it('seeds a remounted board with the latest accepted settings revision', async () => {
+    const api = createApi()
+    const location = { projectId: projectA.id, issueId: null, view: 'manage' as const }
+    let cached = projectA
+    const settings = RenderControllerFixture(api, location, false, cached, true, next => {
+      cached = next
+    })
+    const updated = { ...projectA, version: 3, tags: ['managed'] }
+    settings.commands.replaceProject(updated)
+    settings.commands.replaceProject({ ...projectA, version: 2 })
+    hookRuntime.reset()
+
+    const board = { ...location, view: 'board' as const }
+    RenderControllerFixture(api, board, false, cached)
+    await vi.waitFor(() => {
+      expect(RenderControllerFixture(api, board, false, cached).state.project).toEqual(updated)
+    })
+    expect(api.projects.get).not.toHaveBeenCalled()
   })
 
   it('keeps the authorized initial project after the API scope resets', async () => {

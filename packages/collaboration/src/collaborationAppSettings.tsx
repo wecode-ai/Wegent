@@ -39,7 +39,6 @@ interface SettingsInput {
   commands: CollaborationWorkspaceController['commands']
   settingsSectionId: ProjectSettingsSectionId
   setSettingsSectionId(section: ProjectSettingsSectionId): void
-  onProjectChange?(project: CollaborationProject): void
 }
 
 export function renderCollaborationAppSettings({
@@ -55,7 +54,6 @@ export function renderCollaborationAppSettings({
   commands,
   settingsSectionId,
   setSettingsSectionId,
-  onProjectChange,
 }: SettingsInput) {
   function navigateToSettings(id: string) {
     const section = id as ProjectSettingsSectionId
@@ -141,10 +139,7 @@ export function renderCollaborationAppSettings({
               onManageDevices={
                 host.manageResource ? () => host.manageResource?.('environments') : undefined
               }
-              onProjectChange={nextProject => {
-                commands.replaceProject(nextProject)
-                onProjectChange?.(nextProject)
-              }}
+              onProjectChange={commands.replaceProject}
               project={project}
               translate={translate}
             />

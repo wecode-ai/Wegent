@@ -422,22 +422,20 @@ describe('CollaborationPage platform routing', () => {
     expect(mockReplace).not.toHaveBeenCalled()
   })
 
-  it('opens an Issue drawer with native shallow history inside the current Project', () => {
-    mockPathname = '/collaboration/workspaces/workspace%201/projects/project%201'
+  it.each(['', '?view=board'])('preserves the board URL %s through an Issue drawer', query => {
+    const projectPath = '/collaboration/workspaces/workspace%201/projects/project%201'
+    mockPathname = projectPath
+    mockSearchParams = new URLSearchParams(query)
     const pushState = jest.spyOn(window.history, 'pushState').mockImplementation(() => undefined)
+    const { rerender } = render(<CollaborationPage />)
 
-    render(<CollaborationPage />)
+    capturedHost?.navigate({ ...capturedHost.location, issueId: 'issue 1' })
+    mockPathname = projectPath + '/issues/issue%201'
+    expect(pushState).toHaveBeenCalledWith(null, '', mockPathname + query)
 
-    capturedHost?.navigate({
-      ...capturedHost.location,
-      issueId: 'issue 1',
-    })
-
-    expect(pushState).toHaveBeenCalledWith(
-      null,
-      '',
-      '/collaboration/workspaces/workspace%201/projects/project%201/issues/issue%201'
-    )
+    rerender(<CollaborationPage />)
+    capturedHost?.navigate({ ...capturedHost.location, issueId: null, explicitBoard: true })
+    expect(pushState).toHaveBeenLastCalledWith(null, '', projectPath + query)
     expect(mockPush).not.toHaveBeenCalled()
     pushState.mockRestore()
   })

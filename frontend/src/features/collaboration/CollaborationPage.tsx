@@ -43,7 +43,12 @@ import {
 } from '@wegent/collaboration/platform'
 import { toast } from 'sonner'
 import { CollaborationTheme, useDocumentTheme } from '@wegent/collaboration/theme'
-import { IssueWorkbenchScope, leaveWorkbench } from '@wegent/collaboration/project-workbench'
+import {
+  isBoardDefault,
+  IssueWorkbenchScope,
+  leaveWorkbench,
+  retainBoardSummary,
+} from '@wegent/collaboration/project-workbench'
 import { GitAccountConfigurationProvider } from '@wegent/collaboration/controls'
 
 import {
@@ -511,6 +516,9 @@ export function CollaborationPage({
   )
 
   const workbenchClient = useWebWorkbenchClient(projectId, accountScope)
+  useEffect(() => {
+    if (issueId && workbenchClient) return retainBoardSummary(workbenchClient)
+  }, [issueId, workbenchClient])
   const platformHost = useMemo<CollaborationPlatformHostAdapter>(
     () => ({
       accountScope,
@@ -598,7 +606,6 @@ export function CollaborationPage({
       } satisfies CollaborationPlatformLocation,
       navigate(nextLocation) {
         leaveWorkbench(projectId ?? undefined, () => {
-          const nextPath = collaborationLocationPath(nextLocation)
           const updatesCurrentIssueDrawer =
             Boolean(projectId) &&
             nextLocation.platformView === 'spaces' &&
@@ -606,6 +613,11 @@ export function CollaborationPage({
             nextLocation.projectId === projectId &&
             nextLocation.projectView === projectView &&
             nextLocation.issueId !== issueId
+          // Issue routes retain the board override only when it was in the source URL.
+          const explicitBoard = updatesCurrentIssueDrawer
+            ? searchParams.get('view') === 'board'
+            : nextLocation.explicitBoard && !(workbenchClient && isBoardDefault(workbenchClient))
+          const nextPath = collaborationLocationPath({ ...nextLocation, explicitBoard })
           if (updatesCurrentIssueDrawer) {
             window.history.pushState(null, '', nextPath)
             return

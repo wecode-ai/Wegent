@@ -72,9 +72,9 @@ function createRegistry(client: WorkbenchClient, mode: Mode, installationId?: st
   const remember = (value: WorkbenchState) => {
     if (!snapshot.state) snapshot = { state: value, pages: firstPage }
   }
-  const subscribe = (listener: () => void) => {
+  const subscribe = (listener: () => void, refreshOnMount = true) => {
     listeners.add(listener)
-    if (listeners.size === 1 && !snapshot.pending) void refresh()
+    if (refreshOnMount && listeners.size === 1 && !snapshot.pending) void refresh()
     return () => {
       listeners.delete(listener)
       if (!listeners.size)
@@ -116,6 +116,17 @@ function createRegistry(client: WorkbenchClient, mode: Mode, installationId?: st
     page,
     mutate,
   }
+}
+
+// Keep the mounted board summary across a shallow Issue drawer transition.
+// A direct Issue link must never start a project summary request.
+export function retainBoardSummary(client: WorkbenchClient) {
+  const summary = registries.get(client)?.get('summary:')
+  if (summary?.read().state) return summary.subscribe(() => undefined, false)
+}
+
+export function isBoardDefault(client: WorkbenchClient) {
+  return registries.get(client)?.get('summary:')?.read().state?.defaultInstallationId === null
 }
 
 export function useRegistry(

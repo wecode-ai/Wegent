@@ -1,3 +1,4 @@
+export { isBoardDefault, retainBoardSummary } from './registry'
 export { leaveWorkbench } from './leave'
 export { IssueWorkbenchScope } from './IssueWorkbenchLinks'
 export * from './client'
