@@ -16,7 +16,10 @@ import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
-import { verifyBrowserBoundariesAndBookmarks } from './browser-profile-boundaries.mjs'
+import {
+  handleBrowserBoundaryHttp,
+  verifyBrowserBoundariesAndBookmarks,
+} from './browser-profile-boundaries.mjs'
 import {
   handleBrowserHistoryModelRequest,
   verifyBrowserHistoryResume,
@@ -1356,6 +1359,7 @@ export function createDesktopScenario({
   const downloadsPath = join(resultDir, 'e2e-downloads')
 
   return {
+    electronLaunchArguments: ['--use-fake-device-for-media-stream'],
     appEnvironment: {
       WEWORK_E2E_DOWNLOADS_DIR: downloadsPath,
     },
@@ -1365,6 +1369,7 @@ export function createDesktopScenario({
     async handleHttp(request, response, url) {
       if (await handleBrowserHistoryModelRequest(request, response, url)) return true
       if (await handleBrowserDownloadHttp(request, response, url)) return true
+      if (handleBrowserBoundaryHttp(request, response, url)) return true
       if (request.method === 'GET' && url.pathname === REDIRECT_PATH) {
         response.writeHead(302, { location: FIXTURE_PATH })
         response.end()

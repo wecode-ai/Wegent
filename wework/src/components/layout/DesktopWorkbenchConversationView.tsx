@@ -1,6 +1,6 @@
 import {
-  browserMentionTabsKey,
-  browserTabMentionsFromKey,
+  createBrowserMentionIndex,
+  type BrowserMentionIndex,
 } from '@/features/browser-tabs/browserMentions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
@@ -250,15 +250,14 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
-  const browserMentionKey = useMemo(
-    () => browserMentionTabsKey(model.browserStates),
-    [model.browserStates]
-  )
+  const browserMentionIndexRef = useRef<BrowserMentionIndex | null>(null)
   const browserMentionCategory = t('workbench.browser_mention')
-  const findBrowserMentions = useMemo(
-    () => browserTabMentionsFromKey(browserMentionKey, browserMentionCategory),
-    [browserMentionCategory, browserMentionKey]
-  )
+  const findBrowserMentions = useMemo(() => {
+    const index = (browserMentionIndexRef.current ??= createBrowserMentionIndex())
+    const states = model.browserStates
+    const category = browserMentionCategory
+    return (query: string) => index.search(states, category, query)
+  }, [browserMentionCategory, model.browserStates])
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
   const paneInlineGuidanceIds = paneSession.status.isPersistentTurnActive

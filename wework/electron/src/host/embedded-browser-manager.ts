@@ -116,10 +116,82 @@ export interface BrowserPageState {
   } | null
 }
 
+/** O(1) lookup and O(Δ log k) tail pruning for dirty navigation history indices. */
+class DirtyHistoryIndex {
+  private readonly entries = new Map<number, string>()
+  private readonly inHeap = new Set<number>()
+  private readonly maxHeap: number[] = []
+
+  get(index: number): string | undefined {
+    return this.entries.get(index)
+  }
+
+  set(index: number, url: string): void {
+    if (!this.inHeap.has(index)) {
+      this.inHeap.add(index)
+      this.maxHeap.push(index)
+      let child = this.maxHeap.length - 1
+      while (child > 0) {
+        const parent = (child - 1) >> 1
+        if (this.maxHeap[parent] >= this.maxHeap[child]) break
+        ;[this.maxHeap[parent], this.maxHeap[child]] = [this.maxHeap[child], this.maxHeap[parent]]
+        child = parent
+      }
+    }
+    this.entries.set(index, url)
+  }
+
+  delete(index: number): void {
+    this.entries.delete(index)
+  }
+
+  pruneAbove(maxIndex: number): void {
+    while (this.maxHeap.length > 0 && this.maxHeap[0] > maxIndex) {
+      const top = this.popMax()
+      this.inHeap.delete(top)
+      this.entries.delete(top)
+    }
+  }
+
+  clear(): void {
+    this.entries.clear()
+    this.inHeap.clear()
+    this.maxHeap.length = 0
+  }
+
+  private popMax(): number {
+    const top = this.maxHeap[0]
+    const last = this.maxHeap.pop()!
+    if (this.maxHeap.length > 0) {
+      this.maxHeap[0] = last
+      let parent = 0
+      while (true) {
+        const left = (parent << 1) + 1
+        const right = left + 1
+        let largest = parent
+        if (left < this.maxHeap.length && this.maxHeap[left] > this.maxHeap[largest]) {
+          largest = left
+        }
+        if (right < this.maxHeap.length && this.maxHeap[right] > this.maxHeap[largest]) {
+          largest = right
+        }
+        if (largest === parent) break
+        ;[this.maxHeap[parent], this.maxHeap[largest]] = [
+          this.maxHeap[largest],
+          this.maxHeap[parent],
+        ]
+        parent = largest
+      }
+    }
+    return top
+  }
+}
+
 interface BrowserEntry extends BrowserTab {
   annotating?: boolean
   dirty?: boolean
-  dirtyHistoryEntries?: Map<number, string>
+  dirtyHistory?: DirtyHistoryIndex
+  pendingRestoredHistory?: { index: number; url: string }
   lastHistoryIndex?: number
   suspended?: boolean
   label: string
@@ -807,29 +879,34 @@ export class EmbeddedBrowserManager {
       const activeIndex = history.getActiveIndex()
       const previousIndex = entry.lastHistoryIndex
       entry.lastHistoryIndex = activeIndex
-      if (!history.canGoForward() && entry.dirtyHistoryEntries) {
-        for (const index of [...entry.dirtyHistoryEntries.keys()]) {
-          if (index > activeIndex) entry.dirtyHistoryEntries.delete(index)
-        }
-      }
+      if (!history.canGoForward()) entry.dirtyHistory?.pruneAbove(activeIndex)
       if (inPage) {
         if (entry.dirty && activeIndex >= 0 && url) {
-          ;(entry.dirtyHistoryEntries ??= new Map()).set(activeIndex, url)
+          ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(activeIndex, url)
         } else if (!entry.dirty) {
-          entry.dirtyHistoryEntries?.delete(activeIndex)
+          entry.dirtyHistory?.delete(activeIndex)
         }
         return
       }
+      const pending = entry.pendingRestoredHistory
+      entry.pendingRestoredHistory = undefined
       if (previousIndex !== undefined && activeIndex === previousIndex) {
         entry.dirty = false
-        entry.dirtyHistoryEntries?.delete(activeIndex)
+        entry.dirtyHistory?.delete(activeIndex)
         return
       }
-      if (activeIndex >= 0 && entry.dirtyHistoryEntries?.get(activeIndex) === url) {
+      if (
+        pending &&
+        pending.index === activeIndex &&
+        pending.url === url &&
+        entry.dirtyHistory?.get(activeIndex) === url
+      ) {
         entry.dirty = true
       } else {
         entry.dirty = false
-        entry.dirtyHistoryEntries?.delete(activeIndex)
+        if (entry.dirtyHistory?.get(activeIndex) !== url) {
+          entry.dirtyHistory?.delete(activeIndex)
+        }
       }
     }
     const commitNavigation = (url: string, inPage = false) => {
@@ -879,8 +956,9 @@ export class EmbeddedBrowserManager {
         return
       entry.navigationRevision++
       entry.dirty = false
-      entry.dirtyHistoryEntries?.clear()
-      entry.dirtyHistoryEntries = undefined
+      entry.dirtyHistory?.clear()
+      entry.dirtyHistory = undefined
+      entry.pendingRestoredHistory = undefined
       entry.lastHistoryIndex = undefined
       this.agentApprovals.cancelLabel(entry.label)
       this.capturing.delete(entry)
@@ -1018,7 +1096,34 @@ export class EmbeddedBrowserManager {
     const activeIndex = entry.contents.navigationHistory.getActiveIndex()
     const url = entry.contents.getURL()
     if (activeIndex >= 0 && url) {
-      ;(entry.dirtyHistoryEntries ??= new Map()).set(activeIndex, url)
+      ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(activeIndex, url)
+      if (activeIndex !== entry.lastHistoryIndex) {
+        entry.pendingRestoredHistory = { index: activeIndex, url }
+      }
+    }
+  }
+
+  noteNavigationCommitted(contentsId: number, backForward: boolean) {
+    const label = this.labelForContentsId(contentsId)
+    const entry = label ? this.entries.get(label) : undefined
+    if (!entry || entry.contents.isDestroyed()) return
+    const activeIndex = entry.contents.navigationHistory.getActiveIndex()
+    const url = entry.contents.getURL()
+    if (activeIndex < 0 || !url) return
+    if (backForward) {
+      if (entry.dirtyHistory?.get(activeIndex) === url) {
+        entry.dirty = true
+        if (activeIndex !== entry.lastHistoryIndex) {
+          entry.pendingRestoredHistory = { index: activeIndex, url }
+        }
+      }
+      return
+    }
+    if (entry.pendingRestoredHistory?.index === activeIndex) {
+      entry.pendingRestoredHistory = undefined
+    }
+    if (!entry.dirty || activeIndex !== entry.lastHistoryIndex) {
+      entry.dirtyHistory?.delete(activeIndex)
     }
   }
 

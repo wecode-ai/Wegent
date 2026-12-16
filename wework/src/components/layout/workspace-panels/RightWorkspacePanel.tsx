@@ -1,6 +1,6 @@
 import {
-  browserSwitchTabSearch,
-  browserSwitchTabsKey,
+  createBrowserSwitchTabIndex,
+  type BrowserSwitchTabIndex,
 } from '@/features/browser-tabs/browserMentions'
 import { useBrowserTabMenu } from './BrowserTabMenu'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -273,17 +273,14 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     [backgroundTerminals]
   )
 
-  const switchTabsKey = useMemo(
-    () => browserSwitchTabsKey(openTabs, activeView, browserStates, isRightWorkspaceBrowserTab),
-    [activeView, browserStates, openTabs]
-  )
-  const findTabs = useMemo(
-    () => browserSwitchTabSearch<RightWorkspacePanelTab>(switchTabsKey, 4),
-    [switchTabsKey]
-  )
-  const suggestTabs = useStableEvent((query: string) =>
-    findTabs(query).map(item => ({ ...item, select: () => selectTab(item.id) }))
-  )
+  const switchTabIndexRef = useRef<BrowserSwitchTabIndex<RightWorkspacePanelTab> | null>(null)
+  const suggestTabs = useStableEvent((query: string) => {
+    const index = (switchTabIndexRef.current ??=
+      createBrowserSwitchTabIndex<RightWorkspacePanelTab>(isRightWorkspaceBrowserTab, 4))
+    return index
+      .search(openTabs, activeView, browserStates, query)
+      .map(item => ({ ...item, select: () => selectTab(item.id) }))
+  })
   const getNewTabOptions = (): WorkspaceAddMenuItem[] => [
     ...workspaceActions,
     ...[...availableExtensionTabs]

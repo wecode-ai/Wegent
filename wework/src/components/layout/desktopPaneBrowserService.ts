@@ -1,3 +1,4 @@
+import { recordBrowserStatesDelta } from '@/features/browser-tabs/browserMentions'
 import {
   closeEmbeddedBrowser,
   listenEmbeddedBrowserPanelShortcuts,
@@ -232,10 +233,14 @@ export function createDesktopPaneBrowserService(
                 const browser = current[tab]
                 return !browser || browser.label === toLabel
                   ? current
-                  : {
-                      ...current,
-                      [tab]: { ...browser, label: toLabel, ownerLabel: next.sourceBrowserLabel },
-                    }
+                  : recordBrowserStatesDelta(
+                      current,
+                      {
+                        ...current,
+                        [tab]: { ...browser, label: toLabel, ownerLabel: next.sourceBrowserLabel },
+                      },
+                      [tab]
+                    )
               })
             },
           }).catch(error => console.error('Failed to migrate embedded browser label:', error))
@@ -292,6 +297,7 @@ export function createDesktopPaneBrowserService(
         )
       }
       const closedTabs = new Set(removed.map(([tab]) => tab))
+      recordBrowserStatesDelta(states, next, [...closedTabs])
       const snapshot = state.getSnapshot()
       const tabs = snapshot.rightPanelTabs.filter(
         tab => !closedTabs.has(tab as RightWorkspaceBrowserTab)

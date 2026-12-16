@@ -27,6 +27,7 @@ import {
   type SubagentTranscriptState,
   type WorkbenchPaneWorkspaceState,
 } from './desktopWorkbenchMainHelpers'
+import { recordBrowserStatesDelta } from '@/features/browser-tabs/browserMentions'
 import type { SetStateAction } from 'react'
 export interface ClosedBrowserTab {
   url: string
@@ -220,13 +221,18 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
       const current = snapshot.browserStates[tab]
       if (!current || current.developmentPreview) return
       const nextPinned = !current.pinned
-      const nextBrowserStates: DesktopPaneWorkspaceSnapshot['browserStates'] = {
-        ...snapshot.browserStates,
-        [tab]: {
-          ...current,
-          pinned: nextPinned,
-        },
-      }
+      const nextBrowserStates: DesktopPaneWorkspaceSnapshot['browserStates'] =
+        recordBrowserStatesDelta(
+          snapshot.browserStates,
+          {
+            ...snapshot.browserStates,
+            [tab]: {
+              ...current,
+              pinned: nextPinned,
+            },
+          },
+          [tab]
+        )
       const remaining = snapshot.rightPanelTabs.filter(candidate => candidate !== tab)
       const isPinnedTab = (candidate: RightWorkspacePanelTab) =>
         isRightWorkspaceBrowserTab(candidate) && Boolean(nextBrowserStates[candidate]?.pinned)

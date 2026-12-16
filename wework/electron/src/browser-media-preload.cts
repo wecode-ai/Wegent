@@ -23,6 +23,28 @@ const { ipcRenderer, contextBridge } = require('electron') as typeof import('ele
     document.addEventListener('change', edited, true)
   }
   attach()
+  if (window.top === window) {
+    let navReported = false
+    const reportNavigation = () => {
+      if (navReported) return
+      const navEntry =
+        typeof performance?.getEntriesByType === 'function'
+          ? (performance.getEntriesByType('navigation')[0] as
+              | PerformanceNavigationTiming
+              | undefined)
+          : undefined
+      if (!navEntry) return
+      navReported = true
+      ipcRenderer.send('wework:browser-navigation-committed', {
+        backForward: navEntry.type === 'back_forward',
+      })
+    }
+    reportNavigation()
+    if (!navReported) {
+      document.addEventListener('DOMContentLoaded', reportNavigation, { once: true })
+      window.addEventListener('pageshow', reportNavigation, { once: true })
+    }
+  }
   // BFCache restores the document without re-running preload, while main-process did-navigate cleared dirty.
   // Re-emit the dirty bit immediately if this page already had unsaved edits before entering BFCache.
   window.addEventListener('pageshow', event => {

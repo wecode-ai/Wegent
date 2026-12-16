@@ -271,7 +271,8 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       expect(manager.tabProtected('tab-a')).toBeNull()
 
       // History-indexed unsaved form protection survives Back/Forward (both Blink FormController
-      // and early BFCache pageshow), clears on same-index Reload, and prunes truncated forward state.
+      // and early BFCache pageshow), clears on same-index Reload, purges on fresh same-URL reopen,
+      // and prunes truncated forward state via the O(log k) max-heap.
       manager.markFormEdited(tabPage.id)
       expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
 
@@ -279,9 +280,10 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       tabPage.navigationHistory.canGoForward.mockReturnValue(false)
       tabPage.commitUrl(`${allowed}/page-b`)
       tabPage.emit('did-navigate', {}, `${allowed}/page-b`)
+      manager.noteNavigationCommitted(tabPage.id, false)
       expect(manager.tabProtected('tab-a')).toBeNull()
 
-      // Early pageshow arriving before did-navigate on Back must not misclassify Back as Reload.
+      // Early BFCache pageshow arriving before did-navigate on Back must preserve unsaved_input.
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
       tabPage.navigationHistory.canGoForward.mockReturnValue(true)
       tabPage.commitUrl(`${allowed}/form-a`)
@@ -289,38 +291,57 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
       expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
 
-      // Forward then Back without any preload event still restores unsaved_input protection.
+      // Forward then non-BFCache Back restores unsaved_input via navigation-committed(backForward=true).
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
       tabPage.navigationHistory.canGoForward.mockReturnValue(false)
       tabPage.commitUrl(`${allowed}/page-b`)
       tabPage.emit('did-navigate', {}, `${allowed}/page-b`)
+      manager.noteNavigationCommitted(tabPage.id, false)
       expect(manager.tabProtected('tab-a')).toBeNull()
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
       tabPage.navigationHistory.canGoForward.mockReturnValue(true)
       tabPage.commitUrl(`${allowed}/form-a`)
       tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+      manager.noteNavigationCommitted(tabPage.id, true)
       expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
 
       // Same-index Reload clears unsaved_input protection.
       tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      manager.noteNavigationCommitted(tabPage.id, false)
       expect(manager.tabProtected('tab-a')).toBeNull()
 
-      // Truncating a dirty forward entry by navigating to a new page clears that forward index.
+      // Reopening the exact same URL as a fresh navigation must NOT inherit the old page's dirty flag.
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
       tabPage.navigationHistory.canGoForward.mockReturnValue(false)
       tabPage.commitUrl(`${allowed}/form-b`)
       tabPage.emit('did-navigate', {}, `${allowed}/form-b`)
+      manager.noteNavigationCommitted(tabPage.id, false)
       manager.markFormEdited(tabPage.id)
       expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
+      // Back to index 0, then fresh navigate (NOT Forward) to the exact same URL at index 1.
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
       tabPage.navigationHistory.canGoForward.mockReturnValue(true)
       tabPage.commitUrl(`${allowed}/form-a`)
       tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      manager.noteNavigationCommitted(tabPage.id, true)
       expect(manager.tabProtected('tab-a')).toBeNull()
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
       tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/form-b`)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-b`)
+      manager.noteNavigationCommitted(tabPage.id, false)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+      // Leaving index 1 and coming Back must still remain clean because the stale dirty entry was purged.
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(2)
       tabPage.commitUrl(`${allowed}/page-c`)
       tabPage.emit('did-navigate', {}, `${allowed}/page-c`)
+      manager.noteNavigationCommitted(tabPage.id, false)
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(true)
+      tabPage.commitUrl(`${allowed}/form-b`)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-b`)
+      manager.noteNavigationCommitted(tabPage.id, true)
       expect(manager.tabProtected('tab-a')).toBeNull()
     } finally {
       untrack()
@@ -410,15 +431,18 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         expect(new Set(seen)).toEqual(new Set([first.id, tiedA.id, tiedB.id, tiedC.id]))
         expect(seen).toHaveLength(4)
 
-        // Verify short-term coverage includes titles up to 512 chars and URL path segments past 64 chars.
+        // Verify short-term coverage includes full titles (up to 512 chars), deep URL paths (>192 chars), and query params.
         const longBookmark = await manager.profile.saveBookmark({
-          url: `https://docs.example.test/${'segment/'.repeat(12)}deep-target/zy`,
-          title: `${'Prefix '.repeat(45)}尾词`,
+          url: `https://docs.example.test/${'segment/'.repeat(30)}deep-target/zy?view=q9`,
+          title: `${'Prefix '.repeat(65)}尾词`,
         })
         expect((await manager.profile.bookmarks('尾词', 10)).map(row => row.id)).toContain(
           longBookmark.id
         )
         expect((await manager.profile.bookmarks('zy', 10)).map(row => row.id)).toContain(
+          longBookmark.id
+        )
+        expect((await manager.profile.bookmarks('q9', 10)).map(row => row.id)).toContain(
           longBookmark.id
         )
       } finally {
@@ -506,10 +530,16 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     EventTarget,
     CustomEvent,
     DOMException,
+    performance: {
+      getEntriesByType: (type: string) => (type === 'navigation' ? [{ type: 'back_forward' }] : []),
+    },
     crypto: globalThis.crypto,
   }
   const context = vm.createContext(sandbox)
   vm.runInContext(outputText, context)
+
+  // 0. Subframe preload must NOT emit top-frame navigation-committed.
+  expect(sent.filter(item => item.channel === 'wework:browser-navigation-committed')).toEqual([])
 
   // 1. In-flight getUserMedia revoked before stream resolution must stop the track and reject.
   const pendingCapture = (
@@ -529,4 +559,33 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   const persistedShow = Object.assign(new Event('pageshow'), { persisted: true })
   winTarget.dispatchEvent(persistedShow)
   expect(sent.filter(item => item.channel === 'wework:browser-form-edited')).toHaveLength(2)
+
+  // 3. Top-frame preload emits navigation-committed with backForward=true on back_forward navigations.
+  const topSent: Array<{ channel: string; payload: unknown }> = []
+  const topWindow = Object.assign(new EventTarget(), {
+    origin: 'https://allowed.test',
+    location: { origin: 'https://allowed.test' },
+  })
+  Object.defineProperty(topWindow, 'top', { value: topWindow })
+  const topContext = vm.createContext({
+    require: () => ({
+      ipcRenderer: {
+        send: (channel: string, payload?: unknown) => topSent.push({ channel, payload }),
+        on: () => {},
+      },
+      contextBridge: { executeInMainWorld: () => {} },
+    }),
+    window: topWindow,
+    document: new EventTarget(),
+    navigator: {},
+    HTMLDivElement: FakeDiv,
+    EventTarget,
+    performance: {
+      getEntriesByType: (type: string) => (type === 'navigation' ? [{ type: 'back_forward' }] : []),
+    },
+  })
+  vm.runInContext(outputText, topContext)
+  expect(topSent).toEqual([
+    { channel: 'wework:browser-navigation-committed', payload: { backForward: true } },
+  ])
 })

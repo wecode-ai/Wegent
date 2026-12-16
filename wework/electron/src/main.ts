@@ -1006,6 +1006,16 @@ ipcMain.on('wework:browser-form-edited', event => {
   embeddedBrowser?.markFormEdited(event.sender.id)
 })
 
+ipcMain.on('wework:browser-navigation-committed', (event, payload: unknown) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return
+  const backForward =
+    payload !== null &&
+    typeof payload === 'object' &&
+    'backForward' in payload &&
+    payload.backForward === true
+  embeddedBrowser?.noteNavigationCommitted(event.sender.id, backForward)
+})
+
 ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
   if (!event.senderFrame || !state || typeof state !== 'object') return
   embeddedBrowser?.setMediaActivity(

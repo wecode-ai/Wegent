@@ -1,4 +1,5 @@
 import { useCallback } from 'react'
+import { recordBrowserStatesDelta } from '@/features/browser-tabs/browserMentions'
 import {
   type RightWorkspaceBrowserState,
   type RightWorkspaceBrowserTab,
@@ -74,13 +75,17 @@ export function useDesktopPaneBrowserActions({
         if (!currentState) return current
         const fields = Object.keys(update) as (keyof RightWorkspaceBrowserState)[]
         if (fields.every(field => Object.is(currentState[field], update[field]))) return current
-        return {
-          ...current,
-          [tab]: {
-            ...currentState,
-            ...update,
+        return recordBrowserStatesDelta(
+          current,
+          {
+            ...current,
+            [tab]: {
+              ...currentState,
+              ...update,
+            },
           },
-        }
+          [tab]
+        )
       })
     },
     [setBrowserStates]
@@ -151,22 +156,26 @@ export function useDesktopPaneBrowserActions({
 
       setBrowserStates(current => {
         const currentState = current[tab]
-        return {
-          ...current,
-          [tab]: currentState
-            ? {
-                ...currentState,
-                ...overrides,
-                openRequest: normalizedRequest ?? currentState.openRequest,
-              }
-            : createBrowserTabState(tab, {
-                label: stateLabel,
-                browserSessionId:
-                  request?.browserSessionId ?? getRightWorkspaceBrowserLabelSuffix(tab),
-                openRequest: normalizedRequest,
-                ...overrides,
-              }),
-        }
+        return recordBrowserStatesDelta(
+          current,
+          {
+            ...current,
+            [tab]: currentState
+              ? {
+                  ...currentState,
+                  ...overrides,
+                  openRequest: normalizedRequest ?? currentState.openRequest,
+                }
+              : createBrowserTabState(tab, {
+                  label: stateLabel,
+                  browserSessionId:
+                    request?.browserSessionId ?? getRightWorkspaceBrowserLabelSuffix(tab),
+                  openRequest: normalizedRequest,
+                  ...overrides,
+                }),
+          },
+          [tab]
+        )
       })
       setRightPanelTabs(current => {
         if (targetTab && current.includes(tab)) return current

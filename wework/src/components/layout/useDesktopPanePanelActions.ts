@@ -1,3 +1,4 @@
+import { recordBrowserStatesDelta } from '@/features/browser-tabs/browserMentions'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -512,7 +513,7 @@ export function useDesktopPanePanelActions({
           if (!current[browserTab]) return current
           const next = { ...current }
           delete next[browserTab]
-          return next
+          return recordBrowserStatesDelta(current, next, [browserTab])
         })
       }
       if (extensionState) {

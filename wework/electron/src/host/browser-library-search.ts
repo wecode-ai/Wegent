@@ -3,28 +3,17 @@ import { runBrowserStorageTask, writeBrowserStore } from './browser-storage-task
 
 type Library = 'bookmarks' | 'downloads'
 type Cursor = { time: number; id: string; rowid?: number }
-const MAX_SHORT_TERM_SOURCE_CHARS = 512
-const MAX_SHORT_URL_PATH_CHARS = 192
 const indexes = new WeakMap<DatabaseSync, Map<Library, Promise<void>>>()
 
-export function shortTermUrlText(url: string): string {
-  try {
-    const parsed = new URL(url)
-    return `${parsed.host}${parsed.pathname.slice(0, MAX_SHORT_URL_PATH_CHARS)}`
-  } catch {
-    return url.slice(0, MAX_SHORT_TERM_SOURCE_CHARS)
-  }
-}
-
 export function bookmarkShortTermFields(title: string, url: string, folder: string): string[] {
-  return [title, shortTermUrlText(url), folder]
+  return [title, url, folder]
 }
 
 export function extractShortTerms(fields: readonly string[]): Set<string> {
   const terms = new Set<string>()
   for (const field of fields) {
     if (!field) continue
-    const chars = [...field.toLocaleLowerCase()].slice(0, MAX_SHORT_TERM_SOURCE_CHARS)
+    const chars = [...field.toLocaleLowerCase()]
     for (let i = 0; i < chars.length; i++) {
       terms.add(chars[i])
       if (i + 1 < chars.length) terms.add(chars[i] + chars[i + 1])
