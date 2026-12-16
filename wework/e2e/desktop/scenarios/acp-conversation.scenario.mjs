@@ -565,7 +565,7 @@ export async function createDesktopScenario({
       const toolPicker = testId('workbench-harness-selector')
       await ensureExperimentalFeaturesDisabled(control)
       await control.command('waitFor', testId('model-selector-button'), { visible: true })
-      await control.command('waitFor', toolPicker, { visible: false })
+      await control.command('waitFor', toolPicker, { visible: true, timeoutMs: uiTimeoutMs })
       const customProviderId = await configureOpenCode(
         control,
         executablePath,
@@ -638,6 +638,7 @@ export async function createDesktopScenario({
         JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       )
       assert.ok(task?.taskId, 'ACP conversation did not create a standard runtime task')
+      await control.command('waitFor', toolPicker, { visible: false, timeoutMs: uiTimeoutMs })
       const row = testId(`runtime-local-task-row-${task.taskId}`)
 
       await control.command('waitFor', testId('pause-response-button'), { visible: false })
