@@ -25,14 +25,19 @@ const SECOND_PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND'
 const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND_DONE'
 // A rendered measurement, for example "~48 tok/s · 缓存命中 0%". The speed has to
 // be a real number so a broken delta path cannot pass on the cache label alone.
-const MEASURED_SPEED = /~\d+(?:\.\d+)? tok\/s/
+// The compact summary prefixes the estimate with "~", while the popover uses
+// the localized "约"/"About" wording. Accept both so the check is
+// locale-independent, and require a real number either way.
+const MEASURED_SPEED = /(?:~|约\s*|About\s*)\d+(?:\.\d+)? tok\/s/
 // The fixture reports 4,096 input tokens with no cached tokens, so the cache
-// rate must be exactly 0% and the cached count exactly 0.
-const COLD_CACHE = /(?:缓存命中|cache) 0%/
+// rate must be exactly 0%. The label precedes the value in Chinese and in the
+// English popover, and follows it in the English compact summary.
+const COLD_CACHE = /(?:缓存命中\s*0%|0%\s*cache hit|cache hit\s*0%)/i
 const TRIGGER = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-token-metrics-trigger"]`
 const SUMMARY = `${TRIGGER} [data-testid^="runtime-token-summary"]`
 const POPOVER = '[data-testid="runtime-token-metrics-popover"]'
 const TOGGLE = '[data-testid="general-runtime-token-metrics-toggle"]'
+const SEND_BUTTON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
 
 const summaryVisible = snapshot => snapshot.testIds.includes('runtime-token-metrics-trigger')
 
@@ -78,7 +83,9 @@ export function createRuntimeTokenMetricsChecks({
       await ensureRuntimeTokenMetricsEnabled(control)
       await openNewChatWithE2EModel(control, uiTimeoutMs)
       await control.command('fill', COMPOSER_SELECTOR, { value: PROMPT })
-      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+      // Model restoration can still be pending after the helper returns, and a
+      // disabled composer ignores Enter and silently drops the submit.
+      await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
       await waitForSnapshot(
         control,
         summaryVisible,
@@ -103,7 +110,7 @@ export function createRuntimeTokenMetricsChecks({
       )
       const popover = await waitForValue(
         () => control.command('getText', POPOVER),
-        text => MEASURED_SPEED.test(text) || /~\d/.test(text),
+        text => MEASURED_SPEED.test(text),
         'The popover did not show a measured output speed',
         uiTimeoutMs
       )
@@ -193,7 +200,7 @@ export function createRuntimeTokenMetricsChecks({
       // turn before the indicator can render anything.
       await openNewChatWithE2EModel(control, uiTimeoutMs)
       await control.command('fill', COMPOSER_SELECTOR, { value: SECOND_PROMPT })
-      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+      await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
       await waitForSnapshot(
         control,
         summaryVisible,

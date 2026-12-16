@@ -8,6 +8,7 @@ import {
   recordRuntimeTokenOutput,
   recordRuntimeTokenUsage,
   resetRuntimeTokenMetricsOutputWindow,
+  resumeRuntimeTokenMetrics,
   setRuntimeTokenMetricsCollectionEnabled,
   settleRuntimeTokenMetrics,
   subscribeRuntimeTokenMetrics,
@@ -312,7 +313,10 @@ describe("runtime token metrics", () => {
     recordRuntimeTokenUsage(settled, usage({ input: 100, cached: 90 }), 100);
     settleRuntimeTokenMetrics(settled, 200);
     stop();
-    expect(getRuntimeTokenMetrics(address)).toMatchObject({ turnId: "turn-1", phase: "settled" });
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      turnId: "turn-1",
+      phase: "settled",
+    });
 
     beginRuntimeTokenMetrics({ address, turnId: "turn-2" }, null, 300);
     expect(getRuntimeTokenMetrics(address)).toBeNull();
@@ -389,8 +393,16 @@ describe("runtime token metrics", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
-    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 0);
-    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 600);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      0,
+    );
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      600,
+    );
     vi.advanceTimersByTime(1_000);
     const measured = getRuntimeTokenMetrics(address)?.tokensPerSecond;
     expect(measured).toBeGreaterThan(0);
@@ -411,8 +423,16 @@ describe("runtime token metrics", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
-    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 0);
-    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 600);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      0,
+    );
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      600,
+    );
     vi.advanceTimersByTime(1_000);
     expect(getRuntimeTokenMetrics(address)?.outputStarted).toBe(true);
 
@@ -428,15 +448,113 @@ describe("runtime token metrics", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
-    vi.advanceTimersByTime(1_249);
-    // 1_249ms lands in the bucket that starts at 1_000ms.
-    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 1_249);
-    vi.advanceTimersByTime(2_001 - 1_249);
+    vi.advanceTimersByTime(800);
+    // The first delta at 800ms opens the 750ms bucket, the second at 1_100ms
+    // opens the 1_000ms bucket. The publish that follows lands at 2_050ms, so
+    // the 1_000ms bucket has started but its interval still overlaps the
+    // trailing second.
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      800,
+    );
+    vi.advanceTimersByTime(1_100 - 800);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      1_100,
+    );
+    vi.advanceTimersByTime(2_050 - 1_100);
 
-    const speed = getRuntimeTokenMetrics(address)?.tokensPerSecond;
-    // The delta is 752ms old at 2_001ms, so it must still be rate-limited by
-    // the window rather than reported as an idle zero.
-    expect(speed).toBeGreaterThan(0);
+    const snapshot = getRuntimeTokenMetrics(address);
+    expect(snapshot?.updatedAt).toBe(2_050);
+    // Pruning on the bucket start would discard the only live bucket and report
+    // an idle zero; the bucket overlaps the window, so its tokens still count.
+    expect(snapshot?.tokensPerSecond).toBe(10);
+    stop();
+  });
+
+  test("does not reuse a previous call's usage for the new call speed", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      0,
+    );
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      600,
+    );
+    recordRuntimeTokenUsage(
+      identity,
+      usage({ input: 100, cached: 0, output: 500 }),
+      700,
+    );
+    vi.advanceTimersByTime(1_000);
+    const firstCall = getRuntimeTokenMetrics(address)?.tokensPerSecond;
+    expect(firstCall).toBeGreaterThan(0);
+
+    // A second call emits one delta and is cancelled before its own usage
+    // arrives. Dividing the previous call's 500 output tokens by this call's
+    // elapsed time would report a bogus 3000 tok/s.
+    resetRuntimeTokenMetricsOutputWindow(identity, 1_200);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      1_201,
+    );
+    settleRuntimeTokenMetrics(identity, 1_202);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      phase: "settled",
+      tokensPerSecond: firstCall,
+    });
+    stop();
+  });
+
+  test("resumes a turn that started while collection was disabled", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    setRuntimeTokenMetricsCollectionEnabled(false);
+    expect(beginRuntimeTokenMetrics(identity, null, 0)).toBe(false);
+    setRuntimeTokenMetricsCollectionEnabled(true);
+
+    expect(resumeRuntimeTokenMetrics(identity, null, 100)).toBe(true);
+    recordRuntimeTokenUsage(identity, usage({ input: 100, cached: 40 }), 200);
+    vi.advanceTimersByTime(2_000);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      turnId: "turn-1",
+      cacheHitPercent: 40,
+      cachedInputTokens: 40,
+    });
+    stop();
+  });
+
+  test("resuming an existing turn keeps its measurement", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      0,
+    );
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(40), reasoning: "" },
+      600,
+    );
+    vi.advanceTimersByTime(1_000);
+    const measured = getRuntimeTokenMetrics(address)?.tokensPerSecond;
+    expect(measured).toBeGreaterThan(0);
+
+    resumeRuntimeTokenMetrics(identity, null, 1_100);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeGreaterThan(0);
     stop();
   });
 

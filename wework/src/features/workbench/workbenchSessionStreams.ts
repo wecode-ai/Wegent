@@ -38,6 +38,7 @@ import {
   recordRuntimeTokenOutput,
   recordRuntimeTokenUsage,
   resetRuntimeTokenMetricsOutputWindow,
+  resumeRuntimeTokenMetrics,
   runtimeTokenMetricsCollectionEnabled,
   runtimeTokenMetricsTaskHasListeners,
   settleRuntimeTokenMetrics,
@@ -165,6 +166,9 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     // Steady-state deltas hit this on every callback, so skip the bookkeeping
     // once this tab already holds a reference.
     if (!retainedMetricKeys.has(key)) acquireSharedTokenMetricTask(address, retainedMetricKeys)
+    // The turn may have started while collection was disabled, in which case
+    // the collector has no turn yet and would drop this callback.
+    if (task.turnId) resumeRuntimeTokenMetrics({ address, turnId: task.turnId }, task.baselineUsage)
     return task
   }
   const handlers: RuntimeConversationStreamHandlers = {

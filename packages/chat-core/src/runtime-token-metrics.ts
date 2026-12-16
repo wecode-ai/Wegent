@@ -40,6 +40,12 @@ interface TurnState {
   outputStarted: boolean;
   lastTokensPerSecond: number | null;
   /**
+   * Whether cacheUsage was measured for the current model call. A window reset
+   * keeps the previous usage for the cache rate, but that usage must not be
+   * divided by the new call's elapsed time.
+   */
+  usageInCurrentCall: boolean;
+  /**
    * Last positive speed of any model call in this turn. It outlives the
    * per-call window resets so a cancelled follow-up call cannot erase the only
    * measurement the turn produced.
@@ -290,6 +296,7 @@ function createTurn(turnId: string, now: number): TurnState {
     outputStarted: false,
     lastTokensPerSecond: null,
     lastPositiveTokensPerSecond: null,
+    usageInCurrentCall: false,
     liveWindow: [],
     cacheUsage: null,
     lastPublishAt: now,
@@ -342,6 +349,7 @@ export function resetRuntimeTokenMetricsOutputWindow(
   turn.lastTokensPerSecond = null;
   turn.liveWindow = [];
   turn.outputStarted = false;
+  turn.usageInCurrentCall = false;
   // An empty block can start the next model call without any delta. Publishing
   // the reset immediately keeps the indicator showing the waiting state instead
   // of the previous call's speed.
@@ -384,11 +392,21 @@ function observeTokensPerSecond(turn: TurnState, now: number): number | null {
 
 function settledTokensPerSecond(turn: TurnState): number | null {
   if (turn.lastTokensPerSecond !== null) return turn.lastTokensPerSecond;
-  if (turn.outputStarted && turn.firstDeltaAt !== null) {
+  // The short-call fallback needs usage from this call. Usage carried over from
+  // a previous call would divide old output tokens by the new call's duration.
+  if (
+    turn.outputStarted &&
+    turn.usageInCurrentCall &&
+    turn.firstDeltaAt !== null
+  ) {
     const outputTokens = turn.cacheUsage?.outputTokens;
     const completedAt =
       turn.lastOutputCompletedAt ?? turn.lastUsageAt ?? turn.lastDeltaAt;
-    if (validTokenCount(outputTokens) && outputTokens > 0 && completedAt !== null) {
+    if (
+      validTokenCount(outputTokens) &&
+      outputTokens > 0 &&
+      completedAt !== null
+    ) {
       const elapsedMs = Math.max(1, completedAt - turn.firstDeltaAt);
       const measured = Math.min(
         MAX_TOKENS_PER_SECOND,
@@ -474,6 +492,28 @@ export function beginRuntimeTokenMetrics(
   return true;
 }
 
+/**
+ * Starts tracking a turn that began while collection was disabled. Callers use
+ * this when the preference is re-enabled mid-turn so usage and output for the
+ * running turn are not dropped.
+ */
+export function resumeRuntimeTokenMetrics(
+  identity: RuntimeTokenMetricsTurnIdentity,
+  baselineUsage: RuntimeContextUsage | null = null,
+  now = Date.now(),
+): boolean {
+  if (!collectionEnabled) return false;
+  const taskKey = runtimeTokenMetricsKey(identity.address);
+  const existing = turnsByTask.get(taskKey);
+  if (existing?.turnId === identity.turnId) return true;
+  const turn = ensureTurn(identity, now);
+  turn.cacheUsage = cacheUsageFromUsage(baselineUsage);
+  if (hasListeners(taskKey))
+    publish(taskKey, buildSnapshot(turn, "streaming", now));
+  else snapshotsByTask.delete(taskKey);
+  return true;
+}
+
 export function recordRuntimeTokenOutput(
   identity: RuntimeTokenMetricsTurnIdentity,
   output: {
@@ -523,6 +563,7 @@ export function recordRuntimeTokenUsage(
   if (!turn || turn.turnId !== identity.turnId) return;
   turn.cacheUsage = cacheUsage;
   turn.lastUsageAt = now;
+  turn.usageInCurrentCall = true;
   scheduleStreamingPublish(identity, turn, now);
 }
 
