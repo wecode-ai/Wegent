@@ -14,6 +14,8 @@ struct List {
 #[derive(FromMysqlRow, Serialize)]
 struct Card {
     id: String,
+    #[serde(skip)]
+    page_id: String,
     team: i64,
     agent: String,
     project: String,
@@ -53,12 +55,17 @@ async fn list(
 ) -> Result<Value, FastApiError> {
     let team = q.team.unwrap_or_default();
     let project = q.project.unwrap_or_default();
+    let relation = records::RELATION;
+    let terms = records::TERMS;
+    let live = "JOIN kinds k ON k.id=r.resource_id AND k.user_id=c.user_id AND k.is_active=1 AND k.kind='Team'";
     if q.view == "count" {
-        let rows:Vec<(i64,)>=tx.fetch_all(format!("SELECT r.id FROM agent_project_agreements r JOIN kinds k ON k.id=r.team_id AND k.user_id=r.owner_id AND k.is_active=TRUE AND k.kind='Team'
-        JOIN loop_items p ON p.id=CAST(r.project_id AS CHAR) AND {LIVE} WHERE r.owner_id=? AND r.status='pending' AND r.latest=1 AND r.unread=1 LIMIT 100"),(user,)).await.map_err(internal_error)?;
+        let rows:Vec<(i64,)>=tx.fetch_all(format!("SELECT c.id FROM kinds c FORCE INDEX (ix_kinds_user_kind_ns_active)
+          JOIN resource_members r ON r.id=CAST(c.name AS SIGNED) AND {relation} AND r.status='pending'
+          {live} JOIN loop_items p ON p.id=CAST(r.entity_id AS CHAR) AND {LIVE}
+          WHERE c.user_id=? AND c.kind='AgentProjectTerms' AND c.namespace='unread' AND c.is_active=1 LIMIT 100"),(user,)).await.map_err(internal_error)?;
         return Ok(json!({"count":rows.len()}));
     }
-    let filter = match q.view.as_str() {
+    match q.view.as_str() {
         "terms" | "policy" | "joined" | "team" => {
             let (owner, _) = available_team(tx, team, user, false).await?;
             if q.view == "terms" {
@@ -69,7 +76,10 @@ async fn list(
                 } else {
                     p.device = None;
                     p.model = None;
-                    if exited(tx, team, project, owner).await? {
+                    if current(tx, team, project, owner)
+                        .await?
+                        .is_some_and(|r| r.1 == 1)
+                    {
                         p.automatic = 0
                     }
                 }
@@ -84,37 +94,59 @@ async fn list(
             if q.view == "joined" {
                 return joined(tx, team, owner, q.before).await;
             }
-            format!("r.team_id={team} AND r.owner_id={user} AND r.status='pending' AND r.latest=1")
         }
-        "inbox" => format!("r.owner_id={user} AND r.status='pending' AND r.latest=1"),
+        "inbox" => (),
         "project" => {
             manager(tx, state, project, user).await?;
-            format!("r.project_id={project} AND r.latest=1 AND r.status IN ('pending','rejected')")
         }
         _ => return Err(denied()),
-    };
+    }
     let before = q
         .before
         .as_deref()
         .map(number)
         .transpose()?
         .unwrap_or(i64::MAX);
-    let index = match q.view.as_str() {
-        "inbox" => "owner_queue",
-        "team" => "team_inbox",
-        _ => "project_inbox",
+    let limit = PAGE + 1;
+    let inbox = q.view == "inbox";
+    let cursor = if inbox { "c.id" } else { "r.id" };
+    let columns = format!(
+        "CAST(c.id AS CHAR) id,{cursor} cursor_id,k.id team,k.name agent,p.id project,
+        COALESCE(p.name,p.title,p.id) project_name,u.user_name requester,r.status,
+        CAST(c.namespace='unread' AS SIGNED) unread,d.name device,m.name model"
+    );
+    let joins = format!(
+        "{live} JOIN loop_items p ON p.id=CAST(r.entity_id AS CHAR) AND {LIVE}
+        JOIN users u ON u.id=r.invited_by_user_id
+        LEFT JOIN kinds d ON d.id=CAST(NULLIF(c.json->>'$.device','null') AS SIGNED)
+        LEFT JOIN kinds m ON m.id=CAST(NULLIF(c.json->>'$.model','null') AS SIGNED)"
+    );
+    let queue = |state: &str| {
+        let (from,filter)=match q.view.as_str(){
+            "inbox"=>("kinds c FORCE INDEX (ix_kinds_user_kind_ns_active) JOIN resource_members r ON r.id=CAST(c.name AS SIGNED)".to_owned(),
+                format!("c.user_id={user} AND c.namespace='{state}' AND r.status='pending'")),
+            "team"=>(format!("resource_members r FORCE INDEX (idx_resource_members_resource_status) JOIN kinds c ON {terms}"),
+                format!("r.resource_id={team} AND c.user_id={user} AND r.status='pending'")),
+            _=>(format!("resource_members r FORCE INDEX (idx_resource_members_entity_lookup) JOIN kinds c ON {terms}"),
+                format!("r.entity_id='{project}' AND r.status='{state}'")),
+        };
+        format!("(SELECT {columns} FROM {from} {joins} WHERE {relation} AND c.kind='AgentProjectTerms' AND c.is_active=1
+            AND {filter} AND {cursor}<{before} ORDER BY {cursor} DESC LIMIT {limit})")
     };
-    let rows:Vec<Card>=tx.fetch_all(format!("SELECT CAST(r.id AS CHAR) id,r.team_id team,k.name agent,p.id project,COALESCE(p.name,p.title,p.id) project_name,u.user_name requester,r.status,CAST(r.unread AS SIGNED) unread,d.name device,m.name model
- FROM agent_project_agreements r FORCE INDEX ({index}) JOIN kinds k ON k.id=r.team_id AND k.user_id=r.owner_id AND k.is_active=TRUE AND k.kind='Team'
- JOIN users u ON u.id=r.requester_id JOIN loop_items p ON p.id=CAST(r.project_id AS CHAR) AND {LIVE}
- LEFT JOIN kinds d ON d.id=r.device_id LEFT JOIN kinds m ON m.id=r.model_id
- WHERE {filter} AND r.id<? ORDER BY r.id DESC LIMIT {}",PAGE+1),(before,)).await.map_err(internal_error)?;
+    // Each range has an equality prefix followed by the implicit primary key.
+    let ranges = match q.view.as_str() {
+        "inbox" => vec![queue("unread"), queue("read")],
+        "project" => vec![queue("pending"), queue("rejected")],
+        _ => vec![queue("pending")],
+    }
+    .join(" UNION ALL ");
+    let rows:Vec<Card>=tx.fetch_all(format!("SELECT id,CAST(cursor_id AS CHAR) page_id,team,agent,project,project_name,requester,status,unread,device,model FROM ({ranges}) cards ORDER BY cursor_id DESC LIMIT {limit}"),()).await.map_err(internal_error)?;
     Ok(page(rows))
 }
 fn page(mut rows: Vec<Card>) -> Value {
     let more = rows.len() > PAGE;
     rows.truncate(PAGE);
-    json!({"items":rows,"next":if more{rows.last().map(|v|&v.id)}else{None}})
+    json!({"items":rows,"next":if more{rows.last().map(|v|&v.page_id)}else{None}})
 }
 async fn joined(
     tx: &mut MysqlTransactionService,
@@ -124,7 +156,7 @@ async fn joined(
 ) -> Result<Value, FastApiError> {
     let device = resource_scope_sql("k", "d");
     let model = resource_scope_sql("k", "m");
-    let rows:Vec<Card>=tx.fetch_all(format!("SELECT a.id,k.id team,k.name agent,p.id project,COALESCE(p.name,p.title,p.id) project_name,'' requester,'joined' status,0 unread,d.name device,m.name model
+    let rows:Vec<Card>=tx.fetch_all(format!("SELECT a.id,a.id page_id,k.id team,k.name agent,p.id project,COALESCE(p.name,p.title,p.id) project_name,'' requester,'joined' status,0 unread,d.name device,m.name model
  FROM loop_items a FORCE INDEX (idx_agent_projects) JOIN kinds k ON k.id=? JOIN loop_items p ON p.id=a.cloud_project_id AND {LIVE}
  LEFT JOIN resource_members g ON g.resource_type='CollaborationAgent' AND g.resource_id=k.id AND g.entity_type='project' AND g.entity_id=p.id COLLATE utf8mb4_unicode_ci AND g.invited_by_user_id=? AND g.status='approved'
  LEFT JOIN resource_members dr FORCE INDEX (idx_resource_members_entity_lookup) ON dr.entity_type='agent_grant' AND dr.entity_id=CAST(g.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AND dr.resource_type='CollaborationAgentDevice' AND dr.status='approved'

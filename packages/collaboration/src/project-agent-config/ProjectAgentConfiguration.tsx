@@ -407,7 +407,7 @@ export function ProjectAgentConfiguration({
       chosen &&
       canRequestAgreement(chosen) &&
       chosen.team_id
-    const zh = platform?.locale !== 'en'
+    const zh = (platform?.locale ?? translate.locale) !== 'en'
     const picker =
       request && chosen && agreements && review === composerVersion ? (
         <AgreementReview

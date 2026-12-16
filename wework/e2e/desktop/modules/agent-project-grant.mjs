@@ -134,7 +134,7 @@ async function verifyProjectAgreement(control, agent, sharing, click, wait) {
   const joined = async () => (await request(root + '?view=joined&team=' + team)).items
   const invite = version =>
     change('invite', { project, version, model: true, device: false }, participantToken)
-  const rule = { model: personal, device: null }
+  const rule = { model: personal, device: sharing.device }
   const policy = await change('policy', { ...rule, automatic: false, version: 0 })
   assert.equal((await invite(policy.version)).status, 'pending')
   const [first] = await pending()
@@ -162,6 +162,27 @@ async function verifyProjectAgreement(control, agent, sharing, click, wait) {
   assert.equal((await invite(automatic.version)).status, 'pending')
   const [second] = await pending()
   assert.notEqual(second.id, first.id)
+  await change('accept', { id: first.id }, undefined, 409)
+  const other = await request(
+    '/api/v1/cloud-projects',
+    'POST',
+    { name: 'Other invitation ' + process.pid, task_provider: 'local', visibility: 'private' },
+    participantToken,
+    201
+  )
+  const otherProject = String(other.id)
+  const otherInvite = await change(
+    'invite',
+    { project: otherProject, version: automatic.version, model: false, device: true },
+    participantToken
+  )
+  assert.equal(otherInvite.status, 'accepted', 'Leaving one project must not affect another')
+  const [otherBinding] = await joined()
+  assert.equal(otherBinding.project, otherProject)
+  assert.ok(otherBinding.device)
+  assert.equal(otherBinding.model, null)
+  await change('leave', { project: otherProject, binding: otherBinding.id })
+  assert.equal((await pending())[0].id, second.id)
   await change('accept', { id: second.id })
   const [accepted] = await joined()
   assert.equal(accepted.project, project)

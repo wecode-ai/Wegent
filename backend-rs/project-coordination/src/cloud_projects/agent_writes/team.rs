@@ -215,6 +215,7 @@ pub(super) async fn authorize(
     grantor: i32,
     meta: &Value,
     input: &Input,
+    offered_model: Option<i64>,
 ) -> Result<(), FastApiError> {
     let team = authorize_binding(
         mysql,
@@ -234,6 +235,15 @@ pub(super) async fn authorize(
     let store = KindStore {
         mysql,
         redis: scope.state.redis.as_ref(),
+    };
+    let offered = match offered_model {
+        Some(id) => Some(
+            get(mysql, id)
+                .await?
+                .filter(|row| row.kind == "Model")
+                .ok_or_else(revoked)?,
+        ),
+        None => None,
     };
     let mut checked = HashSet::new();
     for member in members {
@@ -276,10 +286,14 @@ pub(super) async fn authorize(
                 |message: String| invalid(format!("Bot '{label}' model is unavailable: {message}"));
             let model = resolve_model_name(spec, false, None)
                 .ok_or_else(|| unavailable(format!("Bot {name} has no model configured")))?;
-            let row = models::resolve(mysql, scope, &model)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(|| unavailable(format!("Model {model} not found")))?;
+            let row = if let Some(offered) = offered.as_ref().filter(|row| row.name == model) {
+                offered.clone()
+            } else {
+                models::resolve(mysql, scope, &model)
+                    .await
+                    .map_err(internal_error)?
+                    .ok_or_else(|| unavailable(format!("Model {model} not found")))?
+            };
             extract_model_config(&row.json.0["spec"]).map_err(|e| unavailable(e.to_string()))?;
         }
     }

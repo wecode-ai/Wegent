@@ -61,6 +61,27 @@ pub(super) async fn accept(
     )?;
     let meta = input.metadata(json!({}), true)?;
     let project = r.project_id;
+    // Resolve project-supplied models as the requester on both acceptance paths.
+    let requester;
+    let user = if user.id == r.requester_id {
+        user
+    } else {
+        let (login,): (String,) = tx
+            .fetch_optional(
+                "SELECT user_name FROM users WHERE id=? AND is_active=1 FOR SHARE",
+                (r.requester_id,),
+            )
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(denied)?;
+        requester = session_user_in_transaction(tx, &login)
+            .await
+            .map_err(session_auth_error)?;
+        if requester.id != r.requester_id {
+            return Err(denied());
+        }
+        &requester
+    };
     let mut agent = persistence::new_agent(project, r.requester_id, &input);
     {
         let query = TransactionView::new(tx, &state.mysql);
@@ -70,19 +91,14 @@ pub(super) async fn accept(
             project_id: project,
             workspace_id: Some(workspace),
         };
-        team::authorize(&query, &scope, owner, &meta, &input).await?;
+        team::authorize(&query, &scope, owner, &meta, &input, r.model_id).await?;
     }
     agent.metadata = Some(Json(meta));
     persistence::insert(tx, &agent, r.requester_id)
         .await
         .map_err(internal_error)?;
     offers(tx, team, owner, &r).await?;
-    tx.execute(
-        "UPDATE agent_project_agreements SET status='accepted',review_required=0,unread=0,binding_id=? WHERE id=?",
-        (agent.id.as_str(), r.id),
-    )
-    .await
-    .map_err(internal_error)?;
+    records::decide(tx, r.id, "approved", owner, Some(&agent.id)).await?;
     Ok((json!({"status":"accepted","binding":agent.id}), None))
 }
 
@@ -94,16 +110,33 @@ pub(super) async fn leave(
     project: i64,
     binding: String,
 ) -> Outcome {
-    let found:Option<(String,)>=tx.fetch_optional(format!("SELECT a.id FROM loop_items a WHERE {BOUND} AND a.cloud_project_id=? AND a.id=? FOR UPDATE"),(team.to_string(),project.to_string(),binding.as_str())).await.map_err(internal_error)?;
+    // Match the project-before-binding lock order used for leader changes.
+    let found: Option<(String,)> = tx.fetch_optional(
+        format!("SELECT a.id FROM loop_items p STRAIGHT_JOIN loop_items a ON a.cloud_project_id=p.id
+            WHERE p.id=? AND p.resource_type='project' AND {BOUND} AND a.id=? FOR UPDATE"),
+        (project.to_string(),team.to_string(),binding.as_str()),
+    ).await.map_err(internal_error)?;
     if found.is_none() {
         return Err(stale());
     }
+    tx.execute("UPDATE loop_items p JOIN loop_items a ON a.id=p.metadata->>'$.leader_agent_id'
+        SET p.metadata=JSON_REMOVE(p.metadata,'$.leader_agent_id'),p.version=p.version+1,p.updated_at=NOW()
+        WHERE p.id=? AND p.resource_type='project' AND a.cloud_project_id=p.id AND a.resource_type='chat_agent'
+        AND CAST(a.metadata->>'$.wegent_team_id' AS CHAR(24))=?",(project.to_string(),team.to_string())).await.map_err(internal_error)?;
     tx.execute("UPDATE loop_items SET status='archived',deleted_at=NOW(),updated_at=NOW(),version=version+1 WHERE resource_type='chat_agent' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))=? AND cloud_project_id=? AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",(team.to_string(),project.to_string())).await.map_err(internal_error)?;
     crate::cloud_projects::agent_deletion::revoke_unbound_grant(tx, &project.to_string(), team)
         .await
         .map_err(internal_error)?;
-    supersede(tx, team, project).await?;
-    tx.execute("INSERT INTO agent_project_agreements(team_id,project_id,owner_id,requester_id,status,unread,binding_id,review_required) VALUES (?,?,?,?,'left',0,?,1)",(team,project,owner,owner,binding.as_str())).await.map_err(internal_error)?;
+    records::start(
+        tx,
+        team,
+        project,
+        owner,
+        owner,
+        json!({"binding":binding,"review":1}),
+        true,
+    )
+    .await?;
     let pending = revoke_deleted_agent_work(tx, state, project, owner, &binding, Some(team))
         .await
         .map_err(internal_error)?;

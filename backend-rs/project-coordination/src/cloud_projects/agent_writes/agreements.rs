@@ -82,6 +82,25 @@ fn number(value: &str) -> Result<i64, FastApiError> {
         .filter(|id| *id > 0 && id.to_string() == value)
         .ok_or_else(stale)
 }
+async fn lock_manager(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    project: i64,
+    actor: i32,
+) -> Result<i64, FastApiError> {
+    // Lock the direct and inherited authority sources before the role snapshot.
+    let _: Vec<(i64,)> = tx.fetch_all("SELECT parent.id FROM loop_items p
+        JOIN resource_members parent ON parent.resource_type='CloudProject' AND parent.resource_id=?
+            AND parent.entity_type='workspace' AND parent.status='approved'
+        JOIN kinds w ON w.id=CAST(parent.entity_id AS SIGNED)
+        LEFT JOIN resource_members direct ON direct.resource_type='CloudProject' AND direct.resource_id=parent.resource_id
+            AND direct.entity_type='user' AND direct.entity_id=?
+        LEFT JOIN resource_members inherited ON inherited.resource_type='Workspace' AND inherited.resource_id=w.id
+            AND inherited.entity_type='user' AND inherited.entity_id=?
+        WHERE p.id=? AND p.resource_type='project' FOR SHARE",
+        (project,actor.to_string(),actor.to_string(),project.to_string())).await.map_err(internal_error)?;
+    manager(tx, state, project, actor).await
+}
 async fn manager(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,
@@ -113,11 +132,23 @@ async fn policy(
 ) -> Result<Policy, FastApiError> {
     let device = resource_scope_sql("k", "d");
     let model = resource_scope_sql("k", "m");
-    Ok(tx.fetch_optional(format!("SELECT p.version,CAST(p.automatic AS SIGNED) AS automatic,CAST(d.id AS CHAR) AS device,CAST(m.id AS CHAR) AS model,d.name AS device_name,m.name AS model_name
-        FROM agent_project_policies p JOIN kinds k ON k.id=p.team_id AND k.user_id=p.owner_id
-        LEFT JOIN kinds d ON d.id=p.device_id AND d.kind='Device' AND {device}
-        LEFT JOIN kinds m ON m.id=p.model_id AND m.kind='Model' AND {model}
-        WHERE p.team_id=? AND p.owner_id=? FOR SHARE"),(team,owner)).await.map_err(internal_error)?.unwrap_or_default())
+    Ok(tx
+        .fetch_optional(
+            format!(
+                "SELECT CAST(p.json->>'$.version' AS SIGNED) version,
+        CAST(p.json->>'$.automatic' AS SIGNED) automatic,
+        CAST(d.id AS CHAR) device,CAST(m.id AS CHAR) model,d.name device_name,m.name model_name
+        FROM kinds p JOIN kinds k ON k.id=? AND k.user_id=p.user_id
+        LEFT JOIN kinds d ON d.id=p.json->'$.device' AND d.kind='Device' AND {device}
+        LEFT JOIN kinds m ON m.id=p.json->'$.model' AND m.kind='Model' AND {model}
+        WHERE p.name=? AND p.kind='AgentProjectPolicy' AND p.namespace='agent-project'
+        AND p.user_id=? AND p.is_active=1 FOR SHARE"
+            ),
+            (team, team.to_string(), owner),
+        )
+        .await
+        .map_err(internal_error)?
+        .unwrap_or_default())
 }
 struct Agent {
     owner: i32,
@@ -144,8 +175,8 @@ fn auto(p: &Policy, owner: i32, actor: i32, left: bool) -> bool {
 }
 const BOUND:&str="a.resource_type='chat_agent' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.wegent_team_id')) AS CHAR(24))=? AND a.status='active'
  AND (a.deleted_at IS NULL OR a.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
-const REQUEST: &str =
-    "SELECT id,project_id,requester_id,device_id,model_id FROM agent_project_agreements";
+pub(super) mod records;
+use records::current;
 
 #[brz_http_server::post("/api/v1/agent-project-agreements",group=project_coordination)]
 async fn change_agreement(
@@ -164,7 +195,9 @@ async fn change_agreement(
     )
     .await?;
     if let Some(p) = pending {
-        p.publish(state).await.map_err(internal_error)?;
+        if let Err(error) = p.publish(state).await {
+            tracing::error!(%error,"Unable to publish committed agent departure cancellations");
+        }
     }
     Ok(result)
 }
@@ -177,7 +210,18 @@ async fn change(
 ) -> Outcome {
     let team = cmd.team;
     let actor = user.id;
-    let (owner, name) = available_team(tx, team, actor, true).await?;
+    // Withdrawal only needs project authority, even after a personal share is revoked.
+    let (owner, name) = if matches!(&cmd.action, Action::Withdraw { .. }) {
+        tx.fetch_optional(
+            "SELECT user_id,name FROM kinds WHERE id=? AND kind='Team' FOR UPDATE",
+            (team,),
+        )
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(denied)?
+    } else {
+        available_team(tx, team, actor, true).await?
+    };
     match cmd.action {
         Action::Policy {
             version,
@@ -190,8 +234,22 @@ async fn change(
             }
             let d = device.as_deref().map(number).transpose()?;
             let m = model.as_deref().map(number).transpose()?;
-            tx.execute("INSERT INTO agent_project_policies (team_id,owner_id,automatic,device_id,model_id,version) VALUES (?,?,?,?,?,1)
-        ON DUPLICATE KEY UPDATE owner_id=VALUES(owner_id),automatic=VALUES(automatic),device_id=VALUES(device_id),model_id=VALUES(model_id),version=version+1",(team,owner,i32::from(automatic),d,m)).await.map_err(internal_error)?;
+            let value =
+                json!({"version":version+1,"automatic":i32::from(automatic),"device":d,"model":m})
+                    .to_string();
+            if version == 0 {
+                tx.execute("INSERT INTO kinds(user_id,kind,name,namespace,json,is_active,created_at,updated_at)
+                    VALUES (?,'AgentProjectPolicy',?,'agent-project',?,1,NOW(),NOW())",
+                    (owner,team.to_string(),value)).await.map_err(internal_error)?;
+            } else {
+                tx.execute(
+                    "UPDATE kinds SET json=?,updated_at=NOW() WHERE user_id=? AND name=?
+                    AND namespace='agent-project' AND kind='AgentProjectPolicy' AND is_active=1",
+                    (value, owner, team.to_string()),
+                )
+                .await
+                .map_err(internal_error)?;
+            }
             let saved = policy(tx, team, owner).await?;
             if saved.device != device || saved.model != model {
                 return Err(stale());
@@ -215,15 +273,12 @@ async fn change(
             if p.version != version {
                 return Err(stale());
             }
-            let workspace = manager(tx, state, project, actor).await?;
-            let previous: Option<(String, i32, i32)> = tx.fetch_optional("SELECT status,owner_id,CAST(review_required AS SIGNED) FROM agent_project_agreements WHERE team_id=? AND project_id=? AND latest=1 FOR UPDATE",(team,project)).await.map_err(internal_error)?;
-            if previous
-                .as_ref()
-                .is_some_and(|r| r.0 == "pending" && r.1 == owner)
-            {
+            let workspace = lock_manager(tx, state, project, actor).await?;
+            let previous = current(tx, team, project, owner).await?;
+            if previous.as_ref().is_some_and(|r| r.0 == "pending") {
                 return Err(stale());
             }
-            let left = previous.is_some_and(|(_, id, review)| id == owner && review == 1);
+            let left = previous.is_some_and(|r| r.1 == 1);
             let immediate = auto(&p, owner, actor, left);
             let select = |want: bool, offered: Option<String>| {
                 if want {
@@ -235,12 +290,19 @@ async fn change(
             let d = select(device, p.device)?;
             let m = select(model, p.model)?;
             grants::unbound(tx, team, project).await?;
-            supersede(tx, team, project).await?;
-            let inserted=tx.execute("INSERT INTO agent_project_agreements(team_id,project_id,owner_id,requester_id,device_id,model_id,status,unread,review_required) VALUES (?,?,?,?,?,?,'pending',1,?)",(team,project,owner,actor,d,m,i32::from(left))).await.map_err(internal_error)?;
+            let id = records::start(
+                tx,
+                team,
+                project,
+                owner,
+                actor,
+                json!({"device":d,"model":m,"review":i32::from(left)}),
+                false,
+            )
+            .await?;
             if !immediate {
                 return Ok((json!({"status":"pending"}), None));
             }
-            let id = i64::try_from(inserted.last_insert_id).map_err(|_| stale())?;
             let request = Request {
                 id,
                 project_id: project,
@@ -266,7 +328,7 @@ async fn change(
                 | Action::Withdraw { id } => number(id)?,
                 _ => unreachable!(),
             };
-            let r: Request = tx.fetch_optional(format!("{REQUEST} WHERE team_id=? AND id=? AND owner_id=? AND status='pending' AND latest=1 FOR UPDATE"),(team,id,owner)).await.map_err(internal_error)?.ok_or_else(stale)?;
+            let r = records::pending(tx, team, owner, id).await?;
             if matches!(action, Action::Withdraw { .. }) {
                 manager(tx, state, r.project_id, actor).await?;
             } else if actor != owner {
@@ -278,7 +340,7 @@ async fn change(
                         return Err(stale());
                     }
                     available_team(tx, team, r.requester_id, true).await?;
-                    let workspace = manager(tx, state, r.project_id, r.requester_id).await?;
+                    let workspace = lock_manager(tx, state, r.project_id, r.requester_id).await?;
                     grants::unbound(tx, team, r.project_id).await?;
                     return grants::accept(
                         tx,
@@ -294,33 +356,10 @@ async fn change(
                 Action::Withdraw { .. } => "withdrawn",
                 _ => "pending",
             };
-            tx.execute(
-                "UPDATE agent_project_agreements SET status=?,unread=0 WHERE id=?",
-                (status, id),
-            )
-            .await
-            .map_err(internal_error)?;
+            records::decide(tx, id, status, actor, None).await?;
             Ok((json!({"status":status}), None))
         }
     }
-}
-
-async fn exited(
-    tx: &mut MysqlTransactionService,
-    team: i64,
-    project: i64,
-    owner: i32,
-) -> Result<bool, FastApiError> {
-    let last: Option<(i64,)> = tx.fetch_optional("SELECT id FROM agent_project_agreements WHERE team_id=? AND project_id=? AND owner_id=? AND latest=1 AND review_required=1 FOR SHARE",(team,project,owner)).await.map_err(internal_error)?;
-    Ok(last.is_some())
-}
-async fn supersede(
-    tx: &mut MysqlTransactionService,
-    team: i64,
-    project: i64,
-) -> Result<(), FastApiError> {
-    tx.execute("UPDATE agent_project_agreements SET latest=NULL WHERE team_id=? AND project_id=? AND latest=1",(team,project)).await.map_err(internal_error)?;
-    Ok(())
 }
 
 #[cfg(test)]

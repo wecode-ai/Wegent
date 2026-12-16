@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Checkbox } from '../controls/Checkbox'
 import { SelectField } from '../controls/SelectField'
 import { Button } from '../markdown/Button'
@@ -61,6 +61,7 @@ function Terms({
   const [model, setModel] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
+  const panel = useRef<HTMLElement>(null)
   const [sent, setSent] = useState(false)
   async function invite() {
     setBusy(true)
@@ -73,6 +74,7 @@ function Terms({
         model,
         device,
       })
+      if (!panel.current) return
       if (result.status === 'pending') setSent(true)
       else if (result.status === 'accepted') onDone(true)
       else setError(true)
@@ -86,6 +88,7 @@ function Terms({
   return (
     <section
       className="mx-auto w-full max-w-xl space-y-5 overflow-y-auto p-5"
+      ref={panel}
       data-testid="agreement-review"
     >
       <h3 className="font-medium">
@@ -192,7 +195,7 @@ function Terms({
 
 type PolicyHandlers = { onDirty: (dirty: boolean) => void; onSaving: (saving: boolean) => void }
 export function InvitationPolicy(
-  props: Props & PolicyHandlers & { choices: AgentResourceOptions }
+  props: Props & PolicyHandlers & { choices?: AgentResourceOptions }
 ) {
   const { api, team, zh } = props
   const state = usePanelData(useCallback(() => api.policy(team), [api, team]))
@@ -214,7 +217,7 @@ function PolicyEditor({
 }: Props &
   PolicyHandlers & {
     policy: AgreementPolicy
-    choices: AgentResourceOptions
+    choices?: AgentResourceOptions
     reload(): Promise<void>
   }) {
   const original = { automatic: !!policy.automatic, device: policy.device, model: policy.model }
@@ -270,8 +273,8 @@ function PolicyEditor({
       </label>
       <p className="text-sm text-text-secondary">
         {zh
-          ? '所有获分享且能管理目标项目的人都可发起邀请。下面选定的资源仅在项目方勾选后随智能体提供。修改仅影响后续邀请。'
-          : 'Anyone with shared access who manages a project may invite this agent. Selected resources are offered only when requested. Changes apply to future invitations.'}
+          ? '所有获分享且能管理目标项目的人都可发起邀请。下面选定的资源仅在项目方勾选后随智能体提供。更换资源后，使用原资源的待确认邀请需重新申请。'
+          : 'Anyone with shared access who manages a project may invite this agent. Selected resources are offered only when requested. Pending invitations for replaced resources must be resubmitted.'}
       </p>
       {automatic && (
         <p role="status" className="text-sm font-medium">
@@ -281,32 +284,48 @@ function PolicyEditor({
         </p>
       )}
       <div className="grid gap-3 md:grid-cols-2">
-        {(['model', 'device'] as const).map(k => {
-          const label = k === 'device' ? (zh ? '运行环境' : 'Environment') : zh ? '模型' : 'Model'
-          return (
-            <div key={k} className="grid gap-1">
-              <span>{label}</span>
-              <SelectField
-                accessibleLabel={label}
-                testId={'agreement-offer-' + k}
-                disabled={busy}
-                value={(k === 'device' ? device : model) ?? 'none'}
-                options={[
-                  { value: 'none', label: zh ? '不提供' : 'Not offered' },
-                  ...(k === 'device' ? choices.devices : choices.models).map(c => ({
-                    value: c.id,
-                    label:
-                      c.name +
-                      (c.namespace && c.namespace !== 'default' ? ' · ' + c.namespace : ''),
-                  })),
-                ]}
-                onChange={v => update({ [k]: v === 'none' ? null : v })}
-              />
-            </div>
-          )
-        })}
+        {!choices && (
+          <p>
+            {zh
+              ? '资源列表暂不可用，保留已选资源。'
+              : 'Resource list unavailable. Existing choices are preserved.'}
+          </p>
+        )}
+        {choices &&
+          (['model', 'device'] as const).map(k => {
+            const label = k === 'device' ? (zh ? '运行环境' : 'Environment') : zh ? '模型' : 'Model'
+            return (
+              <div key={k} className="grid gap-1">
+                <span>{label}</span>
+                <SelectField
+                  accessibleLabel={label}
+                  testId={'agreement-offer-' + k}
+                  disabled={busy}
+                  value={(k === 'device' ? device : model) ?? 'none'}
+                  options={[
+                    { value: 'none', label: zh ? '不提供' : 'Not offered' },
+                    ...(k === 'device' ? choices.devices : choices.models).map(c => ({
+                      value: c.id,
+                      label:
+                        c.name +
+                        (c.namespace && c.namespace !== 'default' ? ' · ' + c.namespace : ''),
+                    })),
+                  ]}
+                  onChange={v => update({ [k]: v === 'none' ? null : v })}
+                />
+              </div>
+            )
+          })}
       </div>
-      {status === 'error' && <Retry zh={zh} retry={reload} />}
+      {status === 'error' && (
+        <Retry
+          zh={zh}
+          retry={() => {
+            onDirty(false)
+            void reload()
+          }}
+        />
+      )}
       <Button
         type="button"
         variant="outline"

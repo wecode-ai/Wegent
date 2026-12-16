@@ -270,6 +270,7 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     if (key === 'device' && pressed) {
       assert.equal(filtered.length, 1)
       assert.notEqual(filtered[0], supplied)
+      assert.equal(filtered[0], 'collaboration-agents-row-' + sharing.deviceOnlyAgent)
     } else if (key === 'model' && pressed) assert.deepEqual(filtered, [])
     else if (key === 'device') assert.deepEqual(filtered, [supplied])
     else assert.deepEqual(filtered, allCards)

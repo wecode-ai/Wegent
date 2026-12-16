@@ -422,6 +422,7 @@
       "table": "loop_items",
       "statements": [
         "CREATE TABLE loop_items (\n\tid VARCHAR(64) NOT NULL, \n\tresource_type VARCHAR(24) NOT NULL, \n\tproject_space VARCHAR(100) NOT NULL DEFAULT 'default', \n\tcloud_project_id VARCHAR(64), \n\tparent_id VARCHAR(64), \n\tloop_item_id VARCHAR(64), \n\tdelivery_id VARCHAR(64), \n\tpublic_id VARCHAR(36), \n\tproject_key VARCHAR(16), \n\tname VARCHAR(255), \n\ttitle VARCHAR(255), \n\tdescription TEXT NOT NULL, \n\tstorage_prefix VARCHAR(512), \n\tsequence_number INTEGER, \n\tnext_item_number INTEGER, \n\tcreated_by_user_id INTEGER, \n\tupdated_by_user_id INTEGER, \n\tassignee_user_id INTEGER, \n\tuser_id INTEGER, \n\tadded_by_user_id INTEGER, \n\tsource VARCHAR(20), \n\tstatus VARCHAR(32), \n\tpriority VARCHAR(20), \n\tstart_at DATETIME, \n\tdue_at DATETIME, \n\tsort_order INTEGER NOT NULL DEFAULT '0', \n\tcurrent_delivery_id VARCHAR(64), \n\tlocal_project_id INTEGER, \n\tdevice_id VARCHAR(100), \n\tis_default BOOL, \n\ttask_user_id INTEGER, \n\tassignee_agent_id VARCHAR(64) NOT NULL COMMENT 'Assigned project chat agent ID; empty when unassigned' DEFAULT '', \n\tassignee_team_id INTEGER COMMENT 'Assigned Wegent Team ID; null when the assignee is not a Team', \n\ttask_id VARCHAR(255), \n\ttask_title VARCHAR(255), \n\tbackend_task_id BIGINT, \n\tlinked_by_user_id INTEGER, \n\tlinked_at DATETIME, \n\tunlinked_at DATETIME, \n\tpath VARCHAR(700), \n\tkind VARCHAR(32), \n\tdisplay_name VARCHAR(255), \n\trelative_path VARCHAR(700), \n\tobject_key VARCHAR(1400), \n\tcontent_type VARCHAR(255), \n\tsize_bytes BIGINT, \n\tsha256 VARCHAR(64), \n\tsource_task_binding_id VARCHAR(64), \n\tsource_task_snapshot JSON, \n\tmarkdown_object_key VARCHAR(1024), \n\tchat_object_key VARCHAR(1024), \n\tmanifest_object_key VARCHAR(1024), \n\tmetadata JSON, \n\tversion INTEGER NOT NULL DEFAULT '1', \n\tcreated_at DATETIME NOT NULL, \n\tupdated_at DATETIME NOT NULL, \n\tcompleted_at DATETIME, \n\tdelivered_at DATETIME, \n\tdeleted_at DATETIME, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(cloud_project_id) REFERENCES loop_items (id) ON DELETE CASCADE, \n\tFOREIGN KEY(parent_id) REFERENCES loop_items (id) ON DELETE CASCADE, \n\tFOREIGN KEY(loop_item_id) REFERENCES loop_items (id) ON DELETE CASCADE, \n\tFOREIGN KEY(delivery_id) REFERENCES loop_items (id) ON DELETE CASCADE, \n\tUNIQUE (public_id), \n\tUNIQUE (project_key), \n\tUNIQUE (storage_prefix), \n\tFOREIGN KEY(local_project_id) REFERENCES projects (id) ON DELETE CASCADE, \n\tCONSTRAINT fk_loop_items_assignee_team_id_kinds FOREIGN KEY(assignee_team_id) REFERENCES kinds (id) ON DELETE SET NULL, \n\tFOREIGN KEY(backend_task_id) REFERENCES tasks (id) ON DELETE SET NULL\n)CHARSET=utf8mb4 ENGINE=InnoDB",
+        "CREATE INDEX idx_agent_projects ON loop_items (resource_type, (CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))), status, id, cloud_project_id)",
         "CREATE INDEX idx_loop_items_assignee_agent_id ON loop_items (assignee_agent_id)",
         "CREATE INDEX idx_loop_items_parent_type ON loop_items (parent_id, resource_type, sort_order)",
         "CREATE INDEX idx_loop_items_parent_type_created ON loop_items (parent_id, resource_type, created_at, sort_order)",
@@ -439,8 +440,7 @@
         "CREATE INDEX ix_loop_items_project_space ON loop_items (project_space)",
         "CREATE INDEX ix_loop_items_resource_type ON loop_items (resource_type)",
         "CREATE INDEX ix_loop_items_status ON loop_items (status)",
-        "CREATE INDEX ix_loop_items_user_id ON loop_items (user_id)",
-        "CREATE INDEX idx_agent_projects ON loop_items (resource_type, (CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))), status, id, cloud_project_id)"
+        "CREATE INDEX ix_loop_items_user_id ON loop_items (user_id)"
       ]
     },
     {
@@ -471,18 +471,6 @@
         "CREATE INDEX ix_wiki_contents_generation_id ON wiki_contents (generation_id)",
         "CREATE INDEX ix_wiki_contents_id ON wiki_contents (id)",
         "CREATE INDEX ix_wiki_contents_type ON wiki_contents (type)"
-      ]
-    },
-    {
-      "table": "agent_project_policies",
-      "statements": [
-        "CREATE TABLE agent_project_policies (team_id BIGINT PRIMARY KEY, owner_id INT NOT NULL, automatic BOOLEAN NOT NULL, device_id BIGINT, model_id BIGINT, version BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
-      ]
-    },
-    {
-      "table": "agent_project_agreements",
-      "statements": [
-        "CREATE TABLE agent_project_agreements (id BIGINT AUTO_INCREMENT PRIMARY KEY, team_id BIGINT NOT NULL, project_id BIGINT NOT NULL, owner_id INT NOT NULL, requester_id INT NOT NULL, device_id BIGINT, model_id BIGINT, status VARCHAR(16) NOT NULL, unread BOOLEAN NOT NULL, binding_id VARCHAR(128), created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), latest BOOLEAN DEFAULT 1, review_required BOOLEAN NOT NULL DEFAULT 0, UNIQUE KEY active_pair(team_id,project_id,latest), INDEX inbox(owner_id,status,unread,id), INDEX owner_queue(owner_id,status,id), INDEX team_inbox(owner_id,team_id,status,id), INDEX project_inbox(project_id,latest,status,id), INDEX pair(team_id,project_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
       ]
     }
   ]

@@ -162,6 +162,9 @@ export function createDesktopScenario({
         `Issues created together must use the same clock: personal ${homeDetail.created_at}, project ${homeProjectIssue.created_at}`
       )
     },
+    async prepareApp() {
+      actors.deviceOnlyAgent = await actors.prepareDeviceOnlyAgent(deviceEnvironment)
+    },
     async verify(control) {
       await ensureExperimentalFeaturesEnabled(control)
       await wait(control, '[data-testid="workspace-tab-select-fixed-board"]', {
@@ -187,6 +190,7 @@ export function createDesktopScenario({
           ...actors.offers,
           ...steps,
           modelOnlyAgent: actors.recipientStory.supplied,
+          deviceOnlyAgent: actors.deviceOnlyAgent.id,
           device: String(sharingDevice.id),
           uiTimeoutMs,
           participant,

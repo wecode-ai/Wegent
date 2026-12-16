@@ -489,7 +489,14 @@ export function createSharedWorkspaceHttpApi(
           list: (view,team,project,before) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
             view, ...(team ? {team:String(team)}:{}), ...(project ? {project}:{}), ...(before ? {before}:{}),
           })),
-          change: body => transport.post('/v1/agent-project-agreements',body),
+          async change(body) {
+            const result = await transport.post<{ status?: string }>('/v1/agent-project-agreements', body)
+            if (result.status === 'accepted' || result.status === 'left') {
+              invalidateAgents('project' in body ? body.project : undefined)
+              if (body.action === 'accept') cache.invalidate('/v1/cloud-projects/')
+            }
+            return result
+          },
         },
         resourceOptions(teamId, signal, namespace = 'default') {
           const path =

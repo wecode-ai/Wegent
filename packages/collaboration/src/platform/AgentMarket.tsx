@@ -369,7 +369,7 @@ export function AgentMarket({
             className={styles.body}
             data-testid={`collaboration-agents-panel-${scope}`}
           >
-            {scope === 'mine' && <AgreementListView view="inbox" />}
+            {scope === 'mine' && !profile && <AgreementListView view="inbox" />}
             {discover && catalog.sections.length > 1 && (
               <SegmentedControl
                 className={styles.categories}

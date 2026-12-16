@@ -669,7 +669,7 @@ function AccessEditor({
         </p>
         {draft.selected !== false && recipients('Developer')}
       </AccessSection>
-      {teamId && access.agreements && options.data && onPolicyDirty && onPolicySaving ? (
+      {teamId && access.agreements && onPolicyDirty && onPolicySaving ? (
         <InvitationPolicy
           api={access.agreements}
           team={teamId}

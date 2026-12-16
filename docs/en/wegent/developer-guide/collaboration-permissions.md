@@ -458,6 +458,8 @@ Personal Runtime checks the grant and execution dependencies on creation and con
 
 GET/POST `/api/v1/agent-project-agreements` require a user session. Owners version their approval policy and offered resources. Requesters need both project management and agent use rights. The server resolves selected resources from that policy. The Team lock serializes writes and only one agreement is current per pair. Reading, requesting, declining and withdrawing grant no access.
 
+The unique Team/project relationship in `resource_members` uses the separate `AgentProjectInvitation` type and grants no access. In `kinds`, `AgentProjectPolicy` holds the policy and `AgentProjectTerms` holds the terms and read state of each proposal. Resubmitting replaces the active terms so an earlier decision cannot approve a revised proposal.
+
 Manual and automatic acceptance share a transaction that checks current requester, owner and resource authority, then writes the project Team grant, enabled binding and selected child offers. The owner can inspect and leave without project content access. Departure revokes project authority and requests cancellation. Withdrawal or rejection cannot clear the next approval requirement. CP04, CP09–CP13, CP15 and CP16 are unchanged. The desktop collaboration-personal-issues scenario covers both parties.
 
 #### Runtime resources per grant

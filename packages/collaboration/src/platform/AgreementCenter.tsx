@@ -67,6 +67,7 @@ const Center = createContext<{
   api?: AgentAgreements
   zh: boolean
   count: number
+  snapshot?: { count: number }
   refresh: () => void
 }>({ zh: true, count: 0, refresh: () => {} })
 export function AgreementCenter({
@@ -104,8 +105,8 @@ export function AgreementCenter({
   )
   const count = state.data?.count ?? 0
   const value = useMemo(
-    () => ({ api, zh: locale === 'zh-CN', count, refresh }),
-    [api, locale, count, refresh]
+    () => ({ api, zh: locale === 'zh-CN', count, snapshot: state.data, refresh }),
+    [api, locale, count, state.data, refresh]
   )
   return <Center.Provider value={value}>{children}</Center.Provider>
 }
@@ -133,16 +134,16 @@ export function AgreementListView({
   project?: string
   onReapply?: (team: number) => void
 }) {
-  const { api, zh, count, refresh } = useContext(Center)
+  const { api, zh, snapshot, refresh } = useContext(Center)
   const [pages, setPages] = useState<string[]>([])
   const before = pages.at(-1)
   const visible = useContext(AgreementPageVisible)
-  const revision = view === 'inbox' || view === 'team' ? count : 0
+  const revision = view === 'inbox' || view === 'team' ? snapshot : undefined
   const load = useMemo(
     () => () => api!.list(view, team, project, before),
-    [api, view, team, project, before, revision]
+    [api, view, team, project, before]
   )
-  const state = usePanelData(load, !!api && visible)
+  const state = usePanelData(load, !!api && visible, revision)
   const [expanded, expand] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
@@ -166,8 +167,21 @@ export function AgreementListView({
         expand('')
         setNotice(copy.success[action.action])
       }
-      if (view === 'team' || view === 'inbox') refresh()
-      await state.refresh()
+      if (view === 'team' || view === 'inbox') {
+        refresh()
+        state.setData(
+          page =>
+            page && {
+              ...page,
+              items: page.items.flatMap(item => {
+                if (!('id' in action) || item.id !== action.id) return [item]
+                return action.action === 'read' ? [{ ...item, unread: 0 }] : []
+              }),
+            }
+        )
+      } else {
+        await state.refresh()
+      }
     } catch {
       setError(true)
     } finally {
@@ -283,11 +297,20 @@ export function AgreementListView({
       </li>
     )
   }
-  if (!joined && !pages.length && !state.data?.items.length && !state.error && !notice && !error)
+  if (
+    !state.loading &&
+    !joined &&
+    !pages.length &&
+    !state.data?.items.length &&
+    !state.error &&
+    !notice &&
+    !error
+  )
     return null
   return (
     <section data-testid={'agreements-' + view} className="space-y-2 border-b border-border py-3">
       <h3 className="font-medium">{copy.title[view]}</h3>
+      {state.loading && !state.data && <p role="status">{zh ? '正在加载…' : 'Loading…'}</p>}
       {notice && <p role="status">{notice}</p>}
       {error || state.error ? (
         <p role="alert">

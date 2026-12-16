@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { writeCodexConfig } from './desktop-build-flows.mjs'
 import assert from 'node:assert/strict'
 import {
+  CLOUD_DEVICE_ID,
   resultDir,
   MODEL_REQUEST_TIMEOUT_MS,
   PLUGIN_REFINEMENT_PROMPT,
@@ -451,6 +452,29 @@ export async function prepareIssueActors(request, cloud) {
     agent,
     owner,
     recipientStory,
+    async prepareDeviceOnlyAgent(environment) {
+      // The built-in local Agent uses selectable routing. Seed a real device-only
+      // offer after the remote executor has registered and before catalog load.
+      const device = await environment.device(CLOUD_DEVICE_ID)
+      assert.ok(device?.id, 'The catalog needs the registered cloud executor')
+      const name = 'review-with-device-' + process.pid
+      const runner = await request(
+        '/api/bots',
+        'POST',
+        {
+          name,
+          shell_name: 'Codex',
+          namespace: 'default',
+          execution_policy: { mode: 'fixed', environment_id: String(device.id) },
+          model_policy: { mode: 'user_select' },
+          agent_config: {},
+          system_prompt: 'Review using the selected model.',
+        },
+        cloud.authToken,
+        201
+      )
+      return createAgent(name, runner.id)
+    },
     leader,
   }
 }
