@@ -20,7 +20,9 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinSet};
 
 mod pending_logins;
-pub(super) use pending_logins::{ActionGate, ActionGuard, PendingLoginBatch, PendingLogins};
+pub(super) use pending_logins::{
+    ActionGate, ActionGuard, LocalProbe, PendingLoginBatch, PendingLogins,
+};
 use pending_logins::{LoginOutcome, Target};
 
 const DISCOVERY_BATCH_SIZE: usize = 16;
@@ -483,6 +485,7 @@ impl Reconciler {
             return;
         }
         self.retry_signal_value = Some(value);
+        self.pending_logins.retry_local.send_replace(());
         self.retries.clear();
         self.failures.clear();
         self.pending_logins
@@ -501,7 +504,7 @@ fn select_installed_targets(owned: &[u64], requested: &[u64]) -> Vec<u64> {
     ids
 }
 
-fn retry_delay(attempt: u32) -> Duration {
+pub(super) fn retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(match attempt {
         1 => 30,
         2 => 60,
@@ -616,6 +619,13 @@ impl RegistrationLane {
             (permit, installation)
         };
         self.check(id)?;
+        if self.foreground
+            && self
+                .pending_logins
+                .registration_cancelled(&(id, package.connector_slug.clone()))
+        {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
+        }
         if !self.foreground
             && self
                 .pending_logins

@@ -320,7 +320,6 @@ import {
   shouldStopAfterDesktopCheckpoint,
   spawn,
   spawnSync,
-  prepareDesktopAppQuit,
   stopDesktopAppProcess,
   triggerModelReloadUntilCloudFailure,
   validateDesktopSegmentOptions,
@@ -5226,17 +5225,17 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     let applicationStopped = false
     await runTeardownStep('desktop application', async () => {
       const shutdownErrors = []
-      try {
-        if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
-          // Host quit waits for managed runtime writers. Capture them while the owner is alive.
-          await prepareDesktopAppQuit(app)
-          await control.command('quitApp', 'body', { exitProcessId: app.pid })
+      const requestQuit = async () => {
+        try {
+          if (process.platform === 'linux' && !testFailed && processIsAlive(app.pid)) {
+            await control.command('quitApp', 'body', { exitProcessId: app.pid })
+          }
+        } catch (error) {
+          shutdownErrors.push(error)
         }
-      } catch (error) {
-        shutdownErrors.push(error)
       }
       try {
-        await stopDesktopAppProcess(app)
+        await stopDesktopAppProcess(app, { requestQuit })
         applicationStopped = true
       } catch (error) {
         // A live application can keep its pipes open after a failed stop.

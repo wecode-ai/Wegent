@@ -196,6 +196,23 @@ describe('native lifecycle ownership', () => {
     expect(pane.canSendQueuedMessage).toBe(false)
   })
 
+  test('publishes newer turn revisions without replacing an unchanged active address', () => {
+    const store = new RuntimeTaskLifecycleStore('native-active-address')
+    store.syncRuntimeTask(address, task('1', 'running', 'turn-1'))
+    const [current] = store.getActiveTurnAddresses()
+    expect(current).not.toBe(address)
+
+    store.syncRuntimeTask(current, task('2', 'running', 'turn-1'))
+    expect(store.getTask(address)?.task?.executionState?.revision).toBe('2')
+    expect(store.getTaskAddressById(address.taskId)).toBe(current)
+    expect(store.getActiveTurnAddresses()[0]).toBe(current)
+
+    store.syncRuntimeTask({ ...current, threadId: 'new-thread' }, task('3', 'running', 'turn-1'))
+    expect(store.getTaskAddressById(address.taskId)?.threadId).toBe('new-thread')
+    expect(store.getActiveTurnAddresses()[0].threadId).toBe('new-thread')
+    expect(current.threadId).toBeUndefined()
+  })
+
   test('orders snapshots precisely even beyond the JavaScript integer limit', () => {
     const store = new RuntimeTaskLifecycleStore('native-snapshot-order')
     store.syncRuntimeTask(address, task('1793351778604000001', 'running', 'turn-2'))

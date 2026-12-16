@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, useState } from 'react'
+import { Fragment, memo, useCallback, useMemo, useState } from 'react'
 import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import { useConversationTranslation } from '../ConversationTranslation'
 import { useToolInteractionServices } from '../ToolInteractionServices'
@@ -345,7 +345,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     ]
   )
   const summaryExpanded = expanded || previewRows.length > 0
-  const toggleSummary = () => {
+  const toggleSummary = useCallback(() => {
     if (hasLivePreview) {
       if (!livePreviewCollapsed) {
         setHasLocallyExpandedPreviewDetail(false)
@@ -361,7 +361,13 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       return
     }
     setUserExpanded(true)
-  }
+  }, [
+    hasLivePreview,
+    livePreviewCollapsed,
+    previewDetailStateKeys,
+    setUserExpanded,
+    summaryExpanded,
+  ])
   const summaryTitle =
     retryBlock?.type === 'tool'
       ? runtimeRetryStatus(retryBlock, t)
