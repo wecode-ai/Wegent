@@ -928,6 +928,23 @@ class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
             channel,
             managed=True,
         )
+        notification_settings = self._api(
+            "GET", f"/api/subscriptions/{subscription}/developer/notification-settings"
+        ).json()
+        self.assertEqual(notification_settings["notification_level"], "notify")
+        self.assertEqual(notification_settings["notification_channel_ids"], [channel])
+        self.assertEqual(
+            notification_settings["channel_binding_configs"],
+            [
+                {
+                    "channel_id": channel,
+                    "bind_private": True,
+                    "bind_group": True,
+                    "group_conversation_id": f"cid-e2e-{self.suffix}",
+                    "group_name": "E2E group",
+                }
+            ],
+        )
         trigger = self._api("POST", f"/api/subscriptions/{subscription}/trigger").json()
         execution = self._wait_execution(subscription, trigger["id"])
         if execution["task_id"]:
