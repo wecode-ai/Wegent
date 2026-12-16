@@ -175,11 +175,13 @@ export function browserTabMentions(
   return browserTabMentionsFromKey(browserMentionTabsKey(states), category)
 }
 
-export function browserSwitchTabsKey(
-  openTabs: readonly string[],
-  activeView: string,
+type BrowserTabKey = keyof RightWorkspacePanelProps['browserStates']
+
+export function browserSwitchTabsKey<T extends string>(
+  openTabs: readonly T[],
+  activeView: T,
   states: RightWorkspacePanelProps['browserStates'],
-  isBrowserTab: (tab: string) => boolean
+  isBrowserTab: (tab: T) => tab is T & BrowserTabKey
 ): string {
   const records: string[] = []
   for (const tab of openTabs) {
