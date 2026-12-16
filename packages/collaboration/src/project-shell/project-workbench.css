@@ -86,14 +86,7 @@
     font-weight: 500;
   }
 
-  /* The expanded execution lanes and parent rows own their measured widths. */
-  .project-board-toolbar:has([data-testid='cloud-board-focus-running'][aria-pressed='true'])
-    ~ [data-testid='cloud-board-scroll-area'] {
-    --project-lane-flex: 0 0 auto;
-  }
-
   [data-testid='cloud-board-scroll'] > div:has(> section) {
-    width: auto;
     align-items: stretch;
     gap: var(--space-sm);
     padding: 0 var(--project-gutter) var(--space-lg);
@@ -101,7 +94,6 @@
 
   [data-testid='cloud-board-scroll'] > div > section {
     min-width: 0;
-    flex: var(--project-lane-flex, 1 0 var(--project-lane-basis, 10.75em));
     border-radius: 12px;
     background: color-mix(in srgb, rgb(var(--color-text-primary)) 3.4%, rgb(var(--color-bg-base)));
   }
@@ -183,15 +175,8 @@
     padding-block: var(--space-md);
   }
 
-  @container issue-workspace (max-width: 825px) {
-    [data-testid='cloud-board-scroll'] {
-      --project-lane-basis: 9em;
-    }
-  }
-
   @container issue-workspace (max-width: 695px) {
     [data-testid='cloud-board-scroll'] {
-      --project-lane-basis: 13.25em;
       scroll-snap-type: x proximity;
       scroll-padding-inline: var(--project-gutter);
     }

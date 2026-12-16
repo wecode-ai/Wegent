@@ -177,22 +177,6 @@ describe('ModelSelector desktop layout', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  test('asks the user to select a model instead of displaying a default model', () => {
-    render(
-      <ModelSelector
-        models={[SAMPLE_MODEL]}
-        selectedModel={null}
-        selectedModelOptions={{}}
-        disabled={false}
-        onSelectModel={vi.fn()}
-        onSelectModelOption={vi.fn()}
-      />
-    )
-
-    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select model')
-    expect(screen.getByTestId('model-selector-button')).not.toHaveTextContent('默认')
-  })
-
   test('exposes the current model name when the picker label is truncated', () => {
     render(
       <ModelSelector

@@ -161,7 +161,7 @@ export interface RightWorkspacePanelProps {
   onSelectFileWorkspaceTarget?: (target: WorkspaceTarget) => void
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: () => void
+  onSelectBrowser: (url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   onSelectPlan: () => void

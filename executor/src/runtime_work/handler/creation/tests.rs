@@ -40,6 +40,25 @@ fn intent() -> Value {
 }
 
 #[test]
+fn persistent_effort_is_explicit_and_codex_only() {
+    let mut input = intent();
+    input["modelSelection"]["options"] = json!({"reasoning": "persistent"});
+    input["modelOptions"] = normalized_selection(&input).unwrap().unwrap()["options"].clone();
+    let mut request = ExecutionRequest {
+        model_config: json!({"reasoning": {"effort": "medium"}}),
+        ..Default::default()
+    };
+    input["runtime"] = json!("claude_code");
+    assert!(apply_creation_options(&mut request, &input).is_err());
+    assert_eq!(request.model_config["reasoning"]["effort"], "medium");
+
+    input["runtime"] = json!("codex");
+    apply_creation_options(&mut request, &input).unwrap();
+    assert_eq!(request.model_config["reasoning"]["effort"], "persistent");
+    assert_eq!(request.extra["reasoning_config"]["effort"], "persistent");
+}
+
+#[test]
 fn creation_compiles_all_composer_fields_without_using_source_model_credentials() {
     let _guard = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread()

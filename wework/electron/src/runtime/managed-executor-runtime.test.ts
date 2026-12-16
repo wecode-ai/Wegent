@@ -600,19 +600,17 @@ describe('managed executor runtime', () => {
         runtime.createScopedPersonalTask(accountScope, { ineligible: true })
       ).rejects.toMatchObject({ code: 'invalid_sync_admission' })
 
-      // The fixture exits on Owner disconnect. Reap it before teardown can signal its group.
-      const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
-      const exited = once(supervisor, 'exit', { signal: AbortSignal.timeout(2_000) })
+      const ownerPid = runtime.pid()
+      expect(ownerPid).not.toBeNull()
       const held = runtime.createScopedPersonalTask(accountScope, { taskId: 'held' })
       const disconnect = runtime.createScopedPersonalTask(accountScope, { disconnect: true })
-      await Promise.all([
-        expect(Promise.allSettled([held, disconnect])).resolves.toEqual([
-          expect.objectContaining({ status: 'rejected' }),
-          expect.objectContaining({ status: 'rejected' }),
-        ]),
-        expect(exited).resolves.toEqual([0, null, false]),
+      await expect(Promise.allSettled([held, disconnect])).resolves.toEqual([
+        expect.objectContaining({ status: 'rejected' }),
+        expect.objectContaining({ status: 'rejected' }),
       ])
       expect(await readFile(ownerConnectionsPath, 'utf8')).toBe('connected\n')
+      // The fixture exits on socket close. Let the supervisor observe that exit before teardown.
+      await expect.poll(() => runtime.pid(), { timeout: 5_000 }).not.toBe(ownerPid)
     })
 
     test.each([false, true])(

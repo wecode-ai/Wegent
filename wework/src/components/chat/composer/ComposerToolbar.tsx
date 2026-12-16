@@ -28,7 +28,7 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 
 interface ComposerToolbarProps extends Pick<
   ComponentProps<typeof SharedComposerToolbar>,
-  'isStreaming' | 'showPauseButton' | 'onPause' | 'permissionControls'
+  'isStreaming' | 'showPauseButton' | 'onPause' | 'permissionControls' | 'showPermissionSummary'
 > {
   composerScopeKey?: string
   captureInsertion?(): { insertText(text: string): boolean } | null

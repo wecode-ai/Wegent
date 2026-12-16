@@ -1,6 +1,7 @@
 import type { ModelApi } from '@/api/models'
 import { ApiError } from '@/api/http'
-import { MODEL_SELECTION_OPTION, modelSelectionKey } from '@/lib/model-ui'
+import { MODEL_SELECTION_OPTION, modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
+import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   type RuntimeCommandApprovalMode,
@@ -43,20 +44,10 @@ export interface UseWorkbenchModelsOptions {
   ) => void
 }
 
-const equivalentModelIndexes = new WeakMap<UnifiedModel[], Map<string, UnifiedModel>>()
 const fixedProjectSelections = new WeakMap<ModelSelectionConfig, ModelSelectionConfig>()
 
 export function findEquivalentModel(models: UnifiedModel[], selected: UnifiedModel) {
-  let index = equivalentModelIndexes.get(models)
-  if (!index) {
-    index = new Map()
-    for (const model of models) {
-      const key = modelSelectionKey(model)
-      if (!index.has(key)) index.set(key, model)
-    }
-    equivalentModelIndexes.set(models, index)
-  }
-  return index.get(modelSelectionKey(selected))
+  return modelCatalogIndex(models).byKey.get(modelSelectionKey(selected))
 }
 
 export const DEFAULT_MODEL_SCOPE_KEY = 'default'
@@ -135,12 +126,20 @@ export function toDefaultModelSelectionConfig(options: ModelOptions): ModelSelec
 }
 
 export function fixedProjectModelSelection(selection: ModelSelectionConfig): ModelSelectionConfig {
-  if (selection.options?.[MODEL_SELECTION_OPTION] === 'model') return selection
+  if (
+    selection.options?.[MODEL_SELECTION_OPTION] === 'model' &&
+    selection.options.reasoning !== 'persistent'
+  ) {
+    return selection
+  }
   const cached = fixedProjectSelections.get(selection)
   if (cached) return cached
   const fixed = {
     ...selection,
-    options: { ...selection.options, [MODEL_SELECTION_OPTION]: 'model' },
+    options: {
+      ...withoutPersistentMode(selection.options ?? {}),
+      [MODEL_SELECTION_OPTION]: 'model',
+    },
   }
   fixedProjectSelections.set(selection, fixed)
   return fixed

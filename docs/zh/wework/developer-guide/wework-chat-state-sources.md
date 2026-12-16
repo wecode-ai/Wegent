@@ -250,6 +250,58 @@ Goal 的原生续跑可能超过本地请求的生命周期，即使请求控制
 因此此前误写为 disabled 的原线程可以继续使用 subagent；明确指定的单代理执行仍禁用
 协作工具。桌面请求不再同时写入冲突的旧 single 字段。
 
+本机偏好 `persistentModeEnabled` 默认关闭。仅当该值为 `true` 且模型目录包含
+`persistent` 时，用户才能点击 **∞** 或右拖为当前会话开启持续模式。
+关闭开关后，新建和续发请求使用之前的普通档位或模型默认值，不修改执行中的轮次。
+从 Ultra 等最高档可直接右拖。拖动距离以按下时滑块中心和指针之间的偏移量为基准，
+与普通档位变化独立。越过最高档后，滑块逐渐靠近 **∞**，星点渐显。
+从最高档再拖出 80 CSS 像素后，**∞** 在 1 秒内填满。回到 73 像素以内、提前松手或
+取消指针操作均不会开启。填满后松手才提交。再次点击 **∞** 恢复之前的档位，或向左拖动
+至少 15 CSS 像素后预览普通档位。松手提交，取消手势则保留持续模式。
+普通档位、推荐预设和新聊天默认值均
+不包含持续模式。开启后，当前会话的 `modelSelection.options.reasoning`
+为 `persistent`，`reasoningBeforePersistent` 保存原档位供关闭时恢复。普通和计划
+模式都使用原生 Codex 机制。权限检查、工具审批和独立的 Goal 仍走原流程。
+
+**＋ → 目标** 始终进入原有的 Goal 草稿流程。偏好尚未加载、开关关闭或没有兼容模型时，
+`/goal` 同样打开目标草稿，`/persistent` 不显示。有可用模型且允许切换时，两个命令
+使用相同的持续模式操作。当前模型不支持时，先展示可用模型，并沿用跨模型切换确认。
+选择成功只关闭待编辑的目标草稿，不更改已创建的目标。
+
+输入框上方的 ∞ 计时器读取执行中任务的模型选项和本轮开始时间。调整下一轮的
+推理档位不影响当前计时。原生 `sleep` 工具执行期间，根据开始时间和 `duration_ms`
+显示剩余秒数。时长未知时仅显示休眠状态，收到原生结束事件后继续按本轮开始时间
+计时。轮次结束时移除计时器。
+
+持续轮次中，发送按钮和发送快捷键直接引导当前回复，休眠期间也可以继续发送。
+每条补充消息携带独立的 `clientUserMessageId`，
+通过 `turn/steer` 发给同一 `expectedTurnId`。接收后先在对话中显示，原生事件
+按消息 ID 确认。持续轮次隐藏排队和打断菜单。普通轮次沿用用户的发送偏好。
+
+排查请求时，查看 `x-codex-turn-metadata` 中的 `reasoning_effort`。持续模式下
+它应为 `persistent`。Codex 0.177.3 会把固定推理强度设为 `disabled`，并按模型目录
+提供任务时限。同一线程切换时，最新的 `configuration_update` 优先于请求顶层的
+`reasoning.effort`。执行器只向 Codex 传递所选档位。
+
+```mermaid
+sequenceDiagram
+  participant UI as 模型选择器与输入框
+  participant Store as 会话模型选择
+  participant Executor as 本地执行器
+  participant Codex as Codex app-server
+  UI->>Store: 点击 ∞、右拖蓄满后松手或选择可用的持续模式命令
+  Store->>Executor: 发送消息和显式选择的 reasoning
+  Executor->>Codex: 新建或恢复线程时配置 model_reasoning_effort
+  Executor->>Codex: turn/start 同步 effort 和协作模式的 reasoning_effort
+  loop 持续轮次内补充消息
+    UI->>Executor: 引导当前回复
+    Executor->>Codex: turn/steer，附当前轮次 ID 和独立消息 ID
+    Codex-->>UI: 接收并按消息 ID 确认
+  end
+  Codex-->>Executor: 返回工具事件和完成通知
+  UI->>Store: 点击 ∞ 恢复原档位，或向左拖动并松手选择下一轮档位
+```
+
 `agents.max_concurrent_threads_per_session` 和 `agents.max_threads` 均不存在时，
 executor 初始化配置会补入
 `[agents] max_concurrent_threads_per_session = 6`。在 V2 中这对应包含主线程的

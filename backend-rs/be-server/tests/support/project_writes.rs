@@ -83,4 +83,55 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         next, 2,
         "a failed assignment must roll back and a retry must reuse the issue"
     );
+    verify_local_write_rollback(base, mysql, &tasks, &editor).await;
+}
+
+// The fixture's single writer connection retains session variables across rollbacks.
+// Fail after both the sequence update and the Issue insert, before any delivery.
+async fn verify_local_write_rollback(base: &str, mysql: &MysqlService, path: &str, editor: &str) {
+    mysql
+        .execute(
+            "CREATE TRIGGER fail_issue_write AFTER INSERT ON loop_items FOR EACH ROW
+         BEGIN
+           IF NEW.resource_type = 'task' THEN
+             IF NEW.title = 'lock-timeout' AND @timeout_seen IS NULL THEN
+               SET @timeout_seen = 1;
+               SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1205;
+             ELSEIF NEW.title = 'two-deadlocks' AND COALESCE(@deadlocks, 0) < 2 THEN
+               SET @deadlocks = COALESCE(@deadlocks, 0) + 1;
+               SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213;
+             ELSEIF NEW.title = 'one-deadlock' AND @recovered IS NULL THEN
+               SET @recovered = 1;
+               SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213;
+             END IF;
+           END IF;
+         END",
+            (),
+        )
+        .await
+        .unwrap();
+    for (request_id, expected) in [
+        ("lock-timeout", 500),
+        ("two-deadlocks", 500),
+        ("one-deadlock", 201),
+        ("one-deadlock", 201),
+    ] {
+        let input = json!({"title":request_id,"request_id":request_id,"notify_assignee":false});
+        let (status, body) = request_path(base, "POST", path, Some(editor), Some(input)).await;
+        assert_eq!(status, expected, "{request_id}: {body}");
+        if expected == 201 {
+            assert_eq!(body["id"], "TEST-2");
+        }
+    }
+    let (next,): (i64,) = mysql
+        .fetch_one(
+            "SELECT p.next_item_number FROM loop_items p
+             JOIN loop_items i ON i.cloud_project_id=p.id
+             WHERE p.id='1001' AND i.id='TEST-2'
+               AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.creation_request_id')) = ?",
+            ("one-deadlock",),
+        )
+        .await
+        .expect("TEST-2 must retain the recovered request ID");
+    assert_eq!(next, 3);
 }

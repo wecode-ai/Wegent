@@ -257,6 +257,10 @@
       "types": "./src/controls/project-work-bar-utils.ts",
       "import": "./src/controls/project-work-bar-utils.ts"
     },
+    "./controls/persistentLoop": {
+      "types": "./src/controls/persistentLoop.ts",
+      "import": "./src/controls/persistentLoop.ts"
+    },
     "./controls/ProjectFolderIcon": {
       "types": "./src/controls/ProjectFolderIcon.tsx",
       "import": "./src/controls/ProjectFolderIcon.tsx"
