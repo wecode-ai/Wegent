@@ -38,7 +38,9 @@ pub mod project_routing_diagnostics;
 pub mod project_runner_recovery;
 pub mod project_store;
 
+mod cloud_files;
 mod cloud_project_automations;
+pub use cloud_project_automations::schedule as automation_schedule;
 mod cloud_projects_members;
 mod cloud_projects_runtime_default;
 mod loop_deliveries;
@@ -59,13 +61,64 @@ pub trait TeamGroupRoles: Send + Sync {
     ) -> brz_mysql::MysqlResult<Option<String>>;
 }
 
+/// Why a persisted cloud model reference did not authorize.
+#[derive(Debug, Clone)]
+pub enum CloudModelDenial {
+    /// The Source `require_cloud_model` routing error: the reference is
+    /// unavailable or no longer authorized for this user.
+    Denied,
+    /// A dependency failure the endpoint reports as an unhandled 500.
+    Internal(String),
+}
+
+/// `runner_cloud_models.require_cloud_model`: authorize one cloud model
+/// reference persisted in an execution route.
+///
+/// The model catalog, the public-model whitelist, and the LLM proxy protocol
+/// live in the model and proxy services owned by `be-server`, so the queue
+/// annotation reaches them through this interface instead of duplicating them.
+#[async_trait::async_trait]
+pub trait RunnerCloudModels: Send + Sync {
+    /// Offer only visible runners and non-secret model fields when a saved
+    /// automation needs an explicit policy or model.
+    async fn selection_options(
+        &self,
+        mysql: &loop_item_executions::TransactionView<'_>,
+        user: &wegent_identity::auth::UserRow,
+        devices: &[i64],
+        authorized: &std::collections::HashSet<i64>,
+    ) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), http_compat::FastApiError>;
+
+    async fn require_cloud_model(
+        &self,
+        user_id: i32,
+        model: &serde_json::Value,
+        viewer: Option<&wegent_identity::auth::UserRow>,
+        project_model_id: Option<i64>,
+    ) -> Result<(), CloudModelDenial>;
+
+    /// Check a newly submitted automation against the caller's transaction.
+    async fn require_cloud_model_on(
+        &self,
+        tx: &mut brz_mysql::MysqlTransactionService,
+        viewer: &wegent_identity::auth::UserRow,
+        model: &serde_json::Value,
+        allow_hidden: bool,
+    ) -> Result<(), CloudModelDenial>;
+}
+
 pub struct ProjectState {
+    pub execution_cancellations: Arc<dyn loop_item_executions::ExecutionCancellations>,
     pub mysql: MysqlService,
+    /// The shared Redis service, used for the `kind:v2` capability cache.
+    pub redis: Option<brz_redis::RedisService>,
     pub device_presence: Arc<dyn DevicePresence>,
     pub attachment_http: brz_http::Client,
+    pub issue_page_cache: loop_item_pages::IssuePageCache,
     pub jwt_key: String,
     pub user_reader: Arc<dyn UserByIdReader>,
     pub team_group_roles: Arc<dyn TeamGroupRoles>,
+    pub cloud_models: Arc<dyn RunnerCloudModels>,
 }
 
 impl ProjectState {
@@ -76,10 +129,13 @@ impl ProjectState {
         }
     }
 
-    fn external_issue_reads(&self) -> ExternalIssueReads<'_> {
+    fn external_issue_reads<'a>(
+        &'a self,
+        http: &'a brz_http::RequestHttp<'a>,
+    ) -> ExternalIssueReads<'a> {
         ExternalIssueReads {
             mysql: &self.mysql,
-            attachment_http: &self.attachment_http,
+            attachment_http: http,
             jwt_key: &self.jwt_key,
         }
     }
@@ -92,20 +148,22 @@ pub struct LoopItemReads<'a> {
 
 pub struct ExternalIssueReads<'a> {
     pub mysql: &'a MysqlService,
-    pub attachment_http: &'a brz_http::Client,
+    pub attachment_http: &'a brz_http::RequestHttp<'a>,
     pub jwt_key: &'a str,
 }
 
 brz_http_server::registry!(
     group = project_coordination,
-    dependencies(state: Arc<ProjectState>),
+    dependencies(state: Arc<ProjectState>, mysql: MysqlService, attachment_http: brz_http::Client),
     auth = auth::AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<ProjectState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state; group = project_coordination)
+    let mysql = state.mysql.clone();
+    let attachment_http = state.attachment_http.clone();
+    brz_http_server::handlers!(state, mysql, attachment_http; group = project_coordination)
 }
 
 /// Registered paths and method bits used by the gateway ownership tests.
@@ -118,4 +176,20 @@ pub fn registered_routes() -> Vec<(&'static str, u16)> {
                 .map(|route| (route.path, route.methods))
         })
         .collect()
+}
+
+/// FastAPI boolean query parsing (pydantic v2 accepted literals).
+pub(crate) fn query_bool(name: &str, value: &str) -> Result<bool, http_compat::FastApiError> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "y" | "t" => Ok(true),
+        "false" | "0" | "no" | "off" | "n" | "f" => Ok(false),
+        _ => Err(http_compat::FastApiError::request_validation(
+            serde_json::json!([{
+                "type": "bool_parsing",
+                "loc": ["query", name],
+                "msg": "Input should be a valid boolean, unable to interpret input",
+                "input": value,
+            }]),
+        )),
+    }
 }

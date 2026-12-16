@@ -117,7 +117,9 @@ impl CodexAppServerClient {
         launch_config: Option<&CodexLaunchConfig>,
     ) -> Result<Value, String> {
         let started = Instant::now();
-        let mut notifications = self.subscribe_notifications().await?;
+        let notification_hub = self.ensure_process().await?.notifications;
+        // A new parent turn can start while the fork is being prepared.
+        let mut parent_notifications = notification_hub.subscribe_thread(source_thread_id);
         let Some(thread_id) = self
             .prepare_prediction_fork(
                 source_thread_id,
@@ -130,6 +132,8 @@ impl CodexAppServerClient {
         else {
             return Ok(json!({"suggestion": null}));
         };
+        let mut fork_notifications = notification_hub.subscribe_thread(&thread_id);
+        drop(notification_hub);
         self.mark_thread_active(&thread_id).await;
         let result = async {
             let _prediction_route = launch_config
@@ -146,7 +150,8 @@ impl CodexAppServerClient {
             self.run_prediction_turn(
                 &thread_id,
                 source_thread_id,
-                &mut notifications,
+                &mut parent_notifications,
+                &mut fork_notifications,
                 cancellation,
             )
             .await
@@ -184,10 +189,7 @@ impl CodexAppServerClient {
         let _admission = gate.lock().await;
         let retained = {
             let state = self.state.lock().await;
-            if state
-                .active_threads_snapshot()
-                .contains_key(source_thread_id)
-            {
+            if state.thread_is_active(source_thread_id) {
                 return Ok(None);
             }
             state
@@ -279,7 +281,8 @@ impl CodexAppServerClient {
         &self,
         thread_id: &str,
         source_thread_id: &str,
-        notifications: &mut broadcast::Receiver<CodexNotification>,
+        parent_notifications: &mut broadcast::Receiver<CodexNotification>,
+        fork_notifications: &mut broadcast::Receiver<CodexNotification>,
         mut cancellation: oneshot::Receiver<()>,
     ) -> Result<Value, String> {
         let response = self
@@ -292,15 +295,22 @@ impl CodexAppServerClient {
         let result = timeout(Duration::from_secs(30), async {
             loop {
                 let message = tokio::select! {
+                    biased;
                     _ = &mut cancellation => return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned()),
-                    message = notifications.recv() => message.map_err(|error| format!("Prediction notification stream failed: {error}"))?,
+                    parent = parent_notifications.recv() => {
+                        let parent = parent.map_err(|error| format!("Prediction parent notification stream failed: {error}"))?;
+                        if parent["method"] == "turn/started"
+                            && run_state::stream_thread_id(message_params(&parent)).as_deref() == Some(source_thread_id)
+                        {
+                            return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                        }
+                        continue;
+                    }
+                    message = fork_notifications.recv() => message.map_err(|error| format!("Prediction notification stream failed: {error}"))?,
                 };
                 let params = message_params(&message);
                 let method = message.get("method").and_then(Value::as_str);
                 let message_thread = run_state::stream_thread_id(params);
-                if message_thread.as_deref() == Some(source_thread_id) && method == Some("turn/started") {
-                    return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
-                }
                 if message_thread.as_deref() != Some(thread_id) { continue }
                 if method == Some("thread/tokenUsage/updated") {
                     log_prediction_usage(params);
@@ -459,10 +469,19 @@ while IFS= read -r line; do
     *'"method":"thread/fork"'*)
       if [ '__MODE__' = 'fork-error' ]; then
         printf '{"id":%s,"error":{"code":-32602,"message":"prediction unsupported"}}\n' "$id"
-      else printf '{"id":%s,"result":{"thread":{"id":"prediction"}}}\n' "$id"; fi ;;
+      else
+        if [ '__MODE__' = 'concurrent-traffic' ]; then
+          remaining=__GLOBAL_CAPACITY__
+          while [ "$remaining" -ge 0 ]; do
+            printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"unrelated","delta":"concurrent output"}}'
+            remaining=$((remaining - 1))
+          done
+        fi
+        printf '{"id":%s,"result":{"thread":{"id":"prediction"}}}\n' "$id"
+      fi ;;
     *'"method":"turn/start"'*)
       printf '{"id":%s,"result":{"turn":{"id":"prediction-turn","status":"inProgress"}}}\n' "$id"
-      if [ '__MODE__' = 'complete' ]; then
+      if [ '__MODE__' = 'complete' ] || [ '__MODE__' = 'concurrent-traffic' ]; then
         printf '%s\n' '{"method":"item/completed","params":{"threadId":"unrelated","item":{"type":"agentMessage","text":"wrong"}}}'
         printf '%s\n' '{"method":"item/completed","params":{"threadId":"prediction","turnId":"prediction-turn","item":{"type":"agentMessage","text":"{\"suggestion\":\"请继续\"}"}}}'
         printf '%s\n' '{"method":"turn/completed","params":{"threadId":"prediction","turn":{"id":"prediction-turn","status":"completed"}}}'
@@ -478,6 +497,10 @@ done
                 &binary,
                 crate::test_env::with_codex_bundled_catalog(script)
                     .replace("__LOG__", &log.to_string_lossy())
+                    .replace(
+                        "__GLOBAL_CAPACITY__",
+                        &CODEX_GLOBAL_NOTIFICATION_CAPACITY.to_string(),
+                    )
                     .replace("__MODE__", mode),
             )
             .unwrap();
@@ -485,7 +508,7 @@ done
             let client = CodexAppServerClient {
                 binary: binary.to_string_lossy().to_string(),
                 home: Some(directory.path().join("home")),
-                state: Arc::new(Mutex::new(CodexAppServerSharedState::default())),
+                state: SharedCodexState::new(CodexAppServerSharedState::default()),
             };
             Self {
                 _directory: directory,
@@ -674,7 +697,7 @@ done
         use std::task::{Context, Poll};
 
         let fixture = Fixture::new("complete");
-        fixture.client.subscribe_notifications().await.unwrap();
+        fixture.client.ensure_process().await.unwrap();
         let admission = fixture
             .client
             .admit_isolated_thread("source")
@@ -725,7 +748,7 @@ done
     #[tokio::test]
     async fn prediction_preserves_a_retained_parent_without_reconfiguring_it() {
         let fixture = Fixture::new("complete");
-        fixture.client.subscribe_notifications().await.unwrap();
+        fixture.client.ensure_process().await.unwrap();
         fixture.client.mark_thread_active("source").await;
         fixture.client.mark_thread_idle("source", true).await;
         fixture
@@ -753,7 +776,7 @@ done
     #[tokio::test]
     async fn prediction_restores_provider_after_restart_despite_retained_generation() {
         let fixture = Fixture::new("complete");
-        fixture.client.subscribe_notifications().await.unwrap();
+        fixture.client.ensure_process().await.unwrap();
         fixture.client.mark_thread_active("source").await;
         fixture.client.mark_thread_idle("source", true).await;
         fixture
@@ -806,7 +829,7 @@ done
     #[tokio::test]
     async fn prediction_does_not_resume_an_active_parent() {
         let fixture = Fixture::new("complete");
-        fixture.client.subscribe_notifications().await.unwrap();
+        fixture.client.ensure_process().await.unwrap();
         fixture.client.mark_thread_active("source").await;
         let (_cancel, receiver) = oneshot::channel();
         assert_eq!(
@@ -884,6 +907,18 @@ done
         assert_eq!(
             interrupt["params"],
             json!({"threadId": "prediction", "turnId": "prediction-turn"})
+        );
+        fixture.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prediction_survives_an_unrelated_stream_during_fork_preparation() {
+        let fixture = Fixture::new("concurrent-traffic");
+        let (_cancel, receiver) = oneshot::channel();
+        assert_eq!(
+            fixture.predict(None, receiver).await.unwrap(),
+            json!({"suggestion": "请继续"})
         );
         fixture.stop().await;
     }

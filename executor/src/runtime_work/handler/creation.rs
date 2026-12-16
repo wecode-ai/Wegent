@@ -3,7 +3,7 @@ use super::*;
 
 mod cloud_options;
 mod models;
-pub(super) use models::codex_runtime_model_config;
+pub(super) use models::{codex_runtime_model_config, CreationModelProfiles};
 #[cfg(test)]
 mod tests;
 
@@ -30,9 +30,6 @@ impl RuntimeWorkRpcHandler {
                     "Create a new branch in local_path mode; Worktree selects an existing base ref",
                 ));
             }
-        }
-        if runtime == "claude_code" && payload.get("initialSupervisor").is_some() {
-            return Err(creation_error("Conversation supervision requires Codex"));
         }
         let mut request = execution_request(&payload)
             .ok_or_else(|| creation_error("Trusted execution identity is required"))?;
@@ -65,9 +62,9 @@ impl RuntimeWorkRpcHandler {
         if let Some(instructions) = payload["projectInstructions"].as_str() {
             request.system_prompt = instructions.trim().to_owned();
         }
+        let selection = normalized_selection(&payload)?;
         self.apply_creation_project(&mut payload, &mut request)?;
         let proxy_policy = payload.get("creationProxyPolicy").cloned();
-        let selection = normalized_selection(&payload)?;
         if let Some(selection) = &selection {
             if payload["inheritModelConfiguration"] != true {
                 let config = self
@@ -86,13 +83,10 @@ impl RuntimeWorkRpcHandler {
         if let Some(supervisor) = payload.get_mut("initialSupervisor") {
             supervisor["modelSelection"] =
                 normalized_selection(&json!({"modelSelection":supervisor["modelSelection"]}))?
-                    .unwrap();
-            let previous = supervisor
-                .get("modelConfig")
-                .cloned()
-                .unwrap_or(Value::Null);
+                    .ok_or_else(|| creation_error("Supervisor model is required"))?;
+            super::supervisor::configured_supervisor(supervisor, None)?;
             let config = self
-                .creation_model_config("codex", &supervisor["modelSelection"], &previous)
+                .creation_supervisor_model_config(&supervisor["modelSelection"])
                 .await?;
             let mut supervisor_request = ExecutionRequest {
                 model_config: config,
@@ -219,6 +213,10 @@ impl RuntimeWorkRpcHandler {
 }
 
 pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, AppIpcError> {
+    let provider = super::providers::selection_provider_instance(
+        payload["runtime"].as_str().unwrap_or_default(),
+        payload,
+    )?;
     let mut selection = payload.get("modelSelection").filter(|value| !value.is_null()).cloned()
         .or_else(|| payload.get("modelId").map(|name| json!({"modelName":name,"modelType":payload.get("modelType").cloned().unwrap_or(json!("runtime")),"options":payload.get("modelOptions").cloned().unwrap_or(json!({}))})));
     if let Some(selection) = selection.as_mut() {
@@ -239,7 +237,11 @@ pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, App
             return Err(creation_error("Conflicting model identity fields"));
         }
         let mut options = normalized_model_options(&selection["options"]);
-        options.extend(normalized_model_options(&payload["modelOptions"]));
+        let payload_options = normalized_model_options(&payload["modelOptions"]);
+        options.extend(payload_options);
+        if let Some(provider) = provider {
+            options.insert("providerInstanceId".into(), json!(provider));
+        }
         selection["options"] = json!(options);
     }
     Ok(selection)
@@ -394,7 +396,7 @@ pub(super) fn apply_creation_options(
     Ok(())
 }
 
-fn creation_error(message: &str) -> AppIpcError {
+pub(super) fn creation_error(message: &str) -> AppIpcError {
     AppIpcError::new("invalid_creation_options", message)
 }
 

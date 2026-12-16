@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ModelSelectionConfig, RuntimeTaskSummary, UnifiedModel } from '@/types/api'
 import { runtimeTaskBindingAddress } from '@/features/todo/runtimeTaskBindingAddress'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
+import { selectedModelExecutionFields } from './runtimeModelSelection'
 
 const selection: ModelSelectionConfig = {
   modelName: 'deepseek-v4-pro-responses(公网)',
@@ -35,6 +36,37 @@ function modelStore(models: UnifiedModel[]) {
 }
 
 describe('bound remote task model selection', () => {
+  it('labels a local runner snapshot without replacing its provider or granting readiness', () => {
+    const modelSelection: ModelSelectionConfig = {
+      modelName: 'local-model:work',
+      modelType: 'runtime',
+      options: { runnerModelProvider: 'local-work' },
+    }
+    const { result } = renderHook(() =>
+      useRuntimeTaskModelSelection({
+        userId: 7,
+        resolveTask: () => ({ modelSelection }) as RuntimeTaskSummary,
+        modelStore: modelStore([
+          {
+            name: modelSelection.modelName,
+            type: 'runtime',
+            provider: 'local',
+            displayName: 'DeepSeek',
+          },
+        ]),
+      })
+    )
+    expect(result.current.resolveRuntimeTaskModelSelection(address)).toMatchObject({
+      selectedModel: {
+        name: modelSelection.modelName,
+        displayName: 'DeepSeek',
+        runtime: { provider: 'local-work' },
+      },
+      selectionReady: false,
+      taskSelection: modelSelection,
+    })
+  })
+
   it('reads provider switch capability from the owning runtime task without inheriting another task', () => {
     const task = {
       modelSelection: selection,
@@ -56,6 +88,53 @@ describe('bound remote task model selection', () => {
     ).toBeUndefined()
   })
 
+  it('uses the native routing snapshot and rejects edits to a fixed cloud task model', () => {
+    const store = modelStore([])
+    store.getSelectedModelForScope.mockReturnValue({ name: 'Prior draft', type: 'public' })
+    const task = {
+      runtime: 'acp',
+      modelSelection: {
+        modelType: 'runtime',
+        modelName: 'OpenCode native model',
+        options: { providerInstanceId: 'acp-opencode' },
+      },
+      runtimeHandle: {
+        protectedAcpCloudModel: {
+          name: 'Team cloud model',
+          type: 'group',
+          namespace: 'team',
+          resource_user_id: 7,
+        },
+      },
+    } as RuntimeTaskSummary
+    const { result } = renderHook(() =>
+      useRuntimeTaskModelSelection({ userId: 7, resolveTask: () => task, modelStore: store })
+    )
+    expect(result.current.resolveRuntimeTaskModelSelection(address)).toMatchObject({
+      fixedModelName: 'Team cloud model',
+      taskSelection: task.modelSelection,
+      selectedModel: { name: 'OpenCode native model', runtime: { provider: 'acp-opencode' } },
+      selectionReady: true,
+    })
+    expect(
+      result.current.resolveRuntimeTaskModelSelection(
+        { ...address, runtimeHandle: task.runtimeHandle },
+        { ...task, runtimeHandle: {} }
+      ).fixedModelName
+    ).toBe('Team cloud model')
+    result.current.setRuntimeTaskSelectedModel(address, null)
+    result.current.setRuntimeTaskSelectedModelAndOptions(
+      address,
+      { name: 'different', type: 'public' },
+      {}
+    )
+    result.current.setRuntimeTaskSelectedModelOption(address, 'reasoning', 'high')
+    expect(store.setSelectionForScope).not.toHaveBeenCalled()
+    expect(store.setSelectedModelForScope).not.toHaveBeenCalled()
+    expect(store.setSelectedModelAndOptionsForScope).not.toHaveBeenCalled()
+    expect(store.setSelectedModelOptionForScope).not.toHaveBeenCalled()
+  })
+
   it('uses the persisted model before the remote task list and model catalog are available', () => {
     const store = modelStore([])
     const { result } = renderHook(() =>
@@ -75,6 +154,45 @@ describe('bound remote task model selection', () => {
       },
       selectedModel: { name: selection.modelName, type: 'public' },
     })
+  })
+
+  it('keeps an existing Antigravity task ready to continue with its original native model', () => {
+    const legacyId = 'gemini-4-hydrogen'
+    const currentId = 'gemini-4-hydrogen-thinking-low'
+    const legacySelection: ModelSelectionConfig = {
+      modelName: 'acp:["antigravity","gemini-4-hydrogen"]',
+      modelType: 'runtime',
+      options: { providerInstanceId: 'antigravity', nativeModelId: legacyId },
+    }
+    const model: UnifiedModel = {
+      name: 'acp:["antigravity","gemini-4-hydrogen-thinking-low"]',
+      modelId: currentId,
+      type: 'runtime',
+      runtime: { family: 'acp', provider: 'antigravity' },
+      config: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: currentId,
+        providerModelAliases: [legacyId],
+      },
+    }
+    const store = modelStore([model])
+    const task = { runtime: 'acp', modelSelection: legacySelection } as RuntimeTaskSummary
+    const { result } = renderHook(() =>
+      useRuntimeTaskModelSelection({
+        userId: 7,
+        resolveTask: () => task,
+        modelStore: store,
+      })
+    )
+    const restored = result.current.resolveRuntimeTaskModelSelection(address)
+    expect(restored.selectionReady).toBe(true)
+    expect(
+      selectedModelExecutionFields(restored.selectedModel, restored.selectedModelOptions)
+    ).toMatchObject({
+      modelId: legacySelection.modelName,
+      modelOptions: { providerInstanceId: 'antigravity', nativeModelId: legacyId },
+    })
+    expect(store.models).toEqual([model])
   })
 
   it('uses the provider-validated readiness for a hidden persisted model on the active task', () => {

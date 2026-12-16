@@ -6,6 +6,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   CLOUD_DEVICE_ID,
   CLOUD_MULTIMODAL_VISION_CASE,
+  DEFAULT_STEP_TIMEOUT_MS,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -974,13 +975,30 @@ export function createDesktopScenario({
         })
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
-        // The activity mounts below the fold after the restored board route commits.
-        await control.command('waitFor', legacyActivity)
-        await control.command('scrollIntoView', legacyActivity, { visible: true })
-        await control.command('waitFor', legacyActivity, {
-          visible: true,
+        const legacyConclusion = `${legacyActivity} [data-testid="task-activity-content-${conclusion.message_id}"]`
+        await control.command('waitFor', legacyConclusion, {
           text: PUBLIC,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
+        const scroller = `${legacyDetail} [data-testid="cloud-todo-detail-scroll"]`
+        const scrollMetrics = `${scroller}, ${legacyConclusion}`
+        const beforeScroll = await control.command('getElementMetrics', scrollMetrics)
+        await control.command('scrollIntoViewAsUser', legacyConclusion, { text: PUBLIC })
+        try {
+          await control.command('waitFor', legacyConclusion, {
+            visible: true,
+            text: PUBLIC,
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+        } catch (error) {
+          const afterScroll = await control
+            .command('getElementMetrics', scrollMetrics)
+            .catch(() => 'unavailable')
+          throw new Error(
+            `Published conclusion was not visible after scrolling. Before: ${beforeScroll}; after: ${afterScroll}`,
+            { cause: error }
+          )
+        }
         assert.equal((await comments()).filter(row => row.content === PUBLIC).length, 1)
         assert.equal((await rpc('todos.bindings', { task_id: localIssue.id })).length, 1)
         await control.command('setAppPreferences', 'body', {

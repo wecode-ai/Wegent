@@ -10,9 +10,10 @@ from typing import Any, TypeVar
 
 from sqlalchemy.orm import Session
 
+from app.db.mysql_errors import is_mysql_deadlock
 from app.db.session import get_db_session
 from app.services.plugin_write_coordination import configure_plugin_session
-from app.services.plugin_write_errors import PluginWriteError, is_mysql_deadlock
+from app.services.plugin_write_errors import PluginWriteError
 from shared.telemetry.decorators import trace_sync
 
 T = TypeVar("T")

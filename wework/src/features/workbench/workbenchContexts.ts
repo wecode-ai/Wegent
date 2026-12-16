@@ -12,7 +12,7 @@ export const WorkbenchQueueActionsContext = createContext<Pick<
 
 export const WorkbenchSidebarRemindersContext = createContext<Pick<
   RuntimeTaskReminderState,
-  'unreadTaskKeys' | 'unreadMessageCounts' | 'markRuntimeTaskRead'
+  'unreadTaskKeys' | 'unreadMessageCounts' | 'markRuntimeTaskRead' | 'unreadKeySource'
 > | null>(null)
 
 export const WorkbenchOwnerLeaseContext = createContext<(() => () => void) | null>(null)

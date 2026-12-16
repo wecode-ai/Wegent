@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { tmpdir } from 'node:os'
 import { accountCommandResult } from './account-auth-command.mjs'
 import {
   assistantMessage,
@@ -9,6 +10,7 @@ import {
   selectTool,
 } from './response-protocol.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { shellCommandPollResponse } from './shell-command-response.mjs'
 import { waitForValue } from './wait.mjs'
 
@@ -34,16 +36,45 @@ export function standInTaskFollowup({
   const pausedResult = 'TASK_FOLLOWUP_' + name + '_PAUSED_RESULT'
   const initialCall = name + '-followup-pwd'
   const deviceCatalogCall = name + '-followup-find-cloud-device'
+  const modelCatalogCall = name + '-followup-find-cloud-models'
+  const projectCatalogCall = name + '-followup-find-cloud-projects'
+  const catalogProjectKey = `${name}-followup-project-${process.pid}`
+  const catalogProjectName = `${name} followup project ${process.pid}`
   const nextCall = name + '-followup-ls'
   const pausedCall = name + '-followup-paused'
   let taskId
   let discoveredDeviceId
+  let discoveredModelId
+  let discoveredProjectKey
   let workingDirectory
   let completed = 0
   let pausedExecutions = 0
   let pausedAttemptRequested = false
 
   const reportedResult = marker => (discoverCloudDevice ? marker + '\n' + workingDirectory : marker)
+
+  function executionOptionCall(body, toolCallId, argumentsValue) {
+    return mcpToolRequestEvents(body, {
+      toolName: 'list_task_execution_options',
+      directToolName: 'mcp__wework_stand_in__list_task_execution_options',
+      argumentsValue,
+      toolCallId,
+      searchCallId: toolCallId + '-search',
+    }).events
+  }
+
+  function executionOptionCatalog(body, toolCallId, label) {
+    const output = readMcpToolOutput(body, toolCallId)
+    let catalog
+    try {
+      catalog = JSON.parse(output)
+    } catch (error) {
+      assert.fail(`The ${label} MCP call failed: ${output}\n${error.message}`)
+    }
+    assert.equal(typeof catalog, 'object', `The ${label} MCP call must return a catalog`)
+    assert.notEqual(catalog, null, `The ${label} MCP call must return a catalog`)
+    return catalog
+  }
 
   function model(body, latest) {
     if (latest.includes(pausedWork)) {
@@ -127,17 +158,9 @@ export function standInTaskFollowup({
     }
     if (!followup && discoverCloudDevice) {
       if (!requestContainsToolOutput(body, deviceCatalogCall)) {
-        return mcpToolRequestEvents(body, {
-          toolName: 'list_task_execution_options',
-          directToolName: 'mcp__wework_stand_in__list_task_execution_options',
-          argumentsValue: { kind: 'devices' },
-          toolCallId: deviceCatalogCall,
-          searchCallId: deviceCatalogCall + '-search',
-        }).events
+        return executionOptionCall(body, deviceCatalogCall, { kind: 'devices' })
       }
-      const output = readMcpToolOutput(body, deviceCatalogCall)
-      assert.match(output, /^\s*\{/, 'The device catalog MCP call must return a catalog')
-      const catalog = JSON.parse(output)
+      const catalog = executionOptionCatalog(body, deviceCatalogCall, 'device catalog')
       const selected = catalog.items?.find(
         device =>
           device.device_type === 'cloud' &&
@@ -151,6 +174,57 @@ export function standInTaskFollowup({
         'The discovered device must be the cloud fixture'
       )
       discoveredDeviceId = selected.device_id
+      if (!requestContainsToolOutput(body, modelCatalogCall)) {
+        return executionOptionCall(body, modelCatalogCall, {
+          kind: 'models',
+          deviceId: discoveredDeviceId,
+        })
+      }
+      const modelCatalog = executionOptionCatalog(
+        body,
+        modelCatalogCall,
+        'cross-device model catalog'
+      )
+      const selectedModel = modelCatalog.models?.find(
+        model => model.runtime === 'codex' && model.is_default
+      )
+      assert.ok(
+        selectedModel,
+        'The cross-device model catalog must expose the cloud Executor default Codex model'
+      )
+      assert.equal(
+        modelCatalog.cloud_models_error,
+        undefined,
+        `The cross-device cloud model catalog failed: ${JSON.stringify(modelCatalog.cloud_models_error)}`
+      )
+      assert.ok(
+        modelCatalog.cloud_models?.some(
+          model => model.source === 'cloud' && model.model_id === CLOUD_PUBLIC_MODEL_NAME
+        ),
+        'The cross-device model catalog must include the seeded account cloud model'
+      )
+      discoveredModelId = selectedModel.model_id
+      if (!requestContainsToolOutput(body, projectCatalogCall)) {
+        return executionOptionCall(body, projectCatalogCall, {
+          kind: 'projects',
+          deviceId: discoveredDeviceId,
+          query: catalogProjectName,
+        })
+      }
+      const projectCatalog = executionOptionCatalog(
+        body,
+        projectCatalogCall,
+        'cross-device project catalog'
+      )
+      const selectedProject = projectCatalog.items?.find(
+        project => project.key === catalogProjectKey && project.name === catalogProjectName
+      )
+      assert.ok(
+        selectedProject,
+        'The cross-device project catalog must expose the cloud Executor local project'
+      )
+      assert.equal(projectCatalog.total, 1)
+      discoveredProjectKey = selectedProject.key
     }
     return mcpToolRequestEvents(body, {
       toolName,
@@ -207,6 +281,16 @@ export function standInTaskFollowup({
         catalog.models.some(model => model.runtime === 'codex' && model.is_default),
         'The selected Executor must expose a native default Codex model'
       )
+      if (discoverCloudDevice) {
+        const registered = await rpc('runtime.projects.upsert_local', {
+          projectKey: catalogProjectKey,
+          name: catalogProjectName,
+          roots: [tmpdir()],
+          runtime: 'codex',
+        })
+        assert.equal(registered.success, true, JSON.stringify(registered))
+        assert.equal(registered.projectKey, catalogProjectKey)
+      }
       await send(first)
       await waitForReply(firstDone)
       const original = await read()
@@ -240,6 +324,8 @@ export function standInTaskFollowup({
       assert.equal(completed, 2, 'Exactly one pwd and one ls turn must execute')
       if (discoverCloudDevice) {
         assert.equal(discoveredDeviceId, deviceId())
+        assert.ok(discoveredModelId, 'The cross-device model catalog was not queried')
+        assert.equal(discoveredProjectKey, catalogProjectKey)
       }
       const sourceTaskId =
         issueTaskId ??
@@ -269,7 +355,11 @@ export function standInTaskFollowup({
       }
       const evidence = {
         deviceId: deviceId(),
-        ...(discoverCloudDevice && { discoveredDeviceId }),
+        ...(discoverCloudDevice && {
+          discoveredDeviceId,
+          discoveredModelId,
+          discoveredProjectKey,
+        }),
         ...(expectedTaskPermissions && { taskPermissions: resumed.runtimeHandle.taskPermissions }),
         taskId,
         threadId: original.threadId,

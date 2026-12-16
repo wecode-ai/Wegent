@@ -19,6 +19,27 @@ describe('native credential identity for independently signed desktop fixtures',
     expect(first).not.toBe('WeWork')
   })
 
+  test('isolates the simulated device credential service across restarts', () => {
+    const device = {
+      ...environment,
+      WEWORK_APP_IDENTIFIER: 'io.wecode.wework.e2e.run10232.device1234abcdef56',
+    }
+    const name = desktopE2EApplicationName('WeWork', device, 'darwin')
+    expect(name).toBe(`WeWork ${device.WEWORK_APP_IDENTIFIER}`)
+    expect(name).not.toBe(desktopE2EApplicationName('WeWork', environment, 'darwin'))
+    expect(desktopE2EApplicationName('WeWork', { ...device }, 'darwin')).toBe(name)
+    expect(
+      desktopE2EApplicationName('WeWork', { ...device, VITE_WEWORK_E2E: 'false' }, 'darwin')
+    ).toBe('WeWork')
+    expect(
+      desktopE2EApplicationName(
+        'WeWork Beta',
+        { ...device, WEWORK_E2E_REQUIRE_RELEASE_PACKAGE: '1' },
+        'darwin'
+      )
+    ).toBe('WeWork Beta')
+  })
+
   test('retains the same identity when the isolated app restarts', () => {
     expect(desktopE2EApplicationName('WeWork', { ...environment }, 'darwin')).toBe(
       desktopE2EApplicationName('WeWork', environment, 'darwin')

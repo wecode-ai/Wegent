@@ -1,9 +1,12 @@
+import { ApiError } from '@/api/http'
 import { ActionMenu } from '@/components/common/ActionMenu'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { RemoteTerminal } from '@/components/layout/workspace-panels/RemoteTerminal'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { CloudDeviceRestartProgress } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import {
   cloudDeviceRestartKey,
+  useCloudDeviceUpgradeReminder,
   useWorkbenchCloudDeviceRestarts,
 } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -27,6 +30,7 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { DeleteIconButton } from '@wegent/collaboration/controls/DeleteIconButton'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -96,35 +100,6 @@ function StatusPill({
   )
 }
 
-function DeviceIconActionButton({
-  testId,
-  icon: Icon,
-  label,
-  onClick,
-  disabled,
-}: {
-  testId: string
-  icon: ComponentType<{ className?: string }>
-  label: string
-  onClick?: () => void
-  disabled?: boolean
-}) {
-  return (
-    <ControlButton
-      variant="unstyled"
-      type="button"
-      data-testid={testId}
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      disabled={disabled}
-      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-    >
-      <Icon className="h-3.5 w-3.5" />
-    </ControlButton>
-  )
-}
-
 function deviceDisplayName(device: DeviceInfo): string {
   const name = device.name?.trim()
   const defaultNames = [
@@ -142,71 +117,48 @@ function deviceDisplayName(device: DeviceInfo): string {
 function ConfirmDeleteDeviceDialog({
   device,
   loading,
+  error,
   onCancel,
   onConfirm,
 }: {
   device: DeviceInfo
   loading: boolean
+  error: string | null
   onCancel: () => void
   onConfirm: () => void
 }) {
-  const isCloud = isCloudDevice(device)
-  const isRemote = isRemoteDevice(device)
-  const displayName = deviceDisplayName(device)
-
-  const title = isCloud ? '删除云设备' : isRemote ? '删除远程设备' : '删除本地设备'
-  const description = isCloud
-    ? `将删除 ${displayName}，相关云设备资源会被释放。`
-    : isRemote
-      ? `将删除 ${displayName} 的远程设备注册记录。Docker 容器需要你自行停止或删除。`
-      : `将删除 ${displayName} 的设备注册记录。`
+  const { t } = useTranslation('common')
+  const name = deviceDisplayName(device)
+  const description = isCloudDevice(device)
+    ? t('workbench.connection_delete_cloud_description', { name })
+    : isRemoteDevice(device)
+      ? t('workbench.connection_delete_remote_description', { name })
+      : t('workbench.connection_delete_computer_description', { name })
 
   return (
-    <div
-      className="fixed inset-0 z-modal flex items-center justify-center bg-black/35"
-      onClick={e => {
-        if (!loading && e.target === e.currentTarget) onCancel()
-      }}
-    >
-      <div
-        data-testid="confirm-delete-device-dialog"
-        className="w-[420px] rounded-lg border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive wework:bg-red-500/10 wework:text-red-500">
-            <Trash2 className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold text-text-primary">{title}</h2>
-            <p className="mt-1.5 text-xs leading-5 text-text-secondary">{description}</p>
-          </div>
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="cancel-delete-device-button"
-            onClick={onCancel}
-            disabled={loading}
-            className="h-8 rounded-md px-3 text-sm text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            取消
-          </ControlButton>
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="confirm-delete-device-button"
-            onClick={onConfirm}
-            disabled={loading}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-contrast hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 wework:bg-red-600 wework:text-white wework:hover:bg-red-700"
-          >
-            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            确认删除
-          </ControlButton>
-        </div>
-      </div>
-    </div>
+    <ConfirmDialog
+      open
+      title={t('workbench.connection_delete_action')}
+      description={
+        <>
+          {description}
+          {error && (
+            <span role="alert" className="mt-2 block text-destructive">
+              {error}
+            </span>
+          )}
+        </>
+      }
+      cancelLabel={t('workbench.cancel')}
+      confirmLabel={t('workbench.connection_delete_confirm')}
+      dialogTestId="confirm-delete-device-dialog"
+      cancelTestId="cancel-delete-device-button"
+      confirmTestId="confirm-delete-device-button"
+      destructive
+      pending={loading}
+      onClose={onCancel}
+      onConfirm={onConfirm}
+    />
   )
 }
 
@@ -344,12 +296,12 @@ function DeviceCard({
 }: {
   device: DeviceInfo
   isCurrentComputer: boolean
-  onChanged: () => void | Promise<void>
+  onChanged: (deletedRegistrationId?: number) => void | Promise<void>
 }) {
   const { t } = useTranslation('common')
   const cloudConnection = useOptionalCloudConnection()
   const cloudRestarts = useWorkbenchCloudDeviceRestarts()
-  const remindOnUse = cloudRestarts?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const remoteTerminalClientFactory = useMemo(
     () =>
       cloudConnection.isConnected &&
@@ -366,6 +318,7 @@ function DeviceCard({
   const [saving, setSaving] = useState(false)
   const [renameError, setRenameError] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [connectionInfoOpen, setConnectionInfoOpen] = useState(false)
   const [terminalSession, setTerminalSession] = useState<DeviceSessionResponse | null>(null)
@@ -403,7 +356,10 @@ function DeviceCard({
   )
 
   const isOnline = device.status === 'online'
+  const isCloud = isCloudDevice(device)
   const isRemote = isRemoteDevice(device)
+  const isRegisteredComputer = device.device_type === 'app' || device.device_type === 'local'
+  const canDeleteOfflineDevice = !isCloud && !isCurrentComputer && device.status === 'offline'
   const canUseCloudSessions = supportsCloudSessions(device)
   const canUseRemoteSessions = supportsRemoteSessions(device)
   const canUseDeviceSessions = canUseCloudSessions || canUseRemoteSessions
@@ -513,20 +469,36 @@ function DeviceCard({
 
   const handleDeleteDevice = async () => {
     setDeleting(true)
+    setDeleteError(null)
     try {
       const deviceApi = createSettingsDeviceApi(cloudConnection)
-      if (isCloudDevice(device)) {
+      if (isCloud) {
         await deviceApi.deleteCloudDevice(device.device_id)
       } else {
-        await deviceApi.deleteDevice(device.device_id)
+        await deviceApi.deleteOfflineDeviceRegistration(device.id)
       }
-      setConfirmDelete(false)
-      onChanged()
     } catch (e) {
-      console.error('Failed to delete cloud device:', e)
+      setDeleteError(
+        e instanceof ApiError && e.status === 409
+          ? t('workbench.connection_delete_busy')
+          : t('workbench.connection_delete_failed')
+      )
+      setDeleting(false)
+      return
+    }
+    setConfirmDelete(false)
+    try {
+      await onChanged(isRegisteredComputer ? device.id : undefined)
+    } catch (error) {
+      console.warn('Failed to refresh devices after deletion:', error)
     } finally {
       setDeleting(false)
     }
+  }
+
+  const openDeleteDialog = () => {
+    setDeleteError(null)
+    setConfirmDelete(true)
   }
 
   const openConnectionInfo = () => {
@@ -537,7 +509,6 @@ function DeviceCard({
     metricsEnabled && metricsSnapshot.status !== 'error' ? (metricsSnapshot.data ?? null) : null
   const displayName = deviceDisplayName(device)
   const canUseCloudLifecycleActions = supportsCloudLifecycleActions(device)
-  const canDeleteOfflineRemoteDevice = isRemote && device.status === 'offline'
   const lifecyclePending = isCloudDevice(device) && cloudRestarts?.isRestarting(device)
   const requestRestart = () => cloudRestarts?.requestRestart([device])
   const lifecyclePendingLabel = lifecyclePending
@@ -702,17 +673,19 @@ function DeviceCard({
                     label: t('workbench.connection_delete_action'),
                     icon: Trash2,
                     danger: true,
-                    onSelect: () => setConfirmDelete(true),
+                    onSelect: openDeleteDialog,
                   },
                 ]}
               />
             )}
-            {canDeleteOfflineRemoteDevice && (
-              <DeviceIconActionButton
-                testId={`connection-delete-button-${device.device_id}`}
-                icon={Trash2}
-                label="删除设备"
-                onClick={() => setConfirmDelete(true)}
+            {canDeleteOfflineDevice && (
+              <DeleteIconButton
+                type="button"
+                density="compact"
+                data-testid={`connection-delete-button-${device.device_id}`}
+                aria-label={t('workbench.connection_delete_action')}
+                title={t('workbench.connection_delete_action')}
+                onClick={openDeleteDialog}
                 disabled={deleting}
               />
             )}
@@ -817,6 +790,7 @@ function DeviceCard({
         <ConfirmDeleteDeviceDialog
           device={device}
           loading={deleting}
+          error={deleteError}
           onCancel={() => setConfirmDelete(false)}
           onConfirm={handleDeleteDevice}
         />
@@ -840,7 +814,7 @@ export function DeviceSection({
 }: {
   title: string
   devices: DeviceInfo[]
-  onChanged: () => void | Promise<void>
+  onChanged: (deletedRegistrationId?: number) => void | Promise<void>
   icon: ComponentType<{ className?: string }>
   currentRuntimeInstanceId?: string | null
 }) {

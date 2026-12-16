@@ -1,3 +1,4 @@
+import { useTranslation } from '@/hooks/useTranslation'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
@@ -7,6 +8,7 @@ import {
 import {
   policyEnvironments,
   policyModels,
+  runnerModelIdentity,
   runnerModelKey,
   cloudRunnerModels,
   runnerSupportsModel,
@@ -21,7 +23,7 @@ import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-di
 const EMPTY_ENVIRONMENTS: RunnerEnvironment[] = []
 const EMPTY_MODELS: UnifiedModel[] = []
 
-type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error'>
+type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error' | 'runtimes'>
 
 export interface RunnerCatalogApi {
   listEnvironments(projectId?: string): Promise<RunnerEnvironment[]>
@@ -55,6 +57,7 @@ export function useAgentRouting(
     defer?: boolean
   } = {}
 ) {
+  const { t } = useTranslation('common')
   const [traceId] = useState(createModelLoadingTrace)
   const [activated, setActivated] = useState(!defer)
   const [environmentPickerOpen, setEnvironmentPickerOpen] = useState(false)
@@ -234,20 +237,17 @@ export function useAgentRouting(
       initializedDraft = {
         ...initializedDraft,
         initializeModel: false,
-        model: {
-          runtime: defaultModel.runtime,
-          provider: defaultModel.provider,
-          model_id: defaultModel.model_id,
-          source: defaultModel.source ?? 'native',
-          ...(defaultModel.cloud_model ? { cloud_model: defaultModel.cloud_model } : {}),
-        },
+        model: runnerModelIdentity({ ...defaultModel, source: defaultModel.source ?? 'native' }),
       }
     }
   }
   if (initializedDraft !== draft) setDraft(initializedDraft)
   const { modelMode, model } = initializedDraft
-  const modelAvailable =
-    model !== null && models.some(item => runnerModelKey(item) === runnerModelKey(model))
+  const modelsByKey = useMemo(
+    () => new Map(models.map(item => [runnerModelKey(item), item])),
+    [models]
+  )
+  const modelAvailable = model !== null && modelsByKey.has(runnerModelKey(model))
   // A saved cloud model is supported when any merged candidate for the policy
   // supports its runtime. For fixed policies the inventory may omit runtimes
   // that the native catalog reveals, so validate against the merged candidates
@@ -273,17 +273,19 @@ export function useAgentRouting(
     },
     [setDraft]
   )
-  const error =
-    [
-      catalog.status === 'error' ? errorMessage(catalog.error) : null,
-      cloudCatalog.status === 'error' ? errorMessage(cloudCatalog.error) : null,
-    ]
-      .filter(Boolean)
-      .join(' · ') || null
+  const cloudError =
+    cloudEnabled && cloudCatalog.status === 'error'
+      ? t(
+          cloudCatalog.error instanceof Error && cloudCatalog.error.name === 'TimeoutError'
+            ? 'workbench.runner_cloud_models_timeout'
+            : 'workbench.runner_cloud_models_failed'
+        )
+      : null
   return {
     changed: !initializedDraft.unchanged,
     activated,
     activate,
+    runtime,
     hasProject: Boolean(projectId),
     environments,
     environmentPickerOpen,
@@ -297,11 +299,16 @@ export function useAgentRouting(
     setModel,
     modelPolicy,
     models,
+    modelsByKey,
     cloudModels,
     loading,
     environmentLoading,
     nativeLoading,
-    error,
+    error: catalog.status === 'error' ? t('workbench.runner_environment_load_failed') : null,
+    reloadEnvironments: environmentResource.reload,
+    cloudError,
+    cloudRefreshing: cloudEnabled && cloudCatalog.status === 'loading',
+    reloadCloudModels: cloudResource.reload,
     modelAvailable,
     persistedModelSupported,
     valid:

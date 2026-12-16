@@ -1,6 +1,7 @@
 //! Restore completed activity content without changing its timestamp convention.
 
 use super::*;
+use crate::runtime_projection::execution_intent;
 
 #[cfg(feature = "test-support")]
 pub async fn verify_restored_activity_timestamp(
@@ -119,13 +120,27 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
         && sequence > row.last_event_seq.unwrap_or(0)
     {
         row.last_event_seq = Some(sequence);
-        transaction
-            .execute(
-                "UPDATE loop_item_executions SET last_event_seq=? \
-                 WHERE loop_item_executions.id=?",
-                (sequence, row.id),
-            )
-            .await?;
+        if !accepted_terminal
+            && let Some(result) = content.as_deref()
+            && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
+        {
+            transaction
+                .execute(
+                    "UPDATE loop_item_executions SET last_event_seq=?, \
+                     execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) \
+                     WHERE loop_item_executions.id=?",
+                    (sequence, result, row.id),
+                )
+                .await?;
+        } else {
+            transaction
+                .execute(
+                    "UPDATE loop_item_executions SET last_event_seq=? \
+                     WHERE loop_item_executions.id=?",
+                    (sequence, row.id),
+                )
+                .await?;
+        }
     }
     changed |= record_runtime_sequence(&mut activity, sequence);
     if changed || accepted_terminal {

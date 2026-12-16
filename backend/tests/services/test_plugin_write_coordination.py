@@ -363,3 +363,91 @@ def test_batch_rejects_an_installation_renamed_during_acquisition(
     assert caught.value.code == "plugin_write_conflict"
     assert lookup.call_count == 2
     assert not plugin_write_backend.values
+
+
+@pytest.mark.parametrize("writer", ["orm", "cas"])
+def test_history_index_tracks_creation_and_rename_after_savepoint_rollback(
+    test_db, test_user, plugin_write_backend, writer
+):
+    from copy import deepcopy
+
+    from app.services.plugin_kind_revision import replace_installed_kind
+
+    def history_state():
+        test_db.expire_all()
+        state = (
+            test_db.query(Kind)
+            .filter_by(
+                user_id=test_user.id,
+                kind="PluginSyncState",
+                namespace="plugin-sync",
+                name="account",
+            )
+            .one()
+        )
+        spec = state.json["spec"]
+        return (
+            spec.get("historyMembershipRevision", 0),
+            spec.get("historyMembershipRevisions", {}),
+        )
+
+    def rename(row, name):
+        if writer == "orm":
+            row.name = name
+            test_db.flush()
+        else:
+            replace_installed_kind(test_db, row, row.json, name=name)
+
+    coordination.acquire_plugin_write_lock(
+        test_db, test_user.id, name="history-original"
+    )
+    row = Kind(
+        user_id=test_user.id,
+        kind="InstalledPlugin",
+        namespace="default",
+        name="history-original",
+        json={"spec": {"enabled": False, "updatePolicy": "manual"}},
+        is_active=False,
+    )
+    test_db.add(row)
+    test_db.commit()
+    assert history_state() == (1, {"history-original": 1})
+
+    coordination.acquire_plugin_write_lock(test_db, test_user.id, installed_id=row.id)
+    with test_db.begin_nested() as savepoint:
+        rename(row, "rolled-back-name")
+        savepoint.rollback()
+    payload = deepcopy(row.json)
+    payload["spec"]["componentStates"] = {"mcp/search": False}
+    replace_installed_kind(test_db, row, payload)
+    test_db.commit()
+    assert history_state() == (
+        1,
+        {"history-original": 1},
+    ), "rollback and ordinary preference writes preserve each name's cache version"
+
+    coordination.acquire_plugin_write_lock(test_db, test_user.id, installed_id=row.id)
+    rename(row, "history-renamed")
+    test_db.commit()
+    assert history_state() == (2, {"history-original": 2, "history-renamed": 1})
+    assert row.name == "history-renamed"
+    assert row.is_active is False
+    assert row.json["spec"]["enabled"] is False
+    assert row.json["spec"]["updatePolicy"] == "manual"
+
+    coordination.acquire_plugin_write_lock(test_db, test_user.id, name="unrelated")
+    test_db.add(
+        Kind(
+            user_id=test_user.id,
+            kind="InstalledPlugin",
+            namespace="default",
+            name="unrelated",
+            json={"spec": {}},
+            is_active=True,
+        )
+    )
+    test_db.commit()
+    assert history_state() == (
+        3,
+        {"history-original": 2, "history-renamed": 1, "unrelated": 1},
+    ), "an unrelated creation does not advance the retained installation's slots"

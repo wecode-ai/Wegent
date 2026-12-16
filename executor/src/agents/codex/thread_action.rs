@@ -48,11 +48,14 @@ impl CodexAppServerClient {
         retain_registration: impl FnOnce(Option<ModelActionRegistration>) + Send,
     ) -> Result<String, String> {
         ensure_codex_mcp_endpoints().await?;
-        let launch = build_codex_launch_config_with_route_scope(
-            request,
-            &request.task_id,
-            gateway_credentials,
-        )?;
+        let launch = {
+            let _launch = crate::services::capability_activation::begin_execution().await;
+            build_codex_launch_config_with_route_scope(
+                request,
+                &request.task_id,
+                gateway_credentials,
+            )?
+        };
         let mut params = thread_resume_params(thread_id, request, &launch);
         params["excludeTurns"] = json!(true);
         if let Some(path) = thread_path {
@@ -198,7 +201,7 @@ mod tests {
         let _activation = crate::services::capability_activation::activate().await;
         ensure_codex_mcp_endpoints().await.unwrap();
         let mut client = CodexAppServerClient::new("model-action-idle-cleanup");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let mut child = super::super::tests::spawn_idle_app_server_child();
         let pending = Arc::new(Mutex::new(HashMap::new()));
         client.state.lock().await.process = Some(CodexAppServerProcess {

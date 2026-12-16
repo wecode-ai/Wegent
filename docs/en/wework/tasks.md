@@ -19,20 +19,24 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Feature                          | UI steps                                                                         | Conditions and result                                                                                                      |
 | -------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Photos and files                 | Composer + → add photos/files → choose → review attachments                      | Removing an attachment does not delete its source file                                                                     |
-| Drawing attachment               | + → Drawing → draw → Add drawing                                                 | Cancel adds nothing; successful attachment still requires sending the message                                              |
+| Drawing attachment               | + → Draw → draw → Add to chat                                                    | Before sending, open the thumbnail, choose **Edit drawing**, and then choose **Save drawing**. To reuse a sent drawing, open its thumbnail in the conversation, choose **Edit drawing**, and use **Add to chat** to insert the edited copy into the current draft              |
 | Skill / plugin                   | Type / for a Skill or select an enabled plugin in the capability picker          | Installation and external app authorization remain separate                                                                |
-| Plan mode                        | + → Plan mode; close the plan-mode pill in the composer to return to normal mode | Requests planning, not scheduled execution                                                                                 |
-| Goal                             | + → Goal → enter a clear objective in the goal draft → send                      | A persistent objective, not a task title; explicitly state any intended budget rather than assuming a separate budget form |
-| Supervision                      | + → supervision → configure in the panel                                         | Does not replace native tool approvals                                                                                     |
+| Plan mode                        | Choose + → Plan mode, or type `/plan` to open the command menu and select **Plan mode** by clicking it or pressing Enter. Then type and send your request. Close the plan-mode pill to exit. | Requests planning, not scheduled execution                                                                                 |
+| Goal                             | Choose + → Set a goal, or type `/goal` to open the command menu and select **Pursue goal** by clicking it or pressing Enter. Then draft and send your objective. | A persistent objective, not a task title; explicitly state any intended budget rather than assuming a separate budget form |
+| Supervision                      | + → Set up supervision → configure in the panel                                         | Does not replace native tool approvals                                                                                     |
 | Model, reasoning and permissions | Select model and supported effort; use the permission icon to change mode        | Varies by model/device; permission mode is not app authorization                                                           |
 | Voice                            | Microphone → record → stop and transcribe → review → send                        | First prepare a model and OS microphone access                                                                             |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply          | Message queues, execution queues and persistent goals are separate                                                         |
+
+### Edit the last message in a local Claude Code conversation
+
+After Claude Code finishes replying in a local personal conversation, look for **Edit** beside your last message. Edit and resubmit it. When the new reply succeeds, the conversation shows the revised message and reply and keeps the earlier turns. If the edit fails, the original message and reply stay visible. Use the action in the error message to reopen the editor and retry.
 
 <a id="sequential-messages"></a>
 
 ### Send messages in order
 
-In a new or existing personal Codex or Claude Code conversation, select the **Send in order** list icon in the composer toolbar. If the entire draft is an ordered or unordered list, each nonempty top-level item fills one message in list order and nested lists stay with their parent item. Other drafts fill the first message. Edit each message, choose Normal, Plan or Goal, and attach files separately. Use the up and down arrows to adjust the order.
+In a new or existing personal Codex, Claude Code, OpenCode, or Antigravity conversation, select the **Send in order** list icon in the composer toolbar. If the entire draft is an ordered or unordered list, each nonempty top-level item fills one message in list order and nested lists stay with their parent item. Other drafts fill the first message. Edit each message and attach files separately. Use the up and down arrows to adjust the order. Codex and Claude Code message groups support Normal, Plan, and Goal. OpenCode and Antigravity message groups use Normal. If a saved group contains Plan or Goal messages, switch the marked items to Normal before sending.
 
 While the group is open, the regular input is hidden. In each message, use `/` for commands, `@` for references, or that message’s **Quick phrases** button to insert a single phrase. You can send while attachments are loading. The group enters the queue, and each attachment stays with its message. If an attachment fails before submission, select it again in that message or remove it to enable sending. If it fails after the group is queued, retry the failed message to reopen the picker and keep the other messages and attachments. Select **Back to composer** to return to your original draft. You can reopen the group to continue editing.
 
@@ -109,11 +113,15 @@ Tasks in the same local project preselect the last project you chose for sharing
 
 ### Interact inside a conversation
 
+In a task conversation, select a cloud project issue reference in a user message or an AI reply to open **Issue details** in the right workspace. Close the details tab to return to the conversation.
+
 The same capability applies to finding conversations, restoring archived items and selecting targets for operations. Standalone tasks are conversations: ask AI to find a task you accidentally removed, including archived candidates, without first providing its exact title or the time of the action. Describe your goal in the **Codex conversation composer**, then use the buttons, lists or forms in the reply. The interface is generated for your request. To recover an archived conversation, select **Restore** in the candidate list, then use **Open conversation** after restoration succeeds. Permanent deletion differs from archiving; the restoration tool handles conversations that are still archived. When no operation tool exists, a button can open an existing feature. Existing permissions still apply; navigation itself does not perform the operation.
 
 The interface height follows its content, and saved interaction state is restored when you reopen the conversation. You can scroll the conversation with the pointer over a card. Scrollable controls consume wheel movement first, then pass remaining movement to the conversation at their boundary. Use **Expand** for more space and return to the message afterwards. This capability requires personal control access in a Codex conversation and does not grant extra authority to delegated executions.
 
 <a id="connection-event-waits"></a>
+
+To resume this conversation later, ask “Check this task again in 5 minutes.” The built-in timer connector (`wework/timer`) starts when the subscription is armed. It accepts fractional minutes and rounds up to whole seconds. The original conversation receives one `timer.elapsed` event when the delay elapses. Delivery requires the executor to be running. If a question is pending, work resumes after you answer.
 
 Connection event subscriptions wait for 30 minutes by default. The model can set `timeout_seconds` when subscribing. On expiry the original conversation receives `connection.wait_timeout` and checks the current source state. If it still needs to wait, it can subscribe again with a fresh `subscription_key` and a new duration.
 
@@ -150,7 +158,7 @@ In the **Codex conversation composer**, describe an operation such as “Create 
 
 1. Open **left sidebar → Scheduled**, search existing schedules or create one.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
-3. Choose local/cloud location, device, project, model and available reasoning effort. Directory, accounts and plugins belong to that device.
+3. For a new task, choose the location, device, project, model and available reasoning effort. The model determines the execution tool. A continuation uses the existing task’s tool. Directory, accounts and plugins belong to the selected device. ACP tools currently do not support persistent goals for scheduled tasks.
 4. Choose Monday–Friday, daily, weekly, custom or once; set execution time and custom intervals. Recurring Cron schedules offer **Run only on mainland China statutory workdays**. It uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover every make-up workday; Monday–Friday, weekly and custom Cron schedules retain their existing date constraints. Interval and once-only schedules do not offer this option. Notifications support every run, attention-only or none.
 5. The workday filter defaults to off, preserving existing Monday–Friday schedules. It works on local and cloud devices without changing execution location. Save and inspect schedule status; save again after editing. Open work from run history to inspect results: a saved schedule does not prove a successful run.
 6. Disable to suspend future scheduling or delete after confirmation. Personal schedules, project-board automation and stand-in calendars are separate flows.
@@ -288,6 +296,8 @@ The model provides the AI capability; the device determines where files and comm
 
 The coding-tool selector in the task composer chooses a local runtime such as Codex or Claude Code. The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
+Enable **Experimental features** in **Settings → Personal → General** to choose a conversation tool in the desktop composer, then select a model from that tool instance. With Experimental features off, use the model selector directly. For example, choosing Antigravity shows its available models in the model menu. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
+
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.
@@ -302,6 +312,8 @@ Wework remembers the model, selection mode, and reasoning effort separately for 
 - After a task starts, its model and reasoning effort belong to that task. Sending a follow-up persists the latest selection, so returning to the task restores it without changing the new-task or project default.
 
 After a conversation starts, you can still switch between official GPT/Codex models and third-party models. Wework asks for confirmation when the selected model changes, and the new model applies to the next message.
+
+In a desktop task, choose **Continue in new conversation** when switching between recognized execution tools such as Codex and Claude Code. The new conversation uses the original workspace, preselects the target model, and includes a reference to the original conversation and the current text draft. Attachments stay in the original conversation. Choose **Cancel** to stay in the original conversation.
 
 In Codex tasks using official OAuth, official GPT and third-party models share the same compatibility layer. On a switch, the executor clears encrypted reasoning or compaction state owned by the previous provider. If third-party history stores readable reasoning in `reasoning.content`, the request sent to official GPT promotes it to `summary_text` and clears the restricted `content` array. These changes apply only to the outgoing copy; the original thread history stays intact. Portable messages, tool results, and other context remain available, so switching models does not require a new conversation or a reference to the old one.
 
@@ -370,7 +382,7 @@ A plan generated in Plan mode remains part of the visible response instead of be
 
 Conversations can be continued, renamed, copied to another device, or archived. Project conversations stay under their project; standalone conversations appear in the conversation list.
 
-You can click Archive on several tasks in succession. After clicking Archive on a task, you have 8 seconds to click Undo in the notice. When that window expires, the request joins the same queue as batch archives. Tasks leave the list once they are successfully archived.
+You can click Archive on several tasks in succession. The notice at the top names the task and gives you 8 seconds to click **Undo**. The × button dismisses the notice and leaves the archive scheduled. When that window expires, the request joins the same queue as batch archives. Tasks leave the list once they are successfully archived. If you already have Archived tasks open, the list updates automatically.
 
 Right-click a started task and select **Move to project** to place it under another available project on the same device. The task retains its session, history, and execution directory, and remains under the destination project after restarting Wework.
 

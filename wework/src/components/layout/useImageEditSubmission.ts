@@ -16,6 +16,8 @@ export function useImageEditSubmission({
   attachmentScope = scope,
   upload,
   submit,
+  addDraftAttachment,
+  deleteAttachment,
   replaceImageAttachment,
   releaseDraftAttachment,
   getDraftAttachment,
@@ -24,6 +26,8 @@ export function useImageEditSubmission({
   scope?: string
   attachmentScope?: string
   upload?: (file: File) => Promise<Attachment>
+  addDraftAttachment?: (scope: string, attachment: Attachment) => void
+  deleteAttachment?: (attachmentId: number) => Promise<void>
   releaseDraftAttachment?: (scope: string, attachmentId: number) => void
   getDraftAttachment?: (attachmentId: number) => Attachment | undefined
   replaceImageAttachment?: (
@@ -46,6 +50,23 @@ export function useImageEditSubmission({
       scope,
       hasDraftAttachment: attachmentId =>
         getDraftAttachment ? Boolean(getDraftAttachment(attachmentId)) : true,
+      insertDrawing:
+        attachmentScope && addDraftAttachment && deleteAttachment
+          ? async (file, signal) => {
+              signal.throwIfAborted()
+              const attachment = await upload(file)
+              if (signal.aborted || attachment.status === 'failed') {
+                if (attachment.id > 0) await deleteAttachment(attachment.id)
+                throw new Error('The edited drawing was not added to the draft')
+              }
+              addDraftAttachment(attachmentScope, attachment)
+            }
+          : undefined,
+      saveDrawing:
+        attachmentScope && replaceImageAttachment
+          ? async (attachmentId, file, signal) =>
+              Boolean(await replaceImageAttachment(attachmentScope, attachmentId, file, [], signal))
+          : undefined,
       saveMarkup:
         attachmentScope && replaceImageAttachment
           ? async (attachmentId, loadFile, edit, signal) => {
@@ -145,6 +166,8 @@ export function useImageEditSubmission({
     attachmentScope,
     submit,
     upload,
+    addDraftAttachment,
+    deleteAttachment,
     replaceImageAttachment,
     releaseDraftAttachment,
     getDraftAttachment,

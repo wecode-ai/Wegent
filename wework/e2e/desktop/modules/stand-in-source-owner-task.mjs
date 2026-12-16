@@ -223,7 +223,7 @@ export function createSourceOwnerTaskStory(options) {
           assert.ok(output(body, reply))
           events = [assistantMessage('独立任务已启动并已回复原会话。')]
         }
-      } else events = delegatedTaskResultEvents(body)
+      } else events = delegatedTaskResultEvents(body, { matchCompletedTurn: true })
       if (!events) return false
       const id = `${MARKER}-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })

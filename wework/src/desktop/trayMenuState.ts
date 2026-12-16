@@ -1,6 +1,7 @@
 import {
   getRuntimeChatSidebarTaskItems,
   getRuntimeSidebarTaskItems,
+  hasSameRuntimeSidebarTaskPlacement,
   sortRuntimeTaskItems,
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import type {
@@ -8,10 +9,8 @@ import type {
   RuntimeDeviceWorkspace,
   RuntimeWorkListResponse,
 } from '@/types/api'
-import {
-  getRuntimeTaskLifecycleKey,
-  type RuntimeTaskLifecycleStoreSnapshot,
-} from '@/features/workbench/runtimeTaskLifecycle'
+import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
+import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle/types'
 import { type RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
 import { createTrayTaskMenuId } from './trayTaskMenuId'
 
@@ -116,6 +115,14 @@ function getTrayTaskTitle(task: RuntimeTaskSummary): string {
   return task.title.trim() || String(task.taskId)
 }
 
+export function hasSameTrayTaskEntry(before: RuntimeTaskSummary, after: RuntimeTaskSummary) {
+  return (
+    hasSameRuntimeSidebarTaskPlacement(before, after) &&
+    getTrayTaskTitle(before) === getTrayTaskTitle(after) &&
+    isPinnedRuntimeTask(before) === isPinnedRuntimeTask(after)
+  )
+}
+
 function splitTrayMenuTasks(items: TrayMenuTaskItem[]) {
   return {
     visible: items.slice(0, TRAY_MENU_TASK_LIMIT),
@@ -142,7 +149,15 @@ function indexTrayMenuTasks(runtimeWork?: RuntimeWorkListResponse | null) {
 const emptyTrayIndex = indexTrayMenuTasks()
 const trayIndexes = new WeakMap<RuntimeWorkListResponse, ReturnType<typeof indexTrayMenuTasks>>()
 
-function trayIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
+export function reuseTrayTaskIndex(
+  previous: RuntimeWorkListResponse,
+  next: RuntimeWorkListResponse
+) {
+  const index = trayIndexes.get(previous)
+  if (index && previous !== next) trayIndexes.set(next, index)
+}
+
+export function getTrayTaskIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
   if (!runtimeWork) return emptyTrayIndex
   let index = trayIndexes.get(runtimeWork)
   if (!index) {
@@ -157,7 +172,7 @@ export function buildTrayMenuTaskGroups(
   options: TrayMenuTaskGroupOptions = {}
 ): TrayMenuTaskGroups {
   const { reminders, showUnread = true, showRunning = true } = options
-  const { byKey, pinned, recent } = trayIndex(runtimeWork)
+  const { byKey, pinned, recent } = getTrayTaskIndex(runtimeWork)
   const select = (keys: ReadonlySet<string> | undefined) =>
     keys
       ? [...keys]

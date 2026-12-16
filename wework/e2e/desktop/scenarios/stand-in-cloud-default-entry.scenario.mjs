@@ -42,6 +42,7 @@ const composer = '[data-testid="collaboration-exp-assistant-input"]'
 
 export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   let cloud
+  let localDeviceId
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const readCloudAssistant = async () =>
     (
@@ -74,6 +75,10 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         )
         events = [assistantMessage(modelReply)]
       } else if (input.includes(conversationPrompt)) {
+        const targets = modelApplicationContextText(body, 'selectedExecutionTargets')
+        assert.deepEqual(JSON.parse(targets.trim().split('\n').at(-1)), [
+          { kind: 'device', deviceId: localDeviceId },
+        ])
         assert.ok(
           !modelApplicationContextText(body, 'referencedConversations').includes(referenceEvidence),
           'The reference context unexpectedly contained source history'
@@ -93,6 +98,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
     },
     async verify(control) {
       const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      localDeviceId = deviceId
       const before = await readStandInBinding(control, uiTimeoutMs)
       assert.equal(before.status, 'unbound', 'The fixture should have no instance binding')
       assert.equal(
@@ -204,6 +210,19 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         '[data-testid="collaboration-exp-assistant-composer"] [data-testid^="conversation-chip-"]',
         { text: referenceSource, timeoutMs: 3000 }
       )
+      await control.command('pasteText', composer, { value: ' @' })
+      const deviceOption = `[data-testid="mention-execution-${deviceId}"]`
+      await control.command('clickWhenEnabled', '[data-testid="mention-execution-devices"]', {
+        timeoutMs: 3000,
+      })
+      await control.command('clickWhenEnabled', deviceOption, { timeoutMs: 8000 })
+      await control.command('clickWhenEnabled', '[data-testid="mention-execution-use-device"]', {
+        timeoutMs: 3000,
+      })
+      await control.command('waitFor', `${composer} [data-composer-reference-kind="device"]`, {
+        visible: true,
+        timeoutMs: 3000,
+      })
       await control.command(
         'clickWhenEnabled',
         '[data-testid="collaboration-exp-assistant-send"]',

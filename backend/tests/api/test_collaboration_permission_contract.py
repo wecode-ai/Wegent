@@ -25,6 +25,8 @@ from app.services.collaboration_permissions import collaboration_permission_serv
 from app.services.workspaces.responses import list_workspace_responses
 from tests.service_results import service_result
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def read_project(test_db, project_id, user):
     try:

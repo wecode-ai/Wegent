@@ -33,7 +33,7 @@ const { listeners, monitor } = vi.hoisted(() => {
   return {
     listeners,
     monitor: {
-      subscribe(listener: () => void) {
+      subscribeTarget(_target: unknown, listener: () => void) {
         listeners.add(listener)
         return () => listeners.delete(listener)
       },

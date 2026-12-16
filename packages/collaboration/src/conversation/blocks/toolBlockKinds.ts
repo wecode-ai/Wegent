@@ -41,7 +41,7 @@ function normalizeToolName(name: string): string {
   return name.trim().toLowerCase();
 }
 
-function matchesToolName(name: string, names: Set<string>): boolean {
+export function matchesToolName(name: string, names: ReadonlySet<string>): boolean {
   const normalized = normalizeToolName(name);
   if (names.has(normalized)) return true;
 

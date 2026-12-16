@@ -2,7 +2,6 @@
 
 import json
 import logging
-from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
@@ -31,6 +30,15 @@ from app.services.cloud_project_visibility import readable_workspace_ids
 from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.device.identity import resolve_owned_device_alias
 from app.services.device.runtime_route import runtime_device_route_id
+from app.services.project_runner_grants import (
+    OFFER_SOURCE,
+    ProjectOffer,
+    ResolvedRouting,
+    checked_offer,
+    checked_offers,
+    offered_policies,
+    project_offers,
+)
 from app.services.runner_routing_diagnostics import log_environment_denial
 from app.services.workspaces.storage import workspace_id_for_project
 
@@ -231,30 +239,6 @@ def default_environment(db: Session, user_id: int) -> Kind | None:
     return resolve_owned_device_alias(db, user_id=user_id, device_id=device_id)
 
 
-@dataclass(frozen=True)
-class ResolvedRouting:
-    policy: ExecutionPolicy
-    model: ModelIdentity
-    candidates: list[Kind]
-    source: str
-    model_source: str = "agent_fixed"
-    recovery_from_environment_id: str | None = None
-
-    def snapshot(self) -> dict[str, Any]:
-        return {
-            "version": 1,
-            "execution_policy": self.policy.model_dump(),
-            "model": self.model.model_dump(exclude_none=True),
-            "source": self.source,
-            "model_source": self.model_source,
-            **(
-                {"recovery_from_environment_id": self.recovery_from_environment_id}
-                if self.recovery_from_environment_id
-                else {}
-            ),
-        }
-
-
 def resolve_routing(db: Session, **kwargs) -> ResolvedRouting:
     try:
         return _resolve_routing(db, **kwargs)
@@ -281,6 +265,7 @@ def _resolve_routing(
     session_environment_id: str | None = None,
     group_recovery: bool = False,
     allow_hidden_models: bool = False,
+    offers: dict[str, ProjectOffer] | None = None,
 ) -> ResolvedRouting:
     if not config.get("model_policy"):
         raise routing_error(
@@ -291,14 +276,37 @@ def _resolve_routing(
     model_policy = ModelPolicy.model_validate(config["model_policy"])
     selected = RunnerSelection.model_validate(selection or {})
     bound_id = session_environment_id or issue_binding(db, issue_id)
-    source = policy.mode
+    if agent_id:
+        _require_runner_access(db, project_id, user_id)
+    offer, policy, model_policy, source, offered_model = offered_policies(
+        db,
+        project_id,
+        agent_id,
+        config["runtime"],
+        policy,
+        model_policy,
+        selected,
+        offers,
+    )
     if policy.mode == "user_select":
         policy, source = _user_policy(db, user_id, selected, bound_id, automatic)
-    elif selected.execution_policy and selected.execution_policy != policy:
+    elif (
+        source != OFFER_SOURCE
+        and selected.execution_policy
+        and selected.execution_policy != policy
+    ):
         raise routing_error("RUNNER_POLICY_FIXED", "The agent's runner policy is fixed")
+    if not agent_id:
+        _require_runner_access(db, project_id, user_id)
     try:
         candidates = _candidates(
-            db, policy, project_id, user_id, agent_id, automatic=automatic
+            db,
+            policy,
+            project_id,
+            user_id,
+            agent_id,
+            automatic=automatic,
+            offered_device=offer if source == OFFER_SOURCE else None,
         )
     except HTTPException as error:
         if (
@@ -337,8 +345,12 @@ def _resolve_routing(
         candidates,
         config["runtime"],
         automatic,
-        allow_native_default=policy.mode == "fixed",
+        allow_native_default=policy.mode == "fixed" and source != OFFER_SOURCE,
     )
+    if source == OFFER_SOURCE and model.source != "cloud":
+        raise routing_error(
+            "RUNNER_MODEL_REQUIRED", "Choose an authorized cloud model for this device"
+        )
     if model.source == "cloud":
         from app.services.runner_cloud_models import require_cloud_model
 
@@ -347,11 +359,14 @@ def _resolve_routing(
         # selections. New selections are validated before they are persisted.
         require_cloud_model(
             db,
-            user_id,
+            offer.owner if model == offered_model else user_id,
             model,
+            model_binding=offer.model_binding if model == offered_model else None,
             allow_hidden=allow_hidden_models or model_policy.mode == "fixed",
         )
-    elif model.source == "native" and policy.mode != "fixed":
+    elif (
+        model.source == "native" or model.runtime == "acp"
+    ) and policy.mode != "fixed":
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "Local models require a fixed environment"
         )
@@ -367,11 +382,17 @@ def _resolve_routing(
         candidates,
         source,
         (
-            "agent_fixed"
-            if model_policy.mode == "fixed"
-            else "execution_selection" if selected.model else "environment_default"
+            OFFER_SOURCE
+            if model == offered_model
+            else (
+                "agent_fixed"
+                if model_policy.mode == "fixed"
+                else "execution_selection" if selected.model else "environment_default"
+            )
         ),
         recovery_from,
+        offer.device_grant if source == OFFER_SOURCE else None,
+        offer.model_grant if model == offered_model else None,
     )
 
 
@@ -403,6 +424,16 @@ def _user_policy(
     )
 
 
+def _require_runner_access(db: Session, project_id: str, user_id: int) -> None:
+    try:
+        require_cloud_project_role(db, project_id, user_id, BaseRole.Developer)
+    except HTTPException as error:
+        raise routing_error(
+            "RUNNER_PROJECT_ACCESS_REVOKED",
+            "The triggering user no longer has permission to execute in the project",
+        ) from error
+
+
 def _candidates(
     db: Session,
     policy: ExecutionPolicy,
@@ -411,18 +442,23 @@ def _candidates(
     agent_id: str | None = None,
     *,
     automatic: bool = False,
+    offered_device: ProjectOffer | None = None,
 ) -> list[Kind]:
     """Filter authorized devices by policy and retain evidence when none match."""
-    try:
-        require_cloud_project_role(db, project_id, user_id, BaseRole.Developer)
-    except HTTPException as error:
-        raise routing_error(
-            "RUNNER_PROJECT_ACCESS_REVOKED",
-            "The triggering user no longer has permission to execute in the project",
-        ) from error
-    authorized_ids = execution_environment_ids(db, project_id, agent_id)
+    authorized_ids = (
+        {offered_device.device_id}
+        if offered_device and offered_device.device_id
+        else execution_environment_ids(db, project_id, agent_id)
+    )
     devices = _device_candidates(
-        db, authorized_ids, policy, user_id, allow_personal=not automatic
+        db,
+        authorized_ids,
+        policy,
+        user_id,
+        allow_personal=not automatic
+        and not (offered_device and offered_device.device_id),
+        namespace=(offered_device.device_namespace if offered_device else None)
+        or "default",
     )
     if not devices:
         log_environment_denial(
@@ -447,6 +483,7 @@ def _device_candidates(
     user_id: int,
     *,
     allow_personal: bool,
+    namespace: str = "default",
 ) -> list[Kind]:
     authority = Kind.id.in_(authorized_ids)
     if allow_personal and policy.mode == "fixed":
@@ -457,7 +494,7 @@ def _device_candidates(
     query = db.query(Kind).filter(
         authority,
         Kind.kind == "Device",
-        Kind.namespace == "default",
+        Kind.namespace == namespace,
         Kind.is_active.is_(True),
     )
     if policy.mode == "fixed":
@@ -508,9 +545,28 @@ def personal_execution_device(execution: Any, device: Kind) -> bool:
 
 
 def execution_device_authorized(db: Session, execution: Any, device: Kind) -> bool:
+    snapshot = (execution.runtime_selection or {}).get("runner_routing") or {}
+    try:
+        offer = checked_offer(
+            db, execution.cloud_project_id, execution.agent_id, snapshot
+        )
+    except HTTPException:
+        return False
+    if offer.device_id:
+        return offer.device_id == device.id
     return personal_execution_device(execution, device) or device.id in (
         execution_environment_ids(db, execution.cloud_project_id, execution.agent_id)
     )
+
+
+def _default_runtime_model(device: Kind, runtime: str) -> RunnerModel | None:
+    defaults = (
+        item
+        for item in catalog(device).models
+        if item.runtime == runtime and item.is_default
+    )
+    selected = next(defaults, None)
+    return selected if next(defaults, None) is None else None
 
 
 def _resolve_model(
@@ -525,17 +581,7 @@ def _resolve_model(
     if policy.mode == "fixed" and selection.model and selection.model != policy.model:
         raise routing_error("RUNNER_MODEL_FIXED", "The agent's model is fixed")
     if model is None and not automatic and candidates and allow_native_default:
-        defaults = [
-            next(
-                (
-                    item
-                    for item in catalog(device).models
-                    if item.runtime == runtime and item.is_default
-                ),
-                None,
-            )
-            for device in candidates
-        ]
+        defaults = [_default_runtime_model(device, runtime) for device in candidates]
         identities = {
             (item.runtime, item.provider, item.model_id)
             for item in defaults
@@ -583,11 +629,21 @@ def eligible_runner(db: Session, execution: Any, device: Kind) -> bool:
     resolved = execution.runtime_selection.get("resolved_environment_id")
     if resolved and resolved != str(device.id):
         return False
+    try:
+        _require_runner_access(
+            db, execution.cloud_project_id, execution.assigner_user_id
+        )
+    except HTTPException:
+        return False
     routes = [
         (execution.agent_id, snapshot),
         *execution.runtime_selection.get("group_runner_requirements", {}).items(),
     ]
-    for agent_id, route in routes:
+    try:
+        offers = checked_offers(db, execution.cloud_project_id, routes)
+    except HTTPException:
+        return False
+    for (agent_id, route), offer in zip(routes, offers, strict=True):
         try:
             members = _candidates(
                 db,
@@ -596,6 +652,7 @@ def eligible_runner(db: Session, execution: Any, device: Kind) -> bool:
                 execution.assigner_user_id,
                 agent_id,
                 automatic=automatic_execution(execution),
+                offered_device=offer,
             )
             model = ModelIdentity.model_validate(route["model"])
             if model.source == "cloud":
@@ -604,7 +661,11 @@ def eligible_runner(db: Session, execution: Any, device: Kind) -> bool:
                 # The route is a persisted execution snapshot, not a fresh
                 # selection.
                 require_cloud_model(
-                    db, execution.assigner_user_id, model, allow_hidden=True
+                    db,
+                    offer.owner or execution.assigner_user_id,
+                    model,
+                    model_binding=offer.model_binding,
+                    allow_hidden=True,
                 )
             if device.id not in {item.id for item in members} or not supports_model(
                 device, model
@@ -667,11 +728,13 @@ def bind_claimed_runner(db: Session, execution: Any, device: Kind) -> None:
         )
     from app.services.runner_cloud_models import execution_model_values
 
+    offer = checked_offer(db, execution.cloud_project_id, execution.agent_id, snapshot)
     model_id, model_type, model_options, account = execution_model_values(
         db,
-        execution.assigner_user_id,
+        offer.owner or execution.assigner_user_id,
         device,
         ModelIdentity.model_validate(snapshot["model"]),
+        model_binding=offer.model_binding,
     )
     intent = dict(execution.execution_intent)
     selection = dict(execution.runtime_selection)
@@ -725,7 +788,7 @@ def validate_agent_policies(
             "RUNNER_CONFIGURATION_REQUIRED",
             "Configure both environment and model policies",
         )
-    if runtime is not None and runtime not in {"codex", "claude_code"}:
+    if runtime is not None and runtime not in {"codex", "claude_code", "acp"}:
         raise routing_error(
             "RUNNER_RUNTIME_MISMATCH", "Runner policies require a native executor"
         )
@@ -765,7 +828,9 @@ def validate_agent_policies(
             require_cloud_model(db, user_id, model_policy.model, allow_hidden=True)
             if policy.mode != "fixed":
                 return
-        if model_policy.model.source == "native" and policy.mode != "fixed":
+        if (
+            model_policy.model.source == "native" or model_policy.model.runtime == "acp"
+        ) and policy.mode != "fixed":
             raise routing_error(
                 "RUNNER_MODEL_UNAVAILABLE", "Local models require a fixed environment"
             )
@@ -774,6 +839,25 @@ def validate_agent_policies(
                 "RUNNER_MODEL_UNAVAILABLE",
                 "No authorized environment supports the selected model; select another model",
             )
+
+
+def group_member_selection(config: dict, selection: dict | None) -> dict:
+    """Only apply shared dispatch choices to policies that allow user selection."""
+    return {
+        key: value
+        for key, value in (selection or {}).items()
+        if (
+            key == "recovery_from_environment_id"
+            or (
+                key == "execution_policy"
+                and config["execution_policy"]["mode"] == "user_select"
+            )
+            or (
+                key == "model"
+                and (config.get("model_policy") or {}).get("mode") == "user_select"
+            )
+        )
+    }
 
 
 def resolve_group_routing(
@@ -797,22 +881,24 @@ def resolve_group_routing(
         .filter_by(cloud_project_id=project_id, status="active")
         .all()
     )
+    by_id = {}
+    for agent in agents:
+        by_id.setdefault(str(agent.id), agent)
+        if team_id := bot_config(agent).get("wegent_team_id"):
+            by_id.setdefault(str(team_id), agent)
+    refs = [
+        str(ref["id"])
+        for ref in [group.get("leader"), *(group.get("members") or [])]
+        if isinstance(ref, dict) and ref.get("kind") == "agent"
+    ]
+    offers = project_offers(
+        db, project_id, {by_id[key].id for key in refs if key in by_id}
+    )
     routes = {}
     member_candidates = {}
     intersection = None
-    for reference in [group.get("leader"), *(group.get("members") or [])]:
-        if not isinstance(reference, dict) or reference.get("kind") != "agent":
-            continue
-        member_id = str(reference["id"])
-        agent = next(
-            (
-                row
-                for row in agents
-                if str(row.id) == member_id
-                or str(bot_config(row).get("wegent_team_id")) == member_id
-            ),
-            None,
-        )
+    for member_id in refs:
+        agent = by_id.get(member_id)
         if agent is None:
             raise routing_error(
                 "RUNNER_CONFIGURATION_REQUIRED", "A group member is unavailable"
@@ -820,18 +906,7 @@ def resolve_group_routing(
         config = compiled_bot_config(db, agent, execution_user_id=user_id)
         if not config.get("execution_policy"):
             continue
-        choices = {
-            key: value
-            for key, value in (selection or {}).items()
-            if (
-                key == "recovery_from_environment_id"
-                or (
-                    key == "execution_policy"
-                    and config["execution_policy"]["mode"] == "user_select"
-                )
-                or (key == "model" and config["model_policy"]["mode"] == "user_select")
-            )
-        }
+        choices = group_member_selection(config, selection)
         try:
             route = resolve_routing(
                 db,
@@ -844,6 +919,7 @@ def resolve_group_routing(
                 automatic=automatic,
                 session_environment_id=session_environment_id,
                 group_recovery=True,
+                offers=offers,
                 allow_hidden_models=allow_hidden_models,
             )
         except HTTPException as error:
@@ -929,35 +1005,3 @@ def resolve_group_routing(
         for route in routes.values():
             route.pop("recovery_from_environment_id", None)
     return routes
-
-
-def profile_for_runner(
-    db: Session, profile: Any, execution: Any, snapshot: dict | None = None
-) -> Any:
-    from dataclasses import replace
-
-    from app.schemas.project_chat import ProjectChatWorkspaceBindingView
-
-    device = active_device(db, execution.runtime_selection["resolved_environment_id"])
-    requirements = snapshot or execution.runtime_selection["runner_routing"]
-    from app.services.runner_cloud_models import execution_model_values
-
-    model_id, model_type, options, _account = execution_model_values(
-        db,
-        execution.assigner_user_id,
-        device,
-        ModelIdentity.model_validate(requirements["model"]),
-    )
-    return replace(
-        profile,
-        owner_user_id=device.user_id,
-        model=model_id,
-        model_type=model_type,
-        model_options=options,
-        local_project_id=0,
-        # Runner selection does not bind a code project. Project preparation
-        # supplies its own workspace when the project has a repository config.
-        workspace_binding_override=ProjectChatWorkspaceBindingView(
-            type="standalone", status="ready"
-        ),
-    )

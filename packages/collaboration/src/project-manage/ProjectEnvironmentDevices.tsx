@@ -1,3 +1,4 @@
+import { ArrowRight } from 'lucide-react'
 import { ActionMenu } from '../controls/ActionMenu'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
@@ -17,10 +18,12 @@ import type {
 } from '../types'
 
 interface Props {
+  onOpenMembers?(): void
   testIdPrefix: string
   translate: CollaborationTranslate
   isWorkspaceScope: boolean
   requireWorkspaceSharing: boolean
+  canAssignDevices: boolean
   canManage: boolean
   saving: boolean
   loading: boolean
@@ -47,10 +50,12 @@ interface Props {
 }
 
 export function ProjectEnvironmentDevices({
+  onOpenMembers,
   testIdPrefix,
   translate,
   isWorkspaceScope,
   requireWorkspaceSharing,
+  canAssignDevices,
   canManage,
   saving,
   loading,
@@ -83,14 +88,19 @@ export function ProjectEnvironmentDevices({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-medium">
+            <h2 className="text-base font-medium">
               {translate(
                 isWorkspaceScope
                   ? 'todo.configured_workspace_execution_environments'
-                  : 'todo.project_available_environments',
-                isWorkspaceScope ? '共享环境' : '项目可用环境'
+                  : 'todo.project_run_devices',
+                isWorkspaceScope ? '共享环境' : '项目设备'
               )}
             </h2>
+            {!isWorkspaceScope && !loading && !error && (
+              <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">
+                {assignedItems.length}
+              </span>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -118,7 +128,7 @@ export function ProjectEnvironmentDevices({
               </SelectRoot>
             </label>
           ) : null}
-          {canManage ? (
+          {canAssignDevices ? (
             <ControlButton
               variant="unstyled"
               type="button"
@@ -171,16 +181,16 @@ export function ProjectEnvironmentDevices({
                 '尚未添加运行设备'
               )}
             </p>
-            <p className="mt-0.5 text-xs text-text-secondary">
-              {translate(
-                'todo.execution_environment_empty_hint',
-                '通过「添加设备」选择可以运行任务的设备。'
-              )}
-            </p>
-            {pickerOpen &&
-            !pickerLoading &&
-            !pickerError &&
-            candidates.length === 0 &&
+            {canAssignDevices && (
+              <p className="mt-0.5 text-xs text-text-secondary">
+                {translate(
+                  'todo.execution_environment_empty_hint',
+                  '通过「添加设备」选择可以运行任务的设备。'
+                )}
+              </p>
+            )}
+            {((pickerOpen && !pickerLoading && !pickerError && candidates.length === 0) ||
+              !canAssignDevices) &&
             canManage &&
             onManageDevices ? (
               <ControlButton
@@ -272,7 +282,7 @@ export function ProjectEnvironmentDevices({
                       />
                     </span>
                   ) : null}
-                  {canManage ? (
+                  {canAssignDevices ? (
                     <ControlButton
                       variant="unstyled"
                       type="button"
@@ -291,7 +301,7 @@ export function ProjectEnvironmentDevices({
         )}
       </div>
 
-      {canManage ? (
+      {canAssignDevices ? (
         <div>
           {pickerOpen ? (
             <div
@@ -428,6 +438,26 @@ export function ProjectEnvironmentDevices({
           ) : null}
         </div>
       ) : null}
+      {onOpenMembers && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-text-secondary">
+          <p>
+            {translate(
+              'todo.project_devices_hint',
+              '智能体可使用项目已授权的设备。指派给人员的事项无需选择设备。'
+            )}
+          </p>
+          <ControlButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="project-run-view-agents"
+            onClick={onOpenMembers}
+          >
+            {translate('todo.project_view_routing', '查看智能体的设备和模型')}
+            <ArrowRight aria-hidden="true" />
+          </ControlButton>
+        </div>
+      )}
     </div>
   )
 }

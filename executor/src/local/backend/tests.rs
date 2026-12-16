@@ -4,6 +4,8 @@
 
 use super::*;
 
+#[path = "tests/plugin_reconcile.rs"]
+mod plugin_reconcile;
 #[path = "tests/runtime_event_replay.rs"]
 mod runtime_event_replay;
 use crate::config::device::UpdateConfig;
@@ -451,6 +453,11 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
         LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
             .with_connection_status(Arc::clone(&connection_status))
             .with_device_route_id_slot(Arc::clone(&route_slot));
+    *runner.registered_device.lock().unwrap() = Some(RegisteredDevice {
+        route_id: "app-record-42".to_owned(),
+        record_id: Some(42),
+        device_type: "app".to_owned(),
+    });
     runner.register_handlers();
     let on_close = transport
         .close_handler
@@ -463,6 +470,7 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
 
     assert!(!connection_status.load(Ordering::Acquire));
     assert!(route_slot.lock().unwrap().is_none());
+    assert!(runner.registered_device.lock().unwrap().is_none());
     let stable_connection =
         tokio::time::timeout(Duration::from_secs(1), runner.heartbeat_until_reconnect())
             .await
@@ -749,6 +757,7 @@ fn initial_backend_registration_is_visible_to_app_ipc_plugin_requests() {
     use crate::local::app_ipc::BackendConnectionHandler;
 
     let _guard = env_lock();
+    let _broker = crate::plugin_account_auth::broker::test_lock().blocking_lock();
     let home = tempfile::tempdir().unwrap();
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());

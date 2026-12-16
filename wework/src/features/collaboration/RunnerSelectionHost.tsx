@@ -15,7 +15,10 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
       listEnvironments: async () => pending.request.environments,
       listNativeModels: async (environment: import('@wegent/collaboration').RunnerEnvironment) =>
         environment,
-      listModels: async () => pending.request.cloud_models,
+      listModels: async () => {
+        const models = pending.request.cloud_models
+        return typeof models === 'function' ? models() : models
+      },
     }),
     [pending]
   )

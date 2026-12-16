@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
+use wegent_plugin_package::skill_frontmatter;
 
 use super::{Archive, bad_request, normalize_relative};
 use crate::http_compat::FastApiError;
@@ -164,107 +165,4 @@ fn collect_skill_files<'a>(
             files.insert(path.as_str());
         }
     }
-}
-
-fn skill_frontmatter(text: &str) -> BTreeMap<&'static str, String> {
-    let mut lines = text.lines();
-    let mut metadata = BTreeMap::new();
-    if lines.next().map(str::trim) != Some("---") {
-        return metadata;
-    }
-    let header = lines
-        .take_while(|line| line.trim() != "---")
-        .collect::<Vec<_>>();
-    let base_indent = header
-        .iter()
-        .filter(|line| is_mapping_line(line))
-        .map(|line| indent(line))
-        .min()
-        .unwrap_or(0);
-    let mut lines = header.into_iter().peekable();
-    while let Some(line) = lines.next() {
-        if indent(line) > base_indent || !is_mapping_line(line) {
-            continue;
-        }
-        let (key, value) = line.split_once(':').unwrap();
-        let key = match key.trim() {
-            "name" => "name",
-            "description" => "description",
-            _ => continue,
-        };
-        let value = value.trim();
-        let value = match value.as_bytes().first() {
-            Some(b'|' | b'>') => {
-                let mut block = Vec::new();
-                while lines.peek().is_some_and(|next| {
-                    next.trim().is_empty() || indent(next) > base_indent || !next.contains(':')
-                }) {
-                    block.push(lines.next().unwrap());
-                }
-                block_value(&block, value.starts_with('>'))
-            }
-            _ => inline_value(value),
-        };
-        metadata.insert(key, value);
-    }
-    metadata
-}
-
-fn indent(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
-fn is_mapping_line(line: &str) -> bool {
-    !line.trim_start().starts_with('#') && line.contains(':')
-}
-
-fn block_value(lines: &[&str], folded: bool) -> String {
-    let base_indent = lines
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| indent(line))
-        .min()
-        .unwrap_or(0);
-    let mut paragraphs = Vec::new();
-    let mut paragraph = Vec::new();
-    if !folded {
-        return lines
-            .iter()
-            .map(|line| line.get(base_indent..).unwrap_or(line))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim()
-            .to_owned();
-    }
-    for line in lines
-        .iter()
-        .map(|line| line.trim())
-        .chain(std::iter::once(""))
-    {
-        if line.is_empty() {
-            if !paragraph.is_empty() {
-                paragraphs.push(paragraph.join(" "));
-                paragraph.clear();
-            }
-        } else {
-            paragraph.push(line);
-        }
-    }
-    paragraphs.join("\n")
-}
-
-fn inline_value(value: &str) -> String {
-    if let Some(unquoted) = value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-    {
-        return serde_json::from_str(value).unwrap_or_else(|_| unquoted.to_owned());
-    }
-    if let Some(unquoted) = value
-        .strip_prefix('\'')
-        .and_then(|value| value.strip_suffix('\''))
-    {
-        return unquoted.replace("''", "'");
-    }
-    value.to_owned()
 }

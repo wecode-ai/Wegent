@@ -16,6 +16,7 @@ import {
   mkdir,
   writeFile,
 } from './shared.mjs'
+import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import { CLOUD_DEVICE_LIFECYCLE_THRESHOLD, MANAGED_CLOUD_SANDBOX_ID } from './cloud-environment.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
@@ -116,10 +117,15 @@ async function verifyWorkspaceReminderActions(control, cloud, createProject) {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     await control.command('click', CANCEL_RESTART)
-    await control.command('waitFor', '[data-testid="message-assistant"]', {
-      text: CHECKPOINT_TASK_COMPLETION_TEXT,
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        visible: true,
+        text: CHECKPOINT_TASK_COMPLETION_TEXT,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      }
+    )
     const task = (await readWorkbenchState(control))?.currentRuntimeTask
     assert.equal(
       task?.deviceId,
@@ -157,6 +163,84 @@ async function verifyWorkspaceReminderActions(control, cloud, createProject) {
   console.log(
     '[cloud-device-lifecycle] Submitting a cloud task and opening cloud files prompted on explicit use'
   )
+}
+
+async function verifyAssistantReminder(control, cloud) {
+  const assistantUrl = cloud.backendUrl + '/api/v1/personal-assistant'
+  const conversation = '[data-testid="stand-in-conversation"]'
+  const composer = conversation + ' [data-testid="chat-message-input"]'
+  const definition = {
+    roleId: '@primary',
+    name: 'Cloud upgrade assistant',
+    prompt: 'Reply to the message.',
+    executionDeviceId: CLOUD_DEVICE_ID,
+    settings: {
+      model: {
+        runtime: 'codex',
+        provider: 'openai',
+        model_id: CLOUD_PUBLIC_MODEL_NAME,
+        source: 'cloud',
+        cloud_model: {
+          name: CLOUD_PUBLIC_MODEL_NAME,
+          type: 'public',
+          namespace: 'default',
+          resource_user_id: 0,
+        },
+      },
+    },
+  }
+  const { assistant } = await fetchJson(
+    assistantUrl,
+    jsonPost(cloud.authToken, { definitions: [definition] })
+  )
+  assert.equal(
+    assistant.definitions.find(item => item.roleId === '@primary').bot.spec.execution_policy
+      .environment_id,
+    CLOUD_DEVICE_ID,
+    'The fixture assistant must run on the cloud device that requires an upgrade'
+  )
+  await ensureExperimentalFeaturesEnabled(control)
+  await control.command('setAppPreferences', 'body', {
+    value: JSON.stringify({ collaborationExperienceEnabled: false }),
+  })
+  await control.command('navigate', 'body', { value: '/stand-in' })
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await control.command('waitFor', UPGRADE_REMINDER, { visible: false })
+
+  await control.command('waitFor', composer, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const before = cloud.sandboxRestartRequestCount()
+  control.setScenario('checkpoint_task')
+  try {
+    await control.command('fill', composer, {
+      value: CHECKPOINT_TASK_PROMPT,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      conversation + ' [data-testid="send-message-button"]',
+      {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
+    )
+    await control.command('waitFor', UPGRADE_REMINDER, {
+      text: CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await captureVerificationScreenshot(control, 'cloud-assistant-default-upgrade.png')
+    await control.command('click', CANCEL_RESTART)
+    await control.command('waitFor', conversation, {
+      text: CHECKPOINT_TASK_COMPLETION_TEXT,
+      timeoutMs: MODEL_REQUEST_TIMEOUT_MS,
+    })
+    assert.equal(
+      cloud.sandboxRestartRequestCount(),
+      before,
+      'Deferring must leave the assistant running'
+    )
+  } finally {
+    control.setScenario('initial')
+  }
 }
 
 async function verifyBusyReminder(control, cloud) {
@@ -484,6 +568,10 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   await captureVerificationScreenshot(control, 'cloud-device-01-online.png')
   assert.match(await control.command('getText', versionBadge), /有新版本|update available/i)
 
+  await verifyAssistantReminder(control, cloud)
+  await simulateNextReminderDay(control)
+  await control.command('navigate', 'body', { value: '/cloud-work' })
+  await control.command('waitFor', deviceCard, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await verifyCloudDeviceRestartFocus(control, cloud)
   await openRestartDialog(control)
   if (cloud.usePublicSandboxController) {

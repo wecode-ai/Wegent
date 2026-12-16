@@ -4,7 +4,7 @@
 //! Incoming-event claims, bounded retries and subscription health projection.
 
 use anyhow::{Result, bail};
-use brz_mysql::{Json, MysqlTransaction};
+use brz_mysql::{Json, MysqlResult, MysqlTransaction};
 use chrono::{Duration, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 
@@ -17,14 +17,38 @@ use wegent_project_polling::sources;
 
 const MAX_ATTEMPTS: i64 = 5;
 
+const PROCESSING_LEASE_SECONDS: i64 = 300;
+
+async fn claim(
+    tx: &mut impl MysqlTransaction,
+    event: &Node,
+    now: NaiveDateTime,
+) -> MysqlResult<bool> {
+    let Some(metadata) = claim_metadata(event, now) else {
+        if event.metadata.0["attempt_count"].as_i64().unwrap_or(0) >= MAX_ATTEMPTS
+            && !matches!(event.status.as_str(), "processed" | "ignored")
+        {
+            tx.execute(
+                "UPDATE loop_items SET status='failed', due_at=? WHERE id=?",
+                (UNSET, event.id.as_str()),
+            )
+            .await?;
+        }
+        return Ok(false);
+    };
+    if metadata["collection_mode"] == "internal" {
+        let expires = now + Duration::seconds(PROCESSING_LEASE_SECONDS);
+        tx.execute("UPDATE loop_items SET status='processing', due_at=?, metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (expires,Json(metadata),event.id.as_str())).await?;
+    } else {
+        tx.execute("UPDATE loop_items SET status='processing', metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (Json(metadata), event.id.as_str())).await?;
+    }
+    Ok(true)
+}
+
 fn claim_metadata(event: &Node, now: NaiveDateTime) -> Option<Value> {
     let mut metadata = event.meta();
     let attempts = metadata["attempt_count"].as_i64().unwrap_or(0);
-    if matches!(
-        event.status.as_str(),
-        "processing" | "processed" | "ignored"
-    ) || attempts >= MAX_ATTEMPTS
-    {
+    if matches!(event.status.as_str(), "processed" | "ignored") || attempts >= MAX_ATTEMPTS {
         return None;
     }
     metadata["attempt_count"] = json!(attempts + 1);
@@ -39,12 +63,24 @@ pub(super) fn retry_at(attempts: i64, now: NaiveDateTime) -> Option<NaiveDateTim
 }
 
 pub async fn process(state: &Scheduler<'_>, event_id: &str) -> Result<usize> {
-    let claimed = state.mysql.with_transaction(async |tx| {
-        let Some(event) = store::locked(tx, "incoming_event", event_id).await? else { return Ok(false) };
-        let Some(metadata) = claim_metadata(&event, Utc::now().naive_utc()) else { return Ok(false) };
-        tx.execute("UPDATE loop_items SET status='processing', metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (Json(metadata), event_id)).await?;
-        Ok(true)
-    }).await?;
+    let claimed = state
+        .mysql
+        .with_transaction(async |tx| {
+            let Some(event) = store::locked(tx, "incoming_event", event_id).await? else {
+                return Ok(false);
+            };
+            let now = Utc::now().naive_utc();
+            if event.status == "processing"
+                && !(event.metadata.0["collection_mode"] == "internal"
+                    && event
+                        .due_at
+                        .is_some_and(|at| at.and_utc().timestamp() > 1 && at <= now))
+            {
+                return Ok(false);
+            }
+            claim(tx, &event, now).await
+        })
+        .await?;
     if claimed {
         process_claimed(state, event_id).await
     } else {
@@ -57,13 +93,9 @@ pub async fn pending(state: &Scheduler<'_>) -> Result<usize> {
     let now = Utc::now().naive_utc();
     for _ in 0..100 {
         let claimed = state.mysql.with_transaction(async |tx| {
-            let event: Option<Node> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='incoming_event' AND (status='received' OR (status='failed' AND due_at>'1970-01-02' AND due_at<=?)) AND {LIVE} ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED"), (now,)).await?;
+            let event: Option<Node> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='incoming_event' AND (status='received' OR (status='failed' AND due_at>'1970-01-02' AND due_at<=?) OR (status='processing' AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.collection_mode'))='internal' AND due_at>'1970-01-02' AND due_at<=?)) AND {LIVE} ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED"), (now,now)).await?;
             let Some(event) = event else { return Ok(None) };
-            let Some(metadata) = claim_metadata(&event, now) else {
-                tx.execute("UPDATE loop_items SET due_at=? WHERE id=?", (UNSET, event.id.as_str())).await?;
-                return Ok(Some(String::new()))
-            };
-            tx.execute("UPDATE loop_items SET status='processing', metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (Json(metadata), event.id.as_str())).await?;
+            if !claim(tx,&event,now).await?{return Ok(Some(String::new()))}
             Ok(Some(event.id))
         }).await?;
         let Some(id) = claimed else { break };
@@ -114,6 +146,11 @@ async fn apply(state: &Scheduler<'_>, event: &Node) -> Result<(usize, bool)> {
     if !metadata["payload"].is_object() {
         bail!("Incoming event payload is unavailable")
     }
+    if metadata["collection_mode"] == "internal" {
+        return internal(state, event, &hook)
+            .await
+            .map(|count| (count, false));
+    }
     let source = hook.metadata.0["source_type"]
         .as_str()
         .unwrap_or(&hook.source);
@@ -155,6 +192,7 @@ async fn apply(state: &Scheduler<'_>, event: &Node) -> Result<(usize, bool)> {
                     event_id: format!("{}:{}", hook.id, item.identity()),
                     subscription_id: hook.id.clone(),
                 },
+                None,
             )
             .await?,
         );
@@ -191,6 +229,71 @@ async fn apply(state: &Scheduler<'_>, event: &Node) -> Result<(usize, bool)> {
     )
     .await?;
     Ok((ids.len(), true))
+}
+
+async fn internal(state: &Scheduler<'_>, row: &Node, hook: &Node) -> Result<usize> {
+    let metadata = &row.metadata.0;
+    let normalized = metadata["normalized_events"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Missing normalized events"))?;
+    let item = normalized
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("Missing normalized event"))?;
+    let subject = &item["subject"];
+    let (public_id,): (String,) = state
+        .mysql
+        .fetch_one(
+            "SELECT public_id FROM loop_items WHERE id=? AND resource_type='incoming_event'",
+            (row.id.as_str(),),
+        )
+        .await?;
+    let event = events::AutomationEvent {
+        project_id: row.cloud_project_id.clone(),
+        event_type: item["event_type"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Internal event type missing"))?
+            .into(),
+        subject_id: sources::identity(&subject["id"]),
+        subject_type: subject["type"].as_str().unwrap_or("task").into(),
+        source: "wework".into(),
+        actor_user_id: metadata["actor_user_id"].as_i64().unwrap_or_default(),
+        subscription_id: hook.id.clone(),
+        payload: metadata["payload"].clone(),
+        event_id: public_id,
+    };
+    if event.event_type == "task.status_changed" {
+        let issue:Option<(String,Json<Value>)>=state.mysql.fetch_optional(format!("SELECT status,metadata FROM loop_items WHERE id=? AND cloud_project_id=? AND resource_type='task' AND {LIVE}"),(event.subject_id.as_str(),event.project_id.as_str())).await?;
+        let valid = issue.is_some_and(|(status, doc)| {
+            event.payload["status"] == status
+                && (event.payload["status_history_length"].is_null()
+                    || event.payload["status_history_length"]
+                        == doc.0["status_history"].as_array().map_or(0, Vec::len))
+        });
+        if !valid {
+            finish(
+                state,
+                row,
+                "ignored",
+                normalized,
+                &[],
+                Some("Issue has left this status transition"),
+            )
+            .await?;
+            return Ok(0);
+        }
+    }
+    let runs = events::process(state, &event, metadata["automation_id"].as_str()).await?;
+    let ids: Vec<_> = runs.into_iter().map(|run| run.id).collect();
+    finish(
+        state,
+        row,
+        "processed",
+        normalized,
+        &ids,
+        ids.is_empty().then_some("No automation rule matched"),
+    )
+    .await?;
+    Ok(ids.len())
 }
 
 async fn finish(

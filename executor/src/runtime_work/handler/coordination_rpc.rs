@@ -694,8 +694,9 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .unwrap_or_default();
         payload["executionRequest"]["system_prompt"] = json!(format!(
-            "{system}\n\n{BACKGROUND_SUGGESTION_INSTRUCTIONS}\n\n{}",
-            crate::task_runtime::mcp::connection_context::NOTIFICATION_INSTRUCTIONS
+            "{system}\n\n{BACKGROUND_SUGGESTION_INSTRUCTIONS}\n\n{}\n\n{}",
+            crate::task_runtime::mcp::connection_context::NOTIFICATION_INSTRUCTIONS,
+            crate::task_runtime::mcp::connection_context::COLLECTION_GAP_INSTRUCTIONS
         ));
         let result = if self.local_task_link(&id).is_some() {
             self.send_coordination_assessment(payload).await?

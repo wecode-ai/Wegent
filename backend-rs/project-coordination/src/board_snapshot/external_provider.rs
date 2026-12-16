@@ -12,7 +12,7 @@
 //! handshake fails with `UnknownCA` and the source raises
 //! `HTTPException(502, "Provider request failed: {e}")` where `{e}` is the
 //! httpx/OpenSSL transport error text.
-use brz_http::Client as HttpClient;
+use brz_http::RequestHttp;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -360,15 +360,29 @@ impl ProviderIssue {
 /// to non-closed (and non-PR for github). Returns the raw issue objects; the
 /// loop-item reads project the full issue (labels, title, body, dates).
 pub async fn list_issue_values(
-    client: &HttpClient,
+    client: &RequestHttp<'_>,
     zinfo_key: &str,
     project: &ProjectRow,
+) -> Result<Vec<serde_json::Value>, String> {
+    list_issue_values_by_state(
+        client,
+        zinfo_key,
+        project,
+        open_state(&project.task_provider()),
+    )
+    .await
+}
+
+pub(crate) async fn list_issue_values_by_state(
+    client: &RequestHttp<'_>,
+    zinfo_key: &str,
+    project: &ProjectRow,
+    state: &str,
 ) -> Result<Vec<serde_json::Value>, String> {
     let task_provider = project.task_provider();
     let (config, token) = resolve_provider_config(zinfo_key, project)?;
     let repository = provider_repository(&config)?;
 
-    let state = open_state(&task_provider);
     let mut results: Vec<serde_json::Value> = Vec::new();
     for page in 1..=100u32 {
         let url = issue_list_url(&task_provider, &config, &repository, state, page)?;
@@ -401,7 +415,7 @@ pub async fn list_issue_values(
             let Ok(issue) = serde_json::from_value::<ProviderIssue>(value.clone()) else {
                 continue;
             };
-            if issue.is_closed() {
+            if state != "closed" && issue.is_closed() {
                 continue;
             }
             if task_provider == "github" && issue.is_pull_request() {
@@ -474,22 +488,93 @@ impl RequestError {
 /// caller resolves the provider configuration and credential first, exactly
 /// like the source's `_repository`/`_config` call order.
 pub async fn request_json(
-    client: &HttpClient,
+    client: &RequestHttp<'_>,
     token: &str,
     task_provider: &str,
     url: &str,
 ) -> Result<serde_json::Value, RequestError> {
-    use brz_http_server::StatusCode;
-    let mut request = client
-        .get(url)
+    let request = issue_request(client, token, task_provider, url)
         .map_err(|error| RequestError::Failed(python_httpx_error_text(&error)))?;
-    if task_provider == "github" {
-        request = request
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/vnd.github+json");
+    send_json(request).await
+}
+
+/// Create the provider-owned issue once. POST retries could duplicate a task.
+pub async fn create_issue(
+    client: &RequestHttp<'_>,
+    jwt_key: &str,
+    project: &ProjectRow,
+    title: &str,
+    description: &str,
+    labels: &[String],
+) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
+    let conflict = |reason| {
+        crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::CONFLICT, reason)
+    };
+    let (config, token) = resolve_provider_config(jwt_key, project).map_err(conflict)?;
+    let repository = provider_repository(&config).map_err(conflict)?;
+    let provider = project.task_provider();
+    let (path, payload) = creation_request(&provider, &repository, title, description, labels);
+    let url = format!("{}{path}", api_base(&provider, &config));
+    let request = client
+        .request(brz_http::Method::POST, &url)
+        .map_err(|e| RequestError::Failed(python_httpx_error_text(&e)).into_fastapi())?;
+    send_json(authorize(request, &token, &provider).json(&payload))
+        .await
+        .map_err(RequestError::into_fastapi)
+}
+
+fn creation_request(
+    provider: &str,
+    repository: &str,
+    title: &str,
+    description: &str,
+    labels: &[String],
+) -> (String, serde_json::Value) {
+    if provider == "github" {
+        (
+            format!("/repos/{repository}/issues"),
+            serde_json::json!({"title":title,"body":description,"labels":labels}),
+        )
     } else {
-        request = request.header("PRIVATE-TOKEN", token);
+        (
+            format!("/projects/{}/issues", url_encode_path(repository)),
+            serde_json::json!({"title":title,"description":description,"labels":labels.join(",")}),
+        )
     }
+}
+
+/// Replacing labels is a PATCH with an array on GitHub and a PUT with a
+/// comma-separated string on GitLab. Both use the same credentials as reads.
+pub async fn replace_issue_labels(
+    client: &RequestHttp<'_>,
+    token: &str,
+    provider: &str,
+    url: &str,
+    labels: &[String],
+) -> Result<serde_json::Value, RequestError> {
+    let (method, payload) = label_update(provider, labels);
+    let request = client
+        .request(method, url)
+        .map_err(|error| RequestError::Failed(python_httpx_error_text(&error)))?;
+    send_json(authorize(request, token, provider).json(&payload)).await
+}
+
+fn label_update(provider: &str, labels: &[String]) -> (brz_http::Method, serde_json::Value) {
+    if provider == "github" {
+        (
+            brz_http::Method::PATCH,
+            serde_json::json!({"labels": labels}),
+        )
+    } else {
+        (
+            brz_http::Method::PUT,
+            serde_json::json!({"labels": labels.join(",")}),
+        )
+    }
+}
+
+async fn send_json(request: brz_http::RequestBuilder) -> Result<serde_json::Value, RequestError> {
+    use brz_http_server::StatusCode;
     let response = request
         .send()
         .await
@@ -512,9 +597,70 @@ pub async fn request_json(
     serde_json::from_slice(&body).map_err(|_| RequestError::InvalidJson)
 }
 
+/// Shared headers for the Python issue provider's GET requests.
+pub(crate) fn issue_request(
+    client: &RequestHttp<'_>,
+    token: &str,
+    task_provider: &str,
+    url: &str,
+) -> Result<brz_http::RequestBuilder, brz_http::Error> {
+    Ok(authorize(client.get(url)?, token, task_provider))
+}
+
+fn authorize(
+    request: brz_http::RequestBuilder,
+    token: &str,
+    task_provider: &str,
+) -> brz_http::RequestBuilder {
+    let request = request.header("User-Agent", "python-httpx/0.28.1");
+    if task_provider == "github" {
+        request
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+    } else {
+        request.header("PRIVATE-TOKEN", token)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_uses_the_provider_body_key_and_repository_encoding() {
+        let labels = ["bug".into(), "wegent:status:pending".into()];
+        let (path, body) = creation_request("github", "org/repo", "Fix", "details", &labels);
+        assert_eq!(path, "/repos/org/repo/issues");
+        assert_eq!(
+            body,
+            serde_json::json!({"title":"Fix","body":"details","labels":labels})
+        );
+        let (path, body) = creation_request("gitlab", "org/repo", "Fix", "details", &labels);
+        assert_eq!(path, "/projects/org%2Frepo/issues");
+        assert_eq!(
+            body,
+            serde_json::json!({"title":"Fix","description":"details","labels":"bug,wegent:status:pending"})
+        );
+    }
+
+    #[test]
+    fn issue_assignment_uses_provider_specific_method_and_labels() {
+        let labels = vec!["bug".to_owned(), "wegent:assignee:user:7".to_owned()];
+        assert_eq!(
+            label_update("github", &labels),
+            (
+                brz_http::Method::PATCH,
+                serde_json::json!({"labels":labels})
+            )
+        );
+        assert_eq!(
+            label_update("gitlab", &labels),
+            (
+                brz_http::Method::PUT,
+                serde_json::json!({"labels":"bug,wegent:assignee:user:7"})
+            )
+        );
+    }
 
     fn config(repository: &str, domain: &str, api_base: Option<&str>) -> ProviderConfig {
         ProviderConfig {

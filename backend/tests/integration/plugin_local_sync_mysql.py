@@ -22,7 +22,6 @@ from app.services.device.plugin_sync_protocol import (
 from app.services.plugin_local_sync import _guard_intent_order
 from app.services.plugin_local_sync import _lookup_operation as lookup_operation
 from app.services.plugin_write_coordination import configure_plugin_session
-from tests.integration.secure_share_tokens_mysql import create_legacy_share_links
 
 
 def verify_ordering(engine):
@@ -80,34 +79,12 @@ def verify(engine, url):
     with patch.object(
         settings, "DATABASE_URL", url.render_as_string(hide_password=False)
     ):
-        # Provide the tables consumed by migrations after the fixture's revision.
-        User.__table__.create(engine)
-        Kind.__table__.create(engine)
-        create_legacy_share_links(engine)
-        with engine.begin() as db:
-            db.exec_driver_sql(
-                "CREATE TABLE loop_item_executions ("
-                "id BIGINT NOT NULL PRIMARY KEY,"
-                "status VARCHAR(24) NOT NULL,"
-                "execution_environment VARCHAR(16) NOT NULL)"
-            )
-            db.exec_driver_sql(
-                "CREATE TABLE loop_items ("
-                "id VARCHAR(64) NOT NULL PRIMARY KEY,"
-                "parent_id VARCHAR(64),"
-                "resource_type VARCHAR(24) NOT NULL,"
-                "created_at DATETIME NOT NULL,"
-                "sort_order INTEGER NOT NULL DEFAULT 0,"
-                "user_id INTEGER,"
-                "loop_item_id VARCHAR(64))"
-            )
-        command.stamp(config, "f3a7c9e1b2d4")
-        tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
-        assert set(inspect(engine).get_table_names()) == tables
+        tables = set(inspect(engine).get_table_names())
         assert "plugin_local_sync_operations" not in tables
         assert "plugin_sync_outbox" not in tables
-        verify_ordering(engine)
+        # Use the complete schema before the runtime and portable-history migrations.
+        command.downgrade(config, "b1c2d3e4f5a6")
         original = {
             "operationId": "uncertain-operation",
             "intentOrder": 7,
@@ -123,6 +100,9 @@ def verify(engine, url):
                 "spec": {"generation": 0, "localIntents": {"native": {"17": original}}}
             }
             db.commit()
+        command.upgrade(config, "head")
+        assert set(inspect(engine).get_table_names()) == tables
+        verify_ordering(engine)
         command.upgrade(config, "head")
         with Session(engine) as db:
             assert lookup_operation(db, 1, "native", "uncertain-operation") == original

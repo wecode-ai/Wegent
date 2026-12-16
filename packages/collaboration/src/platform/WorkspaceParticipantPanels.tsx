@@ -82,8 +82,6 @@ export function WorkspaceGroupsPanel({
   locale,
   translate,
   currentUserId,
-  initialCreateOpen,
-  onCreateOpenChange,
 }: {
   api: SharedWorkspaceApi
   agentConfiguration?: import('../project-agent-config/types').ProjectAgentConfigurationHost
@@ -92,8 +90,6 @@ export function WorkspaceGroupsPanel({
   locale: 'zh-CN' | 'en'
   translate: CollaborationTranslate
   currentUserId?: number
-  initialCreateOpen: boolean
-  onCreateOpenChange(open: boolean): void
 }) {
   const load = useCallback(
     () => api.workspaces!.listCollaborationGroups(workspace.id),
@@ -111,6 +107,7 @@ export function WorkspaceGroupsPanel({
   const groupCommands = useMemo<WorkspaceResourceCommands>(
     () => ({
       ...commands,
+      listTemplateEnvironments: () => api.workspaces!.listExecutionEnvironments(workspace.id),
       loadTemplateAgents: async group =>
         readTemplateAgents(
           await api.workspaces!.listAgents(workspace.id, { forceRefresh: true }),
@@ -157,14 +154,14 @@ export function WorkspaceGroupsPanel({
           agentConfiguration={agentConfiguration}
           workspace={workspace}
           groups={state.data}
+          projectRoles
+          includeCurrentUserByDefault={false}
           members={[]}
           agents={[]}
           loadParticipants={loadParticipants}
           commands={groupCommands}
           locale={locale}
           currentUserId={currentUserId}
-          initialCreateOpen={initialCreateOpen}
-          onCreateOpenChange={onCreateOpenChange}
         />
       )}
     </>

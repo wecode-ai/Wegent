@@ -1,3 +1,7 @@
+import {
+  mergeTranscriptRanges,
+  type LoadedTranscriptRange,
+} from '@wegent/chat-core/runtime-transcript-page'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 export {
   getConversationScrollSnapshot,
@@ -28,6 +32,7 @@ import {
   appendRuntimeConversationGuidance,
   mergeRuntimeConversationTurns,
   hydrateRuntimeConversationTurns,
+  indexRuntimeHistorySnapshot,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
 } from './runtimeConversationTurns'
@@ -52,6 +57,7 @@ import {
   goalSnapshotVersionsByConversation,
   hasStartedTurnForMessage,
   hydrationByConversation,
+  loadedTranscriptRangesByConversation,
   interruptedGuidanceIdsByConversation,
   markRuntimeConversationArchived,
   metadataByConversation,
@@ -219,10 +225,22 @@ export function adoptRuntimeConversationThread(
   threadIdsByConversation.set(key, threadId)
   if (!previous || previous === threadId) return false
   supersededTurnIdsByConversation.delete(key)
+  loadedTranscriptRangesByConversation.delete(key)
   activeOptimisticInterruptionsByConversation.delete(key)
   cacheRuntimeConversationTurns(key, [])
   projectedMessagesByConversation.delete(key)
   return true
+}
+
+const EMPTY_LOADED_TRANSCRIPT_RANGES: LoadedTranscriptRange[] = []
+
+export function getRuntimeConversationLoadedRanges(
+  address: RuntimeTaskAddress
+): LoadedTranscriptRange[] {
+  return (
+    loadedTranscriptRangesByConversation.get(runtimeConversationKey(address)) ??
+    EMPTY_LOADED_TRANSCRIPT_RANGES
+  )
 }
 
 export function getRuntimeConversationTurns(
@@ -283,7 +301,8 @@ export function completeRuntimeConversationHydration(
   token: symbol,
   snapshotTurns: RuntimeConversationTurn[],
   threadId?: string | null,
-  supersededTurnIds: string[] = []
+  supersededTurnIds: string[] = [],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   const hydration = hydrationByConversation.get(key)
@@ -295,15 +314,24 @@ export function completeRuntimeConversationHydration(
   ])
   if (superseded.size > 0) supersededTurnIdsByConversation.set(key, superseded)
 
+  let prepended: RuntimeConversationTurn[] | undefined
   const turns = hydrateRuntimeConversationTurns(
     turnsByConversation.get(key) ?? [],
     snapshotTurns,
     hydration.bufferedActions,
     !changedThread,
-    [...superseded]
+    [...superseded],
+    changed => {
+      prepended = changed
+    }
   )
   hydrationByConversation.delete(key)
-  cacheRuntimeConversationTurns(key, turns)
+  cacheRuntimeConversationTurns(key, turns, prepended)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(
+      key,
+      mergeTranscriptRanges(getRuntimeConversationLoadedRanges(address), loadedRanges)
+    )
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -332,6 +360,7 @@ export function reconcileRuntimeConversationSnapshot(
   const key = runtimeConversationKey(address)
   const localTurns = turnsByConversation.get(key) ?? []
   const turns = mergeRuntimeConversationTurns(localTurns, snapshotTurns)
+  indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -339,7 +368,8 @@ export function reconcileRuntimeConversationSnapshot(
 
 export function replaceRuntimeConversationSnapshot(
   address: RuntimeTaskAddress,
-  snapshotTurns: RuntimeConversationTurn[]
+  snapshotTurns: RuntimeConversationTurn[],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   // Terminal history can arrive before the runtime acknowledges a submitted form.
@@ -349,10 +379,9 @@ export function replaceRuntimeConversationSnapshot(
       .map(operation => operation.requestUserInputKey)
       .filter(Boolean)
   )
+  const localTurns = turnsByConversation.get(key) ?? []
   const localTurnsById = new Map(
-    (turnsByConversation.get(key) ?? []).flatMap(turn =>
-      turn.id === null ? [] : ([[turn.id, turn]] as const)
-    )
+    localTurns.flatMap(turn => (turn.id === null ? [] : ([[turn.id, turn]] as const)))
   )
   const turns = snapshotTurns.map(snapshotTurn => {
     if (snapshotTurn.id === null) return snapshotTurn
@@ -373,7 +402,11 @@ export function replaceRuntimeConversationSnapshot(
       ),
     }
   })
+  loadedTranscriptRangesByConversation.delete(key)
+  indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(key, loadedRanges)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
 }

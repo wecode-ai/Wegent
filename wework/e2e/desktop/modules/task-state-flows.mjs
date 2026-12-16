@@ -1,7 +1,9 @@
+import { join } from 'node:path'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import {
   countTextOccurrences,
   createCheckpointTaskFixture,
+  getSingleElementMetrics,
   waitForNewTaskRow,
   waitForSnapshot,
 } from './conversation-layout.mjs'
@@ -9,10 +11,15 @@ import {
 import { inputUserMessageTexts } from './desktop-server.mjs'
 
 import { assertConversationTextOrder } from './conversation-navigation.mjs'
+import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 
 import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
-import { findRuntimeWorkTask, waitForForkTaskRow } from './runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+  waitForForkTaskRow,
+} from './runtime-task-evidence.mjs'
 import {
   expandAllReadConversations,
   verifyActiveConversationSurvivesCollapse,
@@ -54,12 +61,12 @@ import {
   RUNNING_FORK_FOLLOW_UP_PROMPT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
-  join,
-  readFile,
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   withTimeout,
+  writeFile,
 } from './shared.mjs'
+import { waitForValue } from './wait.mjs'
 
 import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
@@ -68,6 +75,8 @@ async function verifyBackgroundCompletionRestore({
   control,
   otherTaskRowTestId,
   newChatSelector = '[data-testid="new-chat-button"]',
+  resultDir,
+  verifyModifierWheel = true,
   verifyCompletedTask,
 }) {
   const knownTaskRows = new Set(
@@ -288,6 +297,10 @@ async function verifyBackgroundCompletionRestore({
     )
   }
 
+  if (verifyModifierWheel) {
+    await verifyModifierWheelConversation({ composerSelector, control, resultDir })
+  }
+
   const completedTaskDebugSnapshot = JSON.parse(
     await control.command('getWorkbenchDebugSnapshot', 'body')
   )
@@ -352,7 +365,9 @@ async function verifyBackgroundCompletionRestore({
     composerSelector,
     control,
     newChatSelector,
+    resultDir,
     taskRowTestId,
+    verifyModifierWheel,
   })
 }
 
@@ -464,15 +479,187 @@ async function assertNumberedBoundary({
   )
 }
 
+async function verifyModifierWheelScroll({
+  control,
+  resultDir,
+  scrollerSelector,
+  composerSelector,
+  modifierKey,
+  beforeScrollTop,
+  beforeDevicePixelRatio,
+}) {
+  const client = await createDevtoolsClient(resultDir, DEFAULT_STEP_TIMEOUT_MS)
+  const origin = await control.command('getLocationOrigin', 'body')
+  const target = (await client({ action: 'targets' })).find(
+    entry =>
+      entry.type === 'window' &&
+      entry.url.startsWith(origin + '/wework/app/') &&
+      !entry.url.includes('startup-splash')
+  )?.id
+  assert.ok(target, 'The modifier-wheel regression must run against the real renderer')
+  const renderer = (method, params) => client({ action: 'command', target, method, params })
+  const rendererJson = async expression =>
+    (await renderer('Runtime.evaluate', { returnByValue: true, expression })).result.value
+  const modifierMask = modifierKey === 'Meta' ? 4 : 2
+  const geometry = await rendererJson(`(() => {
+      const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+      if (!scroller) return null
+      const rect = scroller.getBoundingClientRect()
+      return {
+        x: Math.floor(rect.left + rect.width / 2),
+        y: Math.floor(rect.top + rect.height / 2),
+        scrollTop: scroller.scrollTop,
+        devicePixelRatio: window.devicePixelRatio,
+        hit: scroller.contains(document.elementFromPoint(
+          Math.floor(rect.left + rect.width / 2),
+          Math.floor(rect.top + rect.height / 2)
+        )),
+      }
+    })()`)
+  assert.ok(
+    geometry?.hit,
+    `The conversation was not hit-testable for native wheel input: ${JSON.stringify(geometry)}`
+  )
+  assert.equal(
+    geometry.scrollTop,
+    beforeScrollTop,
+    'The conversation moved after the pre-wheel geometry read'
+  )
+
+  await control.command('nativeKeyDownOnly', composerSelector, { key: modifierKey })
+  try {
+    const keyPreparedScrollTop = await rendererJson(`(() => {
+      const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+      return scroller ? scroller.scrollTop : null
+    })()`)
+    assert.equal(
+      typeof keyPreparedScrollTop,
+      'number',
+      'The conversation scroll position was unavailable after key preparation'
+    )
+    await rendererJson(`(() => {
+        window.__weworkModifierWheelEvent = null
+        window.addEventListener(
+          'wheel',
+          event => {
+            window.__weworkModifierWheelEvent = {
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+            }
+          },
+          { once: true, passive: true }
+        )
+      })()`)
+    await renderer('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: geometry.x,
+      y: geometry.y,
+      deltaX: 0,
+      deltaY: 240,
+      modifiers: modifierMask,
+    })
+    const after = await waitForValue(
+      async () =>
+        rendererJson(`(() => {
+          const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+          return scroller && {
+            scrollTop: scroller.scrollTop,
+            devicePixelRatio: window.devicePixelRatio,
+          }
+        })()`),
+      value => value?.scrollTop > keyPreparedScrollTop + 20,
+      'A modifier-assisted native wheel event did not scroll the conversation',
+      DEFAULT_STEP_TIMEOUT_MS
+    )
+    assert.equal(
+      after.devicePixelRatio,
+      beforeDevicePixelRatio,
+      'Modifier-assisted wheel input changed the page zoom factor'
+    )
+    const observedWheelEvent = await rendererJson('window.__weworkModifierWheelEvent')
+    assert.ok(
+      observedWheelEvent,
+      'The conversation did not observe the modifier-assisted wheel event'
+    )
+    assert.equal(
+      observedWheelEvent.metaKey,
+      modifierKey === 'Meta',
+      'The dispatched wheel event did not carry the Meta modifier'
+    )
+    assert.equal(
+      observedWheelEvent.ctrlKey,
+      modifierKey === 'Control',
+      'The dispatched wheel event did not carry the Control modifier'
+    )
+    const evidence = {
+      before: geometry,
+      after: { ...after, keyPreparedScrollTop },
+      modifierKey,
+      observedWheelEvent,
+    }
+    await writeFile(
+      join(resultDir, 'modifier-wheel-scroll.json'),
+      `${JSON.stringify(evidence, null, 2)}
+`,
+      'utf-8'
+    )
+    return evidence
+  } finally {
+    await client({ action: 'detach', target })
+    await control.command('nativeKeyUp', composerSelector, { key: modifierKey })
+  }
+}
+
 function taskRowSelectorForButton(buttonTestId) {
   return `[data-sidebar-task-row]:has(> [data-testid="${buttonTestId}"])`
+}
+
+async function verifyModifierWheelConversation({ composerSelector, control, resultDir }) {
+  const conversationScrollerSelector = '[data-testid="desktop-workbench-content"]'
+  const conversationScroller = await getSingleElementMetrics(
+    control,
+    conversationScrollerSelector,
+    'The modifier-wheel conversation scroll container'
+  )
+  assert.ok(
+    conversationScroller.scrollHeight > conversationScroller.clientHeight + 100,
+    `The conversation had insufficient scroll room for modifier-wheel input (${conversationScroller.scrollHeight}px/${conversationScroller.clientHeight}px)`
+  )
+  await control.command('scrollToRatioAsUser', conversationScrollerSelector, {
+    value: '0.5',
+  })
+  const conversationMiddle = await getSingleElementMetrics(
+    control,
+    conversationScrollerSelector,
+    'The conversation after moving away from the boundary'
+  )
+  assert.ok(
+    conversationMiddle.scrollTop > 100 &&
+      conversationMiddle.scrollHeight -
+        conversationMiddle.clientHeight -
+        conversationMiddle.scrollTop >
+        100,
+    `The conversation did not reach a middle scroll position before modifier-wheel input (${conversationMiddle.scrollTop}px)`
+  )
+
+  await verifyModifierWheelScroll({
+    control,
+    resultDir,
+    scrollerSelector: conversationScrollerSelector,
+    composerSelector,
+    modifierKey: process.platform === 'darwin' ? 'Meta' : 'Control',
+    beforeScrollTop: conversationMiddle.scrollTop,
+    beforeDevicePixelRatio: conversationMiddle.devicePixelRatio,
+  })
 }
 
 async function verifySidebarShortcutNumbering({
   composerSelector,
   control,
   newChatSelector,
+  resultDir,
   taskRowTestId,
+  verifyModifierWheel = true,
 }) {
   const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
   const numberedTaskSelector =
@@ -538,18 +725,22 @@ async function verifySidebarShortcutNumbering({
   }
 
   for (const dismiss of ['release', 'blur']) {
-    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    let released = false
     try {
       if (dismiss === 'release') {
-        const earlyRevealDeadline = Date.now() + 250
-        while (Date.now() < earlyRevealDeadline) {
-          assert.equal(
-            Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
-            0,
-            'Task numbers must not appear before the hold delay elapses'
-          )
-          await new Promise(resolve => setTimeout(resolve, 25))
-        }
+        const elapsedMs = Number(
+          await control.command('measureTaskShortcutReveal', composerSelector, {
+            key: primary,
+            target: viewport,
+            ...timeout,
+          })
+        )
+        assert.ok(
+          elapsedMs >= 400,
+          `Task numbers appeared ${elapsedMs} ms after the native keydown, before the 400 ms hold delay`
+        )
+      } else {
+        await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
       }
       await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       await assertNumberedBoundary({
@@ -573,7 +764,10 @@ async function verifySidebarShortcutNumbering({
         )
       }
       if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
-      else await control.command('nativeKeyUp', composerSelector, { key: primary })
+      else {
+        await control.command('nativeKeyUp', composerSelector, { key: primary })
+        released = true
+      }
       await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
       if (dismiss === 'release') {
         const hidden = await readFirstTitleMetrics()
@@ -594,7 +788,7 @@ async function verifySidebarShortcutNumbering({
         'Dismissing the modifier should clear numbered task markers'
       )
     } finally {
-      if (dismiss === 'blur') {
+      if (!released) {
         await control.command('nativeKeyUp', composerSelector, { key: primary })
       }
     }
@@ -791,16 +985,14 @@ async function verifyRunningFollowUpFork({
     )
 
     const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-    const runtimeIndex = JSON.parse(
-      await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-    )
+    const forkTask = readPersistedRuntimeWorkTask(executorHome, forkTaskId)
     assert.equal(
-      runtimeIndex.tasks[forkTaskId]?.parent?.taskId,
+      forkTask?.parent?.taskId,
       sourceTaskId,
       'Forking during a follow-up did not persist the source task relationship'
     )
     assert.ok(
-      runtimeIndex.tasks[forkTaskId]?.parent?.lastTurnId,
+      forkTask?.parent?.lastTurnId,
       'Forking during a follow-up did not persist the selected first turn'
     )
     await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -825,13 +1017,12 @@ async function verifyRunningFollowUpFork({
     text: RUNNING_FORK_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const settledRuntimeIndex = JSON.parse(
-    await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-  )
+  const settledTask = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
+  assert.ok(settledTask, 'The completed follow-up must remain in the task store')
   assert.equal(
-    Object.hasOwn(settledRuntimeIndex.tasks[sourceTaskId] ?? {}, 'turn_status'),
+    Object.hasOwn(settledTask, 'turn_status'),
     false,
-    'The completed source follow-up leaked process-local turn status into the runtime index'
+    'The completed source follow-up leaked process-local turn status into the task store'
   )
 }
 
@@ -840,6 +1031,7 @@ async function verifyCompletedTurnFork({
   composerSelector,
   control,
   executorHome,
+  readTask = taskId => readPersistedRuntimeWorkTask(executorHome, taskId),
   sourceTaskRowTestId,
   workspacePath,
 }) {
@@ -867,21 +1059,19 @@ async function verifyCompletedTurnFork({
     'Forking reused the source task instead of creating an independent task'
   )
   const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-  const runtimeIndex = JSON.parse(
-    await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-  )
+  const [sourceTask, forkTask] = await Promise.all([readTask(sourceTaskId), readTask(forkTaskId)])
   assert.equal(
-    runtimeIndex.tasks[sourceTaskId]?.workspace_path,
+    sourceTask?.workspacePath ?? sourceTask?.workspace_path,
     workspacePath,
     'The source task did not use the selected project workspace'
   )
   assert.equal(
-    runtimeIndex.tasks[forkTaskId]?.workspace_path,
+    forkTask?.workspacePath ?? forkTask?.workspace_path,
     workspacePath,
     'The forked task did not inherit the source workspace'
   )
   assert.equal(
-    runtimeIndex.tasks[forkTaskId]?.parent?.taskId,
+    forkTask?.parent?.taskId,
     sourceTaskId,
     'The backend did not persist the fork parent relationship'
   )

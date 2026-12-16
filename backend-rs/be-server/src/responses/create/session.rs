@@ -13,6 +13,8 @@
 //! subtask `PENDING`/`TEAM`, both carrying `bot_ids` as a JSON array.
 use crate::http_compat::FastApiError;
 use crate::json_compat::python_json_value;
+use crate::request_sql::{RequestSql, RouteKey};
+use crate::sql_support::StatementArg;
 use crate::task_creation::{
     self, TaskCrdInput, WorkspaceRepository, build_task_crd, build_workspace_payload, task_name,
 };
@@ -179,12 +181,7 @@ pub async fn setup_chat_session(
                 .await
         }
         .map_err(internal)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::NOT_FOUND,
-                format!("Task {task_id} not found"),
-            )
-        })?;
+        .ok_or_else(|| missing_task(task_id))?;
         let mut task_json = task_column::<brz_mysql::Json<serde_json::Value>>(&row, "json")
             .map(|json| json.0)
             .unwrap_or(serde_json::Value::Null);
@@ -346,6 +343,21 @@ async fn append_subtasks(
         .lineage_task_on(&mut *transaction, task_id, input.user_id)
         .await
         .map_err(internal)?;
+    if input.continuation.is_some() {
+        let route = store
+            .task_write_route_on(transaction, task_id)
+            .await
+            .map_err(internal)?;
+        lock_continuable_task(
+            transaction,
+            store.table_templates().tasks,
+            route,
+            task_id,
+            input.owner_user_id,
+            retained_subscription,
+        )
+        .await?;
+    }
     let existing_max = store
         .max_subtask_message_id(&mut *transaction, task_id)
         .await
@@ -448,6 +460,41 @@ async fn append_subtasks(
     })
 }
 
+/// Recheck the current state after history reads and hold the task through the insert.
+async fn lock_continuable_task(
+    sql: &mut dyn RequestSql,
+    tasks: &str,
+    route: RouteKey,
+    task_id: i64,
+    owner_user_id: i32,
+    retained_subscription: bool,
+) -> Result<(), FastApiError> {
+    let allowed_state = if retained_subscription { 2 } else { 1 };
+    let active = sql
+        .fetch_optional_row(
+            route,
+            &format!(
+                "SELECT id FROM {tasks} WHERE id = ? AND user_id = ? AND kind = 'Task' \
+                 AND is_active IN (1, ?) FOR UPDATE"
+            ),
+            vec![
+                StatementArg::Int(task_id),
+                StatementArg::Int(i64::from(owner_user_id)),
+                StatementArg::Int(allowed_state),
+            ],
+        )
+        .await
+        .map_err(internal)?;
+    active.map(|_| ()).ok_or_else(|| missing_task(task_id))
+}
+
+fn missing_task(task_id: i64) -> FastApiError {
+    FastApiError::detail(
+        brz_http_server::StatusCode::NOT_FOUND,
+        format!("Task {task_id} not found"),
+    )
+}
+
 /// Keep subscription preparation bounded without changing ordinary chat reads.
 pub(crate) async fn load_existing_subtasks(
     store: &dyn TaskStore,
@@ -488,6 +535,37 @@ fn internal(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn continuation_rejects_a_task_deleted_during_preparation() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+        for exists in [false, true] {
+            let fixture = MysqlRows::start_results(move |_| {
+                let row = vec![("id", Value::I64(42))];
+                let result = if exists { vec![row.clone()] } else { vec![] };
+                (row, result)
+            })
+            .await;
+            let granted = lock_continuable_task(
+                &mut &fixture.mysql,
+                "tasks",
+                RouteKey::Task(42),
+                42,
+                7,
+                false,
+            )
+            .await;
+            if exists {
+                assert!(granted.is_ok());
+            } else {
+                assert_eq!(
+                    granted.unwrap_err().detail_message(),
+                    Some("Task 42 not found")
+                );
+            }
+        }
+    }
 
     #[test]
     fn an_empty_task_numbers_from_one() {

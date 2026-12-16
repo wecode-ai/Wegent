@@ -52,7 +52,8 @@ async fn unbound_discovery_fetches_backend_data_only_on_explicit_tool_call() {
         let response =
             handle_request_with_context(&runtime, &json!({"id":1, "method":method}), &context)
                 .await
-                .unwrap();
+                .unwrap()
+                .into_value();
         assert!(response.get("error").is_none());
         if method == "tools/list" {
             assert!(response["result"]["tools"]

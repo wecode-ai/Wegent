@@ -43,6 +43,7 @@ function ScrollableMessagePaneContent({
   historyError,
   isWaitingForAssistant = false,
   waitingIndicatorStyle,
+  animatedUserMessage,
   hasMoreBefore = false,
   beforeCursor,
   loadingMoreBefore = false,
@@ -95,6 +96,7 @@ function ScrollableMessagePaneContent({
   onSearchNavigationFailure,
   onLoadMoreBefore,
   onLoadTurnNavigationItem,
+  onRequestTurnNavigation,
   onLoadTranscriptGap,
   initialScrollPosition = 'restore',
 }: ScrollableMessageAreaProps) {
@@ -107,6 +109,7 @@ function ScrollableMessagePaneContent({
   const {
     internalScrollRef,
     scrollRef,
+    scrollViewport,
     contentRef,
     bindContentRef,
     stickyFooterRef,
@@ -126,6 +129,7 @@ function ScrollableMessagePaneContent({
     preserveUserMessagePosition,
     renderTranscriptGapAfterMessage,
     onVirtualScrollAdjustment,
+    hasReaderAnchor,
     captureNativeScrollRange,
     virtualAnchorToEnd,
     virtualAnchor,
@@ -285,20 +289,20 @@ function ScrollableMessagePaneContent({
         ) : (
           <>
             {historyError}
-            {hasMoreBefore && (
-              <ConversationHistoryBoundary
-                key={`history:${currentScrollKey ?? 'keyless-conversation'}`}
-                boundaryKey={historyBoundaryKey}
-                loading={loading || loadingMoreBefore}
-                failed={Boolean(historyError)}
-                suspended={autoScrollSuspended}
-                manual={historyLoadingMode === 'manual'}
-                controlsTarget={historyControlsTarget}
-                scrollRef={scrollRef}
-                onPrepare={prepareHistory}
-                onLoad={onLoadMoreBefore}
-              />
-            )}
+            <ConversationHistoryBoundary
+              key={`history:${currentScrollKey ?? 'keyless-conversation'}`}
+              boundaryKey={historyBoundaryKey}
+              hasMore={hasMoreBefore}
+              externalViewport={!!externalScrollRef}
+              loading={loading || loadingMoreBefore}
+              failed={Boolean(historyError)}
+              suspended={autoScrollSuspended}
+              manual={historyLoadingMode === 'manual'}
+              controlsTarget={historyControlsTarget}
+              viewport={scrollViewport}
+              onPrepare={prepareHistory}
+              onLoad={onLoadMoreBefore}
+            />
             <MessageList
               timelineItem={timelineItem}
               userMessageServices={userMessageServices}
@@ -327,6 +331,7 @@ function ScrollableMessagePaneContent({
               searchMessageId={searchTarget?.messageId}
               isWaitingForAssistant={isWaitingForAssistant}
               waitingIndicatorStyle={waitingIndicatorStyle}
+              animatedUserMessage={animatedUserMessage}
               disableContentVisibility={turnNavigationLoading}
               devices={devices}
               onContinueInNewConversation={onContinueInNewConversation}
@@ -357,6 +362,7 @@ function ScrollableMessagePaneContent({
               virtualizerRef={virtualizerRef}
               scrollTailHeight={scrollTailHeight}
               onVirtualScrollAdjustment={onVirtualScrollAdjustment}
+              hasReaderAnchor={hasReaderAnchor}
               onNativeScrollRange={captureNativeScrollRange}
               renderGapAfterMessage={renderMessageGap}
             />
@@ -444,6 +450,7 @@ function ScrollableMessagePaneContent({
         interactionRef={scrollInteractionRef}
         contentRef={contentRef}
         onLoadTurnNavigationItem={onLoadTurnNavigationItem}
+        onRequestTurnNavigation={onRequestTurnNavigation}
         onNavigationLoadStateChange={handleTurnNavigationLoadStateChange}
         onNavigationScrollTargetChange={handleTurnNavigationScrollTargetChange}
         portalTarget={turnNavigationPortalTarget}

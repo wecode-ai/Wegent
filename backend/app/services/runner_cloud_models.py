@@ -100,6 +100,7 @@ def require_cloud_model(
     model: ModelIdentity,
     *,
     allow_hidden: bool = False,
+    model_binding: tuple[int, int] | None = None,
 ) -> dict:
     """Authorize one cloud model reference for execution.
 
@@ -121,7 +122,7 @@ def require_cloud_model(
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "Cloud model identity is unavailable"
         )
-    available = any(
+    available = model_binding is None and any(
         item["name"] == ref.name
         and item["type"] == ref.type
         and item.get("namespace") == ref.namespace
@@ -129,7 +130,8 @@ def require_cloud_model(
         for item in cloud_model_catalog(db, user_id)
     )
     if not available and (
-        not allow_hidden or _persisted_cloud_model_kind(db, user, model) is None
+        (not allow_hidden and not model_binding)
+        or _persisted_cloud_model_kind(db, user, model) is None
     ):
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE",
@@ -143,6 +145,7 @@ def require_cloud_model(
             model_type=ref.type,
             namespace=ref.namespace,
             resource_user_id=ref.resource_user_id,
+            model_binding=model_binding,
         )
         protocol = resolve_llm_proxy_protocol(ref.name, config)
     except HTTPException as error:
@@ -159,13 +162,20 @@ def require_cloud_model(
 
 
 def execution_model_values(
-    db: Session, user_id: int, device: Kind, model: ModelIdentity
+    db: Session,
+    user_id: int,
+    device: Kind,
+    model: ModelIdentity,
+    *,
+    model_binding: tuple[int, int] | None = None,
 ) -> tuple[str, str, dict, str]:
     """Resolve a persisted model identity into executor routing fields."""
     from app.services.runner_routing import matching_model, routing_error
 
     if model.source == "cloud":
-        options = require_cloud_model(db, user_id, model, allow_hidden=True)
+        options = require_cloud_model(
+            db, user_id, model, allow_hidden=True, model_binding=model_binding
+        )
         ref = model.cloud_model
         return ref.name, ref.type, options, f"cloud_gateway:user:{user_id}"
     native = matching_model(device, model)
@@ -173,17 +183,15 @@ def execution_model_values(
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "The runner no longer supports this local model"
         )
-    return (
-        native.local_model_id,
-        "runtime",
-        {"runnerModelProvider": native.provider},
-        native.account_label,
-    )
+    options = {"runnerModelProvider": native.provider}
+    if model.runtime == "acp":
+        options["providerInstanceId"] = native.provider
+    return native.local_model_id, "runtime", options, native.account_label
 
 
 def fixed_model_config(db: Session, user_id: int, model: ModelIdentity) -> dict:
     """Compile an agent policy through the same gateway as explicit selections."""
-    if model.source == "native":
+    if model.source == "native" or model.runtime == "acp":
         return {"model_id": model.model_id, "model_provider": model.provider}
 
     from app.services.runtime_work_service import _runtime_model_override_values

@@ -1,3 +1,4 @@
+import { serveBrowserFixture } from './desktop-tool-checks.mjs'
 import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
@@ -12,7 +13,6 @@ import { nativeMatrixCatalogModel } from './model-native-catalog.mjs'
 import { wireDeclarations } from './model-wire-contract.mjs'
 import {
   handleDirectMatrixAudit,
-  matrixSkillNames,
   recordMatrixFailure,
   writeMatrixReport,
 } from './model-matrix-audit.mjs'
@@ -23,6 +23,7 @@ import {
   captureMatrixRequest,
   countModelRequest,
   handleProgressiveMatrixTurn,
+  matrixSkillNames,
   matrixHiCompletion,
   matrixDeferredCompletion,
   matrixDeferredPrompt,
@@ -109,6 +110,7 @@ import {
   ATTACHMENT_ONLY_COMPLETION_TEXT,
   ATTACHMENT_ONLY_FILENAME,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
+  BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
   BACKGROUND_FOLLOW_UP_RESTORE_TEXT,
@@ -311,6 +313,7 @@ import {
   pathToFileURL,
   randomUUID,
   readNonNegativeNumber,
+  resultDir,
   withTimeout,
 } from './shared.mjs'
 
@@ -1329,8 +1332,44 @@ class DesktopE2EServer {
     }
   }
 
+  visualStep = 0
+
+  // The previous full-window capture is the baseline for the next step.
+  async captureStep(step, phase) {
+    const data = await this.commandForClient(this.activeControlClientId, 'capture', 'body')
+    const prefix = 'data:image/png;base64,'
+    assert.ok(data.startsWith(prefix), 'Expected a complete desktop screenshot')
+    writeFileSync(
+      join(resultDir, step + '-' + phase + '.png'),
+      Buffer.from(data.slice(prefix.length), 'base64')
+    )
+  }
+
   async command(action, selector, options = {}) {
     assert.ok(this.activeControlClientId, 'No active desktop control client is registered')
+    if (
+      process.env.WEWORK_E2E_SCREENSHOTS === 'steps' &&
+      /^(click|doubleClick|activateSystemNotification|hover|choose|fill|type|select|pointer|drag|drop|press|nativePress|navigate|scroll|setMainWindowSize|setExpanded|openWeworkScheme|focus|reload)/.test(
+        action
+      )
+    ) {
+      const step = 'ui-' + String(++this.visualStep).padStart(4, '0') + '-' + action
+      if (this.visualStep === 1) await this.captureStep(step, '1-before')
+      const readyBefore = this.readyCount
+      const value = await this.commandForClient(
+        this.activeControlClientId,
+        action,
+        selector,
+        options
+      )
+      // A reload replaces the renderer. Capture from its successor once it registers.
+      if (action === 'reloadMainWindow' || options.expectClientReplacement) {
+        await this.awaitReadyAfter(readyBefore)
+      }
+      await this.captureStep(step, '2-after')
+      console.log('[desktop-e2e] captured', step)
+      return value
+    }
     return this.commandForClient(this.activeControlClientId, action, selector, options)
   }
 
@@ -1580,6 +1619,7 @@ class DesktopE2EServer {
         }
       }
       if (await this.desktopScenario?.handleHttp?.(request, response, url)) return
+      if (this.scenario === 'browser_inspect' && serveBrowserFixture(request, response, url)) return
     } catch (error) {
       if (scenarioModelRequest) this.modelRequests.push(scenarioModelRequest)
       console.error(
@@ -1640,6 +1680,17 @@ class DesktopE2EServer {
         email: 'desktop-e2e@wework.local',
         preferences: this.userPreferences,
       })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/users/search') {
+      const query = (url.searchParams.get('q') ?? '').trim()
+      const users = [
+        { id: 9002, user_name: 'e2e-collaborator', email: null },
+        { id: 9003, user_name: 'e2e-viewer-a', email: null },
+        { id: 9004, user_name: 'e2e-viewer-b', email: null },
+      ].filter(user => query && user.user_name.includes(query))
+      json(response, 200, { users, total: users.length })
       return
     }
 
@@ -3928,7 +3979,7 @@ class DesktopE2EServer {
       await this.backgroundCompletionRestoreRelease
       response.end(
         createSse([
-          assistantMessage(BACKGROUND_COMPLETION_RESTORE_TEXT),
+          assistantMessage(BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT),
           responseCompleted(responseId),
         ])
       )

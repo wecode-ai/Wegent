@@ -1,6 +1,6 @@
 use super::{
     linux_tree::{capture_root, signal_verified_process, LinuxProcessIdentity},
-    run_prepared_command, ProcessTreeGuard, TreeKillingChild,
+    run_prepared_command, GroupedChild, ProcessTreeGuard, TreeKillingChild,
 };
 use std::{cell::RefCell, fs, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -169,6 +169,20 @@ async fn aborting_tree_killing_child_wait_kills_detached_descendants() {
     let pid = child.child_mut().id().unwrap();
     let handle = tokio::spawn(async move { child.child_mut().wait().await });
     let [session, grandchild] = fixture.wait_for_detached_descendants().await;
+    handle.abort();
+    assert!(handle.await.unwrap_err().is_cancelled());
+    assert_terminated([pid, session, grandchild]).await;
+}
+
+#[tokio::test]
+async fn aborting_grouped_child_wait_kills_detached_descendants() {
+    let fixture = DescendantFixture::new();
+    let mut command = fixture.command("hold");
+    let mut child = GroupedChild::spawn(&mut command).unwrap();
+    let pid = child.child.id().unwrap();
+    let handle = tokio::spawn(async move { child.wait().await });
+    let [session, grandchild] = fixture.wait_for_detached_descendants().await;
+
     handle.abort();
     assert!(handle.await.unwrap_err().is_cancelled());
     assert_terminated([pid, session, grandchild]).await;

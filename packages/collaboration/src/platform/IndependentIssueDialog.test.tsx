@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { createIndependentIssueDraft } from './independentIssueDraft'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IssueParticipantPicker } from './IssueParticipantPicker'
 import {
   createPersonalIssuesApi,
   unlinkedIssueFromDetail,
@@ -45,7 +46,13 @@ it.each([false, true])(
         due_at: null,
         assignee_resource: { kind: 'group', id: 3 },
         resource_participants: [
-          { kind: 'group', id: 3, name: 'Release group', human_ids: [2], team_id: null },
+          {
+            kind: 'group',
+            id: 3,
+            name: 'Release group',
+            human_ids: [2],
+            team_id: null,
+          },
         ],
       },
     }
@@ -290,6 +297,7 @@ it.each([false, true])(
         expect(attachments.read).toHaveBeenCalledWith('attachment-1')
         expect(saveAttachment).toHaveBeenCalledWith(file, 'notes.txt')
       }
+      await act(async () => find('cloud-todo-collaborators')?.click())
       const addParticipant = find('cloud-todo-add-collaborator')
       expect(addParticipant).not.toBeNull()
       await act(async () => addParticipant?.click())
@@ -339,20 +347,23 @@ it.each([false, true])(
       expect(get).toHaveBeenCalledWith(detailPath)
       expect(api.updateDetail).toHaveBeenCalledExactlyOnceWith(
         issue.id,
-        expect.objectContaining({ version: issue.version + 1, assignee_group_id: '3' })
+        expect.objectContaining({
+          version: issue.version + 1,
+          assignee_group_id: '3',
+        })
       )
       expect(find('task-comment-form-assignee')?.textContent).toContain('Release group')
       expect(find('cloud-todo-state-assignee')?.textContent).toContain('Release group')
       const mode = find('task-comment-form-assignment-mode')
       expect(mode?.dataset.assignmentMode).toBe('current')
       expect(mode?.getAttribute('aria-label')).toContain('Assign current Issue')
-      expect(mode?.textContent).toBe('')
+      expect(mode?.textContent).toBe('This issue')
       await act(async () => mode?.click())
       expect(find('task-comment-form-create-child')).not.toBeNull()
       await act(async () => find('task-comment-form-create-child')?.click())
       expect(mode?.dataset.assignmentMode).toBe('child')
       expect(mode?.getAttribute('aria-label')).toContain('Create child Issue')
-      expect(mode?.textContent).toBe('')
+      expect(mode?.textContent).toBe('Sub-issue')
       expect(find('task-comment-form-assignee')?.textContent).not.toContain('Release group')
       const comment = find('independent-issue-comment') as HTMLTextAreaElement
       const body = 'Follow up on the rollout'
@@ -443,8 +454,16 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     )
     const title = 'New project Issue'
     const description = 'Follow up on the rollout'
-    const source = { device_id: 'device', task_id: 'task', title: 'Conversation' }
-    const excerpt = { id: 'message', role: 'assistant' as const, content: 'keep this excerpt only' }
+    const source = {
+      device_id: 'device',
+      task_id: 'task',
+      title: 'Conversation',
+    }
+    const excerpt = {
+      id: 'message',
+      role: 'assistant' as const,
+      content: 'keep this excerpt only',
+    }
     const file = new File(['notes'], 'notes.txt')
     const loadFile = vi.fn().mockResolvedValue(file)
     const saved: IndependentIssue = {
@@ -463,9 +482,11 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     }
     const create = vi.fn().mockResolvedValue(saved)
     const updatedDescription = `${description} Review the latest notes.`
-    const updateDetail = vi
-      .fn()
-      .mockResolvedValue({ ...saved, description: updatedDescription, version: 2 })
+    const updateDetail = vi.fn().mockResolvedValue({
+      ...saved,
+      description: updatedDescription,
+      version: 2,
+    })
     const associate = vi.fn().mockResolvedValue({ project_id: '41', issue_id: 'new' })
     const createInProject = vi
       .fn()
@@ -507,9 +528,10 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     let failProjectLoad: (error: Error) => void
     if (mode === 'remembered') {
       api.projects.mockImplementationOnce(
-        () => new Promise((_, reject) => {
-          failProjectLoad = reject
-        })
+        () =>
+          new Promise((_, reject) => {
+            failProjectLoad = reject
+          })
       )
     }
     const savePreference = vi.fn()
@@ -546,7 +568,12 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
                     },
                     conversationFiles: [{ id: 'file', name: 'notes.txt', load: loadFile }],
                     excerpts: [excerpt],
-                    selectedExcerpt: { excerpt, start: 0, end: 17, followingMessageIds: [] },
+                    selectedExcerpt: {
+                      excerpt,
+                      start: 0,
+                      end: 17,
+                      followingMessageIds: [],
+                    },
                   }
                 : undefined
             }
@@ -671,3 +698,380 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     }
   }
 )
+
+it('does not grant an old delegate access when switching assignees, retaining explicit invitations', () => {
+  const model = createIndependentIssueDraft(null, 7, undefined, {
+    initialAssignee: { kind: 'agent', id: 52 },
+  })
+  const human = { key: 'human:9', kind: 'human' as const, id: 9, name: 'Li' }
+  const group = {
+    key: 'group:41',
+    kind: 'group' as const,
+    id: 41,
+    name: 'Editors',
+  }
+  const fromProject = createIndependentIssueDraft(null, 7, undefined, {
+    initialAssignee: { kind: 'human', id: 9, name: 'Li' },
+    initialProjectId: 'project-1',
+  })
+  expect(fromProject.getSnapshot().draft.participants).toEqual([9])
+  fromProject.delegateTo(group)
+  expect(fromProject.getSnapshot().draft.participants).toEqual([])
+  expect(fromProject.getSnapshot().people.map(person => person.key)).toEqual([
+    'human:7',
+    'group:41',
+  ])
+  model.setPeople([...model.getSnapshot().people, human])
+  model.delegateTo(human)
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_id: 9,
+    participants: [9],
+    assignee_resource: null,
+    resource_participants: [],
+  })
+  model.delegateTo(group)
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_id: null,
+    participants: [9],
+    assignee_resource: { kind: 'group', id: 41 },
+    resource_participants: [{ kind: 'group', id: 41 }],
+  })
+  model.delegateTo(null)
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_id: null,
+    participants: [9],
+    assignee_resource: null,
+    resource_participants: [],
+  })
+})
+
+it('ignores a late project grant after switching to a project without that agent', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const project = (id: string) => ({
+    id,
+    name: `Project ${id}`,
+    task_provider: 'backend',
+    project_store: 'backend',
+    access_role: 'Developer',
+  })
+  const createInProject = vi.fn().mockResolvedValue({ project_id: '41', issue_id: 'new' })
+  const api = {
+    ...createPersonalIssuesApi({
+      get: vi.fn(),
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    }),
+    projects: vi.fn().mockResolvedValue({ items: [project('41'), project('42')] }),
+    createInProject,
+  }
+  let allowFirstProject!: (value: unknown) => void
+  const first = new Promise(resolve => {
+    allowFirstProject = resolve
+  })
+  const collaborationApi = {
+    taskBindings: { list: async () => [] },
+    resources: {
+      list: ({ projectId }: { projectId?: string }) => {
+        if (projectId === '41') return first
+        return Promise.resolve({
+          agents: [
+            {
+              id: 'catalog',
+              team_id: projectId === '42' ? 3 : 52,
+              name: 'Editor',
+              owner_type: 'user',
+              owner_id: '7',
+              status: 'unchecked',
+              location: 'cloud',
+            },
+          ],
+        })
+      },
+    },
+  } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
+  try {
+    await act(async () => {
+      root.render(
+        <IndependentIssueDialog
+          api={api}
+          collaborationApi={collaborationApi}
+          issueId={null}
+          userId={7}
+          initialAssignee={{ kind: 'agent', id: 52 }}
+          initialProjectId="41"
+          presentation="embedded"
+          onClose={() => {}}
+          onSaved={() => {}}
+          saveAttachment={async () => {}}
+        />
+      )
+    })
+    await act(async () => {
+      const title = find('independent-issue-title')!
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(title), 'value')!.set!.call(
+        title,
+        'Copyedit'
+      )
+      title.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+    await act(async () => find('independent-issue-project')!.click())
+    await act(async () => find('independent-issue-project-option-42')!.click())
+    await act(async () =>
+      allowFirstProject({
+        agents: [
+          {
+            name: 'Editor',
+            team_id: 52,
+            owner_type: 'user',
+            owner_id: '7',
+            status: 'available',
+          },
+        ],
+      })
+    )
+    expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+    expect(find('independent-issue-delegation-warning')).not.toBeNull()
+    expect(find('independent-issue-title')).toHaveProperty('value', 'Copyedit')
+    await act(async () => find('independent-issue-assignee')!.click())
+    expect(find('independent-issue-assign-human:7')).not.toBeNull()
+    expect(find('independent-issue-assign-agent:52')).toBeNull()
+    await act(async () => find('independent-issue-assignee')!.click())
+    await act(async () => find('independent-issue-project')!.click())
+    await act(async () => find('independent-issue-project-option-41')!.click())
+    expect(find('independent-issue-assignee')?.textContent).toContain('Editor')
+    await act(async () => find('independent-issue-save')!.click())
+    expect(createInProject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        title: 'Copyedit',
+        assignee_id: null,
+        assignee_resource: { kind: 'agent', id: 52 },
+        resource_participants: [{ kind: 'agent', id: 52 }],
+      }),
+      '41',
+      '',
+      expect.any(String)
+    )
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('pages matching teams once in directory order and selects every hit, including off-page leads', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const teams = Array.from({ length: 67 }, (_, i) => ({
+    id: String(i + 1),
+    workspace_id: '7',
+    name: i < 2 ? 'Review' : i === 2 ? 'Dev' : `Team ${i}`,
+    leader: {
+      kind: 'agent',
+      name: i === 3 ? 'Other' : 'Dev Lead',
+      id: String(i + 10),
+    },
+    members: [],
+  }))
+  const collaborationApi = {
+    resources: {
+      list: async () => ({ agents: [] }),
+      listIssueGroups: async () => teams,
+    },
+  } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
+  const selected = [6, 1, 3].map(id => ({
+    key: `group:${id}`,
+    kind: 'group' as const,
+    id,
+    name: teams[id - 1].name,
+  }))
+  const api = createPersonalIssuesApi({
+    get: vi.fn(),
+    post: vi.fn(),
+    patch: vi.fn(),
+    delete: vi.fn(),
+  })
+  const onChange = vi.fn()
+  try {
+    await act(async () => {
+      root.render(
+        <IssueParticipantPicker
+          api={api}
+          collaborationApi={collaborationApi}
+          initialTab="agent"
+          userId={7}
+          ownerId={7}
+          disabled={false}
+          selected={selected}
+          onChange={onChange}
+          assigneeKey=""
+          onAssign={vi.fn()}
+        />
+      )
+    })
+    const input = find('independent-issue-search-people')!
+    const search = (term: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    await search('  EV  ')
+    await vi.waitFor(() =>
+      expect(find('issue-participant-results-status')?.textContent).toBe('66 matching results')
+    )
+    expect(find('issue-participants-select-results')?.textContent).toContain('63')
+    expect(find('issue-participant-invite-group:54')).not.toBeNull()
+    expect(find('issue-participant-invite-group:55')).toBeNull()
+    await act(async () => find('issue-participants-select-results')!.click())
+    expect(onChange.mock.calls[0][0].map(({ id }: { id: number }) => id)).toEqual([
+      6,
+      1,
+      3,
+      2,
+      5,
+      ...teams.slice(6).map(team => Number(team.id)),
+    ])
+    await act(async () => find('issue-participants-more')!.click())
+    expect(find('issue-participant-invite-group:67')).not.toBeNull()
+    await search('#67')
+    await vi.waitFor(() =>
+      expect(find('issue-participant-results-status')?.textContent).toBe('1 matching result')
+    )
+    expect(find('issue-participant-invite-group:67')).not.toBeNull()
+    expect(find('issue-participant-invite-group:3')).toBeNull()
+    expect(find('issue-participants-select-results')).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('waits for project scope and ignores a late team roster after unlinking the draft', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const click = (id: string) => act(async () => find(id)!.click())
+  const projects = Promise.withResolvers<unknown>()
+  const roster = Promise.withResolvers<unknown>()
+  const team = (id: string, name: string) => {
+    const leader = { kind: 'agent', id, name, responsibility: 'Edit' }
+    return {
+      id: '52',
+      workspace_id: '7',
+      name: 'Editors',
+      leader,
+      members: [leader],
+    }
+  }
+  const previous = team('15', 'Previous lead')
+  const current = team('16', 'Current lead')
+  const list = vi.fn().mockResolvedValue({
+    agents: [
+      {
+        id: 'catalog',
+        team_id: 15,
+        name: previous.leader.name,
+        owner_type: 'user',
+        owner_id: '7',
+        status: 'unchecked',
+        location: 'cloud',
+      },
+    ],
+  })
+  const listIssueGroups = vi.fn(async (projectId?: string, groupId?: number) => {
+    if (!groupId) return [{ ...previous, members: [] }]
+    return projectId ? roster.promise : [current]
+  })
+  const collaborationApi = {
+    taskBindings: { list: async () => [] },
+    resources: { list, listIssueGroups },
+  } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
+  const api = {
+    ...createPersonalIssuesApi({
+      get: vi.fn(),
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    }),
+    projects: vi.fn().mockReturnValue(projects.promise),
+  }
+  try {
+    await act(async () => {
+      root.render(
+        <IndependentIssueDialog
+          api={api}
+          collaborationApi={collaborationApi}
+          issueId={null}
+          userId={7}
+          initialProjectId="41"
+          presentation="embedded"
+          renderExecutionSettings={(_, __, resource) => resource && <span>{resource.team_id}</span>}
+          onClose={() => {}}
+          onSaved={() => {}}
+          saveAttachment={async () => {}}
+        />
+      )
+    })
+    expect(find('independent-issue-search-people')).toBeNull()
+    await click('independent-issue-add-collaborator')
+    await click('issue-participant-tab-agent')
+    expect(find('issue-participant-tab-group')).toBeNull()
+    expect(list).not.toHaveBeenCalled()
+    expect(listIssueGroups).not.toHaveBeenCalled()
+    await act(async () =>
+      projects.resolve({
+        items: [
+          {
+            id: '41',
+            name: 'Release',
+            task_provider: 'backend',
+            access_role: 'Developer',
+          },
+        ],
+      })
+    )
+    expect(listIssueGroups).toHaveBeenCalledExactlyOnceWith('41', undefined)
+    expect(find('issue-participant-invite-group:52')?.textContent).toContain(previous.leader.name)
+    expect(find('issue-participant-invite-agent:15')).toBeNull()
+    await click('issue-participant-invite-group:52')
+    await click('independent-issue-add-collaborator')
+    expect(find('independent-issue-remove-collaborator-group:52')).not.toBeNull()
+    await click('independent-issue-add-collaborator')
+    await click('issue-participant-assignee-group:52')
+    expect(find('independent-issue-delegation-runtime')).toBeNull()
+    await click('independent-issue-project')
+    await click('independent-issue-project-option-empty')
+    await act(async () => roster.resolve([previous]))
+    expect(listIssueGroups).toHaveBeenCalledTimes(3)
+    expect(listIssueGroups).toHaveBeenLastCalledWith(undefined, 52)
+    expect(find('independent-issue-delegation-crew')?.textContent).toContain(current.leader.name)
+    expect(find('independent-issue-delegation-runtime')?.textContent).toContain(current.leader.id)
+    expect(host.textContent).not.toContain(previous.leader.name)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})

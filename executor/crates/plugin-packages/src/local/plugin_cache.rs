@@ -272,12 +272,30 @@ impl Drop for PreparedCacheReplacement {
     }
 }
 
+/// The retired cache is unreachable from the active catalog and can be removed later.
+pub struct CommittedCacheReplacement(PathBuf);
+
+impl Drop for CommittedCacheReplacement {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 impl PreparedCacheReplacement {
     pub fn commit<F>(self, commit: F) -> Result<(), String>
     where
         F: FnOnce() -> Result<(), String>,
     {
+        self.activate(commit).map(drop)
+    }
+
+    pub fn activate<F>(self, commit: F) -> Result<CommittedCacheReplacement, String>
+    where
+        F: FnOnce() -> Result<(), String>,
+    {
         let destination = &self.destination;
+        let parent = destination.parent().ok_or("Plugin cache has no parent")?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         if destination.exists() {
             reject_symlink(destination)?;
         }
@@ -296,10 +314,7 @@ impl PreparedCacheReplacement {
         } else if result.is_err() && !had_destination && destination.exists() {
             let _ = fs::remove_dir_all(destination);
         }
-        if result.is_ok() {
-            let _ = fs::remove_dir_all(&self.backup);
-        }
-        result
+        result.map(|()| CommittedCacheReplacement(self.backup.clone()))
     }
 }
 
@@ -308,17 +323,33 @@ pub fn prepare_cache_replacement(
     source: &Path,
     destination: &Path,
 ) -> Result<PreparedCacheReplacement, String> {
+    let parent = destination.parent().ok_or("Plugin cache has no parent")?;
+    prepare_cache_replacement_in(source, destination, parent)
+}
+
+/// Keep a cache prepared during active work outside the native version directory.
+pub fn prepare_cache_replacement_in(
+    source: &Path,
+    destination: &Path,
+    scratch: &Path,
+) -> Result<PreparedCacheReplacement, String> {
     reject_symlink(source)?;
     if destination.exists() {
         reject_symlink(destination)?;
     }
     let parent = destination.parent().ok_or("Plugin cache has no parent")?;
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    if scratch != parent {
+        // Verify the destination before the caller closes any configuration sessions.
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        tempfile::tempfile_in(parent).map_err(|error| error.to_string())?;
+    }
+    fs::create_dir_all(scratch).map_err(|error| error.to_string())?;
+    reject_symlink(scratch)?;
     let id = uuid::Uuid::new_v4();
     let prepared = PreparedCacheReplacement {
         destination: destination.to_path_buf(),
-        staging: parent.join(format!(".wework-install-{id}")),
-        backup: parent.join(format!(".wework-backup-{id}")),
+        staging: scratch.join(format!(".wework-install-{id}")),
+        backup: scratch.join(format!(".wework-backup-{id}")),
     };
     copy_directory(source, &prepared.staging)?;
     if !cache_matches_source(source, &prepared.staging)? {
@@ -516,6 +547,33 @@ mod tests {
         replace_cache(&source, &cache, || Ok(())).unwrap();
         assert!(!cache.join("obsolete.js").exists());
         assert!(cache_matches_source(&source, &cache).unwrap());
+    }
+
+    #[test]
+    fn stages_and_retires_cache_outside_the_native_version_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let plugin = root.path().join("marketplace/demo");
+        let cache = plugin.join("1.0.0");
+        let scratch = root.path().join("staging");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(source.join("tool.js"), "new").unwrap();
+        fs::write(cache.join("tool.js"), "old").unwrap();
+
+        let prepared = prepare_cache_replacement_in(&source, &cache, &scratch).unwrap();
+        assert_eq!(fs::read_dir(&plugin).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(cache.join("tool.js")).unwrap(), "old");
+
+        let retired = prepared.activate(|| Ok(())).unwrap();
+        assert_eq!(fs::read_dir(&plugin).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(cache.join("tool.js")).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(retired.0.join("tool.js")).unwrap(),
+            "old"
+        );
+        drop(retired);
+        assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
     }
 
     #[test]

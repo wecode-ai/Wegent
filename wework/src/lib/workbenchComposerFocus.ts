@@ -1,3 +1,5 @@
+import type { ModelOptions, UnifiedModel } from '@/types/api'
+
 export const WORKBENCH_NEW_CHAT_FOCUS_EVENT = 'wework:focus-new-chat-composer'
 export const WORKBENCH_NEW_CHAT_STARTED_EVENT = 'wework:new-chat-started'
 export const WORKBENCH_NEW_CHAT_REQUEST_EVENT = 'wework:request-new-chat'
@@ -10,6 +12,8 @@ export interface WorkbenchComposerFocusDetail {
 export interface NewWorkbenchChatOptions {
   initialInput?: string
   localDeviceId?: string
+  workspace?: { deviceId: string; path: string }
+  modelSelection?: { model: UnifiedModel; options: ModelOptions }
 }
 
 interface PendingWorkbenchComposerFocus {

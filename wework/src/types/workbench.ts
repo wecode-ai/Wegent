@@ -55,6 +55,7 @@ export interface RuntimePaneTranscriptLoadOptions {
   includeFullContent?: boolean
   conversationContextOnly?: boolean
   navigationOnly?: boolean
+  refreshAfterTurnId?: string
   /** Read full search context without adopting or hydrating the live conversation. */
   isolated?: boolean
 }
@@ -67,6 +68,7 @@ export type RuntimeTranscriptLoader = (
 export interface RuntimeTaskComposerCreateOptions {
   additionalContext?: RuntimeAdditionalContext
   attachments: Attachment[]
+  replaceConversation?: RuntimeTaskAddress
   initialGoal?: RuntimeGoalCreateInput
   executionModel: {
     modelId?: string

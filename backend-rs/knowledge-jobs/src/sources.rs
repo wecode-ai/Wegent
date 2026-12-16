@@ -114,13 +114,7 @@ pub fn http() -> Result<brz_http::Client> {
     Ok(brz_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(180))
-        .configure(|builder| {
-            let builder = builder.redirect(brz_http::reqwest::redirect::Policy::none());
-            match crate::http_trust::trust_anchor() {
-                Some(anchor) => builder.add_root_certificate(anchor),
-                None => builder,
-            }
-        })
+        .configure(|builder| builder.redirect(brz_http::reqwest::redirect::Policy::none()))
         .build()?)
 }
 

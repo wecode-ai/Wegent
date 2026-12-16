@@ -305,10 +305,11 @@ async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<
         .await?)
 }
 
-async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
+pub(super) async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
     let redis = app
-        .redis
+        .socketio_redis
         .as_ref()
+        .or(app.redis.as_ref())
         .context("Robot queue notification requires Redis")?;
     let room = format!("execution-target:{owner}:{device}");
     crate::socketio::runtime::deliver_local_emit(
@@ -339,7 +340,9 @@ async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i
     for (agent, route) in runner_routes(&row.agent_id, &selection) {
         let policy = &route["execution_policy"];
         let fixed = super::super::project::authority::integer(&policy["environment_id"]);
-        let mut allowed = routing::allowed_devices(app, &row.cloud_project_id, agent).await?;
+        let mut allowed =
+            routing::allowed_for_route_on(&mut &app.mysql, &row.cloud_project_id, agent, route)
+                .await?;
         if policy["mode"] == "fixed" {
             allowed.retain(|id| Some(*id) == fixed);
             if !row.automatic() {
@@ -354,41 +357,89 @@ async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i
     Ok(result.unwrap_or_default())
 }
 
-pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
-    for row in rows {
-        let target = if row.execution_device_id.is_empty() {
-            &row.runtime_device_id
+#[derive(Default)]
+struct CancellationTargets<'a>(std::collections::HashSet<(i64, &'a str, &'a str)>);
+
+impl<'a> CancellationTargets<'a> {
+    fn insert(
+        &mut self,
+        owner: i64,
+        device: &'a str,
+        runtime_device: &'a str,
+        task: &'a str,
+    ) -> Option<&'a str> {
+        let target = if device.is_empty() {
+            runtime_device
         } else {
-            &row.execution_device_id
+            device
         };
-        if row.runtime_task_id.is_empty() || target.is_empty() || row.executor_owner_user_id == 0 {
-            continue;
+        if owner == 0 || task.is_empty() || target.is_empty() {
+            return None;
         }
-        let result = runtime_rpc::call(
-            app,
+        self.0.insert((owner, target, task)).then_some(target)
+    }
+}
+
+pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
+    let mut seen = CancellationTargets::default();
+    for row in rows {
+        let Some(target) = seen.insert(
             row.executor_owner_user_id,
-            target,
-            "runtime.tasks.cancel",
-            json!({"taskId":row.runtime_task_id,"deviceId":row.runtime_device_id}),
-            Duration::from_secs(15),
+            &row.execution_device_id,
+            &row.runtime_device_id,
+            &row.runtime_task_id,
+        ) else {
+            continue;
+        };
+        // The caller's deadline is shorter than the RPC acknowledgement window.
+        // A timeout leaves the durable cancellation request for the next sweep.
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            runtime_rpc::call(
+                app,
+                row.executor_owner_user_id,
+                target,
+                "runtime.tasks.cancel",
+                json!({"taskId":row.runtime_task_id,"deviceId":row.runtime_device_id}),
+                Duration::from_secs(15),
+            ),
         )
         .await;
         match result {
-            Ok(value) if value["accepted"] == true || value["success"] == true => {
+            Ok(Ok(value)) if value["accepted"] == true || value["success"] == true => {
                 // An ACK accepts the request; it is not proof the process ended.
                 tracing::info!(
                     execution_id = row.id,
                     "Robot cancellation request accepted by Runtime"
                 );
             }
-            Ok(_) => tracing::warn!(
+            Ok(Ok(_)) => tracing::warn!(
                 execution_id = row.id,
                 "Robot cancellation request was not accepted"
             ),
-            Err(_) => tracing::warn!(
+            Err(_) | Ok(Err(_)) => tracing::warn!(
                 execution_id = row.id,
                 "Robot cancellation transport failed; durable intent retained"
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::CancellationTargets;
+
+    #[test]
+    fn cancellation_deduplicates_before_lookup_by_owner_transport_and_task() {
+        let mut seen = CancellationTargets::default();
+        assert_eq!(seen.insert(1, "route", "runtime", "task"), Some("route"));
+        assert_eq!(seen.insert(1, "route", "other", "task"), None);
+        assert_eq!(seen.insert(1, "", "route", "task"), None);
+        assert_eq!(seen.insert(1, "", "runtime", "task"), Some("runtime"));
+        assert_eq!(seen.insert(2, "route", "runtime", "task"), Some("route"));
+        assert_eq!(seen.insert(1, "route", "runtime", "other"), Some("route"));
+        assert_eq!(seen.insert(0, "route", "runtime", "task"), None);
+        assert_eq!(seen.insert(1, "", "", "task"), None);
+        assert_eq!(seen.insert(1, "route", "runtime", ""), None);
     }
 }

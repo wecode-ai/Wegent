@@ -2,8 +2,8 @@ import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { fetchLocalRuntime } from '../modules/runtime-request.mjs'
-import { lstat, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestContainsSkillLocator } from '../modules/desktop-server.mjs'
@@ -278,6 +278,32 @@ export async function createDesktopScenario({
     activeCall = null
   }
 
+  async function verifyRetainedCacheReuse(primary, high, device) {
+    const downgrade = async () => {
+      await update(primary, device, { releaseId: primary.releaseId })
+      const record = await waitRuntime(primary, '1.0.0')
+      const retained = record.previous?.runtime?.codex_link
+      assert.ok(retained, 'Version selection must retain the higher runtime')
+      assert.equal(record.previous.version, '2.0.0')
+      assert.ok(retained.includes('retained-cache'), 'The higher runtime must be archived')
+      return retained
+    }
+    const first = await downgrade()
+    const names = await readdir(dirname(first))
+    const metadata = await readFile(join(first, '.codex-plugin/plugin.json'))
+    await update(primary, device, { releaseId: high.releaseId })
+    await waitRuntime(primary, '2.0.0')
+
+    const second = await downgrade()
+    assert.equal(second, first, 'Selecting the older version again duplicated the retained runtime')
+    assert.deepEqual(await readdir(dirname(first)), names)
+    assert.deepEqual(await readFile(join(second, '.codex-plugin/plugin.json')), metadata)
+    evidence.push({ phase: 'retained-cache-reuse', retainedCopies: names.length })
+
+    await update(primary, device, { releaseId: high.releaseId })
+    return waitRuntime(primary, '2.0.0')
+  }
+
   async function verifyRecovery(control) {
     const device = (await cloud.waitForConnectedAppDevice()).device_id
     await createSingleRootLocalProject(control, workspacePath, 'plugin-recovery-workspace')
@@ -286,7 +312,8 @@ export async function createDesktopScenario({
     await invoke(control, primary, '1.0.0', 'before-update')
     const second = await publish(primary.slug, '2.0.0')
     await update(primary, device, { releaseId: second.releaseId })
-    const original = await waitRuntime(primary, '2.0.0')
+    await waitRuntime(primary, '2.0.0')
+    const original = await verifyRetainedCacheReuse(primary, second, device)
     assert.ok(original.installed_plugin_id > 0 && original.cloud_plugin_id > 0)
     assert.equal(original.previous?.version, '1.0.0', 'Fixture has no real previous install')
     await refresh(control, primary)

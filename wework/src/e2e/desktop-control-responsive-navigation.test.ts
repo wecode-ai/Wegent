@@ -53,23 +53,32 @@ test.each([
     expect((surface.firstElementChild as HTMLSelectElement).value).toBe('manage')
 })
 
-test('does not accept a non-interactive replacement or an unavailable option', async () => {
+test('accepts a static current page only for the requested target and rejects unavailable options', async () => {
   const surface = document.createElement('section')
   surface.innerHTML =
-    '<div data-testid="not-control">Manage</div><select data-testid="missing-option"><option value="board">Board</option></select>'
+    '<div data-testid="not-control">Manage</div><select data-testid="missing-option"><option value="board">Board</option></select><span data-testid="current" aria-current="page">Manage</span>'
   document.body.append(surface)
   for (const control of surface.children) {
     vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 30))
   }
   const results: Array<{ ok: boolean; error?: string }> = []
+  const choices = [
+    { id: 'not-control' },
+    { id: 'missing-option' },
+    { id: 'current', target: '[data-testid="other"]' },
+    { id: 'current', target: '[data-testid="current"][aria-current="page"]' },
+  ]
   let polls = 0
   vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
     if (url.includes('/commands?')) {
-      if (++polls > 2) return new Response(null, { status: 410 })
+      const choice = choices[polls++]
+      if (!choice) return new Response(null, { status: 410 })
+      const { id, target } = choice
       return Response.json({
         id: String(polls),
         action: 'chooseWhenEnabled',
-        selector: `[data-testid="${polls === 1 ? 'not-control' : 'missing-option'}"]`,
+        selector: `[data-testid="${id}"]`,
+        target,
         value: 'manage',
       })
     }
@@ -77,7 +86,7 @@ test('does not accept a non-interactive replacement or an unavailable option', a
     return Response.json({})
   })
   await runDesktopControlClient('http://127.0.0.1:43111', 'main')
-  expect(results.map(result => result.ok)).toEqual([false, false])
+  expect(results.map(result => result.ok)).toEqual([false, false, false, true])
   expect(results[0].error).toContain('Choice target must be a select or button element')
   expect(results[1].error).toContain('Unable to find select option')
 })
@@ -123,3 +132,50 @@ test.each([true, false])(
     ])
   }
 )
+
+test('scrolls the rendered replacement when the first matching activity is hidden', async () => {
+  const surface = document.createElement('section')
+  surface.setAttribute('aria-hidden', 'true')
+  surface.innerHTML = '<article data-testid="issue-activity">Public conclusion</article>'
+  document.body.append(surface)
+
+  const firstRead = Promise.withResolvers<void>()
+  const getComputedStyle = window.getComputedStyle.bind(window)
+  vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+    if (element === surface) firstRead.resolve()
+    return getComputedStyle(element)
+  })
+  const results: Array<{ ok: boolean; value?: string }> = []
+  let polls = 0
+  vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+    if (url.includes('/commands?')) {
+      if (++polls > 1) return new Response(null, { status: 410 })
+      return Response.json({
+        id: 'scroll-issue-activity',
+        action: 'scrollIntoView',
+        selector: '[data-testid="issue-activity"]',
+        visible: true,
+        timeoutMs: 500,
+      })
+    }
+    if (url.endsWith('/results')) results.push(JSON.parse(String(options?.body)))
+    return Response.json({})
+  })
+  const running = runDesktopControlClient('http://127.0.0.1:43111', 'main')
+  await firstRead.promise
+  const activity = document.createElement('article')
+  activity.dataset.testid = 'issue-activity'
+  activity.textContent = 'Public conclusion'
+  activity.scrollIntoView = vi.fn()
+  vi.spyOn(activity, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, window.innerHeight + 20, 100, 30)
+  )
+  surface.replaceWith(activity)
+
+  await running
+  expect(activity.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+    block: 'center',
+    inline: 'nearest',
+  })
+  expect(results).toEqual([expect.objectContaining({ ok: true, value: 'Public conclusion' })])
+})

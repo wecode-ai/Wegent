@@ -108,7 +108,7 @@ it('closes the group-model dialog with Escape while preserving the project draft
   await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-agent-agent')
   await click('collaboration-project-create-add-collaborator')
-  await click('collaboration-project-create-collaborator-tab-groups')
+  await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-new-group')
   const dialog = get('collaboration-project-create-model-picker')
   expect(dialog).not.toBeNull()

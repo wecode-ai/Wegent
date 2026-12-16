@@ -1,4 +1,6 @@
-import { useMemo } from 'react'
+import { useContext, useMemo } from 'react'
+import { parseCloudIssueLink } from '@wegent/collaboration/weworkLinks'
+import { CloudIssueLinkContext } from './CloudIssueLinkContext'
 import {
   browserMarkdownServices,
   markdownMessages,
@@ -25,6 +27,7 @@ const desktopStreamingTextFlushIntervalMs = 125
 export function useDesktopMarkdownServices(
   imageTarget?: MarkdownImageTarget | null
 ): MarkdownServices {
+  const openCloudIssue = useContext(CloudIssueLinkContext)
   const inherited = useMarkdownServices()
   const { t: chatTranslate } = useTranslation('chat')
   const { t: commonTranslate, i18n } = useTranslation('common')
@@ -45,7 +48,13 @@ export function useDesktopMarkdownServices(
               ? commonTranslate(key)
               : commonTranslate(key, fallback),
       copyText: copyTextToClipboard,
-      openExternalUrl,
+      openExternalUrl: openCloudIssue
+        ? url => {
+            const issue = parseCloudIssueLink(url)
+            if (!issue) return openExternalUrl(url)
+            openCloudIssue(issue)
+          }
+        : openExternalUrl,
       openAuthorizationUrl: (url: string) => openExternalUrl(url, { target: 'system' }),
       navigateTo,
       fetchAttachmentBlob,
@@ -78,6 +87,7 @@ export function useDesktopMarkdownServices(
       plantumlServerUrl,
     }),
     [
+      openCloudIssue,
       chatTranslate,
       commonTranslate,
       i18n?.language,

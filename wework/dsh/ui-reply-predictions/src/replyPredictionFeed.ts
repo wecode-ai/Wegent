@@ -15,12 +15,6 @@ export interface ReplyPredictionFeedEntry {
   pending: boolean
 }
 
-export interface ReplyPredictionFeedSnapshot {
-  service: ReplyPredictionService
-  entries: ReadonlyMap<string, ReplyPredictionFeedEntry>
-  accept(scope: string, key: string): void
-}
-
 interface PredictionTask {
   source: ReplyPredictionSource
   key: string
@@ -34,6 +28,9 @@ export function createReplyPredictionFeed(
   store: RuntimeTaskLifecycleStore
 ) {
   const listeners = new Set<() => void>()
+  const scopeListeners = new Map<string, Set<() => void>>()
+  const windowListeners = new Set<() => void>()
+  const entries = new Map<string, ReplyPredictionFeedEntry>()
   const owners = new Map<string, { scope: string; release(): void }>()
   const observedActivity = new Set<string>()
   const tasks = new Map<string, PredictionTask>()
@@ -44,7 +41,7 @@ export function createReplyPredictionFeed(
   let stopService: (() => void) | undefined
   let synchronizing = false
   const accept = (scope: string, key: string) => {
-    const entry = snapshot.entries.get(scope)
+    const entry = entries.get(scope)
     if (
       !listeners.size ||
       !entry ||
@@ -56,7 +53,6 @@ export function createReplyPredictionFeed(
     entry.prediction.onAccept()
     updateScope(scope)
   }
-  let snapshot: ReplyPredictionFeedSnapshot = { service, entries: new Map(), accept }
   function suspend(error: unknown) {
     tasks.clear()
     changedScopes.clear()
@@ -65,7 +61,7 @@ export function createReplyPredictionFeed(
     for (const owner of owners.values()) owner.release()
     owners.clear()
     initialized = false
-    snapshot = { service, entries: new Map(), accept }
+    entries.clear()
     listeners.forEach(listener => listener())
     reportReplyPredictionFeedError(error)
   }
@@ -77,20 +73,17 @@ export function createReplyPredictionFeed(
   function publish() {
     if (synchronizing || (!refreshAll && !changedScopes.size)) return
     try {
-      let entries: Map<string, ReplyPredictionFeedEntry> | undefined
-      const pendingScopes = service.getPendingScopes()
-      const scopes = refreshAll
-        ? new Set([...snapshot.entries.keys(), ...tasks.keys()])
-        : changedScopes
+      const updatedScopes: string[] = []
+      const scopes = refreshAll ? new Set([...entries.keys(), ...tasks.keys()]) : changedScopes
       for (const scope of scopes) {
         const task = tasks.get(scope)
-        const prior = (entries ?? snapshot.entries).get(scope)
+        const prior = entries.get(scope)
         if (!task) {
-          if (prior) (entries ??= new Map(snapshot.entries)).delete(scope)
+          if (entries.delete(scope)) updatedScopes.push(scope)
           continue
         }
         const prediction = task.prediction?.isCurrent() ? task.prediction : null
-        const pending = !task.source.busy && pendingScopes.has(scope)
+        const pending = !task.source.busy && service.isPending(scope)
         const entry: ReplyPredictionFeedEntry = {
           key: task.key,
           busy: task.source.busy,
@@ -107,14 +100,14 @@ export function createReplyPredictionFeed(
           prior.pending === entry.pending
         )
           continue
-        entries ??= new Map(snapshot.entries)
         entries.set(scope, entry)
+        updatedScopes.push(scope)
       }
       refreshAll = false
       changedScopes.clear()
-      if (!entries) return
-      snapshot = { service, entries, accept }
-      listeners.forEach(listener => listener())
+      if (!updatedScopes.length) return
+      for (const scope of updatedScopes) scopeListeners.get(scope)?.forEach(listener => listener())
+      windowListeners.forEach(listener => listener())
     } catch (error) {
       suspend(error)
     }
@@ -182,9 +175,15 @@ export function createReplyPredictionFeed(
     }
   }
   return {
-    getSnapshot: () => snapshot,
-    subscribe(listener: () => void) {
+    service,
+    getEntry: (scope: string) => entries.get(scope),
+    accept,
+    subscribe(listener: () => void, scope?: string) {
       listeners.add(listener)
+      const group =
+        scope === undefined ? windowListeners : (scopeListeners.get(scope) ?? new Set<() => void>())
+      group.add(listener)
+      if (scope !== undefined) scopeListeners.set(scope, group)
       if (listeners.size === 1) {
         try {
           const { tasks: currentTasks } = store.getSnapshot()
@@ -201,6 +200,8 @@ export function createReplyPredictionFeed(
       }
       return () => {
         listeners.delete(listener)
+        group.delete(listener)
+        if (scope !== undefined && !group.size) scopeListeners.delete(scope)
         if (listeners.size) return
         stopStore?.()
         stopStore = undefined
@@ -213,7 +214,7 @@ export function createReplyPredictionFeed(
         changedScopes.clear()
         refreshAll = false
         initialized = false
-        snapshot = { service, entries: new Map(), accept }
+        entries.clear()
       }
     },
   }

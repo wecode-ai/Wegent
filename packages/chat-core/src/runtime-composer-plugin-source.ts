@@ -1,4 +1,5 @@
 import { normalizeProjectPluginNames } from './composer-plugin-scope'
+import { isComposerAppSelectable } from './composer-plugin-metadata'
 import { buildComposerPluginInventory } from './composer-plugin-inventory'
 import type {
   RuntimeComposerCatalogSnapshot,
@@ -22,13 +23,20 @@ export function composerAppsFromRuntimeSnapshot(
   deviceId: string,
   translate: (key: string) => string
 ): LocalDeviceApp[] {
+  const codex = snapshot.runtime === undefined || snapshot.runtime === 'codex'
+  const claude = snapshot.runtime === 'claude_code' || snapshot.runtime === 'claude'
+  if (!codex && (!claude || !snapshot.runtimePluginIds?.length)) return []
+  const nativeKeys = new Set(snapshot.runtimePluginIds)
+  const store = codex
+    ? snapshot.store.plugins
+    : snapshot.store.plugins.filter(plugin =>
+        nativeKeys.has(`${plugin.name}@${plugin.marketplace}`)
+      )
   const local = mergeLocalInstalledWithStorePackages(
     preferWeworkPersonalInstalled(
       mergeInstalledPluginSummaries(snapshot.marketplaces, [], translate)
     ),
-    snapshot.store.plugins.map(plugin =>
-      toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate)
-    )
+    store.map(plugin => toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate))
   )
   return buildComposerPluginInventory({
     deviceId,
@@ -64,19 +72,24 @@ export function createRuntimeComposerPluginSource(
     listApps: () => {
       if (pendingApps) return pendingApps
       const request = load()
-        .then(snapshot =>
-          Promise.all(
-            composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate).map(
-              async app => {
-                const [logoUrl, logoUrlDark] = await Promise.all([
-                  app.logoUrl ? resolveAsset(app.logoUrl) : app.logoUrl,
-                  app.logoUrlDark ? resolveAsset(app.logoUrlDark) : app.logoUrlDark,
-                ])
-                return { ...app, logoUrl, logoUrlDark }
-              }
-            )
+        .then(snapshot => {
+          const apps = composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate)
+          if (
+            snapshot.unavailableSources?.includes('codex-marketplaces') &&
+            !apps.some(isComposerAppSelectable)
+          ) {
+            throw new Error('Could not read the installed Codex plugins')
+          }
+          return Promise.all(
+            apps.map(async app => {
+              const [logoUrl, logoUrlDark] = await Promise.all([
+                app.logoUrl ? resolveAsset(app.logoUrl) : app.logoUrl,
+                app.logoUrlDark ? resolveAsset(app.logoUrlDark) : app.logoUrlDark,
+              ])
+              return { ...app, logoUrl, logoUrlDark }
+            })
           )
-        )
+        })
         .finally(() => {
           if (pendingApps === request) pendingApps = null
         })

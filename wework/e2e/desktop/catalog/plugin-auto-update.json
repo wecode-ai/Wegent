@@ -16,6 +16,7 @@
     "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
   "order": 100000,
+  "scenario": "./scenarios/plugin-upgrade.scenario.mjs",
   "cloudOnly": true,
   "ci": {
     "cloud": {
@@ -26,6 +27,8 @@
   },
   "paths": [
     "wework/e2e/desktop/modules/plugin-upgrade-flow.mjs",
+    "wework/e2e/desktop/modules/plugin-sync-observer.mjs",
+    "wework/e2e/desktop/scenarios/plugin-upgrade.scenario.mjs",
     "wework/dsh/ui-plugin-center/src/pluginManagementSource.ts"
   ]
 }

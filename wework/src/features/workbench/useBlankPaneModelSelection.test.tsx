@@ -218,7 +218,7 @@ describe('useBlankPaneModelSelection', () => {
     })
   })
 
-  it('uses project aiSettings modelSelection for project blank panes without persisting to user preferences', async () => {
+  it('restores a saved project model as fixed in a second blank pane without changing user preferences', async () => {
     const api = {
       listModels: vi.fn().mockResolvedValue({ data: [modelAlpha, modelBeta] }),
     }
@@ -284,15 +284,15 @@ describe('useBlankPaneModelSelection', () => {
 
     await waitFor(() => expect(result.current.modelStore.isCatalogReady).toBe(true))
     expect(
-      result.current.blankSelection.resolveBlankPaneModelSelection('blank:1', projectId)
+      result.current.blankSelection.resolveBlankPaneModelSelection('blank:2', projectId)
     ).toMatchObject({
       selectedModel: modelBeta,
-      selectedModelOptions: { reasoning: 'high' },
+      selectedModelOptions: { reasoning: 'high', modelSelection: 'model' },
     })
 
     act(() => {
       result.current.blankSelection.setBlankPaneSelectedModelAndOptions(
-        'blank:1',
+        'blank:2',
         modelAlpha,
         { reasoning: 'medium' },
         projectId
@@ -300,7 +300,7 @@ describe('useBlankPaneModelSelection', () => {
     })
 
     expect(
-      result.current.blankSelection.resolveBlankPaneModelSelection('blank:1', projectId)
+      result.current.blankSelection.resolveBlankPaneModelSelection('blank:2', projectId)
     ).toMatchObject({
       selectedModel: modelAlpha,
       selectedModelOptions: { reasoning: 'medium' },

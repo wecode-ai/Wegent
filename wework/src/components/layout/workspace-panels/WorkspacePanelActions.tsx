@@ -235,7 +235,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
         <div
           data-testid="local-workspace-titlebar-control"
           className={cn(
-            'group inline-flex h-8 shrink-0 items-center overflow-hidden rounded-[14px] border border-border/60 bg-muted text-text-secondary transition-colors hover:border-border/80 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/70',
+            'group inline-flex h-8 shrink-0 items-center overflow-hidden rounded-full border border-border bg-surface text-text-secondary shadow-sm transition-colors hover:border-text-secondary/40 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/70',
             ideLoading && 'cursor-wait opacity-70'
           )}
         >
@@ -246,7 +246,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
             onClick={() => void handleOpenLocalWorkspace()}
             disabled={ideLoading || (openerAvailability !== null && defaultOpener === null)}
             className={cn(
-              'flex h-8 shrink-0 items-center gap-1.5 border-0 bg-transparent pl-2 pr-1.5 text-sm font-medium leading-[18px] text-text-primary transition-colors hover:bg-text-primary/[0.06] active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait',
+              'flex h-8 shrink-0 items-center gap-1.5 border-0 bg-transparent pl-2.5 pr-1 text-sm font-medium leading-[18px] text-text-primary transition-colors hover:bg-text-primary/[0.06] active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait',
               ideLoading && 'cursor-wait opacity-70'
             )}
             aria-label={t('workbench.open_project_ide_with', {
@@ -280,10 +280,11 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
               optionTestIdPrefix="open-local-workspace-option"
               disabled={ideLoading}
               buttonClassName={cn(
-                'flex h-8 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait [&_svg]:h-4 [&_svg]:w-4 [&_svg]:stroke-[2]',
+                'flex h-8 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:bg-text-primary/[0.10] data-[open]:bg-muted focus-visible:outline-none disabled:cursor-wait [&_svg]:h-4 [&_svg]:w-4 [&_svg]:stroke-[2]',
                 ideLoading && 'cursor-wait opacity-70'
               )}
               catalog={catalog ?? []}
+              currentOpener={defaultOpener}
               onManage={() => navigateTo('/settings/coding/openers')}
               onChooseOther={handleChooseOther}
               onOpen={refreshLocalWorkspaceOpeners}
@@ -358,6 +359,43 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   )
 })
 
+export function RightWorkspaceToggle({
+  open,
+  onToggle,
+  className,
+}: {
+  open: boolean
+  onToggle(): void
+  className?: string
+}) {
+  const { t } = useTranslation('common')
+  const rightPanelTitle = t('workbench.toggle_right_workspace_panel')
+  return (
+    <TitlebarTooltip
+      label={rightPanelTitle}
+      shortcut={getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND) ?? 'Alt+Command+B'}
+      align="end"
+    >
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid="toggle-right-workspace-panel-button"
+        onClick={onToggle}
+        className={cn(
+          DESKTOP_TOP_BAR_BUTTON_CLASS,
+          'disabled:opacity-50',
+          open && 'bg-muted text-text-primary',
+          className
+        )}
+        aria-label={rightPanelTitle}
+        aria-pressed={open}
+      >
+        <PanelRight />
+      </ControlButton>
+    </TitlebarTooltip>
+  )
+}
+
 interface WorkspacePanelTogglesProps {
   rightPanelOpen: boolean
   showRightPanelExpand?: boolean
@@ -379,7 +417,6 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
 }: WorkspacePanelTogglesProps) {
   const { t } = useTranslation('common')
   const bottomPanelTitle = t('workbench.toggle_bottom_workspace_panel')
-  const rightPanelTitle = t('workbench.toggle_right_workspace_panel')
   const rightPanelExpandedTitle = rightPanelExpanded
     ? t('workbench.restore_right_workspace_panel')
     : t('workbench.expand_right_workspace_panel')
@@ -424,26 +461,7 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
           <PanelBottom />
         </ControlButton>
       </TitlebarTooltip>
-      <TitlebarTooltip
-        label={rightPanelTitle}
-        shortcut={getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND) ?? 'Alt+Command+B'}
-        align="end"
-      >
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="toggle-right-workspace-panel-button"
-          onClick={onToggleRightPanel}
-          className={cn(
-            DESKTOP_TOP_BAR_BUTTON_CLASS,
-            'disabled:opacity-50',
-            rightPanelOpen && 'bg-muted text-text-primary'
-          )}
-          aria-label={rightPanelTitle}
-        >
-          <PanelRight />
-        </ControlButton>
-      </TitlebarTooltip>
+      <RightWorkspaceToggle open={rightPanelOpen} onToggle={onToggleRightPanel} />
     </>
   )
 })

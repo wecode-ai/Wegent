@@ -15,8 +15,13 @@ impl RuntimeWorkRpcHandler {
         validate_filter(&filter)?;
         let mut intent = json!({"source":args["source"],"match":filter,
             "continuation":args["continuation"],"wait_for_event":args["wait_for_event"].as_bool().unwrap_or(false)});
-        let seconds = wait_seconds(args)
-            .ok_or_else(|| invalid("timeout_seconds must be a positive 32-bit integer"))?;
+        let timer = args["source"]["providerId"] == timer::ID;
+        let seconds = if timer {
+            timer::duration(args, &intent["match"])?
+        } else {
+            wait_seconds(args)
+                .ok_or_else(|| invalid("timeout_seconds must be a positive 32-bit integer"))?
+        };
         if seconds != DEFAULT_WAIT_SECONDS {
             intent["timeout_seconds"] = json!(seconds);
         }
@@ -154,23 +159,29 @@ impl RuntimeWorkRpcHandler {
         source["policy"] = json!({"automatic":false,"askBeforeAct":true});
         let provider = source["providerId"].as_str().unwrap().to_owned();
         let scope = is_temporary_provider(&provider).then(|| task_scope(task));
-        call_scoped(
-            "validate",
-            Some(&provider),
-            source.clone(),
-            scope.as_deref(),
-        )
-        .await?;
-        // Publish a consumer before maintenance may reclaim its new collector.
-        let _activation = self.connection_observation_activations.read().await;
-        let (observation_id, after_sequence, initial_checkpoint) = self
-            .attach_event_observation(&mut source, scope.as_deref())
+        // Timers need only the durable deadline. External sources hold the activation
+        // guard until their consumer is visible to collector maintenance.
+        let (_activation, observation_id, after_sequence, initial_checkpoint) = if timer {
+            (None, None, 0, Value::Null)
+        } else {
+            call_scoped(
+                "validate",
+                Some(&provider),
+                source.clone(),
+                scope.as_deref(),
+            )
             .await?;
+            let guard = self.connection_observation_activations.read().await;
+            let (id, sequence, checkpoint) = self
+                .attach_event_observation(&mut source, scope.as_deref())
+                .await?;
+            (Some(guard), Some(id), sequence, checkpoint)
+        };
         let mut record = json!({"subscription_key":key,"task_id":task,"device_id":self.device_id,"session":session,
             "intent":intent,"source":source,"match":intent["match"],"continuation":intent["continuation"],
             "wait_for_event":intent["wait_for_event"],"observation_id":observation_id,"after_sequence":after_sequence,"initial_sequence":after_sequence,"status":if waiting_goal.is_some() { "preparing" } else { "armed" },
             "waiting_goal":waiting_goal});
-        if scope.is_none() && self.cloud_connection_observations.load(Ordering::Acquire) {
+        if !timer && scope.is_none() && self.cloud_connection_observations.load(Ordering::Acquire) {
             let owner = Self::local_connection_user(&self.require_runtime_connection()?)?;
             let device = self.cloud_device_id()?;
             let cloud_id = format!(
@@ -195,7 +206,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         // Capture the activation window before returning, without another collection.
-        if record["status"] == "armed" && record["cloud_subscription"].is_null() {
+        if let Some(observation_id) = observation_id
+            .filter(|_| record["status"] == "armed" && record["cloud_subscription"].is_null())
+        {
             record = event_store::update(
                 &self.event_subscription_path(),
                 event_store::Scope::Activation(&observation_id, &id),

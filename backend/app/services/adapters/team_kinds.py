@@ -289,7 +289,10 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
         if input_placeholder is not None:
             spec["inputPlaceholder"] = input_placeholder.model_dump(exclude_none=True)
 
-        metadata = {"name": obj_in.name, "namespace": namespace}
+        metadata: dict[str, Any] = {"name": obj_in.name, "namespace": namespace}
+        category = getattr(obj_in, "collaboration_category", None)
+        if category:
+            metadata["labels"] = {"collaboration_category": category}
         display_name = getattr(obj_in, "displayName", None)
         if display_name is not None:
             metadata["displayName"] = display_name
@@ -1477,6 +1480,14 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 ModeSpec.model_validate(mode_spec) if mode_spec else None
             )
 
+        if "collaboration_category" in update_data:
+            labels = dict(team_crd.metadata.labels or {})
+            if category := update_data["collaboration_category"]:
+                labels["collaboration_category"] = category
+            else:
+                labels.pop("collaboration_category", None)
+            team_crd.metadata.labels = labels or None
+
         # Handle description update
         if "description" in update_data:
             team_crd.spec.description = update_data["description"]
@@ -1863,6 +1874,9 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
             "displayName": team_crd.metadata.displayName,
             "namespace": team.namespace,  # Add namespace field
             "description": description,
+            "collaboration_category": (team_crd.metadata.labels or {}).get(
+                "collaboration_category"
+            ),
             "bots": bots,
             "workflow": workflow,
             "bind_mode": bind_mode,

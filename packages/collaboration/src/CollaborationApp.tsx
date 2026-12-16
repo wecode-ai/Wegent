@@ -82,6 +82,7 @@ export function CollaborationApp({
     initialProject,
     messages,
     myWorkEnabled: host.capabilities.myWork === true,
+    loadDefaultIssueCollections: !renderIssueDetail,
     pollIntervalMs,
     notify: (message, kind) => host.notify?.(message, kind),
   })

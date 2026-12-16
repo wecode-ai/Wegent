@@ -254,7 +254,6 @@ export async function createDesktopScenario({
       state.sharedInventory.installedPlugins.filter(plugin => plugin.pluginKey === slug).length,
       1
     )
-    assert.equal(state.composerApps.filter(plugin => plugin.pluginKey === slug).length, 1)
     await control.command('click', testId('composer-plugin-picker-button'))
     await openPlugin(control, fixture)
     await assertSurfaces(control, fixture, true)

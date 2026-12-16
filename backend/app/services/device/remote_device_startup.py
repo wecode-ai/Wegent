@@ -148,7 +148,7 @@ def _strip_api_suffix(url: str) -> str:
     ).rstrip("/")
 
 
-def _build_process_start_command(env: Dict[str, str], install_url: str) -> str:
+def build_process_start_command(env: Dict[str, str], install_url: str) -> str:
     env_lines = [
         f"export {key}={shlex.quote(value)}"
         for key, value in env.items()
@@ -164,14 +164,52 @@ def _build_process_start_command(env: Dict[str, str], install_url: str) -> str:
         'LOG_DIR="${WEGENT_EXECUTOR_LOG_DIR:-$EXECUTOR_HOME/logs}"',
         'mkdir -p "$LOG_DIR"',
         "",
-        'if [ ! -x "$EXECUTOR_BIN" ]; then',
+        "run_installer() {",
         "  if command -v curl >/dev/null 2>&1; then",
-        '    curl -fsSL "$INSTALL_URL" | bash',
+        '    curl -fsSL "$INSTALL_URL" | WEGENT_EXECUTOR_HOME="$EXECUTOR_HOME" bash',
         "  elif command -v wget >/dev/null 2>&1; then",
-        '    wget -qO- "$INSTALL_URL" | bash',
+        '    wget -qO- "$INSTALL_URL" | WEGENT_EXECUTOR_HOME="$EXECUTOR_HOME" bash',
         "  else",
         '    echo "curl or wget is required to install wegent-executor." >&2',
-        "    exit 1",
+        "    return 1",
+        "  fi",
+        "}",
+        "",
+        "NEEDS_INSTALL=false",
+        "BEST_EFFORT_UPGRADE=false",
+        'if [ ! -x "$EXECUTOR_BIN" ]; then',
+        "  NEEDS_INSTALL=true",
+        'elif [ -z "${WEGENT_EXECUTOR_BIN:-}" ]; then',
+        '  INSTALL_MODE=""',
+        '  if [ -f "$EXECUTOR_HOME/bin/.install-mode" ]; then',
+        '    INSTALL_MODE="$(tr -d \'[:space:]\' < "$EXECUTOR_HOME/bin/.install-mode" 2>/dev/null || true)"',
+        "  fi",
+        '  if [ "$INSTALL_MODE" = "installing" ]; then',
+        "    NEEDS_INSTALL=true",
+        '  elif [ ! -s "$EXECUTOR_HOME/bin/connection-runtime/connection-runtime.json" ] || [ ! -x "$EXECUTOR_HOME/bin/dws" ]; then',
+        '    if [ "$INSTALL_MODE" != "standalone" ]; then',
+        "      NEEDS_INSTALL=true",
+        '    elif [ "$(uname -s)" = "Linux" ]; then',
+        "      NEEDS_INSTALL=true",
+        "      BEST_EFFORT_UPGRADE=true",
+        "    fi",
+        "  fi",
+        "fi",
+        'if [ "$NEEDS_INSTALL" = true ]; then',
+        '  if [ "$BEST_EFFORT_UPGRADE" = true ]; then',
+        "    if ! run_installer; then",
+        '      POST_INSTALL_MODE=""',
+        '      if [ -f "$EXECUTOR_HOME/bin/.install-mode" ]; then',
+        '        POST_INSTALL_MODE="$(tr -d \'[:space:]\' < "$EXECUTOR_HOME/bin/.install-mode" 2>/dev/null || true)"',
+        "      fi",
+        '      if [ "$POST_INSTALL_MODE" = "installing" ]; then',
+        '        echo "wegent-executor installation was interrupted; refusing to start incomplete runtime." >&2',
+        "        exit 1",
+        "      fi",
+        '      echo "Warning: failed to upgrade standalone wegent-executor to full runtime; continuing with existing binary." >&2',
+        "    fi",
+        "  else",
+        "    run_installer",
         "  fi",
         "fi",
         "",
@@ -277,7 +315,7 @@ class DefaultRemoteDeviceCommandProvider:
             for key, value in env.items()
             if key not in CONTAINER_ONLY_ENV_KEYS
         }
-        process_command = _build_process_start_command(
+        process_command = build_process_start_command(
             process_env,
             os.getenv(
                 "REMOTE_DEVICE_EXECUTOR_INSTALL_URL",

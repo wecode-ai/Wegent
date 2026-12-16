@@ -73,7 +73,7 @@ export async function verifyLocalIssueAssigneeRecovery(
   assert.deepEqual(binding.model_policy, { mode: 'user_select' })
   await control.command('click', '[data-testid="runner-selection-cancel"]')
   await control.command('waitFor', scoped('[data-testid="cloud-todo-save-error"]'), {
-    text: '已取消执行配置选择',
+    text: create ? '任务已创建，已取消指派。重新提交可继续指派同一任务。' : '已取消执行配置选择',
     timeoutMs,
   })
   const issue = (await rpc('todos.list', { project_id: project.id })).find(

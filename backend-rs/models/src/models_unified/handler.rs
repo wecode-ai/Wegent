@@ -11,7 +11,9 @@ use serde_json::json;
 use super::aggregation::list_available_models;
 use super::auth::AuthError;
 use super::models::{UnifiedModelResponse, UnifiedQuery};
+use super::single::{SingleModelQuery, resolve_model};
 use super::state::AppState;
+use crate::http_compat::FastApiError;
 
 #[derive(serde::Serialize)]
 struct UnifiedModelsResponse {
@@ -105,5 +107,50 @@ async fn unified_models(
             tracing::error!(error = %error, "unified model aggregation failed");
             Err(AuthError::Internal("Internal Server Error".to_string()))
         }
+    }
+}
+
+/// Query parameters of `GET /api/models/unified/{model_name}`. Every value is
+/// an optional free-form hint; the source attaches no validation pattern.
+#[derive(Debug, Default, Deserialize)]
+pub struct SingleUnifiedParams {
+    #[serde(default)]
+    model_type: Option<String>,
+    #[serde(default)]
+    client_origin: Option<String>,
+    #[serde(default)]
+    model_category_type: Option<String>,
+}
+
+/// GET /api/models/unified/{model_name}: resolve one model by name and its
+/// optional type hint, mirroring `adapter.models.get_unified_model`.
+#[brz_http_server::get(
+    "/api/models/unified/:model_name",
+    group = models_unified
+)]
+async fn get_unified_model(
+    #[inject(mu)] state: &crate::ModelsState,
+    #[auth] user: super::auth::AuthenticatedUser,
+    model_name: &str,
+    query: brz_http_server::Query<SingleUnifiedParams>,
+) -> Result<UnifiedModelResponse, FastApiError> {
+    let params = SingleModelQuery {
+        model_type: query.model_type.clone(),
+        client_origin: query.client_origin.clone(),
+        model_category_type: query.model_category_type.clone(),
+    };
+    match resolve_model(
+        &state.mysql,
+        state.redis(),
+        &state.entity_resolvers,
+        &user.0,
+        model_name,
+        &params,
+    )
+    .await?
+    {
+        // The single-model read always carries `isActive` (`to_full_dict`).
+        Some(model) => Ok(model.into_response(true)),
+        None => Err(FastApiError::not_found("Model not found")),
     }
 }

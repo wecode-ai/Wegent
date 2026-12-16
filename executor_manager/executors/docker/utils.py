@@ -471,7 +471,7 @@ def get_container_ports(container_name: str) -> dict:
         return {"status": "failed", "error_msg": f"Error: {e}", "ports": []}
 
 
-def get_container_status(container_name: str) -> dict:
+def get_container_status(container_name: str, timeout: Optional[float] = None) -> dict:
     """
     Get detailed status information for a specific container.
 
@@ -483,6 +483,7 @@ def get_container_status(container_name: str) -> dict:
 
     Args:
         container_name (str): Name of the container to check
+        timeout: Optional timeout in seconds for the Docker inspect command.
 
     Returns:
         dict: Container status with the following fields:
@@ -501,7 +502,7 @@ def get_container_status(container_name: str) -> dict:
             "{{.State.Status}}|{{.State.OOMKilled}}|{{.State.ExitCode}}",
             container_name,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
         if result.returncode != 0:
             # Container doesn't exist or other error
@@ -551,15 +552,20 @@ def get_container_status(container_name: str) -> dict:
                 "error_msg": f"Unexpected output format: {output}",
             }
 
+    except subprocess.TimeoutExpired as e:
+        error_msg = f"Docker inspect timed out after {e.timeout} seconds"
+        logger.warning("Status lookup for '%s' failed: %s", container_name, error_msg)
     except Exception as e:
+        error_msg = str(e)
         logger.error(f"Error getting container status for '{container_name}': {e}")
-        return {
-            "exists": False,
-            "status": "error",
-            "oom_killed": False,
-            "exit_code": -1,
-            "error_msg": str(e),
-        }
+
+    return {
+        "exists": False,
+        "status": "error",
+        "oom_killed": False,
+        "exit_code": -1,
+        "error_msg": error_msg,
+    }
 
 
 async def renew_running_docker_callback_bindings() -> None:

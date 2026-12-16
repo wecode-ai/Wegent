@@ -3,7 +3,7 @@ import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActio
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
 import { IssueDescriptionLoadContext } from './IssueDescriptionLoad'
 import { useIssuePendingFiles } from './issuePendingFiles'
-import { useElementGeometry, useEditorFocusRequest } from '../dom-events'
+import { useEditorFocusRequest } from '../dom-events'
 import { useIssueDetailCollections } from './useIssueDetailCollections'
 import { useCommentChildIssue } from './useCommentChildIssue'
 import { composerMarkdownText } from '../composer/composerMarkdownParser'
@@ -180,6 +180,48 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       setCommentChildren(current => [...current.filter(value => value.id !== child.id), child]),
   })
 
+  function saveScheduleRange(start: string, due: string) {
+    if (!item || !editable || isScheduleRangeInvalid(start, due)) return
+    void fieldSaves.save('schedule', source => {
+      const convert = (
+        value: string,
+        original: string | null,
+        from: typeof todoDueDateFromSource,
+        to?: (value: string, context: DueDateSourceContext) => string
+      ) =>
+        value
+          ? (to?.(value, {
+              sourceValue: original,
+              sourceInputValue: from(original),
+            }) ?? value)
+          : null
+      return persistIssueDetailFields(
+        source,
+        {
+          start_at: convert(
+            start,
+            source.start_at ?? null,
+            extensions?.startDateFromSource ?? todoDueDateFromSource,
+            extensions?.startDateToSource
+          ),
+          due_at: convert(
+            due,
+            source.due_at,
+            extensions?.dueDateFromSource ?? todoDueDateFromSource,
+            extensions?.dueDateToSource
+          ),
+        },
+        editorPort.issues
+      )
+    })
+  }
+
+  function setScheduleRange(nextStart: string, nextDue: string) {
+    setDraftField('startDate', nextStart)
+    setDraftField('dueDate', nextDue)
+    saveScheduleRange(nextStart, nextDue)
+  }
+
   function changeProperty<K extends keyof IssueDetailDraftValue>(
     field: K,
     value: SetStateAction<IssueDetailDraftValue[K]>
@@ -199,39 +241,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (field === 'startDate' || field === 'dueDate') {
       const start = field === 'startDate' ? (next as string) : startDate
       const due = field === 'dueDate' ? (next as string) : dueDate
-      if (isScheduleRangeInvalid(start, due)) return
-      void fieldSaves.save('schedule', source => {
-        const convert = (
-          value: string,
-          original: string | null,
-          from: typeof todoDueDateFromSource,
-          to?: (value: string, context: DueDateSourceContext) => string
-        ) =>
-          value
-            ? (to?.(value, {
-                sourceValue: original,
-                sourceInputValue: from(original),
-              }) ?? value)
-            : null
-        return persistIssueDetailFields(
-          source,
-          {
-            start_at: convert(
-              start,
-              source.start_at ?? null,
-              extensions?.startDateFromSource ?? todoDueDateFromSource,
-              extensions?.startDateToSource
-            ),
-            due_at: convert(
-              due,
-              source.due_at,
-              extensions?.dueDateFromSource ?? todoDueDateFromSource,
-              extensions?.dueDateToSource
-            ),
-          },
-          editorPort.issues
-        )
-      })
+      saveScheduleRange(start, due)
       return
     }
     const key = field === 'parentId' ? 'parent_id' : field
@@ -356,26 +366,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const [statusHistoryOpen, setStatusHistoryOpen] = useState(false)
   const [statusHistoryAnchor, setStatusHistoryTrigger] = useState<HTMLButtonElement | null>(null)
   const detailScrollRef = useRef<HTMLDivElement>(null)
-  const personalTaskActionRef = useRef<HTMLButtonElement>(null)
-  const canPinPersonalTaskAction = Boolean(
-    workspacePanel &&
-    !props.desktopIssueLayout &&
-    item &&
-    props.onCreateTask &&
-    extensions?.renderPersonalTaskAction
-  )
-
-  const personalTaskGeometry = useElementGeometry(
-    [personalTaskActionRef, detailScrollRef],
-    canPinPersonalTaskAction
-  )
-  const [personalAnchor, personalRoot] = personalTaskGeometry?.elements ?? []
-  const personalTaskActionPinned = Boolean(
-    canPinPersonalTaskAction &&
-    personalAnchor &&
-    personalRoot &&
-    personalAnchor.bottom <= personalRoot.top
-  )
   const titleRef = useIssueTitleSize({
     value: title,
     issueId: item?.id ?? null,
@@ -479,27 +469,35 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     ]
   }, [props.initialTaskBindings, tasks])
 
-  const availableCollaborators = projectMembers.filter(
-    member => !collaborators.some(collaborator => collaborator.user_id === member.user_id)
-  )
   const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
   if (item) excludedParentIds.add(item.id)
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
   const childIssueId = item?.id
   const childIssueProjectId = item?.cloud_project_id
-  const childItems = useMemo(
-    () =>
-      childIssueId
-        ? [
-            ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
-          ].filter(
-            candidate =>
-              candidate.parent_id === childIssueId &&
-              candidate.cloud_project_id === childIssueProjectId
-          )
-        : [],
-    [allItems, commentChildren, childIssueId, childIssueProjectId]
-  )
+  const { childItems, childProgress } = useMemo(() => {
+    const childItems: CloudLoopItem[] = []
+    const childProgress = { approval: 0, active: 0, idle: 0, done: 0 }
+    if (!childIssueId) return { childItems, childProgress }
+
+    const byId = new Map<string, CloudLoopItem>()
+    for (const child of commentChildren) byId.set(child.id, child)
+    for (const child of allItems) byId.set(child.id, child)
+    for (const child of byId.values()) {
+      if (
+        child.parent_id !== childIssueId ||
+        child.cloud_project_id !== childIssueProjectId ||
+        (workspacePanel && child.can_view_detail === false)
+      ) {
+        continue
+      }
+      childItems.push(child)
+      if (child.status === 'completed') childProgress.done++
+      else if (child.status === 'in_progress' || child.status === 'in_review')
+        childProgress.active++
+      else childProgress.idle++
+    }
+    return { childItems, childProgress }
+  }, [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel])
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -679,7 +677,20 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       // Human ownership must be part of creation so task.created automation
       // cannot start AI work before a follow-up assignment reaches the server.
       if (progress.syncAssignee && target !== issueAssigneeTarget(created)) {
-        created = await assigneeController.persistAssignee(created, target, notifyAssignee)
+        try {
+          created = await assigneeController.persistAssignee(created, target, notifyAssignee)
+        } catch (cause) {
+          if (!(cause instanceof Error && cause.name === 'RunnerSelectionCancelled')) throw cause
+          if (collections.isActive()) {
+            setSaveError(
+              t(
+                'todo.created_assignment_cancelled',
+                '任务已创建，已取消指派。重新提交可继续指派同一任务。'
+              )
+            )
+          }
+          return created
+        }
       }
       if (!collections.isActive()) return created
       await creation.upload(created.id, pendingFiles)
@@ -763,22 +774,26 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     }
   }
 
-  async function removeCollaborator(collaborator: CloudLoopItemCollaborator) {
-    if (!canEditCollaborators || !editItemId || collaboratorBusy) return
+  async function removeCollaborator(collaborator: CloudLoopItemCollaborator): Promise<boolean> {
+    if (!canEditCollaborators || !editItemId || collaboratorBusy) return false
     setCollaboratorBusy(true)
     setCollaboratorError(null)
+    const owner = collections.getOwner()
     try {
       await editorPort.collaborators.remove(editItemId, collaborator.user_id)
-      if (!collections.isActive()) return
+      if (!collections.isActive(owner)) return false
       setCollaborators(current => current.filter(entry => entry.id !== collaborator.id))
+      return true
     } catch (cause) {
+      if (!collections.isActive(owner)) return false
       setCollaboratorError(
         cause instanceof Error
           ? cause.message
           : t('todo.remove_collaborator_failed', '移除参与者失败')
       )
+      return false
     } finally {
-      setCollaboratorBusy(false)
+      if (collections.isActive(owner)) setCollaboratorBusy(false)
     }
   }
 
@@ -787,7 +802,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
-      if (props.desktopIssueLayout && editingContent && !savingDescription) {
+      if (workspacePanel && editingContent && !savingDescription) {
         event.preventDefault()
         setEditingContent(false)
         setDescriptionExpanded(false)
@@ -811,7 +826,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const resourcePeople = item?.resource_participants
   const participantDisplay = useMemo(() => {
-    if (!workspacePanel || !props.desktopIssueLayout) return null
+    if (!workspacePanel) return null
     const faces = collaborators.slice(0, 4).map(person => ({
       key: 'user:' + person.id,
       name: person.user_name,
@@ -827,7 +842,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       }
     }
     return { faces, people, teams }
-  }, [collaborators, props.desktopIssueLayout, resourcePeople, workspacePanel])
+  }, [collaborators, resourcePeople, workspacePanel])
   return {
     ...assigneeController,
     ...attachmentActions,
@@ -875,6 +890,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     setPriority,
     setDueDate,
     setStartDate,
+    setScheduleRange,
     scheduleRangeInvalid,
     setTags,
     tagSuggestions,
@@ -924,8 +940,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     statusHistoryAnchor,
     setStatusHistoryTrigger,
     detailScrollRef,
-    personalTaskActionRef,
-    personalTaskActionPinned,
     titleRef,
     descriptionWidget,
     descriptionOverflowing,
@@ -941,9 +955,10 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     allAttachments,
     visibleAttachments,
     effectiveTasks,
-    availableCollaborators,
     parentOptions,
     childItems,
+    childProgress,
+    completedChildCount: childProgress.done,
     displayedTasks,
     executionChildItems,
     executionTaskCount,

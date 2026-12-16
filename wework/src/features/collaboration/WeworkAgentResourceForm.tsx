@@ -1,3 +1,10 @@
+import {
+  getDefaultRuntimeProvider,
+  getRuntimeProviderByShell,
+  listRuntimeProviders,
+  resolveRuntimeProvider,
+} from '@/providers'
+import { Button } from '@/components/ui/button'
 import { formatOperationError } from '@/lib/operation-error'
 import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
@@ -13,19 +20,23 @@ import {
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
+  type AgentMcpDraft,
+  agentMcpDraft,
   AgentPromptEditor,
+  agentEditorMessages,
   agentPluginBinding,
   createAgentResourceName,
   resolveAgentPromptCapabilityReferences,
+  resolveAgentSkillBindings,
   type ProjectAgentOwnerOption,
   type UnifiedAgentCapabilityMode,
 } from '@wegent/collaboration'
 
-import type {
-  AgentResourceDetail,
-  createAgentResourceApi,
-  UnifiedAgentRuntime,
-  UnifiedAgentSpec,
+import {
+  type AgentResourceDetail,
+  type createAgentResourceApi,
+  type UnifiedAgentRuntime,
+  type UnifiedAgentSpec,
 } from '@/api/agentResources'
 import type {
   ProjectPluginCatalogApi,
@@ -37,9 +48,10 @@ import { parseAgentMcpServers } from './agentFormModel'
 import { useCurrentAgentDevice } from './useCurrentAgentDevice'
 
 type AgentResourceApi = ReturnType<typeof createAgentResourceApi>
+const SELECT_AT_RUNTIME = { mode: 'user_select' } as const
 const EMPTY_SKILLS: UnifiedSkill[] = []
 const EMPTY_PLUGIN_REFS: AgentResourceDetail['plugins'] = []
-const EMPTY_SKILL_IDS: number[] = []
+const skillId = (skill: { id: number }) => String(skill.id)
 
 interface WeworkAgentResourceFormProps {
   projectId?: string
@@ -53,13 +65,6 @@ interface WeworkAgentResourceFormProps {
   ownerOptions?: ProjectAgentOwnerOption[]
   pluginApi?: ProjectPluginCatalogApi
   workspaceName: string
-}
-
-/** Resolve bound Skill names to catalog ids; refs written by older clients may lack ids. */
-function boundSkillIds(detail: AgentResourceDetail, catalog: UnifiedSkill[]): number[] {
-  return detail.skills
-    .map(skill => skill.skillId || catalog.find(entry => entry.name === skill.name)?.id || 0)
-    .filter(skillId => skillId > 0)
 }
 
 export function WeworkAgentResourceForm(props: WeworkAgentResourceFormProps) {
@@ -85,29 +90,41 @@ function AgentResourceFormContent({
   pluginApi,
   workspaceName,
 }: WeworkAgentResourceFormProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation('common')
+  const copy = agentEditorMessages[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']
   const editing = editingTeamId != null
   const [selectedNamespace, setSelectedNamespace] = useState(namespace)
   const [name, setName] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
-  const [runtime, setRuntime] = useState<UnifiedAgentRuntime>('Codex')
-  const routing = useAgentRouting(api, runtime === 'Codex' ? 'codex' : 'claude_code', projectId, {
-    defer: true,
-    creation: !editing,
-  })
+  const [description, setDescription] = useState('')
+  const [category, setCategory] = useState('other')
+  const [runtime, setRuntime] = useState<UnifiedAgentRuntime>(
+    () => getDefaultRuntimeProvider().shellType
+  )
+  const runtimeProvider = getRuntimeProviderByShell(runtime) ?? resolveRuntimeProvider(undefined)
+  const instanceBound = runtimeProvider.capabilities.isInstanceBound
+  const supportsPlugins = runtimeProvider.capabilities.supportsAgentPlugins
+  const routing = useAgentRouting(api, runtimeProvider.id, projectId, { defer: true })
   const runtimeSettings = useAgentRuntimeSettings(routing)
   const loadRouting = routing.load
+  // Reusable definitions have no provider instance until delegation. Preserve
+  // both policies when editing a resource that already has a binding.
+  const executionPolicy = editing ? routing.executionPolicy : SELECT_AT_RUNTIME
+  const modelPolicy = editing ? routing.modelPolicy : SELECT_AT_RUNTIME
+  const runtimeChoice =
+    executionPolicy?.mode === 'user_select' && modelPolicy?.mode === 'user_select'
+  const routingReady =
+    runtimeChoice ||
+    (routing.valid &&
+      runtimeProvider.routingPolicy.validateAgentRouting({ executionPolicy, modelPolicy }))
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
   const [systemPrompt, setSystemPrompt] = useState('')
-  const [mcpConfig, setMcpConfig] = useState('{}')
+  const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [skillSelection, setSkillSelection] = useState<number[] | null>(null)
-  const selectedSkillIds = skillSelection ?? EMPTY_SKILL_IDS
-  const setSelectedSkillIds = (update: (current: number[]) => number[]) =>
-    setSkillSelection(current => update(current ?? []))
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([])
   const [capabilitiesActive, setCapabilitiesActive] = useState(false)
-  const deviceState = useCurrentAgentDevice(deviceApi, pluginApi, capabilitiesActive)
+  const [previewActive, setPreviewActive] = useState(false)
   const skillsResource = useMemo(
     () => createAsyncResource('agent-skills', () => api.listSkills()),
     [api]
@@ -144,9 +161,13 @@ function AgentResourceFormContent({
   const skills = skillSnapshot.data ?? EMPTY_SKILLS
   const plugins = pluginSnapshot.data ?? EMPTY_PLUGIN_REFS
   const detail = detailSnapshot.data ?? null
-  const loadingDetail = Boolean(editing && !detailSnapshot.settled)
-  const loadingSkills = !skillSnapshot.settled
-  const loadingPlugins = Boolean(pluginsResource && !pluginSnapshot.settled)
+  const loadingDetail = Boolean(
+    editing && (!detailSnapshot.settled || detailSnapshot.status === 'loading')
+  )
+  const loadingSkills = !skillSnapshot.settled || skillSnapshot.status === 'loading'
+  const loadingPlugins = Boolean(
+    pluginsResource && (!pluginSnapshot.settled || pluginSnapshot.status === 'loading')
+  )
   const detailLoadError =
     detailSnapshot.status === 'error'
       ? formatOperationError(detailSnapshot.error, t('workbench.agent_editor_load_failed'))
@@ -163,16 +184,16 @@ function AgentResourceFormContent({
   if (detail && initializedDetail !== detail) {
     setInitializedDetail(detail)
     setName(detail.name)
-    setDisplayName(detail.displayName)
+    setDisplayName(detail.displayName.trim() || detail.name)
+    setDescription(detail.description ?? '')
+    setCategory(detail.category || 'other')
     if (detail.runtime) setRuntime(detail.runtime)
     setSystemPrompt(detail.systemPrompt)
-    setMcpConfig(JSON.stringify(detail.mcpServers ?? {}, null, 2))
+    setMcpConfig(agentMcpDraft(detail.mcpServers ?? {}))
     setCapabilityMode(detail.capabilityMode)
     loadRouting(detail.executionPolicy, detail.modelPolicy)
     setSelectedPluginIds(detail.plugins.map(plugin => plugin.id))
   }
-  if (detail && skillSelection === null && skillSnapshot.status === 'ready')
-    setSkillSelection(boundSkillIds(detail, skills))
   const [saveOperation] = useState(createAgentResourceSaveOperation)
   const { saving, error } = useSyncExternalStore(
     saveOperation.subscribe,
@@ -181,34 +202,67 @@ function AgentResourceFormContent({
   )
   const setError = saveOperation.setError
 
-  const availableSkills = useMemo(() => skills.filter(skill => skill.visible !== false), [skills])
-  const selectedSkillSet = useMemo(() => new Set(selectedSkillIds), [selectedSkillIds])
+  const catalogSkills = useMemo(() => skills.filter(skill => skill.visible !== false), [skills])
+  const savedSkills = useMemo(
+    () => resolveAgentSkillBindings(detail?.skills ?? [], catalogSkills),
+    [detail, catalogSkills]
+  )
+  const [removedSkills, setRemovedSkills] = useState<Set<string>>(() => new Set())
+  const retainedSkills = useMemo(
+    () => savedSkills.retained.filter(skill => !removedSkills.has(skill.name)),
+    [savedSkills, removedSkills]
+  )
+  // Bot skill references are keyed by name, including references inferred from the prompt.
+  const retainedByName = useMemo(
+    () => new Map(retainedSkills.map(skill => [skill.name, skill])),
+    [retainedSkills]
+  )
+  const availableSkills = useMemo(
+    () =>
+      retainedByName.size
+        ? catalogSkills.filter(skill => !retainedByName.has(skill.name))
+        : catalogSkills,
+    [catalogSkills, retainedByName]
+  )
+  const selectedSkillIds = skillSelection ?? savedSkills.selected
   const availablePlugins = useMemo(() => {
     const merged = new Map(plugins.map(plugin => [plugin.id, plugin]))
     detail?.plugins.forEach(plugin => merged.set(plugin.id, merged.get(plugin.id) ?? plugin))
     return [...merged.values()]
   }, [detail, plugins])
-  const selectedPluginSet = useMemo(() => new Set(selectedPluginIds), [selectedPluginIds])
   const promptCapabilities = useMemo(
-    () => resolveAgentPromptCapabilityReferences(systemPrompt, availablePlugins, availableSkills),
-    [availablePlugins, availableSkills, systemPrompt]
+    () =>
+      resolveAgentPromptCapabilityReferences(
+        systemPrompt,
+        availablePlugins,
+        availableSkills,
+        retainedByName
+      ),
+    [availablePlugins, availableSkills, retainedByName, systemPrompt]
   )
-  const capabilityMode =
-    promptCapabilities.pluginIds.size || promptCapabilities.skillIds.size
-      ? 'manual'
-      : selectedCapabilityMode
+  const hasReferences = Boolean(
+    promptCapabilities.pluginIds.size ||
+    promptCapabilities.skillIds.size ||
+    promptCapabilities.retainedSkillNames.size
+  )
+  const capabilityMode = hasReferences ? 'manual' : selectedCapabilityMode
+  const deviceState = useCurrentAgentDevice(
+    deviceApi,
+    pluginApi,
+    editing && previewActive && capabilityMode === 'follow_device'
+  )
   const effectiveSelectedPluginSet = useMemo(
-    () => new Set([...selectedPluginSet, ...promptCapabilities.pluginIds]),
-    [promptCapabilities.pluginIds, selectedPluginSet]
+    () => new Set([...selectedPluginIds, ...promptCapabilities.pluginIds]),
+    [promptCapabilities.pluginIds, selectedPluginIds]
   )
   const effectiveSelectedSkillIds = useMemo(
-    () => new Set([...selectedSkillSet, ...promptCapabilities.skillIds]),
-    [promptCapabilities.skillIds, selectedSkillSet]
+    () => new Set([...selectedSkillIds, ...promptCapabilities.skillIds].map(String)),
+    [promptCapabilities.skillIds, selectedSkillIds]
   )
 
   const saveAgent = async () => {
     const technicalName = name
-    if (!routing.valid || !routing.executionPolicy || !routing.modelPolicy) {
+    if (!routingReady || !executionPolicy || !modelPolicy) {
       setError(t('workbench.agent_creator_model_required', '请选择模型'))
       return
     }
@@ -226,11 +280,13 @@ function AgentResourceFormContent({
     const spec: UnifiedAgentSpec = {
       name: technicalName,
       displayName,
+      description,
+      category,
       namespace: detail?.namespace ?? selectedNamespace,
       capabilityMode,
       runtime,
-      executionPolicy: routing.executionPolicy,
-      modelPolicy: routing.modelPolicy,
+      executionPolicy,
+      modelPolicy,
       model: {
         name: routing.model?.cloud_model?.name ?? routing.model?.model_id ?? '',
         type: routing.model?.cloud_model?.type ?? 'runtime',
@@ -239,19 +295,20 @@ function AgentResourceFormContent({
       systemPrompt,
       skills:
         capabilityMode === 'manual'
-          ? !capabilitiesActive && detail
-            ? detail.skills
-            : availableSkills
-                .filter(skill => effectiveSelectedSkillIds.has(skill.id))
+          ? [
+              ...retainedSkills,
+              ...availableSkills
+                .filter(skill => effectiveSelectedSkillIds.has(skillId(skill)))
                 .map(skill => ({
                   skillId: skill.id,
                   name: skill.name,
                   namespace: skill.namespace || 'default',
                   isPublic: skill.is_public,
-                }))
+                })),
+            ]
           : [],
       plugins:
-        capabilityMode === 'manual' && runtime === 'Codex'
+        capabilityMode === 'manual' && supportsPlugins
           ? availablePlugins
               .filter(plugin => effectiveSelectedPluginSet.has(plugin.id))
               .map(agentPluginBinding)
@@ -273,11 +330,12 @@ function AgentResourceFormContent({
     } catch (cause) {
       if (!saveOperation.owns(token)) return
       setError(
-        cause instanceof Error
-          ? cause.message
-          : editing
-            ? t('workbench.agent_editor_save_failed', '保存智能体失败')
-            : t('workbench.agent_creator_create_failed', '创建智能体失败')
+        formatOperationError(
+          cause,
+          editing
+            ? t('workbench.agent_editor_save_failed')
+            : t('workbench.agent_creator_create_failed')
+        )
       )
     } finally {
       saveOperation.finish(token)
@@ -287,13 +345,67 @@ function AgentResourceFormContent({
   const busy = saving || loadingDetail
   // A Shell this form cannot represent must not be silently rewritten on save.
   const unsupportedRuntime = Boolean(detail && !detail.runtime)
-
-  const formError = error || detailLoadError
+  // Older definitions can name a model without an explicit routing policy.
+  // Describe the stored binding without rewriting it as a new policy on save.
+  const savedRouting = detail && !routing.changed
+  const deviceSummary =
+    executionPolicy?.mode === 'user_select' || (savedRouting && !executionPolicy)
+      ? copy.delegateChoice
+      : runtimeSettings.environment.value
+  const modelSummary =
+    modelPolicy?.mode === 'user_select'
+      ? copy.delegateChoice
+      : savedRouting && !modelPolicy
+        ? detail.model.name || copy.delegateChoice
+        : runtimeSettings.model.value
+  const fixedDevice = routing.executionPolicy?.mode === 'fixed'
+  const fixedModel = routing.modelPolicy?.mode === 'fixed'
+  const routingHint = fixedDevice
+    ? fixedModel
+      ? copy.fixedBoth
+      : copy.fixedDevice
+    : fixedModel
+      ? copy.fixedModel
+      : runtimeChoice
+        ? copy.runtimeChoice
+        : savedRouting
+          ? copy.savedBinding
+          : undefined
+  const pluginConflict = !supportsPlugins && promptCapabilities.pluginIds.size > 0
+  const pluginRemoval = !supportsPlugins && selectedPluginIds.length > 0
+  const prompt = {
+    label: copy.instructions,
+    onChange: setSystemPrompt,
+    placeholder: copy.instructionsPlaceholder,
+    testId: 'wework-agent-system-prompt',
+    value: systemPrompt,
+  }
+  const followDevice = capabilityMode === 'follow_device'
+  const skillCount = effectiveSelectedSkillIds.size + retainedSkills.length
+  const pluginCount = supportsPlugins ? effectiveSelectedPluginSet.size : 0
 
   return (
     <AgentFormDialog
-      onAdvancedOpen={() => setCapabilitiesActive(true)}
-      runtimeSettings={runtimeSettings}
+      onAdvancedOpen={() => {
+        setCapabilitiesActive(true)
+        setPreviewActive(true)
+      }}
+      runtimeSettings={
+        editing
+          ? {
+              ...runtimeSettings,
+              label: `${copy.runtime} · ${runtimeProvider.label}`,
+              environment: {
+                ...runtimeSettings.environment,
+                label: t('workbench.project_automation_device'),
+                value: deviceSummary,
+              },
+              model: { ...runtimeSettings.model, value: modelSummary },
+              hint: routingHint,
+              error: routing.valid ? routing.error : runtimeSettings.error,
+            }
+          : undefined
+      }
       advanced={
         <>
           {unsupportedRuntime ? (
@@ -309,54 +421,88 @@ function AgentResourceFormContent({
               {` (${detail?.shellName || 'unknown'})`}
             </p>
           ) : null}
+          {pluginConflict || pluginRemoval ? (
+            <p
+              className="text-sm text-destructive"
+              role="alert"
+              data-testid="wework-agent-plugin-warning"
+            >
+              {pluginConflict ? copy.pluginConflict : copy.pluginsRemoved}
+            </p>
+          ) : null}
         </>
       }
       advancedSummary={{
-        description:
-          capabilityMode === 'follow_device'
-            ? t(
-                'workbench.agent_creator_follow_device_description',
-                '运行时自动使用执行设备上当前用户已有的插件、Skill、MCP 和本地操作能力。'
-              )
-            : t(
-                'workbench.agent_creator_manual_description',
-                '将所选插件、Skill 和 MCP 保存到智能体，运行前自动同步到执行设备。'
-              ),
-        title:
-          capabilityMode === 'follow_device'
-            ? t('workbench.agent_creator_follow_device_summary', '使用环境能力')
-            : t('workbench.agent_creator_manual_summary', '自定义能力'),
+        description: followDevice ? copy.followHint : copy.manualHint,
+        title: followDevice
+          ? copy.follow
+          : `${copy.manual} · ${t('workbench.skills_tab')} ${skillCount} · ${t('workbench.agent_creator_plugins')} ${pluginCount}`,
       }}
       busy={busy}
       capabilities={
         capabilityMode === 'manual' ? (
           <AgentCapabilitiesSelector
             busy={busy}
-            collapsible={false}
             loadingPlugins={loadingPlugins}
             loadingSkills={loadingSkills}
-            onPluginChange={(pluginId, selected) =>
+            onPluginChange={(pluginId, selected) => {
+              setCapabilityMode('manual')
               setSelectedPluginIds(current =>
                 selected ? [...current, pluginId] : current.filter(id => id !== pluginId)
               )
-            }
-            onSkillChange={(skill, selected) =>
-              setSelectedSkillIds(current =>
-                selected ? [...current, skill.id] : current.filter(skillId => skillId !== skill.id)
-              )
-            }
+            }}
+            onSkillChange={(skill, selected) => {
+              setCapabilityMode('manual')
+              setSkillSelection(current => {
+                const ids = current ?? savedSkills.selected
+                return selected ? [...ids, skill.id] : ids.filter(id => id !== skill.id)
+              })
+            }}
+            retry={{
+              label: t('workbench.retry'),
+              skills: skillsResource.reload,
+              plugins: pluginsResource?.reload,
+            }}
             pluginError={pluginLoadError}
-            pluginsEnabled={runtime === 'Codex'}
+            pluginsEnabled={supportsPlugins}
             plugins={availablePlugins}
             selectedPluginIds={effectiveSelectedPluginSet}
-            selectedSkillKeys={new Set([...effectiveSelectedSkillIds].map(String))}
+            selectedSkillKeys={effectiveSelectedSkillIds}
             requiredPluginIds={promptCapabilities.pluginIds}
             requiredSkillKeys={new Set([...promptCapabilities.skillIds].map(String))}
             skillError={skillLoadError}
-            skillKey={skill => String(skill.id)}
+            skillHint={
+              skillSnapshot.status === 'ready' && retainedSkills.length ? (
+                <>
+                  <p>{copy.retainedSkills}</p>
+                  {retainedSkills.map(skill => (
+                    <div key={skill.name} className="flex min-w-0 items-center gap-2">
+                      <span className="flex-1 truncate">{skill.name}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid={`wework-agent-retained-skill-remove-${skill.name}`}
+                        disabled={saving || promptCapabilities.retainedSkillNames.has(skill.name)}
+                        title={
+                          promptCapabilities.retainedSkillNames.has(skill.name)
+                            ? copy.referenceRequired
+                            : undefined
+                        }
+                        onClick={() =>
+                          setRemovedSkills(previous => new Set(previous).add(skill.name))
+                        }
+                      >
+                        {t('workbench.agent_creator_remove')}
+                      </Button>
+                    </div>
+                  ))}
+                </>
+              ) : undefined
+            }
+            skillKey={skillId}
             skills={availableSkills}
             testIdPrefix="wework-agent"
-            title={t('workbench.agent_creator_configured_capabilities', '随智能体配置')}
             labels={{
               add: t('workbench.agent_creator_add', '添加'),
               loadingPlugins: t('workbench.agent_creator_plugins_loading', '正在加载插件…'),
@@ -376,16 +522,32 @@ function AgentResourceFormContent({
               sourceLocalCloud: t('workbench.agent_creator_source_local_cloud', '本机与云端'),
               searchPlugins: t('workbench.agent_creator_search_plugins', '搜索插件'),
               searchSkills: t('workbench.agent_creator_search_skills', '搜索 Skill'),
-              skills: 'Skill',
+              skills: t('workbench.skills_tab'),
             }}
           />
         ) : null
       }
       description={
-        editing
-          ? t('workbench.agent_editor_description', '修改执行环境、模型和提示词。')
-          : t('workbench.agent_creator_description', '定义智能体的职责，按需调整运行设置。')
+        detail?.botCount && detail.botCount > 1
+          ? copy.leadOnly
+          : editing
+            ? t('workbench.agent_editor_description', '修改执行环境、模型和提示词。')
+            : t('workbench.agent_creator_description', '定义智能体的职责，按需调整运行设置。')
       }
+      introduction={{
+        label: copy.introduction,
+        value: description,
+        placeholder: copy.introHint,
+        onChange: setDescription,
+        testId: 'wework-agent-description',
+      }}
+      category={{
+        label: copy.category,
+        value: category,
+        options: Object.entries(copy.categories).map(([value, label]) => ({ value, label })),
+        onChange: setCategory,
+        testId: 'wework-agent-category',
+      }}
       displayName={{
         label: t('workbench.agent_creator_display_name', '智能体名称'),
         onChange: setDisplayName,
@@ -393,13 +555,19 @@ function AgentResourceFormContent({
         testId: 'wework-agent-display-name',
         value: displayName,
       }}
-      error={formError}
+      error={error || detailLoadError}
+      retry={
+        detailLoadError && detailResource
+          ? { label: t('workbench.retry'), onClick: detailResource.reload }
+          : undefined
+      }
       capabilityMode={
         <AgentCapabilityModeSelector
           busy={busy}
           capabilityItems={deviceState.capabilityItems}
           capabilitySummary={deviceState.capabilitySummary}
           currentDevice={deviceState.currentDevice}
+          followDisabledHint={hasReferences ? copy.referenceRequired : undefined}
           labels={{
             devicePreviewHint: t(
               'workbench.agent_creator_device_preview_hint',
@@ -410,24 +578,15 @@ function AgentResourceFormContent({
               'workbench.agent_creator_device_preview_unavailable',
               '将在任务运行时读取设备能力'
             ),
-            followDescription: t(
-              'workbench.agent_creator_follow_device_description',
-              '运行时自动使用执行设备上当前用户已有的插件、Skill、MCP 和本地操作能力。'
-            ),
-            followTitle: t('workbench.agent_creator_follow_device_title', '跟随运行设备（推荐）'),
+            followDescription: copy.followHint,
+            followTitle: copy.follow,
             loadingCapabilities: t(
               'workbench.agent_creator_loading_device_capabilities',
               '正在读取设备能力…'
             ),
-            manualDescription: t(
-              'workbench.agent_creator_manual_description',
-              '将所选插件、Skill 和 MCP 保存到智能体，运行前自动同步到执行设备。'
-            ),
-            manualReady: t(
-              'workbench.agent_creator_manual_ready',
-              '系统会确保执行设备具备以下能力后再开始任务。'
-            ),
-            manualTitle: t('workbench.agent_creator_manual_title', '固定智能体能力'),
+            manualDescription: copy.manualHint,
+            manualReady: copy.manualHint,
+            manualTitle: copy.manual,
             title: t('workbench.agent_creator_capability_source', '能力来源'),
           }}
           loadingCapabilities={deviceState.loading}
@@ -437,7 +596,8 @@ function AgentResourceFormContent({
         />
       }
       labels={{
-        advanced: t('workbench.agent_creator_advanced', '高级设置'),
+        profile: copy.profile,
+        advanced: copy.tools,
         advancedDescription: t(
           'workbench.agent_creator_advanced_description',
           'MCP 与其他运行参数'
@@ -460,18 +620,53 @@ function AgentResourceFormContent({
           : undefined
       }
       executionControl={
-        <AgentEnvironmentFields
-          routing={routing}
-          disabled={saving || loadingDetail}
-          prefix="wework-agent"
-        />
+        editing ? (
+          <AgentEnvironmentFields
+            routing={routing}
+            disabled={busy}
+            label={t('workbench.project_automation_device')}
+            prefix="wework-agent"
+            fixedOnly={instanceBound}
+          />
+        ) : (
+          <p className="text-sm text-text-secondary">{copy.runtimeChoice}</p>
+        )
       }
+      runtime={{
+        label: t('workbench.agent_creator_runtime'),
+        value: runtime,
+        testId: 'wework-agent-runtime',
+        options: listRuntimeProviders().map(provider => ({
+          value: provider.shellType,
+          label: provider.label,
+        })),
+        onChange: value => {
+          const nextProvider = getRuntimeProviderByShell(value)
+          if (!nextProvider) return
+          if (nextProvider.shellType === runtime) return
+          setRuntime(nextProvider.shellType)
+          if (!editing) return
+          if (
+            nextProvider.capabilities.isInstanceBound &&
+            routing.executionPolicy?.mode !== 'fixed'
+          ) {
+            routing.setExecutionPolicy(null)
+          } else if (!nextProvider.capabilities.isInstanceBound && !routing.executionPolicy) {
+            routing.setExecutionPolicy({ mode: 'project_pool' })
+          }
+          routing.setModelMode('fixed')
+          routing.setModel(null)
+        },
+      }}
       modelControl={
-        <AgentModelFields
-          routing={routing}
-          disabled={saving || loadingDetail}
-          prefix="wework-agent"
-        />
+        editing && (
+          <AgentModelFields
+            routing={routing}
+            selectionOnly={instanceBound}
+            disabled={busy}
+            prefix="wework-agent"
+          />
+        )
       }
       namespace={detail?.namespace ?? selectedNamespace}
       onClose={onClose}
@@ -481,74 +676,50 @@ function AgentResourceFormContent({
           ? {
               label: t('workbench.agent_creator_owner', '保存位置'),
               onChange: setSelectedNamespace,
-              options: ownerOptions.map(option => ({
-                label: option.label,
-                value: option.namespace,
-              })),
+              options: ownerOptions,
               testId: 'wework-agent-owner',
               value: selectedNamespace,
             }
           : undefined
       }
-      ownerLabel={
-        ownerOptions?.find(option => option.namespace === selectedNamespace)?.label ?? workspaceName
-      }
-      prompt={{
-        label: t('workbench.agent_creator_prompt', '提示词'),
-        onChange: value => {
-          setSystemPrompt(value)
-          const references = resolveAgentPromptCapabilityReferences(
-            value,
-            availablePlugins,
-            availableSkills
-          )
-          if (references.pluginIds.size || references.skillIds.size) setCapabilityMode('manual')
-        },
-        placeholder: t(
-          'workbench.agent_creator_prompt_placeholder',
-          '定义智能体职责、约束和输出要求'
-        ),
-        testId: 'wework-agent-system-prompt',
-        value: systemPrompt,
-      }}
+      ownerLabel={workspaceName}
+      prompt={prompt}
       promptEditor={
-        <AgentPromptEditor
-          onFocus={() => setCapabilitiesActive(true)}
-          busy={busy}
-          field={{
-            label: t('workbench.agent_creator_prompt', '提示词'),
-            onChange: value => {
-              setSystemPrompt(value)
-              const references = resolveAgentPromptCapabilityReferences(
-                value,
-                availablePlugins,
-                availableSkills
-              )
-              if (references.pluginIds.size || references.skillIds.size) setCapabilityMode('manual')
-            },
-            placeholder: t(
-              'workbench.agent_creator_prompt_placeholder',
-              '定义智能体职责、约束和输出要求'
-            ),
-            testId: 'wework-agent-system-prompt',
-            value: systemPrompt,
-          }}
-          plugins={availablePlugins}
-          skills={availableSkills}
-          translate={(key, fallback, options) =>
-            String(t(key, { ...options, defaultValue: fallback ?? key }))
-          }
-        />
+        <>
+          <AgentPromptEditor
+            onFocus={() => setCapabilitiesActive(true)}
+            busy={busy}
+            field={prompt}
+            reference={{
+              label: supportsPlugins ? copy.reference : copy.referenceSkill,
+              hint: copy.referenceHint,
+            }}
+            plugins={supportsPlugins ? availablePlugins : EMPTY_PLUGIN_REFS}
+            skills={availableSkills}
+            translate={(key, fallback, options) =>
+              String(t(key, { ...options, defaultValue: fallback ?? key }))
+            }
+          />
+          {detail?.supplementalInstructions && (
+            <div className="mt-3 text-sm">
+              <p className="font-medium">{t('workbench.agent_editor_supplemental_instructions')}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-text-secondary">
+                {detail.supplementalInstructions}
+              </p>
+            </div>
+          )}
+        </>
       }
       saveDisabled={
-        !routing.valid ||
+        !routingReady ||
         unsupportedRuntime ||
+        pluginConflict ||
         (editing && !detail) ||
         (capabilityMode === 'manual' &&
           capabilitiesActive &&
           (loadingSkills ||
-            loadingPlugins ||
-            (editing && Boolean(skillLoadError || pluginLoadError))))
+            (supportsPlugins && loadingPlugins) ||
+            (editing && Boolean(skillLoadError || (supportsPlugins && pluginLoadError)))))
       }
       saveLabel={
         editing

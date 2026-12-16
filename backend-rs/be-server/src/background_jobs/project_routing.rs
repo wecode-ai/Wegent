@@ -28,12 +28,80 @@ struct Grant {
     role: String,
 }
 
+const KIND_DEVICE_COLUMNS: &str =
+    "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.json AS kinds_json";
+
+/// One Source `_device_candidates` row (`runner_routing.py::_device_candidates`).
+#[derive(FromMysqlRow)]
+struct DeviceCandidate {
+    #[mysql(rename = "kinds_id")]
+    id: i64,
+    #[mysql(rename = "kinds_user_id")]
+    user_id: i64,
+    #[mysql(rename = "kinds_json")]
+    json: brz_mysql::Json<Value>,
+}
+
+/// Render Source `_device_candidates`: the authority membership list and the
+/// personal fixed-device branch are inlined so the statement travels as the
+/// Source's text `COM_QUERY`, preserving SQLAlchemy's predicate nesting.
+fn device_candidates_sql(
+    allowed: &BTreeSet<i64>,
+    policy: &Value,
+    user_id: i64,
+    allow_personal: bool,
+) -> String {
+    let fixed = authority::integer(&policy["environment_id"]).unwrap_or_default();
+    let authority = if allowed.is_empty() {
+        // SQLAlchemy renders an empty `in_(set())` as this pair.
+        "kinds.id IN (NULL) AND (1 != 1)".to_owned()
+    } else {
+        format!(
+            "kinds.id IN ({})",
+            allowed
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let authority = if allow_personal && policy["mode"] == "fixed" {
+        format!("({authority} OR kinds.id = {fixed} AND kinds.user_id = {user_id})")
+    } else {
+        authority
+    };
+    let mut sql = format!(
+        "SELECT {KIND_DEVICE_COLUMNS} \nFROM kinds \nWHERE {authority} \
+         AND kinds.kind = 'Device' AND kinds.namespace = 'default' \
+         AND kinds.is_active IS true"
+    );
+    if policy["mode"] == "fixed" {
+        sql.push_str(&format!(" AND kinds.id = {fixed}"));
+    }
+    sql
+}
+
 pub(crate) async fn allowed_devices(
     state: &AppState,
     project_id: &str,
     agent_id: &str,
 ) -> Result<BTreeSet<i64>> {
     allowed_devices_on(&mut &state.mysql, project_id, agent_id).await
+}
+
+pub(crate) async fn allowed_for_route_on(
+    query: &mut impl MysqlQuery,
+    project: &str,
+    agent: &str,
+    route: &Value,
+) -> Result<BTreeSet<i64>> {
+    let offers = crate::loop_item_executions::agent_offer::checked_on(query, project, agent, route)
+        .await?
+        .context("Project resource offer revoked")?;
+    if let Some(device) = offers.device {
+        return Ok(BTreeSet::from([device.resource]));
+    }
+    allowed_devices_on(query, project, agent).await
 }
 
 pub(crate) async fn allowed_devices_on(
@@ -125,11 +193,28 @@ pub(crate) async fn resolve(
         Some(environment) => Some(environment.to_owned()),
         None => issue_binding(state, issue).await?,
     };
+    let offers = if authority::integer(&config["wegent_team_id"]).is_some_and(|id| id > 0)
+        && (source == "user_select" || config["model_policy"]["mode"] == "user_select")
+    {
+        crate::loop_item_executions::agent_offer::offers_on(&mut &state.mysql, project_id, agent_id)
+            .await?
+    } else {
+        Default::default()
+    };
+    let requested = &selection["execution_policy"];
+    let device_offer = offers.device.filter(|device| {
+        source == "user_select"
+            && (!requested.is_object()
+                || requested["mode"] == "user_select"
+                || (requested["mode"] == "fixed"
+                    && device.matches_environment(&requested["environment_id"])))
+    });
     if source == "user_select" {
-        if selection["execution_policy"].is_object()
-            && selection["execution_policy"]["mode"] != "user_select"
-        {
-            policy = selection["execution_policy"].clone();
+        if let Some(offer) = device_offer {
+            policy = json!({"mode":"fixed","environment_id":offer.resource.to_string()});
+            source = "project_agent".into();
+        } else if requested.is_object() && requested["mode"] != "user_select" {
+            policy = requested.clone();
             source = "execution_selection".into();
         } else if automatic {
             bail!(
@@ -166,10 +251,26 @@ pub(crate) async fn resolve(
     if !matches!(policy["mode"].as_str(), Some("project_pool" | "fixed")) {
         bail!("RUNNER_CONFIGURATION_REQUIRED: Invalid environment policy")
     }
-    let allowed = allowed_devices(state, project_id, agent_id).await?;
-    let all:Vec<Device>=state.mysql.fetch_all("SELECT id,user_id,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
+    let allowed = match device_offer {
+        Some(offer) => BTreeSet::from([offer.resource]),
+        None => allowed_devices(state, project_id, agent_id).await?,
+    };
     let fixed = authority::integer(&policy["environment_id"]);
-    let mut candidates: Vec<_> = all
+    let devices: Vec<DeviceCandidate> = if let Some(device) = device_offer {
+        state.mysql.fetch_all(
+            format!("SELECT {KIND_DEVICE_COLUMNS} FROM kinds WHERE kinds.id=? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.is_active=true"),
+            (device.resource, device.owner),
+        ).await?
+    } else {
+        state
+            .mysql
+            .fetch_all(
+                device_candidates_sql(&allowed, &policy, user_id, !automatic),
+                (),
+            )
+            .await?
+    };
+    let mut candidates: Vec<_> = devices
         .into_iter()
         .filter(|device| {
             (allowed.contains(&device.id)
@@ -231,7 +332,15 @@ pub(crate) async fn resolve(
     }
     let model_policy = &config["model_policy"];
     let selected = &selection["model"];
-    let mut model = if model_policy["mode"] == "fixed" {
+    let runtime = config["runtime"].as_str().unwrap_or_default();
+    let model_offer = offers.model.filter(|m| {
+        runtime != "acp"
+            && model_policy["mode"] == "user_select"
+            && (!selected.is_object() || *selected == m.identity(runtime))
+    });
+    let mut model = if let Some(offer) = &model_offer {
+        offer.identity(runtime)
+    } else if model_policy["mode"] == "fixed" {
         if selected.is_object() && identity(selected) != identity(&model_policy["model"]) {
             bail!("RUNNER_MODEL_FIXED: The agent's model is fixed")
         }
@@ -239,16 +348,19 @@ pub(crate) async fn resolve(
     } else {
         selected.clone()
     };
-    if !model.is_object() && !automatic && config["execution_policy"]["mode"] == "fixed" {
+    if device_offer.is_none() && !model.is_object() && !automatic && policy["mode"] == "fixed" {
         let defaults: Vec<_> = candidates
             .iter()
             .map(|device| {
                 device.json.0["spec"]["runnerCatalog"]["models"]
                     .as_array()
                     .and_then(|models| {
-                        models.iter().find(|model| {
+                        let mut defaults = models.iter().filter(|model| {
                             model["runtime"] == config["runtime"] && model["is_default"] == true
-                        })
+                        });
+                        let first = defaults.next()?;
+                        // Different ACP instances can each publish a default.
+                        (config["runtime"] != "acp" || defaults.next().is_none()).then_some(first)
                     })
                     .cloned()
             })
@@ -269,8 +381,12 @@ pub(crate) async fn resolve(
     }
     model = identity(&model);
     if model["source"] == "cloud" {
-        require_cloud_model(state, user_id, &model).await?;
-    } else if model["source"] == "native" && config["execution_policy"]["mode"] != "fixed" {
+        cloud_model_selection(state, user_id, &model, model_offer.as_ref()).await?;
+    } else if device_offer.is_some() {
+        bail!("RUNNER_MODEL_REQUIRED: Select a cloud model for the shared device")
+    } else if (model["source"] == "native" || model["runtime"] == "acp")
+        && policy["mode"] != "fixed"
+    {
         bail!("RUNNER_MODEL_UNAVAILABLE: Local models require a fixed environment")
     }
     candidates.retain(|device| supports(&device.json.0, &model));
@@ -280,6 +396,13 @@ pub(crate) async fn resolve(
         )
     }
     let mut snapshot = json!({"version":1,"execution_policy":policy,"model":model,"source":source,"model_source":if model_policy["mode"]=="fixed"{"agent_fixed"}else if selected.is_object(){"execution_selection"}else{"environment_default"}});
+    if let Some(offer) = device_offer {
+        snapshot["project_device_offer"] = json!(offer.grant.to_string());
+    }
+    if let Some(offer) = model_offer {
+        snapshot["project_model_offer"] = json!(offer.grant.to_string());
+        snapshot["model_source"] = json!("project_agent");
+    }
     if let Some(binding) = recovery_from {
         snapshot["recovery_from_environment_id"] = json!(binding);
     }
@@ -313,7 +436,7 @@ pub(crate) async fn candidates_for_snapshot_on(
     actor: i64,
     automatic: bool,
 ) -> Result<BTreeSet<i64>> {
-    let allowed = allowed_devices_on(query, project, agent).await?;
+    let allowed = allowed_for_route_on(query, project, agent, snapshot).await?;
     let devices:Vec<Device>=query.fetch_all("SELECT id,user_id,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
     Ok(devices
         .into_iter()
@@ -342,7 +465,7 @@ pub(crate) async fn runner_matches_snapshot_on(
     automatic: bool,
     (owner, runner): (i64, &DeviceKindRow),
 ) -> Result<bool> {
-    let allowed = allowed_devices_on(query, project, agent).await?;
+    let allowed = allowed_for_route_on(query, project, agent, snapshot).await?;
     Ok(matches_snapshot(
         &allowed,
         snapshot,
@@ -402,15 +525,6 @@ fn supports(device: &Value, model: &Value) -> bool {
     }
 }
 
-pub(crate) async fn require_cloud_model(
-    state: &AppState,
-    user_id: i64,
-    model: &Value,
-) -> Result<()> {
-    cloud_model_selection(state, user_id, model).await?;
-    Ok(())
-}
-
 /// Resolve the stable model identity for a claimed runner. Cloud credentials
 /// stay behind the gateway, and local credentials stay on the device.
 pub(crate) async fn runner_model_selection(
@@ -418,9 +532,12 @@ pub(crate) async fn runner_model_selection(
     user_id: i64,
     device: &Value,
     model: &Value,
+    offer: Option<&crate::loop_item_executions::agent_offer::ModelOffer>,
 ) -> Result<Option<Value>> {
     if model["source"] == "cloud" {
-        return cloud_model_selection(state, user_id, model).await.map(Some);
+        return cloud_model_selection(state, user_id, model, offer)
+            .await
+            .map(Some);
     }
     Ok(native_model_selection(device, model))
 }
@@ -436,15 +553,28 @@ fn native_model_selection(device: &Value, model: &Value) -> Option<Value> {
     let provider = native["provider"]
         .as_str()
         .filter(|value| !value.is_empty())?;
+    let mut options = json!({"runnerModelProvider": provider});
+    if model["runtime"] == "acp" {
+        options["providerInstanceId"] = json!(provider);
+    }
     Some(json!({
         "model": id,
         "model_type": "runtime",
-        "model_options": {"runnerModelProvider": provider},
+        "model_options": options,
         "account_label": native["account_label"].as_str().unwrap_or_default(),
     }))
 }
 
-async fn cloud_model_selection(state: &AppState, user_id: i64, model: &Value) -> Result<Value> {
+async fn cloud_model_selection(
+    state: &AppState,
+    user_id: i64,
+    model: &Value,
+    offer: Option<&crate::loop_item_executions::agent_offer::ModelOffer>,
+) -> Result<Value> {
+    let user_id = offer.map_or(user_id, |g| i64::from(g.grantor));
+    if model["runtime"] == "acp" {
+        bail!("RUNNER_MODEL_UNAVAILABLE: ACP instances resolve models on the execution device")
+    }
     use crate::llm_proxy::model_config::Protocol;
     let reference = &model["cloud_model"];
     let name = reference["name"]
@@ -462,13 +592,19 @@ async fn cloud_model_selection(state: &AppState, user_id: i64, model: &Value) ->
         .context("Cloud model identity is unavailable")?;
     let owner = authority::integer(&reference["resource_user_id"])
         .context("Cloud model identity is unavailable")?;
-    let config = crate::llm_proxy::resolve_model_config(
+    let (config, _, _) = crate::llm_proxy::resolve_model_config_with_spec(
         &state.llm_model_lookup(),
         &user,
         name,
         model_type,
         namespace,
         owner,
+        offer.map(
+            |g| crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
+                kind_id: g.resource,
+                preferred: None,
+            },
+        ),
     )
     .await
     .map_err(|error| {
@@ -504,6 +640,8 @@ pub(crate) use super::runner_recovery::issue_binding_on;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEVICE_CANDIDATES_SQL: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.json AS kinds_json \nFROM kinds \nWHERE (kinds.id IN (273190, 2561863) OR kinds.id = 930784 AND kinds.user_id = 2) AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active IS true AND kinds.id = 930784";
 
     #[tokio::test]
     async fn personal_snapshot_candidates_recheck_current_owner_without_sharing() {
@@ -665,5 +803,145 @@ mod tests {
             &device,
             &json!({"runtime":"claude_code","source":"cloud"})
         ));
+    }
+
+    #[test]
+    fn acp_selection_preserves_the_instance_for_overlapping_native_model_ids() {
+        let catalog = json!({"spec": {"runnerCatalog": {"models": [
+            {"runtime": "acp", "provider": "antigravity", "model_id": "test", "local_model_id": "a"},
+            {"runtime": "acp", "provider": "acp-opencode", "model_id": "test", "local_model_id": "b"},
+        ]}}});
+        let model = json!({"runtime": "acp", "provider": "acp-opencode", "model_id": "test"});
+        let selected = native_model_selection(&catalog, &model).unwrap();
+        assert_eq!(selected["model"], "b");
+        assert_eq!(
+            selected["model_options"]["providerInstanceId"],
+            "acp-opencode"
+        );
+    }
+
+    #[test]
+    fn device_candidates_select_only_routing_fields_with_authority_checks() {
+        let allowed = BTreeSet::from([273190, 2561863]);
+        let fixed = json!({"mode":"fixed","environment_id":"930784"});
+        assert_eq!(
+            device_candidates_sql(&allowed, &fixed, 2, true),
+            DEVICE_CANDIDATES_SQL
+        );
+        assert!(
+            device_candidates_sql(&allowed, &fixed, 2, false)
+                .contains("WHERE kinds.id IN (273190, 2561863) AND kinds.kind = 'Device'")
+        );
+        assert!(
+            device_candidates_sql(&BTreeSet::new(), &fixed, 2, false)
+                .contains("WHERE kinds.id IN (NULL) AND (1 != 1) AND kinds.kind = 'Device'")
+        );
+        assert!(
+            device_candidates_sql(&allowed, &json!({"mode":"project_pool"}), 2, false)
+                .ends_with("AND kinds.is_active IS true")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_sends_the_device_candidate_statement_to_mysql() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Col};
+        let database = MysqlRows::start_results(|sql| {
+            if sql.contains("anon_1_priority") {
+                let row = vec![("anon_1_priority", Col::I64(2))];
+                return (row.clone(), vec![row]);
+            }
+            if sql.contains("AS workspace_id") {
+                let row = vec![("workspace_id", Col::I64(9))];
+                return (row.clone(), vec![row]);
+            }
+            if sql.contains("FROM resource_members") {
+                let grant = |id: i64| {
+                    vec![
+                        ("resource_id", Col::I64(id)),
+                        ("status", Col::Text("approved".into())),
+                        ("role", Col::Text("Developer".into())),
+                    ]
+                };
+                return (grant(0), vec![grant(273190), grant(2561863)]);
+            }
+            if sql.contains("loop_item_executions") {
+                return (
+                    vec![
+                        ("owner_id", Col::I64(0)),
+                        ("alias", Col::Text(String::new())),
+                    ],
+                    vec![],
+                );
+            }
+            assert!(
+                sql.contains("kinds.id AS kinds_id"),
+                "unexpected query: {sql}"
+            );
+            assert_eq!(sql, DEVICE_CANDIDATES_SQL);
+            let row = vec![
+                ("kinds_id", Col::I64(930784)),
+                ("kinds_user_id", Col::I64(2)),
+                (
+                    "kinds_json",
+                    Col::Text(
+                        r#"{"spec":{"runnerCatalog":{"models":[{"runtime":"codex","provider":"p","model_id":"m"}]}}}"#
+                            .into(),
+                    ),
+                ),
+            ];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let state = crate::app_test_support::app(database.mysql.clone());
+        let issue = Node {
+            id: "issue-1".into(),
+            resource_type: "issue".into(),
+            cloud_project_id: "project".into(),
+            parent_id: String::new(),
+            loop_item_id: String::new(),
+            name: String::new(),
+            project_key: String::new(),
+            next_item_number: 1,
+            local_project_id: 0,
+            assignee_user_id: 0,
+            assignee_team_id: 0,
+            priority: String::new(),
+            title: String::new(),
+            description: String::new(),
+            status: "open".into(),
+            source: String::new(),
+            created_by_user_id: 2,
+            user_id: 2,
+            task_user_id: 0,
+            task_id: String::new(),
+            task_title: String::new(),
+            device_id: String::new(),
+            backend_task_id: 0,
+            assignee_agent_id: String::new(),
+            metadata: brz_mysql::Json(json!({})),
+            due_at: None,
+            version: 1,
+        };
+        let model = json!({"runtime":"codex","provider":"p","model_id":"m","source":"native"});
+        let policy = json!({"mode":"fixed","environment_id":"930784"});
+        let config = json!({
+            "runtime":"codex",
+            "execution_policy": policy.clone(),
+            "model_policy":{"mode":"fixed","model":model.clone()},
+        });
+        let selection = json!({"execution_policy":policy,"model":model});
+        resolve(
+            &state, &config, "", "1", &issue, 2, &selection, false, None, false,
+        )
+        .await
+        .expect("the recorded routing inputs resolve");
+        assert!(
+            database
+                .queries()
+                .iter()
+                .any(|query| query.as_str() == DEVICE_CANDIDATES_SQL),
+            "device statement not sent: {:#?}",
+            database.queries()
+        );
     }
 }

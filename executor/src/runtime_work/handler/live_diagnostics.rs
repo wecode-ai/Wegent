@@ -54,7 +54,7 @@ impl RuntimeWorkRpcHandler {
                         "id": execution.execution_id,
                         "stopRequested": execution.stop_requested,
                         "stopAcknowledged": execution.stop_acknowledged,
-                        "turnId": execution.codex_turn.as_ref().map(|turn| &turn.turn_id),
+                        "turnId": execution.codex_turn.as_ref().map(|turn| &turn.turn.turn_id),
                     })
                 })
             });
@@ -71,7 +71,7 @@ impl RuntimeWorkRpcHandler {
                 items.get(task_id).map(|active| {
                     let pending = active
                         .items
-                        .iter()
+                        .values()
                         .rev()
                         .filter_map(|item| {
                             let data = &item["renderPayload"];

@@ -1,5 +1,6 @@
 import { standInPolicy, standInProjectTags, type StandInRole } from '@/api/personalStandIn'
 import { formatNotificationTime } from '@/features/notifications/notificationTime'
+import { resolveStandInProposal } from '@/features/todo/resolveStandInProposal'
 import { StandInProposalCard } from '@/features/todo/StandInProposalCard'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -36,6 +37,7 @@ export function AssistantHome({
   conversations = [],
   onOpenIssue,
   onOpenConversation,
+  onSelectDevice,
   composerOverride,
 }: AssistantHomeProps) {
   const { t } = useTranslation('collaborationExp')
@@ -281,7 +283,10 @@ export function AssistantHome({
     }
   }
 
-  const resolveProposal = async (accept: boolean) => {
+  const resolveProposal = async (
+    accept: boolean,
+    options?: { discardPartialTransfer?: boolean }
+  ) => {
     if (
       !selectedProposal ||
       !active ||
@@ -301,16 +306,22 @@ export function AssistantHome({
     }
     setResolving(true)
     try {
-      await services.standInApi.resolveProposal(
-        ownerId,
-        source.deviceId,
-        selectedProposal.id,
-        accept
-      )
+      await resolveStandInProposal({
+        api: services.standInApi,
+        userId: ownerId,
+        deviceId: source.deviceId,
+        proposal: selectedProposal,
+        accept,
+        devices: state.devices,
+        onBindPrimaryDevice: onSelectDevice,
+        discardPartialTransfer: options?.discardPartialTransfer,
+        currentPrimaryDeviceId: source.deviceId,
+      })
       setSelectedProposalId(null)
       source.refresh()
       setError(null)
     } catch (cause) {
+      source.refresh()
       setError(getStandInErrorMessage(cause))
     } finally {
       setResolving(false)

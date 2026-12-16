@@ -1,10 +1,10 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import type {
-  LocalCodexPluginApi,
+  RuntimeLocalPluginApi as LocalCodexPluginApi,
   LocalPluginImportCompletion,
   LocalPluginImportIssue,
   LocalPluginImportPreview,
-} from '@/api/local/codexPlugins'
+} from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'

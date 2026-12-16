@@ -38,7 +38,16 @@ import {
   mergeProcessingBlockUpdate,
   replaceAt,
 } from "./runtime-turn-updates";
-import { retainProjectionForTailItem } from "./runtime-turn-projection";
+import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
+import { prependHistory } from './runtime-history-pages'
+import {
+  indexRuntimeHistorySnapshot,
+  independentHistoryTail,
+  retainHistoryForPrepend,
+  type TurnAliasChanges,
+  runtimeConversationTurnAssistantItemIds,
+  runtimeConversationTurnClientUserMessageIds,
+} from './runtime-history-index'
 export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 
@@ -51,9 +60,52 @@ export function hydrateRuntimeConversationTurns(
   actions: RuntimePaneMessageAction[],
   actionsAlreadyApplied = false,
   supersededTurnIds: readonly string[] = [],
+  onPrepend?: (changed: RuntimeConversationTurn[]) => void
+): RuntimeConversationTurn[] {
+  if (snapshot.length && actions.length === 0 && supersededTurnIds.length === 0) {
+    const tail = independentHistoryTail(local, snapshot)
+    if (tail) {
+      // The page may end inside the first loaded turn. Use the same
+      // reconciliation for that boundary, including native item ordering.
+      const prefix = reconcileTurns([local[0]], snapshot, [], true, [])
+      const next = prependHistory(prefix, local, 1)
+      retainHistoryForPrepend(next, prefix, tail)
+      retainProjectionForPrepend(local, next, prefix)
+      onPrepend?.(prefix)
+      return next
+    }
+  }
+  const turns = reconcileTurns(local, snapshot, actions, actionsAlreadyApplied, supersededTurnIds)
+  if (!supersededTurnIds.length) indexRuntimeHistorySnapshot(turns, local)
+  return turns
+}
+
+function reconcileTurns(
+  local: RuntimeConversationTurn[],
+  snapshot: RuntimeConversationTurn[],
+  actions: RuntimePaneMessageAction[],
+  actionsAlreadyApplied: boolean,
+  supersededTurnIds: readonly string[]
 ): RuntimeConversationTurn[] {
   const superseded = new Set(supersededTurnIds);
-  local = local.filter((turn) => !turn.id || !superseded.has(turn.id));
+  if (superseded.size) local = local.filter(turn => !turn.id || !superseded.has(turn.id))
+  const discardedItemsByTurn = new Map<string, Set<string>>();
+  for (const action of actions) {
+    if (action.type !== "assistant_items_discarded") continue;
+    const discarded =
+      discardedItemsByTurn.get(action.subtaskId) ?? new Set<string>();
+    for (const id of action.itemIds) discarded.add(id);
+    discardedItemsByTurn.set(action.subtaskId, discarded);
+  }
+  if (discardedItemsByTurn.size > 0) {
+    // This read may have started before the retry discarded its provisional text.
+    snapshot = snapshot.map((turn) => {
+      const discarded = turn.id && discardedItemsByTurn.get(turn.id);
+      if (!discarded) return turn;
+      const items = turn.items.filter((item) => !discarded.has(item.id));
+      return items.length === turn.items.length ? turn : { ...turn, items };
+    });
+  }
   const localIds = new Set(local.map((turn) => turn.id));
   const localUserIds = new Set<string>();
   const boundUserIds = new Set<string>();
@@ -109,12 +161,14 @@ export function hydrateRuntimeConversationTurns(
   const updatedTextIds = new Set<string>();
   const recoveringTurnIds = new Set<string>();
   for (const action of actions) {
-    // A block delivered before a missing start is restored could not attach
-    // to the local turn. Reapply it only to an active turn supplied by history.
+    // Events delivered before a missing start is restored could not attach
+    // to the local turn. Replay them in order on the active turn from history.
     if (!actionsAlreadyApplied) {
       observed = reduceRuntimeConversationTurns(observed, action);
     } else if (
-      (action.type === "block_created" || action.type === "block_updated") &&
+      (action.type === "block_created" ||
+        action.type === "block_updated" ||
+        action.type === "assistant_items_discarded") &&
       action.subtaskId
     ) {
       const recovered = recoveredById.get(action.subtaskId);
@@ -163,34 +217,37 @@ export function hydrateRuntimeConversationTurns(
             recoveringTurnIds,
           ),
         );
-  return mergeRuntimeConversationTurns(observed, reconciledSnapshot)
-    .filter((turn) => !turn.id || !superseded.has(turn.id))
-    .map((turn) => {
-      const latest = observedByTurn.get(turn.id);
-      if (!latest || updatedTextIds.size === 0) return turn;
-      const latestItems = new Map(latest.items.map((item) => [item.id, item]));
-      return {
-        ...turn,
-        items: turn.items.map((item) => {
-          const live = latestItems.get(item.id);
-          if (
-            item.type !== "assistant_text" ||
-            live?.type !== "assistant_text" ||
-            !updatedTextIds.has(item.id)
-          )
-            return item;
-          // Text deltas are append-only. A native snapshot may already include a received delta,
-          // or even a suffix whose notification has not arrived; keep that complete prefix.
-          return item.content.startsWith(live.content)
-            ? item
-            : {
-                ...item,
-                content: live.content,
-                streamTextOffset: live.streamTextOffset,
-              };
-        }),
-      };
-    });
+  const merged = mergeRuntimeConversationTurns(observed, reconciledSnapshot)
+  const ordered = superseded.size
+    ? merged.filter(turn => !turn.id || !superseded.has(turn.id))
+    : merged
+  if (!updatedTextIds.size) return ordered
+  return ordered.map(turn => {
+    const latest = observedByTurn.get(turn.id)
+    if (!latest) return turn
+    const latestItems = new Map(latest.items.map(item => [item.id, item]))
+    return {
+      ...turn,
+      items: turn.items.map(item => {
+        const live = latestItems.get(item.id)
+        if (
+          item.type !== 'assistant_text' ||
+          live?.type !== 'assistant_text' ||
+          !updatedTextIds.has(item.id)
+        )
+          return item
+        // Text deltas are append-only. A native snapshot may already include a received delta,
+        // or even a suffix whose notification has not arrived; keep that complete prefix.
+        return item.content.startsWith(live.content)
+          ? item
+          : {
+              ...item,
+              content: live.content,
+              streamTextOffset: live.streamTextOffset,
+            }
+      }),
+    }
+  })
 }
 
 function preserveLiveClassifications(
@@ -226,7 +283,7 @@ function preserveLiveClassifications(
       items =
         live.id !== previousId && items.some((item) => item.id === live.id)
           ? items.filter((item) => item.id !== previousId)
-          : replaceAssistantTextWithBlock(items, previousId, live.block);
+          : replaceAssistantTextWithBlock(items, previousId, live.block)
     }
     return items === turn.items ? turn : { ...turn, items };
   });
@@ -263,6 +320,7 @@ export function mergeRuntimeConversationTurns(
   snapshotTurns: RuntimeConversationTurn[],
 ): RuntimeConversationTurn[] {
   if (snapshotTurns.length === 0) return localTurns;
+  if (!localTurns.length) return orderRuntimeConversationTurns(snapshotTurns)
   const localIndexByTurnId = new Map(
     localTurns.flatMap((turn, index) =>
       turn.id === null ? [] : [[turn.id, index] as const],
@@ -381,38 +439,10 @@ export function uniqueSnapshotIndexByAssistantItemId(
   return indexes;
 }
 
-export function runtimeConversationTurnClientUserMessageIds(
-  turn: RuntimeConversationTurn,
-): string[] {
-  return Array.from(
-    new Set([
-      ...(turn.clientUserMessageId ? [turn.clientUserMessageId] : []),
-      ...turn.items.flatMap((item) =>
-        item.type === "user_message" ? [item.id, item.message.id] : [],
-      ),
-    ]),
-  );
-}
-
-export function runtimeConversationTurnAssistantItemIds(
-  turn: RuntimeConversationTurn,
-): string[] {
-  // Interaction ids are turn-scoped; child agents can be resumed across turns.
-  // Neither identity establishes that two native/runtime turns are aliases.
-  return turn.items.flatMap((item) =>
-    item.type === "user_message" ||
-    (item.type === "block" &&
-      (item.block.type === "subagent" ||
-        (item.block.type === "tool" &&
-          item.block.toolName === "request_user_input")))
-      ? []
-      : [item.id],
-  );
-}
-
 function applyRuntimeBlockSnapshot(
   turn: RuntimeConversationTurn,
   block: ProcessingBlock,
+  edits: TurnAliasChanges,
   replaceAssistantTextItemId?: string,
 ): RuntimeConversationTurn {
   const currentItems = isRuntimeReconnectingBlock(block)
@@ -423,10 +453,11 @@ function applyRuntimeBlockSnapshot(
     replaceAssistantTextItemId,
     block,
     turn.status,
+    edits,
   );
   return {
     ...turn,
-    ...boundVisibleRuntimeProcessingBlocks(turn, items),
+    ...boundVisibleRuntimeProcessingBlocks(turn, items, edits),
     ...(!block.parentToolUseId &&
       !(block.type === "subagent" && block.agentThreadId) &&
       !isTerminalProcessingBlockStatus(block.status) && {
@@ -443,7 +474,7 @@ function applyRuntimeBlockSnapshot(
         : block.type === "text" || block.type === "plan"
           ? undefined
           : turn.streamingThinkingContent,
-  };
+  }
 }
 
 export function reduceRuntimeConversationTurns(
@@ -460,16 +491,19 @@ export function reduceRuntimeConversationTurns(
     case "assistant_bound":
       return bindAssistantTurn(turns, action);
     case "assistant_chunk":
-      return updateTurn(turns, action.subtaskId, (turn) => {
+      return updateTurn(turns, action.subtaskId, (turn, edits) => {
         const settledItems = hasAssistantChunkProgress(action)
           ? settleRuntimeReconnectingBlocks(turn.items)
           : turn.items;
-        let items = upsertReasoningChunk(
+        const reasoning = upsertReasoningChunk(
           settledItems,
           action.subtaskId,
           action.reasoningChunk,
+          edits,
         );
-        items = upsertBlocks(items, action.blocks);
+        let items = action.blocks?.length
+          ? upsertBlocks(reasoning, action.blocks, edits)
+          : reasoning
         const previousTail = turn.items.at(-1);
         const replacesTailText =
           items === turn.items &&
@@ -489,6 +523,7 @@ export function reduceRuntimeConversationTurns(
               action.content,
               action.contentMode,
               action.offset,
+              edits,
             );
           } else {
             console.warn(
@@ -501,7 +536,7 @@ export function reduceRuntimeConversationTurns(
         }
         const next: RuntimeConversationTurn = {
           ...turn,
-          ...boundVisibleRuntimeProcessingBlocks(turn, items),
+          ...boundVisibleRuntimeProcessingBlocks(turn, items, edits),
           status: isUnsettledTurnStatus(turn.status)
             ? "streaming"
             : turn.status,
@@ -522,24 +557,40 @@ export function reduceRuntimeConversationTurns(
         ) {
           retainProjectionForTailItem(turn, next);
         }
-        return next;
+        return next
       });
+    case "assistant_items_discarded": {
+      const discarded = new Set(action.itemIds);
+      return updateTurn(
+        turns,
+        action.subtaskId,
+        (turn, edits) => {
+          const items = turn.items.filter(item => {
+            if (!discarded.has(item.id)) return true
+            edits.record(item)
+            return false
+          })
+          return items.length === turn.items.length ? turn : { ...turn, items };
+        },
+        true,
+      );
+    }
     case "assistant_done":
-      return updateTurn(turns, action.subtaskId, (turn) => {
+      return updateTurn(turns, action.subtaskId, (turn, edits) => {
+        const settled = settleRuntimeReconnectingBlocks(turn.items)
+        const blocks = action.blocks?.length
+          ? upsertBlocks(settled, action.blocks, edits)
+          : settled
         const items = applyCompletedAssistantContent(
-          settleProcessingBlocks(
-            upsertBlocks(
-              settleRuntimeReconnectingBlocks(turn.items),
-              action.blocks,
-            ),
-          ),
+          settleProcessingBlocks(blocks),
           turn.id,
           action.itemId,
           action.content,
+          edits,
         );
         return {
           ...turn,
-          ...boundVisibleRuntimeProcessingBlocks(turn, items),
+          ...boundVisibleRuntimeProcessingBlocks(turn, items, edits),
           status: "done",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
@@ -547,7 +598,7 @@ export function reduceRuntimeConversationTurns(
           error: undefined,
           errorType: undefined,
           errorInfo: undefined,
-        };
+        }
       });
     case "assistant_cancelled":
       return updateTurn(turns, action.subtaskId, (turn) => {
@@ -579,14 +630,14 @@ export function reduceRuntimeConversationTurns(
         fileChanges: action.fileChanges,
       }));
     case "block_created":
-      return updateTurn(turns, action.subtaskId, (turn) =>
-        applyRuntimeBlockSnapshot(turn, action.block, action.replaceAssistantTextItemId),
+      return updateTurn(turns, action.subtaskId, (turn, edits) =>
+        applyRuntimeBlockSnapshot(turn, action.block, edits, action.replaceAssistantTextItemId),
       );
     case "block_updated": {
-      const update = (previous: RuntimeConversationTurn) => {
+      const update = (previous: RuntimeConversationTurn, edits: TurnAliasChanges) => {
         const snapshot =
           previous.status === "cancelled" ? undefined : action.snapshotBlock;
-        const turn = snapshot ? applyRuntimeBlockSnapshot(previous, snapshot) : previous;
+        const turn = snapshot ? applyRuntimeBlockSnapshot(previous, snapshot, edits) : previous
         const blockIndex = turn.items.findIndex(
           (item) => item.type === "block" && item.id === action.blockId,
         );
@@ -701,28 +752,22 @@ export function appendRuntimeConversationGuidance(
           }
         : turn,
     );
-  return updateTurn(withoutOptimisticDuplicate, turnId, (turn) => {
+  return updateTurn(withoutOptimisticDuplicate, turnId, (turn, edits) => {
     const existingIndex = turn.items.findIndex(
       (item) => item.type === "user_message" && item.id === guidance.id,
     );
-    if (existingIndex >= 0) {
-      return {
-        ...turn,
-        items: replaceAt(turn.items, existingIndex, {
-          id: guidance.id,
-          type: "user_message",
-          message: { ...guidance, subtaskId: turnId, turnId },
-        }),
-      };
-    }
     const userItem: RuntimeConversationItem = {
       id: guidance.id,
       type: "user_message",
       message: { ...guidance, subtaskId: turnId, turnId },
     };
+    edits.record(turn.items[existingIndex], userItem)
     return {
       ...turn,
-      items: [...turn.items, userItem],
+      items:
+        existingIndex < 0
+          ? [...turn.items, userItem]
+          : replaceAt(turn.items, existingIndex, userItem),
     };
   });
 }

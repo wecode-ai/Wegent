@@ -476,3 +476,347 @@ def test_resume_checks_human_delivery_instead_of_the_original_queued_card(
         with pytest.raises(HTTPException) as caught:
             report(s, values)
         assert caught.value.status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["decision", "batch"])
+async def test_cp15_manager_review_continues_only_as_the_admitted_commenter(
+    group_scenario, monkeypatch, handoff: str
+):
+    import json
+    from types import SimpleNamespace
+
+    from app.models.kind import Kind
+    from app.models.loop_item_execution import LoopItemExecution
+    from app.services.collaboration_manager_decisions import (
+        apply_collaboration_manager_decision,
+    )
+    from app.services.issue_coordination import coordination_activity
+    from app.services.loop_item_executions.runtime_identity import (
+        execution_runtime_turn_id,
+    )
+    from app.services.project_chat.comment_execution import execute_comment
+    from tests.services.test_project_comment_execution import comment
+
+    s = group_scenario
+    intent = s.execution.execution_intent
+    origin = intent["origin_context"]
+    origin["dispatch_protocol_version"] = 2
+    group = origin["collaboration_group"]
+    group["members"] = [{"kind": "human", "id": str(s.member.id)}]
+    record = s.db.get(Kind, int(group["id"]))
+    record.json = {**record.json, "spec": group}
+    s.execution.execution_payload = json.dumps(intent)
+    s.issue.sequence_number = 1
+    s.issue.priority = "none"
+    s.execution.termination_reason = "manager_status_decision"
+    root = coordination_activity(
+        s.db, s.issue, origin["dispatch_id"], origin["collaboration_group"]
+    )
+    root.status = "completed"
+    root.metadata_json = {
+        **root.metadata_json,
+        "final_decision": {
+            "comment_id": s.root.id,
+            "response": {"item": {"status": "in_review"}},
+        },
+    }
+    s.db.commit()
+    request = comment(s, text="Continue")
+    result = await execute_comment(s.db, user_id=s.member.id, request=request)
+    reply = s.db.get(LoopItemExecution, result[0].metadata["execution_id"])
+    # Rust Socket.IO assigns a separate queue scope for each admitted comment.
+    reply.execution_scope = f"comment:{request.trigger_message_id}"
+    reply.status = "running"
+    reply.runtime_device_id = s.execution.runtime_device_id
+    s.db.commit()
+
+    def decide(actor: int, execution_id: int, turn: str) -> None:
+        apply_collaboration_manager_decision(
+            s.db,
+            project_id=s.project.id,
+            item_id=s.issue.id,
+            user_id=actor,
+            dispatch_id=origin["dispatch_id"],
+            manager_agent_id=s.agent.id,
+            idempotency_key=f"approved-{execution_id}",
+            target_status="in_progress",
+            reason="Review accepted",
+            comment="Continuing",
+            manager_turn_id=turn,
+            manager_runtime_task_id=reply.runtime_task_id,
+            request=SimpleNamespace(
+                state=SimpleNamespace(
+                    execution_task_id=0,
+                    execution_subtask_id=0,
+                    device_manager_execution_id=execution_id,
+                )
+            ),
+        )
+
+    turn = execution_runtime_turn_id(reply)
+    for actor, execution_id, candidate in (
+        (s.member.id, s.execution.id, turn),
+        (s.owner.id, reply.id, turn),
+        (s.member.id, reply.id, "wrong-turn"),
+    ):
+        with pytest.raises(HTTPException) as denied:
+            decide(actor, execution_id, candidate)
+        assert denied.value.status_code == 403
+    for field, value in (
+        ("runtime_device_id", "other"),
+        ("cloud_project_id", "other"),
+        ("status", "completed"),
+    ):
+        setattr(reply, field, value)
+        s.db.flush()
+        with pytest.raises(HTTPException) as denied:
+            decide(s.member.id, reply.id, turn)
+        assert denied.value.status_code == 403
+        s.db.rollback()
+    assert s.issue.status == "in_review"
+    decide(s.member.id, reply.id, turn)
+    assert s.issue.status == "in_progress"
+    assert root.status == "active"
+    assert root.metadata_json["manager_reply_execution_id"] == reply.id
+    assert s.execution.status == "completed"
+    assert reply.assigner_user_id == s.member.id
+    with pytest.raises(HTTPException) as stale:
+        decide(s.owner.id, s.execution.id, turn)
+    assert stale.value.status_code == 403
+
+    # Same-turn retries replay the original receipt. A later review gets its own.
+    receipt = root.metadata_json["progress_decision"]
+    decide(s.member.id, reply.id, turn)
+    assert root.metadata_json["progress_decision"] == receipt
+    reply.status = "completed"
+    s.issue.status = "in_review"
+    root.status = "completed"
+    root.metadata_json = {
+        **root.metadata_json,
+        "final_decision": {
+            "comment_id": receipt["comment_id"],
+            "response": {"item": {"status": "in_review"}},
+        },
+    }
+    s.db.commit()
+    newer_request = comment(s, text="Continue after additional review")
+    result = await execute_comment(s.db, user_id=s.member.id, request=newer_request)
+    newer = s.db.get(LoopItemExecution, result[0].metadata["execution_id"])
+    newer.execution_scope = f"comment:{newer_request.trigger_message_id}"
+    newer.runtime_device_id = s.execution.runtime_device_id
+    newer.status = "running"
+    s.db.commit()
+    decide(s.member.id, newer.id, execution_runtime_turn_id(newer))
+    assert root.metadata_json["progress_decision"]["digest"] != receipt["digest"]
+    reply.status = "running"
+    s.db.flush()
+    with pytest.raises(HTTPException) as late:
+        decide(s.member.id, reply.id, turn)
+    assert late.value.status_code == 409
+    assert root.metadata_json["manager_reply_execution_id"] == newer.id
+
+    # Automatic handoff is signed for this reply and the exact finished batch.
+    _verify_reply_handoff(s, newer, root, monkeypatch, handoff)
+
+
+def _verify_reply_handoff(s, reply, root, monkeypatch, handoff: str) -> None:
+    import hashlib
+
+    from app.services.auth import verify_task_token
+    from app.services.issue_coordination import authorize_manager_turn
+    from tests.services.test_project_group_comment_execution import activity
+
+    batch = activity(
+        s,
+        "review-batch",
+        activity_type="manager_assignment",
+        coordination_round_id="review-round",
+        dispatch_assignments=[{"status": "completed"}],
+        manager_runtime_task_id=reply.runtime_task_id,
+        manager_reply_execution_id=reply.id,
+    )
+    root.metadata_json = {**root.metadata_json, "last_batch": batch.message_id}
+    reply.status = "completed"
+    reply.execution_device_id = s.execution.runtime_device_id
+    s.db.commit()
+    monkeypatch.setattr(
+        loop_item_execution_service,
+        "build_executor_runtime_payload",
+        lambda *args, **kwargs: {
+            "executionRequest": {
+                "user_id": s.owner.id,
+                "user_name": s.owner.user_name,
+            },
+            "runtimeHandle": {"collaborationMemberRuntimeProfiles": []},
+        },
+    )
+    values = LoopItemExecutionManagerStatus(
+        role="manager",
+        loop_item_id=s.issue.id,
+        dispatch_id="group-dispatch-1",
+        round_id="review-round",
+        runtime_device_id=s.execution.runtime_device_id,
+        runtime_task_id=reply.runtime_task_id,
+        refresh_runtime_profiles=True,
+    )
+    if handoff == "batch":
+        for status in ("failed", "cancelled"):
+            reply.status = status
+            s.db.flush()
+            with pytest.raises(HTTPException) as rejected:
+                project_collaboration_manager_activity(
+                    s.db,
+                    project_id=s.project.id,
+                    user_id=s.owner.id,
+                    values=values.model_copy(
+                        update={"refresh_runtime_profiles": False}
+                    ),
+                )
+            assert rejected.value.status_code == 409
+        reply.status = "completed"
+        s.db.flush()
+    planning, created, profiles = project_collaboration_manager_activity(
+        s.db, project_id=s.project.id, user_id=s.owner.id, values=values
+    )
+    assert created
+    callback = verify_task_token(profiles["manager_callback_token"])
+    assert callback.user_id == s.member.id
+    assert callback.user_name == s.member.user_name
+    assert callback.device_manager_execution_id == reply.id
+    assert callback.subtask_id == batch.id
+
+    def check_turn(turn: str) -> None:
+        authorize_manager_turn(
+            s.db,
+            root,
+            s.issue,
+            s.execution,
+            user_id=callback.user_id,
+            task_id=callback.task_id,
+            subtask_id=callback.subtask_id,
+            device_execution_id=callback.device_manager_execution_id,
+            runtime_task=reply.runtime_task_id,
+            turn=turn,
+        )
+
+    with pytest.raises(HTTPException) as invalid:
+        check_turn("old-turn")
+    assert invalid.value.status_code == 403
+    turn = hashlib.sha256(b'["group-dispatch-1","review-round"]').hexdigest()
+    check_turn(turn)
+    if handoff == "batch":
+        _verify_batch_replay(s, planning, callback, turn, monkeypatch)
+    else:
+        _verify_planning_completion(s, planning, callback, turn, monkeypatch)
+
+
+def _verify_planning_completion(s, planning, callback, turn, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.services.collaboration_manager_decisions import (
+        apply_collaboration_manager_decision,
+    )
+
+    planning.status = "streaming"
+    planning.metadata_json = {**planning.metadata_json, "run_status": "running"}
+    s.db.commit()
+    pushed = []
+    monkeypatch.setattr(
+        "app.services.collaboration_manager_decisions.push_project_chat_message",
+        pushed.append,
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            execution_task_id=callback.task_id,
+            execution_subtask_id=callback.subtask_id,
+            device_manager_execution_id=callback.device_manager_execution_id,
+        )
+    )
+
+    def finish() -> dict:
+        return apply_collaboration_manager_decision(
+            s.db,
+            project_id=s.project.id,
+            item_id=s.issue.id,
+            user_id=callback.user_id,
+            dispatch_id="group-dispatch-1",
+            manager_agent_id=s.agent.id,
+            idempotency_key="review-ready",
+            target_status="in_review",
+            reason="Review ready",
+            manager_runtime_task_id=planning.runtime_task_id,
+            manager_turn_id=turn,
+            request=request,
+        ).response
+
+    with patch.object(s.db, "commit", side_effect=RuntimeError("commit failed")):
+        with pytest.raises(RuntimeError, match="commit failed"):
+            finish()
+    s.db.rollback()
+    assert not pushed
+    assert planning.status == "streaming"
+
+    receipt = finish()
+    assert planning.status == "completed"
+    assert planning.metadata_json["run_status"] == "succeeded"
+    assert planning.metadata_json["runtime_turn_id"] == turn
+    assert finish() == receipt
+    assert len(pushed) == 1
+    assert pushed[0]["messageId"] == planning.message_id
+    assert pushed[0]["status"] == "completed"
+
+
+def _verify_batch_replay(s, planning, callback, turn, monkeypatch) -> None:
+    from app.api.endpoints.loop_item_executions import admit_collaboration_batch
+    from app.schemas.project_chat import (
+        LoopItemExecutionBatchCreate,
+        LoopItemExecutionBatchItem,
+    )
+
+    pushed = []
+    monkeypatch.setattr(
+        "app.api.endpoints.loop_item_executions.push_project_chat_message",
+        pushed.append,
+    )
+
+    def submit(round_id: str, instructions: str = "Verify") -> dict:
+        values = LoopItemExecutionBatchCreate(
+            loop_item_id=s.issue.id,
+            dispatch_id="group-dispatch-1",
+            round_id=round_id,
+            manager_agent_id=s.agent.id,
+            manager_turn_id=turn,
+            manager_runtime_task_id=planning.runtime_task_id,
+            items=[
+                LoopItemExecutionBatchItem(
+                    assignment_id="review",
+                    title="Review",
+                    instructions=instructions,
+                    assignee_type="human",
+                    assignee_id=str(s.member.id),
+                )
+            ],
+        )
+        return admit_collaboration_batch(
+            s.db,
+            s.project.id,
+            values,
+            s.member,
+            signed_in=False,
+            task_id=callback.task_id,
+            subtask_id=callback.subtask_id,
+            device_manager_execution_id=callback.device_manager_execution_id,
+        )
+
+    receipt = submit("new-batch")
+    assert planning.status == "completed"
+    assert submit("new-batch") == receipt
+    assert len(pushed) == 2
+    with pytest.raises(HTTPException) as changed:
+        submit("new-batch", "Changed")
+    assert changed.value.status_code == 409
+    with pytest.raises(HTTPException) as stale:
+        submit("another-batch")
+    assert stale.value.status_code == 403

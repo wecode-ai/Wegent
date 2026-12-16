@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 
@@ -310,7 +311,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     const { send, setError } = sessionOwner.commands
 
     if (!currentRuntimeTask) {
-      setError('当前对话还没有可压缩的 Codex 线程')
+      setError(i18n.t('workbench.compact_context_not_ready'))
       return false
     }
     const currentTaskIsBusy =
@@ -319,7 +320,10 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
       setError('当前回复进行中，完成后再压缩上下文')
       return false
     }
-    if (currentRuntimeTask.runtime === 'claude_code') {
+    if (
+      resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy.compactMode ===
+      'slash_command'
+    ) {
       return send('/compact')
     }
     return compactRuntimePaneTask(currentRuntimeTask, { onError: setError })
@@ -408,7 +412,8 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     } = sessionOwner.commands
 
     if (
-      currentRuntime !== 'claude_code' ||
+      !resolveRuntimeProvider(currentRuntime).conversationPolicy
+        .resumesGoalWithContinuationMessage ||
       !goal ||
       (goal.status !== 'paused' && goal.status !== 'blocked')
     ) {

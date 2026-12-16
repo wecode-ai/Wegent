@@ -232,4 +232,71 @@ test.describe('Task member access through Rust routes', () => {
     setTaskMemberState(memberFixture, 'copied')
     await expectTaskHidden(memberApi, taskId)
   })
+
+  test('deletes only the confirmed tasks still in the owned project', async ({ testPrefix }) => {
+    const created = await ownerApi.post<{ id: number }>('/api/projects', {
+      name: `${testPrefix}-bulk-delete`,
+      client_origin: 'frontend',
+    })
+    expect(created.status, 'Create the deletion target project').toBe(201)
+    const projectId = created.data!.id
+    const projectPath = `/api/projects/${projectId}`
+    const scopePath = `${projectPath}/tasks?deletion_scope=ids`
+    const tasks: string[] = []
+    const createTaskInProject = async (title: string): Promise<string> => {
+      const reserved = await ownerApi.post<{ task_id: number }>('/api/tasks')
+      expect(reserved.status, `Reserve task ID for ${title}`).toBe(200)
+      const taskId = String(reserved.data!.task_id)
+      tasks.push(taskId)
+      const task = await ownerApi.post(`/api/tasks/${taskId}`, {
+        prompt: title,
+        team_id: teamId,
+        type: 'offline',
+        task_type: 'code',
+        project_id: projectId,
+        source: 'web',
+      })
+      expect(task.status, `Create ${title}`).toBe(201)
+      return taskId
+    }
+    const deleteBatch = (taskIds: string[]) =>
+      ownerApi.delete('/api/tasks/bulk', { project_id: projectId, task_ids: taskIds })
+
+    try {
+      const archived = await createTaskInProject('Archived project task')
+      const moved = await createTaskInProject('Task moved out of project')
+      expect((await ownerApi.post(`/api/tasks/${archived}/archive`)).status).toBe(200)
+      expect((await memberApi.get(scopePath)).status).toBe(404)
+      const scope = await ownerApi.get<{
+        task_ids: string[]
+        count: number
+      }>(scopePath)
+      expect(scope.status).toBe(200)
+      expect(scope.data?.task_ids.slice().sort()).toEqual([archived, moved].sort())
+      expect(scope.data?.count).toBe(2)
+
+      expect((await ownerApi.delete(`${projectPath}/tasks/${moved}`)).status).toBe(200)
+      const added = await createTaskInProject('Task added after confirmation')
+      const deleted = await deleteBatch(scope.data!.task_ids)
+      expect(deleted.status, 'Delete the confirmed batch').toBe(200)
+      expect(deleted.data).toMatchObject({
+        count: 1,
+        deleted_task_ids: [archived],
+        failed_task_ids: [],
+      })
+      expect((await ownerApi.get(`/api/tasks/${moved}`)).status).toBe(200)
+      expect((await ownerApi.delete(`${projectPath}?require_empty=true`)).status).toBe(409)
+      expect((await ownerApi.get(scopePath)).data).toEqual({
+        task_ids: [added],
+        count: 1,
+      })
+
+      expect((await deleteBatch([added])).status).toBe(200)
+      expect((await ownerApi.delete(`${projectPath}?require_empty=true`)).status).toBe(204)
+      expect((await ownerApi.get(scopePath)).status).toBe(404)
+    } finally {
+      for (const taskId of tasks) await ownerApi.deleteTask(taskId)
+      await ownerApi.delete(projectPath)
+    }
+  })
 })

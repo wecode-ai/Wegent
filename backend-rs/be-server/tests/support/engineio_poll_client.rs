@@ -199,7 +199,7 @@ impl Poller {
 }
 
 /// The Engine.IO OPEN payload's `sid`.
-pub(super) fn open_sid(body: &str) -> io::Result<String> {
+pub(crate) fn open_sid(body: &str) -> io::Result<String> {
     let open = body
         .split('\u{1e}')
         .find_map(|packet| packet.strip_prefix('0'))
@@ -249,7 +249,7 @@ fn event_packet(packet: &str) -> Option<EventPacket> {
 }
 
 /// One HTTP/1.1 request against the local test server.
-pub(super) async fn request(
+pub(crate) async fn request(
     addr: &str,
     method: &str,
     path: &str,

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { gzipSync } from 'node:zlib'
 import { waitForValue } from './wait.mjs'
 
 const DAY = 86400
@@ -132,16 +133,25 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
     }
     const indexed = id => Boolean(db.prepare('SELECT 1 FROM threads WHERE id=?').get(id))
     const snapshots = []
+    const address = value => createHash('sha256').update(value).digest('hex')
+    const scope = address(JSON.stringify([parent, parent]))
+    const oldPage = gzipSync(JSON.stringify({ turns: [] }))
+    const freshTransfer = gzipSync(
+      JSON.stringify({ transcript: { messages: [] }, references: [], strings: [] })
+    )
     for (const root of ['data', 'runtime-work']) {
-      const directory = join(executorHome, root, 'transcript-transfers', 'retention-fixture')
+      const directory = join(executorHome, root, 'transcript-transfers', scope)
       await mkdir(directory, { recursive: true })
-      const old = join(directory, 'expired.native.gz')
-      const fresh = join(directory, 'fresh.gz')
-      await writeFile(old, 'expired snapshot')
-      await writeFile(fresh, 'fresh snapshot')
+      const old = join(directory, `${address(oldPage)}.native.gz`)
+      const fresh = join(directory, `${address(freshTransfer)}.gz`)
+      const unrelated = join(directory, 'unrelated.gz')
+      await writeFile(old, oldPage)
+      await writeFile(fresh, freshTransfer)
+      await writeFile(unrelated, oldPage)
       const at = Date.now() / 1000 - DAY * 2
       await utimes(old, at, at)
-      snapshots.push({ old, fresh })
+      await utimes(unrelated, at, at)
+      snapshots.push({ old, fresh, unrelated })
     }
     const exists = item =>
       existsSync(item.path) || db.prepare('SELECT 1 FROM threads WHERE id=?').get(item.id)
@@ -156,7 +166,10 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
         )
         for (const id of [projected, bound, active, materialized]) assert.ok(indexed(id), id)
         for (const item of [linked, recent, unfinished]) assert.ok(existsSync(item.path))
-        for (const { fresh } of snapshots) assert.ok(existsSync(fresh))
+        for (const { fresh, unrelated } of snapshots) {
+          assert.ok(existsSync(fresh), 'Fresh transfer snapshot must survive')
+          assert.ok(existsSync(unrelated), 'Unrelated gzip file must survive')
+        }
       },
       async verifyDeleted() {
         try {

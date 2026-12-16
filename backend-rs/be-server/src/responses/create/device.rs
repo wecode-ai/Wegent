@@ -87,7 +87,9 @@ mod tests {
         assert_eq!(error.status(), StatusCode::NOT_FOUND);
         let queries = mysql.queries();
         assert_eq!(queries.len(), 1);
-        assert_eq!(queries[0].first_integer, Some(7));
+        // The owned-device listing inlines the owner id as one text `COM_QUERY`.
+        assert_eq!(queries[0].args, 0);
+        assert!(queries[0].sql.contains("kinds.user_id = 7"));
         assert!(queries[0].sql.contains("kinds.namespace = 'default'"));
         assert!(queries[0].sql.contains("kinds.is_active = true"));
         assert!(mysql.writes().is_empty());

@@ -26,12 +26,14 @@ def test_plugin_protocol_advertisement_survives_registration_and_heartbeat(
             "runtime_features": {
                 "schemaVersion": 4,
                 "pluginSync": {"protocolVersion": 2, "unknown": True},
+                "projectTaskClose": True,
             },
         }
     )
     assert payload.runtime_features.model_dump(by_alias=True, exclude_none=True) == {
         "schemaVersion": 4,
         "pluginSync": {"protocolVersion": 2},
+        "projectTaskClose": True,
     }
 
 

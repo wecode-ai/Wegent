@@ -2,8 +2,10 @@
 
 import { Readable } from 'node:stream'
 import { describe, expect, test } from 'vitest'
-import { createDesktopScenario } from '../e2e/desktop/scenarios/stand-in-model-interface.scenario.mjs'
-import { MODEL_API_KEY } from '../e2e/desktop/modules/shared.mjs'
+import {
+  INTERFACE_KEY,
+  createDesktopScenario,
+} from '../e2e/desktop/scenarios/stand-in-model-interface.scenario.mjs'
 import { REPLY_PREDICTION_PROMPT } from '../e2e/desktop/modules/response-protocol.mjs'
 
 async function respond(input, tools = [], requestKind, extra = {}) {
@@ -23,7 +25,7 @@ async function respond(input, tools = [], requestKind, extra = {}) {
     }),
   ])
   request.method = 'POST'
-  request.headers = { authorization: `Bearer ${MODEL_API_KEY}` }
+  request.headers = { authorization: `Bearer ${INTERFACE_KEY}` }
   let output
   const handled = await createDesktopScenario({}).handleHttp(
     request,

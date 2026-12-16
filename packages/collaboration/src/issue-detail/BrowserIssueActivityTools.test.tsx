@@ -114,6 +114,13 @@ describe('Web adapter for the PC activity tools', () => {
     expect(button('approve')).not.toBeNull()
   })
 
+  it('does not offer approval when the backend denies the current creator', async () => {
+    props.issue = { ...issue, can_approve: false }
+    await mount()
+    expect(button('approve')).toBeNull()
+    expect(button('reject')).toBeNull()
+  })
+
   it('treats rejection dialog cancellation as no action and sends the trimmed rejection reason', async () => {
     await mount()
     await act(async () => button('reject')!.click())

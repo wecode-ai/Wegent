@@ -17,11 +17,7 @@ export async function verifyStandInSessionSettings(control, uiTimeoutMs, roleId)
     'clickWhenEnabled',
     '[data-testid="stand-in-dingtalk-open-scope-group-connection-migration-fixture"]'
   )
-  await control.command(
-    'waitFor',
-    '[data-testid="stand-in-processing-settings-toggle"][aria-expanded="false"]'
-  )
-  await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
+  await control.command('waitFor', timing, { visible: true })
   await control.command('waitFor', `${strategy}:disabled`)
   await setTiming(false)
   await control.command('waitFor', `${strategy}:enabled`)
@@ -54,14 +50,6 @@ export async function verifyStandInSessionSettings(control, uiTimeoutMs, roleId)
       await control.command(
         'clickWhenEnabled',
         '[data-testid="stand-in-dingtalk-open-scope-group-connection-migration-fixture"]'
-      )
-      await control.command(
-        'waitFor',
-        '[data-testid="stand-in-processing-settings-toggle"][aria-expanded="false"]'
-      )
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="stand-in-processing-settings-toggle"]'
       )
       await control.command('waitFor', timing, { text: timingLabel })
       assert.equal(
@@ -103,7 +91,6 @@ export async function verifyStandInSessionSettings(control, uiTimeoutMs, roleId)
     'clickWhenEnabled',
     '[data-testid="stand-in-dingtalk-open-scope-group-connection-migration-fixture"]'
   )
-  await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
   await control.command('waitFor', `${confirmReplies}[aria-checked="false"]`)
   await control.command('clickWhenEnabled', confirmReplies)
   await control.command('waitFor', `${confirmReplies}[aria-checked="true"]`)

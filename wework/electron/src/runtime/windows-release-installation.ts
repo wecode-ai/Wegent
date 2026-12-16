@@ -1,7 +1,12 @@
 import { access, lstat, mkdir, realpath, rename } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { atomicReleaseWrite, optionalText, type ReleaseStore } from './release-store.js'
-import { cloneReleaseProfile, currentCoreProfile, selectReleaseProfile } from './release-profile.js'
+import {
+  cloneReleaseProfile,
+  currentCoreProfile,
+  resumePendingProfileRelocation,
+  selectReleaseProfile,
+} from './release-profile.js'
 import { removePhysicalRelease } from './physical-release-files.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
@@ -74,14 +79,17 @@ export async function prepareWindowsInstallationProfile(
     })
     if (resolve(source) !== resolve(target)) {
       // Stage into a sibling directory so an interrupted retry never deletes the
-      // last valid profile copy before replacement succeeds.
-      await cloneReleaseProfile(source, staging)
+      // last valid profile copy before replacement succeeds. Anchor internal
+      // relative directory links to the post-rename target path.
+      await cloneReleaseProfile(source, staging, { finalDestination: target })
       await removePhysicalRelease(target)
       await rename(staging, target)
     }
     await atomicReleaseWrite(stagedMarker, active.id)
   }
-  const baseline = (await entryExists(legacy)) ? slotLegacy : legacy
+  const [hasLegacy, hasLive] = await Promise.all([entryExists(legacy), entryExists(live)])
+  if (hasLegacy && !hasLive) await resumePendingProfileRelocation(legacy)
+  const baseline = hasLegacy ? slotLegacy : legacy
   await selectReleaseProfile(dataDirectory, target, baseline)
 }
 

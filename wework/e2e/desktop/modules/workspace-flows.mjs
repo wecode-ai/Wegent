@@ -246,12 +246,17 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('clickWhenEnabled', firstDevice, { timeoutMs })
   const modelMenu = `[data-testid="${prefix}-model-menu"]`
   const nativeOption = `${modelMenu} [role="option"][data-value='${identity}']`
+  const openModelMenu = async () => {
+    await control.command('waitFor', model, { enabled: true, timeoutMs })
+    await control.command('scrollIntoView', model, { visible: true })
+    await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  }
   const revealNativeOption = async () => {
     await control.command('waitFor', nativeOption, { timeoutMs })
     await control.command('scrollIntoView', nativeOption, { visible: true })
     await control.command('waitFor', nativeOption, { timeoutMs, visible: true })
   }
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: identity, timeoutMs })
   await control.command('waitFor', `${model}[data-value='${identity}']`, { timeoutMs })
@@ -262,7 +267,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
     timeoutMs,
     true
   )
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await control.command('waitFor', modelMenu, { timeoutMs, visible: true })
   assert.equal(
     Number(await control.command('getElementCount', `${nativeOption}:not([aria-disabled="true"])`)),
@@ -272,7 +277,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('press', model, { key: 'Escape' })
   await control.command('waitFor', `${model}[aria-expanded="false"]`, { timeoutMs })
   await selectAgentEnvironment(control, `${prefix}-environment`, environmentId, timeoutMs)
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: 'user_select' })
   await control.command('waitFor', `${model}[data-value="user_select"]`, { timeoutMs })
@@ -303,72 +308,6 @@ export async function setAgentRuntimeExpanded(control, dialogId, expanded, timeo
   await control.command('waitFor', `${selector}[aria-expanded="${expanded}"]`, { timeoutMs })
 }
 
-/** Use a stable cloud resource identity and exercise the inline runtime disclosure. */
-export async function selectCloudAgentModel(
-  control,
-  request,
-  modelName,
-  timeoutMs,
-  environmentId = null
-) {
-  const dialog = 'wework-agent-resource-creator'
-  await control.command('waitFor', `[data-testid="${dialog}-tab-runtime"][aria-expanded="false"]`, {
-    timeoutMs,
-  })
-  const selector = '[data-testid="wework-agent-model"]'
-  await control.command(
-    'waitFor',
-    `${selector}[data-value]:not([data-value=""]):not([data-value="user_select"])`,
-    { timeoutMs }
-  )
-  const defaultModel = await control.command('getValue', selector)
-  await control.command('waitFor', '[data-testid="wework-agent-resource-create"]:not(:disabled)', {
-    timeoutMs,
-  })
-  await setAgentRuntimeExpanded(control, dialog, true, timeoutMs)
-  await control.command('clickWhenEnabled', selector)
-  const modelOptions =
-    '[data-testid="wework-agent-model-menu"] [role="option"]:not([data-value=""]):not([data-value="user_select"]):not([aria-disabled="true"])'
-  await control.command('waitFor', modelOptions, { timeoutMs })
-  assert.equal(
-    defaultModel,
-    await control.command('getAttribute', modelOptions, { value: 'data-value' }),
-    'The first listed cloud model must be selected before opening runtime settings'
-  )
-  await control.command('setExpanded', selector, { value: 'false', timeoutMs })
-  await control.command('waitFor', '[data-testid="wework-agent-model-menu"]', {
-    visible: false,
-    timeoutMs,
-  })
-  await selectAgentEnvironment(
-    control,
-    'wework-agent-environment',
-    environmentId === null ? 'policy:project_pool' : String(environmentId),
-    timeoutMs,
-    true
-  )
-  const models = await request(
-    '/api/models/unified?include_config=false&scope=all&model_category_type=llm&client_origin=wework'
-  )
-  const model = models.data.find(item => item.name === modelName && item.type === 'public')
-  assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
-  const identity = JSON.stringify([
-    'codex',
-    'cloud',
-    model.type,
-    model.namespace,
-    model.resourceUserId,
-    model.name,
-  ])
-  await selectWhenOptionAvailable(control, selector, identity, timeoutMs)
-  await setAgentRuntimeExpanded(control, dialog, false, timeoutMs)
-  const summary = await control.command('getText', `[data-testid="${dialog}-runtime-summary"]`)
-  assert.ok(
-    summary.includes(model.displayName || model.name),
-    'The collapsed runtime summary must show the selected model'
-  )
-}
-
 export async function openProjectAgentCreator(
   control,
   addSelector,
@@ -396,10 +335,11 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`
   )
+  const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
   if (deviceId) {
-    const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
     const candidate = `${contentSelector} [data-testid="collaboration-project-execution-environment-candidate-${deviceId}"]`
-    await control.command('click', pickerToggle)
+    await control.command('clickWhenEnabled', pickerToggle, { timeoutMs })
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
     await control.command('waitFor', candidate, { visible: true, timeoutMs })
     await control.command('click', pickerToggle)
     await control.command('clickThenMacrotask', pickerToggle, {
@@ -420,12 +360,11 @@ export async function configureFirstProjectExecutionEnvironment(
       0,
       'Reopening the device picker replaced candidates with a loading placeholder'
     )
-    await control.command('clickWhenEnabled', candidate, { timeoutMs })
-    await control.command(
-      'waitFor',
-      `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`,
-      { visible: true, timeoutMs }
-    )
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
+    await control.command('clickWhenEnabled', candidate, { visible: true, timeoutMs })
+    const assigned = `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`
+    await control.command('scrollIntoView', assigned, { visible: true, timeoutMs })
+    await control.command('waitFor', assigned, { visible: true, timeoutMs })
     assert.equal(
       Number(
         await control.command(
@@ -446,12 +385,23 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-project"]`
   )
-  // Reopening must expose cached runners and an enabled picker before refresh completes.
+  // Local projects get their devices from the desktop, without a project grant picker.
+  // Both paths must expose an enabled device action before the refresh completes.
+  const deviceAction = deviceId
+    ? pickerToggle
+    : `${contentSelector} button[data-testid^="collaboration-project-execution-environment-actions-toggle-"]`
   await control.command(
     'clickThenMacrotask',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`,
-    { target: `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]` }
+    { target: deviceAction }
   )
+  if (!deviceId) {
+    assert.equal(
+      Number(await control.command('getElementCount', pickerToggle)),
+      0,
+      'Local projects must not offer cloud device authorization'
+    )
+  }
   assert.equal(
     Number(
       await control.command(
@@ -470,10 +420,7 @@ export async function configureFirstProjectExecutionEnvironment(
     /在线/,
     'Reopening execution environments lost the configured device'
   )
-  await control.command(
-    'click',
-    `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
-  )
+  await control.command('click', deviceAction)
 }
 
 async function waitForNativeCollaborationPlatform(
@@ -737,6 +684,28 @@ async function waitForWorkbenchDebugState(
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
   throw new Error(`${message}: ${JSON.stringify(lastSnapshot)}`)
+}
+
+export async function stopRuntimeResponse(
+  control,
+  { button = '[data-testid="pause-response-button"]', timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}
+) {
+  await control.command('clickWhenEnabled', button, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', { timeoutMs })
+}
+
+export async function reopenRuntimeConversation(control, { taskId, row, timeoutMs }) {
+  await control.command('waitFor', row, { timeoutMs })
+  await control.command('clickWhenEnabled', row, { timeoutMs })
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.transcript?.loading === false,
+    `The restarted workbench did not restore conversation ${taskId}`,
+    timeoutMs
+  )
 }
 
 async function waitForStableSnapshot(control, predicate, message) {

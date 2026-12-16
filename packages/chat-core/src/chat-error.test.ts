@@ -199,6 +199,10 @@ describe("parseChatError", () => {
     ["Executor failed: connection reset", "network_error"],
     ["Executor start failed", "executor_start_failed"],
     ["Executor not logged in", "authentication_expired"],
+    [
+      'unexpected status 401 Unauthorized: {"detail":"Could not validate credentials"}',
+      "authentication_expired",
+    ],
     ["Internal server error from executor", "internal_error"],
     ["unknown error", "generic_error"],
     ["constructor", "generic_error"],

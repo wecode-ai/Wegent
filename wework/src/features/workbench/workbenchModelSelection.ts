@@ -1,6 +1,6 @@
 import type { ModelApi } from '@/api/models'
 import { ApiError } from '@/api/http'
-import { isSameModelSelection } from '@/lib/model-ui'
+import { MODEL_SELECTION_OPTION, modelSelectionKey } from '@/lib/model-ui'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   type RuntimeCommandApprovalMode,
@@ -10,6 +10,7 @@ import {
   CLOUD_MODEL_NAMESPACE_OPTION,
   CLOUD_MODEL_RESOURCE_USER_ID_OPTION,
   modelSelectionIdentityOptions,
+  providerModelSelectionName,
 } from './runtimeModelSelection'
 import {
   modelSelectionIdentityDiagnostics,
@@ -40,6 +41,22 @@ export interface UseWorkbenchModelsOptions {
     reason: ModelCompatibilityDisabledReason | 'locked',
     model?: UnifiedModel | null
   ) => void
+}
+
+const equivalentModelIndexes = new WeakMap<UnifiedModel[], Map<string, UnifiedModel>>()
+const fixedProjectSelections = new WeakMap<ModelSelectionConfig, ModelSelectionConfig>()
+
+export function findEquivalentModel(models: UnifiedModel[], selected: UnifiedModel) {
+  let index = equivalentModelIndexes.get(models)
+  if (!index) {
+    index = new Map()
+    for (const model of models) {
+      const key = modelSelectionKey(model)
+      if (!index.has(key)) index.set(key, model)
+    }
+    equivalentModelIndexes.set(models, index)
+  }
+  return index.get(modelSelectionKey(selected))
 }
 
 export const DEFAULT_MODEL_SCOPE_KEY = 'default'
@@ -98,12 +115,13 @@ export function toSelectionConfig(
   model: UnifiedModel,
   options: ModelOptions
 ): ModelSelectionConfig {
+  const identity = modelSelectionIdentityOptions(model, options)
   return {
-    modelName: model.name,
+    modelName: providerModelSelectionName(model, identity),
     modelType: model.type,
     options: {
       ...options,
-      ...modelSelectionIdentityOptions(model),
+      ...identity,
     },
   }
 }
@@ -116,11 +134,16 @@ export function toDefaultModelSelectionConfig(options: ModelOptions): ModelSelec
   }
 }
 
-export function areModelOptionsEqual(left: ModelOptions, right: ModelOptions): boolean {
-  const leftKeys = Object.keys(left)
-  const rightKeys = Object.keys(right)
-  if (leftKeys.length !== rightKeys.length) return false
-  return leftKeys.every(key => left[key] === right[key])
+export function fixedProjectModelSelection(selection: ModelSelectionConfig): ModelSelectionConfig {
+  if (selection.options?.[MODEL_SELECTION_OPTION] === 'model') return selection
+  const cached = fixedProjectSelections.get(selection)
+  if (cached) return cached
+  const fixed = {
+    ...selection,
+    options: { ...selection.options, [MODEL_SELECTION_OPTION]: 'model' },
+  }
+  fixedProjectSelections.set(selection, fixed)
+  return fixed
 }
 
 export function getSelectionKey(selectionConfig?: ModelSelectionConfig | null): string {
@@ -134,7 +157,8 @@ export function getSelectionKey(selectionConfig?: ModelSelectionConfig | null): 
 
 export function deriveWorkbenchModelSelection(
   snapshot: import('./workbenchModelSource').ModelSnapshot,
-  models: UnifiedModel[],
+  { models, findEquivalent }: import('./workbenchModelSource').ModelCatalog,
+  selection: import('./workbenchModelSource').ScopedModelSelection | undefined,
   {
     enabled = true,
     selectionReady = true,
@@ -145,12 +169,10 @@ export function deriveWorkbenchModelSelection(
     fallbackWhenConfiguredModelUnavailable = true,
   }: UseWorkbenchModelsOptions
 ) {
-  const selectedModel = snapshot.selectedModelByScope[scopeKey] ?? null
-  const selectedModelOptions = snapshot.selectedModelOptionsByScope[scopeKey] ?? EMPTY_MODEL_OPTIONS
+  const selectedModel = selection?.model ?? null
+  const selectedModelOptions = selection?.options ?? EMPTY_MODEL_OPTIONS
   const currentDefaultModel =
-    !selectionConfig?.modelName && selectedModel
-      ? models.find(model => isSameModelSelection(model, selectedModel))
-      : null
+    !selectionConfig?.modelName && selectedModel ? findEquivalent(selectedModel) : null
   const resolvedSelectionConfig =
     selectionConfig?.modelName &&
     (findModelForSelection(models, selectionConfig) || !fallbackWhenConfiguredModelUnavailable)
@@ -179,14 +201,12 @@ export function deriveWorkbenchModelSelection(
     !fallbackWhenConfiguredModelUnavailable &&
     isPersistedCloudSelection(selectedModel, effectiveSelectionConfig)
   const selectedModelAvailable = Boolean(
-    selectedModel &&
-    (models.some(model => isSameModelSelection(model, selectedModel)) ||
-      persistedCloudModelSelected)
+    selectedModel && (findEquivalent(selectedModel) || persistedCloudModelSelected)
   )
   const hasLocallySelectedReplacement =
     !persistSelection &&
     !configuredModelAvailable &&
-    snapshot.locallySelectedReplacementByScope[scopeKey] &&
+    selection?.localReplacement &&
     selectedModelAvailable
   const selectionMatchesConfig = Boolean(
     hasLocallySelectedReplacement ||
@@ -197,14 +217,14 @@ export function deriveWorkbenchModelSelection(
     !configuredModelAvailable &&
     !hasLocallySelectedReplacement &&
     !persistedCloudModelSelected &&
-    !snapshot.transientLookupFailureByScope[scopeKey]
+    !selection?.transientLookupFailure
   )
   const isSelectionReady =
     enabled &&
     selectionReady &&
     snapshot.hasCompletedModelLoad &&
     !configuredModelUnavailable &&
-    (snapshot.restoredSelectionKeyByScope[scopeKey] === selectionKey || selectionMatchesConfig)
+    (selection?.restoredKey === selectionKey || selectionMatchesConfig)
   const modelSelectionDiagnostics: ModelSelectionDiagnostics = {
     scopeFingerprint: modelSelectionScopeFingerprint(scopeKey),
     configured: modelSelectionIdentityDiagnostics(selectionConfig),

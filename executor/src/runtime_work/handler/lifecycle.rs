@@ -223,21 +223,33 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn settle_native_transport_exit(&self, generation: u64) {
-        for task in self.local_task_links(true) {
-            if !native_execution_state(&task).is_some_and(|state| {
+        let belongs_to_exited_process = |task: &RuntimeTaskLink| {
+            native_execution_state(task).is_some_and(|state| {
                 state.phase != NativeExecutionPhase::Idle
                     && !state.awaits_admission()
                     && state.process_generation == Some(generation)
-            }) {
+            })
+        };
+        for task in self.local_task_links(true) {
+            if !belongs_to_exited_process(&task) {
                 continue;
             }
+            let mut settled = false;
             if let Some(link) = self.store.update_task(&task.local_task_id, |link| {
-                if native_execution_state(link)
-                    .is_some_and(|state| state.process_generation == Some(generation))
-                {
+                if belongs_to_exited_process(link) {
                     settle_native_execution(link, "cancelled");
+                    settled = true;
                 }
             }) {
+                if !settled {
+                    continue;
+                }
+                if let Some(thread) = link.thread_id.as_deref().filter(|_| {
+                    super::super::conversation_sessions::is_identity_conversation(&link)
+                }) {
+                    self.store
+                        .defer_segment_measurement(&task.local_task_id, thread);
+                }
                 let request = ExecutionRequest {
                     task_id: task.local_task_id.clone(),
                     ..Default::default()
@@ -537,17 +549,36 @@ impl RuntimeWorkRpcHandler {
                 goal_recovered = true;
             }
             project_native_execution(link, &state);
+            if let (Some(thread), Some(outcome)) = (thread_id.as_deref(), state.outcome.as_deref())
+            {
+                super::stand_in_subagents::record_native_child_parent_outcome(
+                    link,
+                    thread,
+                    &turn_id,
+                    outcome == "succeeded",
+                );
+            }
             changed = true;
         });
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
+        if !started && link.runtime_handle["portableInitialCodexTurn"].is_object() {
+            log_executor_event(
+                "codex portable terminal admission",
+                &[
+                    ("owned_turn", owned_turn.to_string()),
+                    ("native_result_present", result.is_some().to_string()),
+                ],
+            );
+        }
         if goal_recovered {
             self.persist_active_goal_thread(task_id);
         }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
+            self.persist_portable_codex_completion(&snapshot, &turn_id, &result);
             let event_request = self.request_for_codex_event(task_id, request, Some(&turn_id));
             self.publish_native_turn_result(task_id, &event_request, &turn_id, snapshot, result);
         }
@@ -568,6 +599,12 @@ impl RuntimeWorkRpcHandler {
             ExecutionOutcome::Completed { content } => {
                 data["value"] = json!(content);
                 data["valueOrigin"] = json!(result.response_value_origin.as_str());
+                let handle = &snapshot.runtime_handle;
+                if let Some(request_turn_id) = handle["lastRequestTurnId"].as_str().filter(|id| {
+                    handle["lastTurnId"] == turn_id && handle["turnIdsBySubtask"][*id] == turn_id
+                }) {
+                    data["requestTurnId"] = json!(request_turn_id);
+                }
                 "response.completed"
             }
             ExecutionOutcome::Failed { message } => {
@@ -709,6 +746,7 @@ mod publication_tests {
             );
         }
         while receiver.try_recv().is_ok() {}
+        handler.record_runtime_turn_id("task", "task-execution-1", "turn", None);
         let snapshot = handler.local_task_link("task").unwrap();
         handler.store.update_task("task", begin_native_request);
         let result = crate::agents::completed_native_codex_turn(
@@ -721,6 +759,11 @@ mod publication_tests {
         );
         handler.publish_native_turn_result("task", &request, "turn", snapshot, result);
         let event = receiver.try_recv().unwrap();
+        assert_eq!(event["payload"]["subtaskId"], "turn");
+        assert_eq!(
+            event["payload"]["data"]["requestTurnId"],
+            "task-execution-1"
+        );
         assert_eq!(event["payload"]["data"]["value"], "First result");
         assert_eq!(
             event["payload"]["data"]["task"]["executionState"]["outcome"],

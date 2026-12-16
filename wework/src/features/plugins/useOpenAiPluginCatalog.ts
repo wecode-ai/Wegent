@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import { RemotePluginCatalogStorageError } from '@/api/local/codexRemoteCatalog'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { remoteCatalogErrorKind } from './remotePluginError'
 import {
@@ -49,7 +49,7 @@ export function useOpenAiPluginCatalog({
   )
   const error: OpenAiPluginCatalogError | null =
     enabled && snapshot.status === 'error'
-      ? snapshot.error instanceof RemotePluginCatalogStorageError
+      ? resolveRuntimeProviderExtension('plugins').isRemoteCatalogStorageError(snapshot.error)
         ? 'storage'
         : remoteCatalogErrorKind(snapshot.error)
       : null

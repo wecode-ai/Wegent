@@ -376,6 +376,8 @@ EXECUTOR_IMAGE: wegent-executor:latest # 执行器镜像
 
 Codex 和 Claude Code 的 MCP 传输配置优先采用显式 `type`：`stdio` 启动本地命令，`http`、`streamable-http` 和 `sse` 使用远程 URL。未指定类型时，只有非空白字符串 `command` 才表示 stdio；带 URL 的远程配置即使包含 `command: ""`、纯空白或 `null`，也按 HTTP 配置处理并移除 stdio 字段。显式 stdio 配置缺少有效命令时仍返回错误。远程配置不会注入 stdio 环境变量，续聊时继续刷新其请求头中的任务上下文。
 
+Wework 的普通个人任务使用 Antigravity 时，执行器在每轮新建或恢复 ACP 会话时重新绑定当前授权的桌面工具和兼容的全局 MCP 服务。执行器复用 Codex 的完整访问判定，在本轮启用 Antigravity 的 `accept-edits`。对于仍需确认的原生文件操作，包括工作区外的附件读写，执行器按本轮授权回复 `allow_once`。终端命令和 MCP 调用在 ACP 中都可能标为 `execute`，因此执行器按工具名区分两者。只有 `run_command` 使用高危命令设置，`call_mcp_tool` 按本轮绑定的服务授权判定。受限任务保留各自的权限范围。
+
 **Agent 类型**：
 
 | Agent              | 类型         | 说明                                 |

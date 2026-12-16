@@ -27,11 +27,6 @@ import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHel
 
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 
-import {
-  getRuntimeTaskLifecycleKey,
-  useRuntimeTaskSidebarSnapshot,
-} from '@/features/workbench/runtimeTaskLifecycle'
-
 import { useTranslation } from '@/hooks/useTranslation'
 
 import { fileManagerRevealLabel } from '@/lib/file-manager'
@@ -89,7 +84,6 @@ import {
   getRuntimeTaskSplitGroup,
   getSidebarDeviceState,
   isRuntimeRemoteProject,
-  isRuntimeTaskWaiting,
   isSidebarDeviceOnline,
   shouldShowProjectDeviceStatus,
 } from './desktopSidebarHelpers'
@@ -102,6 +96,7 @@ import {
 } from './DesktopSidebarWidgets'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
+import type { RuntimeSidebarProjectStatus } from './runtimeSidebarProjectStatus'
 const EMPTY_PROJECT_ACTIONS: ActionMenuItem[] = []
 
 export function ProjectItem({
@@ -113,6 +108,7 @@ export function ProjectItem({
   onToggleProject,
   devices,
   runtimeProjectWork,
+  runtimeProjectStatus,
   currentRuntimeTask,
   splitGroupMemberships,
   unreadTaskKeys,
@@ -145,6 +141,7 @@ export function ProjectItem({
   onToggleProject: (projectId: number) => void
   devices: DeviceInfo[]
   runtimeProjectWork?: RuntimeProjectWork
+  runtimeProjectStatus: RuntimeSidebarProjectStatus
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
@@ -185,24 +182,16 @@ export function ProjectItem({
 }) {
   const { t } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
-  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot()
+  const {
+    runningTaskKeys,
+    activeCount: projectActiveTaskCount,
+    waitingCount: projectWaitingTaskCount,
+    unreadCount: projectUnreadTaskCount,
+  } = runtimeProjectStatus
   const runtimeWorkspaces = runtimeProjectWork?.deviceWorkspaces
   const allRuntimeTaskItems = useMemo(
     () => getRuntimeSidebarTaskItems(runtimeWorkspaces ?? []),
     [runtimeWorkspaces]
-  )
-  const lifecycleKeys = useMemo(
-    () =>
-      new Map(
-        allRuntimeTaskItems.map(item => [
-          item,
-          getRuntimeTaskLifecycleKey({
-            deviceId: item.workspace.deviceId,
-            taskId: item.task.taskId,
-          }),
-        ])
-      ),
-    [allRuntimeTaskItems]
   )
   const runtimeTaskItems = useMemo(
     () =>
@@ -237,11 +226,10 @@ export function ProjectItem({
         prioritizedRuntimeTaskItems,
         runtimeTaskVisibleLimit,
         currentRuntimeTask?.taskId,
-        item => runningTaskKeys.has(lifecycleKeys.get(item)!)
+        runningTaskKeys
       ),
     [
       currentRuntimeTask?.taskId,
-      lifecycleKeys,
       runningTaskKeys,
       prioritizedRuntimeTaskItems,
       runtimeTaskVisibleLimit,
@@ -309,24 +297,6 @@ export function ProjectItem({
       formatSidebarTemplate(t('workbench.open_project_source'), {
         source: shortenSidebarHomePath(path),
       })
-  )
-  const projectActiveTaskCount = useMemo(
-    () => allRuntimeTaskItems.filter(item => runningTaskKeys.has(lifecycleKeys.get(item)!)).length,
-    [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys]
-  )
-  const projectWaitingTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(
-        item => waitingTaskKeys.has(lifecycleKeys.get(item)!) || isRuntimeTaskWaiting(item.task)
-      ).length,
-    [allRuntimeTaskItems, lifecycleKeys, waitingTaskKeys]
-  )
-  const projectUnreadTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(({ workspace, task }) =>
-        unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ).length,
-    [allRuntimeTaskItems, unreadTaskKeys]
   )
   const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
@@ -517,6 +487,7 @@ export function ProjectItem({
           {showProjectDeviceStatus && (
             <ProjectDeviceInlineStatus
               deviceState={projectDeviceState}
+              workspaceDeviceName={runtimeWorkspaces?.[0]?.deviceName}
               testId={`project-device-status-${project.id}`}
               className="pointer-events-auto absolute right-2 top-1/2 max-w-[124px] -translate-y-1/2 justify-end text-right transition-opacity group-hover/project:opacity-0 group-focus-within/project:opacity-0"
             />
