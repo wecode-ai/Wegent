@@ -457,6 +457,24 @@ async fn ensure_policy(
     result
 }
 
+/// MySQL 1568 rejects SET TRANSACTION on a contaminated checkout. brz-mysql
+/// discards it. Replace it once, only before the write callback has started.
+macro_rules! with_checkout_recovery {
+    ($entered:ident, $attempt:block) => {{
+        let mut $entered = false;
+        let mut replaced = false;
+        loop {
+            let result = (async $attempt).await;
+            if !replaced && !$entered && matches!(&result, Err(MysqlError::Database { code: Some(1568), .. })) {
+                tracing::warn!("Discarded MySQL checkout with active transaction before native authorization");
+                replaced = true;
+                continue;
+            }
+            break result;
+        }
+    }};
+}
+
 async fn write_transaction(
     app: &PluginState,
     principal: &session::Principal,
@@ -468,46 +486,29 @@ async fn write_transaction(
     let started = Instant::now();
     let mut transaction_end = None;
     timing.failure_stage = Some("auth_begin_mysql");
-    // ER_CANT_CHANGE_TX_CHARACTERISTICS means SET TRANSACTION failed
-    // before BEGIN. brz-mysql discards that checkout. Acquire once more
-    // within the same lease deadline, never replaying an authorization write.
-    let mut replaced_checkout = false;
-    let outcome = loop {
-        let outcome = lease
-            .within_budget(
-                app.mysql.with_transaction_options(
-                    MysqlTransactionOptions::default()
-                        .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-                    async |tx| {
-                        timing.transaction.begin_mysql_ms =
-                            Some(started.elapsed().as_millis() as u64);
-                        let result =
-                            apply_authorization_write(tx, principal, body, targets, lease, timing)
-                                .await;
-                        transaction_end = Some((Instant::now(), result.is_ok()));
-                        result
-                    },
-                ),
-            )
-            .await;
-        if !replaced_checkout
-            && timing.transaction.begin_mysql_ms.is_none()
-            && matches!(
-                &outcome,
-                Ok(Err(MysqlError::Database {
-                    code: Some(1568),
-                    ..
-                }))
-            )
-        {
-            replaced_checkout = true;
-            tracing::warn!(
-                "Discarded MySQL checkout with active transaction before native authorization"
-            );
-            continue;
-        }
-        break outcome;
-    };
+    let outcome = lease
+        .within_budget(async {
+            with_checkout_recovery!(entered, {
+                app.mysql
+                    .with_transaction_options(
+                        MysqlTransactionOptions::default()
+                            .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                        async |tx| {
+                            entered = true;
+                            timing.transaction.begin_mysql_ms =
+                                Some(started.elapsed().as_millis() as u64);
+                            let result = apply_authorization_write(
+                                tx, principal, body, targets, lease, timing,
+                            )
+                            .await;
+                            transaction_end = Some((Instant::now(), result.is_ok()));
+                            result
+                        },
+                    )
+                    .await
+            })
+        })
+        .await;
     // The MySQL wrapper starts the transaction before the callback and
     // finalizes it after the callback returns.
     match transaction_end {
@@ -729,6 +730,43 @@ mod tests {
     use brz_http_server::{Handler, NoAuthenticator, Request, Response, Server};
 
     const RESULT_HEADER: &str = "x-wegent-plugin-auth-result";
+
+    #[tokio::test]
+    async fn checkout_recovery_never_replays_an_authorization_write() {
+        for (setup_failures, fail_after_write, expected_attempts, expected_writes) in
+            [(1, false, 2, 1), (2, false, 2, 0), (0, true, 1, 1)]
+        {
+            let mut attempts = 0;
+            let mut grants = Vec::new();
+            let rejected = || MysqlError::Database {
+                code: Some(1568),
+                sql_state: Some("25001".into()),
+                message: "Transaction already active".into(),
+            };
+            let result = with_checkout_recovery!(entered, {
+                attempts += 1;
+                if attempts <= setup_failures {
+                    return Err(rejected());
+                }
+                entered = true;
+                grants.push("desktop");
+                if fail_after_write {
+                    return Err(rejected());
+                }
+                Ok("granted")
+            });
+            assert_eq!(attempts, expected_attempts);
+            assert_eq!(grants.len(), expected_writes);
+            assert_eq!(
+                result.map_err(|e| e.database_code()),
+                if setup_failures == 1 {
+                    Ok("granted")
+                } else {
+                    Err(Some(1568))
+                }
+            );
+        }
+    }
 
     struct AdmissionFailureProbe;
 
