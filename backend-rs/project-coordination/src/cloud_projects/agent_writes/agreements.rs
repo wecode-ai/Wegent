@@ -194,10 +194,10 @@ async fn change_agreement(
         FastApiError::internal,
     )
     .await?;
-    if let Some(p) = pending {
-        if let Err(error) = p.publish(state).await {
-            tracing::error!(%error,"Unable to publish committed agent departure cancellations");
-        }
+    if let Some(cancellations) = pending
+        && let Err(error) = cancellations.publish(state).await
+    {
+        tracing::error!(%error, "Unable to publish committed agent departure cancellations");
     }
     Ok(result)
 }
