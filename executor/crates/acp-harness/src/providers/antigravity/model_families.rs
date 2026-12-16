@@ -10,7 +10,7 @@ const ORCHESTRATOR_MODEL_PREFIX: &str = "gemini-pro-orchestrator-";
 const MAX_INDEXED_WORDS: usize = 12;
 const MAX_SPAN_WORDS: usize = 4;
 
-fn is_orchestrator_model_id(id: &str) -> bool {
+pub fn is_antigravity_orchestrator_model_id(id: &str) -> bool {
     id.eq_ignore_ascii_case(ORCHESTRATOR_MODEL_ID)
         || (id.len() > ORCHESTRATOR_MODEL_PREFIX.len()
             && id.as_bytes()[..ORCHESTRATOR_MODEL_PREFIX.len()]
@@ -25,8 +25,8 @@ fn normalized_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn orchestrator_planner_key(id: &str, label: &str) -> Option<String> {
-    if !is_orchestrator_model_id(id) {
+pub fn antigravity_orchestrator_planner_key(id: &str, label: &str) -> Option<String> {
+    if !is_antigravity_orchestrator_model_id(id) {
         return None;
     }
     let raw = if id.len() > ORCHESTRATOR_MODEL_PREFIX.len() {
@@ -44,6 +44,33 @@ fn orchestrator_planner_key(id: &str, label: &str) -> Option<String> {
         return None;
     }
     Some(words.join("-"))
+}
+
+fn text_contains_planner_span(text: &str, planner_words: &[&str]) -> bool {
+    if planner_words.is_empty() || planner_words.len() > MAX_SPAN_WORDS {
+        return false;
+    }
+    let words = normalized_words(text);
+    words.windows(planner_words.len()).any(|window| {
+        window
+            .iter()
+            .map(String::as_str)
+            .eq(planner_words.iter().copied())
+    })
+}
+
+/// Returns true when a standalone Antigravity model (ID or label) backs the
+/// normalized planner key produced by `antigravity_orchestrator_planner_key`.
+pub fn antigravity_model_matches_planner(id: &str, label: &str, planner_key: &str) -> bool {
+    if is_antigravity_orchestrator_model_id(id) {
+        return false;
+    }
+    let planner_words: Vec<&str> = planner_key
+        .split('-')
+        .filter(|word| !word.is_empty())
+        .collect();
+    text_contains_planner_span(id, &planner_words)
+        || text_contains_planner_span(label, &planner_words)
 }
 
 fn index_word_spans(text: &str, spans: &mut HashSet<String>) {
@@ -71,7 +98,7 @@ pub fn retain_available_antigravity_models<T>(
 ) -> Vec<String> {
     if !models
         .iter()
-        .any(|model| is_orchestrator_model_id(id(model)))
+        .any(|model| is_antigravity_orchestrator_model_id(id(model)))
     {
         return Vec::new();
     }
@@ -79,7 +106,7 @@ pub fn retain_available_antigravity_models<T>(
     let mut has_standalone = false;
     for model in models.iter() {
         let model_id = id(model);
-        if is_orchestrator_model_id(model_id) {
+        if is_antigravity_orchestrator_model_id(model_id) {
             continue;
         }
         has_standalone = true;
@@ -92,7 +119,7 @@ pub fn retain_available_antigravity_models<T>(
 
     let mut removed = Vec::new();
     models.retain(|model| {
-        let Some(planner) = orchestrator_planner_key(id(model), label(model)) else {
+        let Some(planner) = antigravity_orchestrator_planner_key(id(model), label(model)) else {
             return true;
         };
         if standalone_spans.contains(&planner) {

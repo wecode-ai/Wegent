@@ -23,6 +23,7 @@ pub(super) use super::providers::antigravity::{antigravity_profile_root, ANTIGRA
 const OPENCODE_ID: &str = "acp-opencode";
 const OPENCODE_KIND: &str = "opencode";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct AcpProvider {
@@ -337,6 +338,9 @@ impl RuntimeWorkRpcHandler {
         tx.execute("DELETE FROM providers WHERE id = ?1", [id])
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
+        if id == ANTIGRAVITY_ID {
+            stale_models::invalidate_cleaned(&provider_db_path());
+        }
         if let Some(provider) = removed.as_ref() {
             self.live_acp_sessions.invalidate(id, &provider.revision());
         }
@@ -432,6 +436,7 @@ impl RuntimeWorkRpcHandler {
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
             && tx.commit().is_ok()
         {
+            stale_models::record_cleaned(&provider_db_path(), expected_generation.to_owned());
             self.live_acp_sessions
                 .clear_idle(ANTIGRAVITY_ID, expected_revision);
         }
@@ -492,8 +497,7 @@ pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
-        .map_err(store_error)?;
+    db.busy_timeout(DB_BUSY_TIMEOUT).map_err(store_error)?;
     // Removing a configured provider deletes its row.
     db.query_row("SELECT EXISTS(SELECT 1 FROM providers)", [], |row| {
         row.get(0)
@@ -517,31 +521,33 @@ pub(super) fn read_catalog(
             true,
         ));
     }
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok((descriptors, Vec::new()));
     }
     let mut db = provider_db()?;
-    let rows: Vec<(String, String, String)> = {
-        let mut query = db
-            .prepare("SELECT config, snapshot, generation FROM providers ORDER BY id")
-            .map_err(store_error)?;
-        let mapped = query
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(store_error)?;
-        mapped.collect::<Result<Vec<_>, _>>().map_err(store_error)?
+    let stale_antigravity = if include_models {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        std::collections::HashSet::new()
     };
+    let mut query = db
+        .prepare("SELECT config, snapshot FROM providers ORDER BY id")
+        .map_err(store_error)?;
+    let rows = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(store_error)?;
     let mut models = Vec::new();
-    for (config, snapshot, generation) in rows {
+    for row in rows {
+        let (config, snapshot) = row.map_err(store_error)?;
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery = if include_models {
             let mut parsed: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
-            stale_models::heal_antigravity_snapshot(
-                &mut db,
-                &provider,
-                &generation,
-                &snapshot,
-                &mut parsed,
-            )?;
+            if provider.id == ANTIGRAVITY_ID && !stale_antigravity.is_empty() {
+                stale_models::prune_discovery(&mut parsed);
+            }
             parsed
         } else {
             let status: DiscoveryStatus = serde_json::from_str(&snapshot).map_err(store_error)?;
@@ -637,13 +643,14 @@ fn provider_db() -> Result<Connection, AppIpcError> {
     let root = crate::runtime_work::store::runtime_work_dir();
     std::fs::create_dir_all(&root).map_err(store_error)?;
     let mut db = Connection::open(provider_db_path()).map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
+    db.busy_timeout(DB_BUSY_TIMEOUT).map_err(store_error)?;
+    if !model_index::table_exists(&db, "providers").map_err(store_error)? {
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL, generation TEXT NOT NULL)",
+            [],
+        )
         .map_err(store_error)?;
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL, generation TEXT NOT NULL)",
-        [],
-    )
-    .map_err(store_error)?;
+    }
     model_index::initialize(&mut db)?;
     Ok(db)
 }
@@ -706,6 +713,9 @@ fn persist_provider(
     }
     model_index::replace(&tx, provider, discovery)?;
     tx.commit().map_err(store_error)?;
+    if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
+        stale_models::record_cleaned(&provider_db_path(), generation);
+    }
     Ok(previous)
 }
 

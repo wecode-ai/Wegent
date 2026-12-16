@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashSet;
+
 use super::*;
 
 #[path = "model_index/page.rs"]
@@ -47,7 +49,7 @@ const SEARCH_SCHEMA: &str = "
     END;
 ";
 
-fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(super) fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = ?1 AND type = 'table')",
         [name],
@@ -197,7 +199,7 @@ fn insert_search_entry(
 
 // A marked byte encodes as one trigram, even for a one-byte query. The marker
 // also aligns matches to byte boundaries, and hexadecimal escapes NUL and punctuation.
-fn search_text(text: &str) -> String {
+pub(super) fn search_text(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(text.len() * 3);
     for byte in text.bytes() {
@@ -208,24 +210,48 @@ fn search_text(text: &str) -> String {
     encoded
 }
 
-fn search_scope(provider: &str) -> String {
+pub(super) fn search_scope(provider: &str) -> String {
     // A second marker matches the whole provider rather than a prefix or substring.
     format!("z{}z", search_text(provider))
+}
+
+fn is_stale_antigravity_payload(value: &Value, stale: &HashSet<String>) -> bool {
+    !stale.is_empty()
+        && value["provider_instance_id"].as_str() == Some(ANTIGRAVITY_ID)
+        && value["model_id"]
+            .as_str()
+            .is_some_and(|model_id| stale.contains(model_id))
+}
+
+fn filter_stale_models(mut models: Vec<Value>, stale: &HashSet<String>) -> Vec<Value> {
+    if !stale.is_empty() {
+        models.retain(|model| !is_stale_antigravity_payload(model, stale));
+    }
+    models
 }
 
 pub(in crate::runtime_work::handler) fn search(
     name: &str,
     provider: Option<&str>,
 ) -> Result<Vec<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(Vec::new());
     }
-    let db = provider_db()?;
-    let matched = exact_matches(&db, name, provider)?;
+    let mut db = provider_db()?;
+    let stale = if stale_models::should_check_provider(provider) {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        HashSet::new()
+    };
+    let matched = filter_stale_models(exact_matches(&db, name, provider)?, &stale);
     if !matched.is_empty() {
         return Ok(matched);
     }
-    fuzzy_matches(&db, name, provider)
+    Ok(filter_stale_models(
+        fuzzy_matches(&db, name, provider)?,
+        &stale,
+    ))
 }
 
 pub(in crate::runtime_work::handler) fn pinned_model(
@@ -264,10 +290,18 @@ pub(in crate::runtime_work::handler) fn pinned_labels(
 }
 
 fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedModel>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    pinned_model_from(&provider_db()?, provider, model_id)
+    let mut db = provider_db()?;
+    if provider == ANTIGRAVITY_ID {
+        let stale = stale_models::ensure_antigravity_clean(&mut db, &path);
+        if stale.contains(model_id) {
+            return Ok(None);
+        }
+    }
+    pinned_model_from(&db, provider, model_id)
 }
 
 fn pinned_model_from(
@@ -361,16 +395,31 @@ const FUZZY_QUERY: &str = "
 pub(in crate::runtime_work::handler) fn default_model(
     provider: Option<&str>,
 ) -> Result<Option<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    let db = provider_db()?;
-    default_from(&db, provider)
+    let mut db = provider_db()?;
+    let stale = if stale_models::should_check_provider(provider) {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        HashSet::new()
+    };
+    default_from_with_stale(&db, provider, &stale)
 }
 
+#[cfg(test)]
 fn default_from(db: &Connection, provider: Option<&str>) -> Result<Option<Value>, AppIpcError> {
+    default_from_with_stale(db, provider, &HashSet::new())
+}
+
+fn default_from_with_stale(
+    db: &Connection,
+    provider: Option<&str>,
+    stale: &HashSet<String>,
+) -> Result<Option<Value>, AppIpcError> {
     if let Some(provider) = provider {
-        return default_for_provider(db, provider);
+        return default_for_provider(db, provider, stale);
     }
     let first: Option<String> = db
         .query_row(
@@ -393,10 +442,55 @@ fn default_from(db: &Connection, provider: Option<&str>) -> Result<Option<Value>
     if another {
         return Ok(None);
     }
-    default_for_provider(db, &provider)
+    default_for_provider(db, &provider, stale)
 }
 
-fn default_for_provider(db: &Connection, provider: &str) -> Result<Option<Value>, AppIpcError> {
+fn default_for_provider(
+    db: &Connection,
+    provider: &str,
+    stale: &HashSet<String>,
+) -> Result<Option<Value>, AppIpcError> {
+    if provider == ANTIGRAVITY_ID && !stale.is_empty() {
+        let mut query = db
+            .prepare_cached(
+                "SELECT model_id, payload, is_default FROM provider_models WHERE provider_id = ?1
+                 ORDER BY is_default DESC, ordinal",
+            )
+            .map_err(store_error)?;
+        let mut rows = query
+            .query_map([provider], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(store_error)?;
+        let mut kept: Vec<(String, bool)> = Vec::with_capacity(2);
+        let mut skipped_default = false;
+        while let Some(row) = rows.next().transpose().map_err(store_error)? {
+            let (model_id, payload, is_default) = row;
+            if stale.contains(&model_id) {
+                skipped_default |= is_default;
+                continue;
+            }
+            kept.push((payload, is_default));
+            if kept.len() == 2 {
+                break;
+            }
+        }
+        let Some((payload, first_is_default)) = kept.first() else {
+            return Ok(None);
+        };
+        if kept.get(1).is_some_and(|(_, is_default)| *is_default) {
+            return Ok(None);
+        }
+        let mut model: Value = serde_json::from_str(payload).map_err(store_error)?;
+        if !*first_is_default && skipped_default {
+            model["is_default"] = Value::Bool(true);
+        }
+        return Ok(Some(model));
+    }
     let mut query = db
         .prepare_cached(
             "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1

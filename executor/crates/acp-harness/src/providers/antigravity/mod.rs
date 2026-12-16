@@ -13,7 +13,10 @@ use crate::models::{select_config, Choices, Models};
 use crate::Launch;
 
 pub use login::AntigravityLogin;
-pub use model_families::retain_available_antigravity_models;
+pub use model_families::{
+    antigravity_model_matches_planner, antigravity_orchestrator_planner_key,
+    is_antigravity_orchestrator_model_id, retain_available_antigravity_models,
+};
 
 impl Launch {
     /// Antigravity's ACP mode uses the installed CLI and its native sign-in.
