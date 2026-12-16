@@ -690,6 +690,11 @@ async fn start_agent(
                 .ok_or_else(|| ack_error("INVALID_MESSAGE", "message refresh lost the row"))?;
             return message_view_with_actor(state, user_id, &refreshed).await;
         }
+        if existing.status == "pending" {
+            state
+                .invalidate_unbound_projection(&request.runtime_task_id)
+                .await;
+        }
         return message_view_with_actor(state, user_id, &existing).await;
     }
     let message_id = uuid4();

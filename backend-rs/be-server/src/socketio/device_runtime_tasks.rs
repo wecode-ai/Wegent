@@ -195,6 +195,11 @@ async fn accept_claimed(
             tracing::error!(%error, execution_id = row.id, "runtime task accept failed");
             internal_error()
         })?;
+    if accepted {
+        state
+            .invalidate_unbound_projection(&row.runtime_task_id)
+            .await;
+    }
     if let Some(activity) = activity {
         emit_project_message(state, runtime, &activity).await;
     }

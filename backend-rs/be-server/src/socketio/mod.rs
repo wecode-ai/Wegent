@@ -47,6 +47,7 @@ pub mod device_runtime_event;
 pub mod device_runtime_tasks;
 pub mod device_status;
 pub mod device_sync;
+pub(crate) mod device_unbound_projection_cache;
 pub use wegent_device_lifecycle::device_upsert;
 #[cfg(test)]
 #[path = "engineio_wire_tests.rs"]

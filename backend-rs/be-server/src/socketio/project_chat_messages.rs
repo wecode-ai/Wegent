@@ -428,7 +428,7 @@ pub(crate) async fn insert_message(
     state: &AppState,
     message: &InsertMessage<'_>,
 ) -> Result<i64, Value> {
-    state
+    let id = state
         .mysql
         .execute(INSERT_MESSAGE_SQL, insert_message_args(message))
         .await
@@ -436,7 +436,13 @@ pub(crate) async fn insert_message(
         .map_err(|error| {
             tracing::error!(%error, "project chat message insert failed");
             ack_error("INVALID_MESSAGE", "database query failed")
-        })
+        })?;
+    if !message.runtime_task_id.is_empty() && matches!(message.status, "pending" | "streaming") {
+        state
+            .invalidate_unbound_projection(message.runtime_task_id)
+            .await;
+    }
+    Ok(id)
 }
 
 /// `_finish_activity`'s message update.
@@ -473,7 +479,13 @@ pub(crate) async fn update_message(
         .map_err(|error| {
             tracing::error!(%error, "project chat message update failed");
             ack_error("INVALID_MESSAGE", "database query failed")
-        })
+        })?;
+    if !row.runtime_task_id.is_empty() && matches!(status.as_str(), "pending" | "streaming") {
+        state
+            .invalidate_unbound_projection(&row.runtime_task_id)
+            .await;
+    }
+    Ok(())
 }
 
 /// `uuid.uuid4()`.

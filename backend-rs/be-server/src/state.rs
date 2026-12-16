@@ -23,6 +23,8 @@ pub struct AppState {
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
+    pub(crate) unbound_projection_cache:
+        crate::socketio::device_unbound_projection_cache::UnboundProjectionCache,
     pub(crate) issue_creation_notices: crate::cloud_projects::issue_creation::delivery::Queue,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
     pub background_jobs: crate::background_jobs::BackgroundJobsClient,
@@ -173,6 +175,33 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) async fn invalidate_unbound_projection(&self, runtime_task_id: &str) {
+        let task_id = runtime_task_id.trim();
+        if task_id.is_empty() {
+            return;
+        }
+        self.unbound_projection_cache.invalidate(task_id);
+        let Some(redis) = self.socketio_redis.as_ref().or(self.redis.as_ref()) else {
+            return;
+        };
+        use brz_redis::Redis as _;
+        let message = serde_json::json!({
+            "method": crate::socketio::device_unbound_projection_cache::UNBOUND_PROJECTION_INVALIDATE_METHOD,
+            "host_id": crate::socketio_emit::host_id(),
+            "task_id": task_id,
+        });
+        if redis
+            .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message.to_string())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                task_id,
+                "Cross-replica unbound projection cache invalidation publish failed"
+            );
+        }
+    }
+
     pub(crate) fn llm_model_lookup(&self) -> crate::llm_proxy::ModelLookup<'_> {
         crate::llm_proxy::ModelLookup {
             mysql: &self.mysql,

@@ -105,16 +105,13 @@ pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> V
 
 #[path = "device_platform_mirror.rs"]
 mod platform_projection;
-#[path = "device_unbound_projection_cache.rs"]
-mod unbound_projection;
+use super::device_unbound_projection_cache::{can_skip_when_unbound, may_record_unbound};
 use platform_projection::MirrorCache;
 pub(super) use platform_projection::platform_mirror;
-use unbound_projection::{UnboundProjectionCache, can_skip_when_unbound, may_record_unbound};
 
 #[derive(Default)]
 pub(super) struct RuntimeEventCache {
     mirror: MirrorCache,
-    unbound_projections: UnboundProjectionCache,
 }
 
 pub(super) const ROLE_RESULT_READY_EVENT: &str = "runtime.stand_in.role_task.result_ready";
@@ -187,16 +184,8 @@ pub(super) async fn forward(
         .filter(|event| event.ends_with(".delta"))
         .map(|_| &cache.mirror);
     let mirror = platform_mirror(state, session, &envelope["payload"], mirror_cache).await?;
-    let project_message = !mirror
-        && project_event(
-            state,
-            runtime,
-            user_id,
-            device_id,
-            &envelope,
-            &cache.unbound_projections,
-        )
-        .await?;
+    let project_message =
+        !mirror && project_event(state, runtime, user_id, device_id, &envelope).await?;
     let relay_envelope: std::borrow::Cow<'_, Value> = if (personal_allowed || project_message)
         && session.device.device_type == Some(super::device::DeviceType::App)
         && device_id != logical_device_id
@@ -226,13 +215,12 @@ pub(super) async fn forward(
     Ok(reply)
 }
 
-async fn project_event(
+pub(super) async fn project_event(
     state: &AppState,
     runtime: &std::sync::Arc<SocketRuntime>,
     user_id: i64,
     device_id: &str,
     envelope: &Value,
-    unbound_cache: &UnboundProjectionCache,
 ) -> Result<bool, crate::BoxError> {
     let Some(identity) = RuntimeIdentity::parse(envelope) else {
         return Ok(false);
@@ -240,15 +228,22 @@ async fn project_event(
     if identity.is_private_discussion() {
         return Ok(false);
     }
+    let unbound_cache = &state.unbound_projection_cache;
     if can_skip_when_unbound(&identity)
         && unbound_cache.is_unbound(user_id, device_id, &identity.runtime_task_id)
     {
         return Ok(false);
     }
+    let observed_epoch = unbound_cache.snapshot_epoch(&identity.runtime_task_id);
     let result = runtime_projection::project(state, runtime, user_id, device_id, &identity).await?;
     if result.unbound {
         if may_record_unbound(&identity) {
-            unbound_cache.record_unbound(user_id, device_id, &identity.runtime_task_id);
+            unbound_cache.record_unbound_if_fresh(
+                user_id,
+                device_id,
+                &identity.runtime_task_id,
+                observed_epoch,
+            );
         } else if runtime_projection::has_terminal_status(identity.event_name, identity.payload) {
             unbound_cache.evict(user_id, device_id, &identity.runtime_task_id);
         }

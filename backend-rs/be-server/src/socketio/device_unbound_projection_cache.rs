@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Per-socket negative cache for mid-turn Runtime streaming events that have no
-//! durable project Issue execution or project chat activity binding.
+//! Sharded process-wide negative cache for mid-turn Runtime streaming events
+//! that have no durable project Issue execution or project chat activity
+//! binding.
 //!
 //! `runtime:event` frames are processed strictly serially per device socket.
 //! Without caching, a burst of personal-task commentary/delta frames opens a
@@ -11,9 +12,17 @@
 //! tens of seconds under load. Turn boundaries (`response.created`,
 //! `response.in_progress`, and all terminal events) and subagent events always
 //! bypass this cache and reconcile directly against MySQL.
+//!
+//! Any binding writer (in-process project chat start, queued execution claim,
+//! comment dispatch, reconcile, or cross-process Redis invalidation frames)
+//! calls [`UnboundProjectionCache::invalidate`] immediately after commit,
+//! eliminating stale skip windows. A per-shard invalidation epoch prevents an
+//! in-flight MySQL read from re-caching a task bound concurrently without
+//! disturbing unrelated tasks on other shards.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -22,8 +31,14 @@ use crate::socketio::runtime_projection::{
     RuntimeIdentity, has_terminal_status, non_binding_runtime_event,
 };
 
+/// Internal Socket.IO Redis adapter control method used to evict cached
+/// unbound projections across `backend-rs` replicas when a binding commits.
+pub(crate) const UNBOUND_PROJECTION_INVALIDATE_METHOD: &str = "unbound_projection_invalidate";
+
 const UNBOUND_TTL: Duration = Duration::from_secs(1);
-const MAX_ENTRIES: usize = 64;
+const SHARD_COUNT: usize = 64;
+const MAX_ENTRIES_PER_SHARD: usize = 16;
+const INITIAL_MANAGER_SUFFIX: &str = "-manager-initial";
 
 struct UnboundEntry {
     user_id: i64,
@@ -33,19 +48,87 @@ struct UnboundEntry {
 }
 
 #[derive(Default)]
-struct CacheState {
+struct ShardState {
     entries: HashMap<String, UnboundEntry>,
-    order: VecDeque<(String, u64)>,
+    order: BTreeMap<u64, String>,
     next_generation: u64,
+    initial_manager_entries: usize,
+}
+
+impl ShardState {
+    fn remove_entry(&mut self, runtime_task_id: &str) {
+        if let Some(removed) = self.entries.remove(runtime_task_id) {
+            self.order.remove(&removed.generation);
+            if runtime_task_id.ends_with(INITIAL_MANAGER_SUFFIX) {
+                self.initial_manager_entries = self.initial_manager_entries.saturating_sub(1);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.initial_manager_entries = 0;
+    }
 }
 
 #[derive(Default)]
-pub(super) struct UnboundProjectionCache {
-    state: Mutex<CacheState>,
+struct Shard {
+    state: RwLock<ShardState>,
+    invalidation_epoch: AtomicU64,
+}
+
+struct CacheInner {
+    shards: [Shard; SHARD_COUNT],
+}
+
+impl Default for CacheInner {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Shard::default()),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct UnboundProjectionCache {
+    inner: Arc<CacheInner>,
+}
+
+fn shard_index(runtime_task_id: &str) -> usize {
+    // Strip the initial-manager suffix so `<base>` and `<base>-manager-initial`
+    // always land on the same shard and share one invalidation epoch.
+    let base = runtime_task_id
+        .strip_suffix(INITIAL_MANAGER_SUFFIX)
+        .unwrap_or(runtime_task_id);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in base.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash as usize) & (SHARD_COUNT - 1)
 }
 
 impl UnboundProjectionCache {
-    pub(super) fn is_unbound(&self, user_id: i64, device_id: &str, runtime_task_id: &str) -> bool {
+    fn shard(&self, task_id: &str) -> &Shard {
+        &self.inner.shards[shard_index(task_id)]
+    }
+
+    /// Captures the target shard's invalidation epoch before a MySQL projection
+    /// read so a concurrent binding write cannot be overwritten by a stale
+    /// unbound read.
+    #[must_use]
+    pub(crate) fn snapshot_epoch(&self, runtime_task_id: &str) -> u64 {
+        let task_id = runtime_task_id.trim();
+        if task_id.is_empty() {
+            return 0;
+        }
+        self.shard(task_id)
+            .invalidation_epoch
+            .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_unbound(&self, user_id: i64, device_id: &str, runtime_task_id: &str) -> bool {
         self.is_unbound_at(user_id, device_id, runtime_task_id, Instant::now())
     }
 
@@ -56,22 +139,40 @@ impl UnboundProjectionCache {
         runtime_task_id: &str,
         now: Instant,
     ) -> bool {
-        let mut state = self
+        let task_id = runtime_task_id.trim();
+        if task_id.is_empty() {
+            return false;
+        }
+        let state = self
+            .shard(task_id)
             .state
-            .lock()
+            .read()
             .expect("unbound projection cache poisoned");
-        let Some(entry) = state.entries.get(runtime_task_id) else {
+        let Some(entry) = state.entries.get(task_id) else {
             return false;
         };
         if now.saturating_duration_since(entry.recorded_at) >= UNBOUND_TTL {
-            state.entries.remove(runtime_task_id);
             return false;
         }
         entry.user_id == user_id && entry.device_id == device_id
     }
 
-    pub(super) fn record_unbound(&self, user_id: i64, device_id: &str, runtime_task_id: &str) {
-        self.record_unbound_at(user_id, device_id, runtime_task_id, Instant::now());
+    /// Records an unbound task only if no binding invalidation ran on its shard
+    /// since `observed_epoch` was captured prior to the MySQL projection query.
+    pub(crate) fn record_unbound_if_fresh(
+        &self,
+        user_id: i64,
+        device_id: &str,
+        runtime_task_id: &str,
+        observed_epoch: u64,
+    ) {
+        self.record_unbound_at(
+            user_id,
+            device_id,
+            runtime_task_id,
+            observed_epoch,
+            Instant::now(),
+        );
     }
 
     fn record_unbound_at(
@@ -79,29 +180,51 @@ impl UnboundProjectionCache {
         user_id: i64,
         device_id: &str,
         runtime_task_id: &str,
+        observed_epoch: u64,
         now: Instant,
     ) {
-        let mut state = self
+        let task_id = runtime_task_id.trim();
+        if task_id.is_empty() {
+            return;
+        }
+        let shard = self.shard(task_id);
+        let mut state = shard
             .state
-            .lock()
+            .write()
             .expect("unbound projection cache poisoned");
-        while state.entries.len() >= MAX_ENTRIES && !state.entries.contains_key(runtime_task_id) {
-            let Some((oldest_key, oldest_generation)) = state.order.pop_front() else {
-                state.entries.clear();
-                break;
-            };
-            if state
-                .entries
-                .get(&oldest_key)
-                .is_some_and(|entry| entry.generation == oldest_generation)
-            {
-                state.entries.remove(&oldest_key);
-            }
+        if shard.invalidation_epoch.load(Ordering::Acquire) != observed_epoch {
+            return;
         }
         state.next_generation = state.next_generation.wrapping_add(1);
         let generation = state.next_generation;
+        if let Some(existing) = state.entries.get_mut(task_id) {
+            let old_generation = existing.generation;
+            existing.user_id = user_id;
+            if existing.device_id != device_id {
+                device_id.clone_into(&mut existing.device_id);
+            }
+            existing.recorded_at = now;
+            existing.generation = generation;
+            if let Some(key) = state.order.remove(&old_generation) {
+                state.order.insert(generation, key);
+            } else {
+                state.order.insert(generation, task_id.to_owned());
+            }
+            return;
+        }
+        while state.entries.len() >= MAX_ENTRIES_PER_SHARD {
+            let Some((_, oldest_key)) = state.order.pop_first() else {
+                state.clear();
+                break;
+            };
+            if state.entries.remove(&oldest_key).is_some()
+                && oldest_key.ends_with(INITIAL_MANAGER_SUFFIX)
+            {
+                state.initial_manager_entries = state.initial_manager_entries.saturating_sub(1);
+            }
+        }
         state.entries.insert(
-            runtime_task_id.to_owned(),
+            task_id.to_owned(),
             UnboundEntry {
                 user_id,
                 device_id: device_id.to_owned(),
@@ -109,44 +232,105 @@ impl UnboundProjectionCache {
                 generation,
             },
         );
-        state
-            .order
-            .push_back((runtime_task_id.to_owned(), generation));
-        // Compact stale queue markers lazily so order length stays O(MAX_ENTRIES).
-        while state.order.len() > MAX_ENTRIES * 2 {
-            let Some((key, entry_generation)) = state.order.pop_front() else {
-                break;
-            };
-            if state
-                .entries
-                .get(&key)
-                .is_some_and(|entry| entry.generation == entry_generation)
-            {
-                state.order.push_back((key, entry_generation));
-                break;
-            }
+        if task_id.ends_with(INITIAL_MANAGER_SUFFIX) {
+            state.initial_manager_entries += 1;
         }
+        state.order.insert(generation, task_id.to_owned());
     }
 
-    pub(super) fn evict(&self, user_id: i64, device_id: &str, runtime_task_id: &str) {
-        let mut state = self
+    pub(crate) fn evict(&self, user_id: i64, device_id: &str, runtime_task_id: &str) {
+        let task_id = runtime_task_id.trim();
+        if task_id.is_empty() {
+            return;
+        }
+        let shard = self.shard(task_id);
+        // Fast path: bound tasks rarely have a negative entry, so avoid taking
+        // a write lock on every bound streaming delta.
+        {
+            let state = shard
+                .state
+                .read()
+                .expect("unbound projection cache poisoned");
+            if !state
+                .entries
+                .get(task_id)
+                .is_some_and(|entry| entry.user_id == user_id && entry.device_id == device_id)
+            {
+                return;
+            }
+        }
+        let mut state = shard
             .state
-            .lock()
+            .write()
             .expect("unbound projection cache poisoned");
         if state
             .entries
-            .get(runtime_task_id)
+            .get(task_id)
             .is_some_and(|entry| entry.user_id == user_id && entry.device_id == device_id)
         {
-            state.entries.remove(runtime_task_id);
+            state.remove_entry(task_id);
         }
     }
+
+    /// Evicts any cached unbound entry for `runtime_task_id` across all device
+    /// aliases and advances the shard invalidation epoch so an in-flight MySQL
+    /// read cannot re-insert stale unbound state.
+    pub(crate) fn invalidate(&self, runtime_task_id: &str) {
+        let task_id = runtime_task_id.trim();
+        if task_id.is_empty() {
+            return;
+        }
+        let shard = self.shard(task_id);
+        let mut state = shard
+            .state
+            .write()
+            .expect("unbound projection cache poisoned");
+        shard.invalidation_epoch.fetch_add(1, Ordering::AcqRel);
+        state.remove_entry(task_id);
+        if let Some(base) = task_id.strip_suffix(INITIAL_MANAGER_SUFFIX) {
+            state.remove_entry(base);
+        } else if state.initial_manager_entries > 0 {
+            let manager_task_id = format!("{task_id}{INITIAL_MANAGER_SUFFIX}");
+            state.remove_entry(&manager_task_id);
+        }
+    }
+
+    /// Defense-in-depth eviction for legacy Python-emitted `project_chat:created`
+    /// frames whose client-visible payload intentionally omits `runtimeAddress`.
+    pub(crate) fn invalidate_all(&self) {
+        for shard in &self.inner.shards {
+            let mut state = shard
+                .state
+                .write()
+                .expect("unbound projection cache poisoned");
+            shard.invalidation_epoch.fetch_add(1, Ordering::AcqRel);
+            state.clear();
+        }
+    }
+}
+
+/// True when a `wework:project_chat:message:created` payload describes a newly
+/// active agent message (`pending` or `streaming`).
+pub(crate) fn is_active_agent_created_message(view: &Value) -> bool {
+    let Some(object) = view.as_object() else {
+        return false;
+    };
+    let is_agent = object
+        .get("sender")
+        .and_then(|sender| sender.get("type"))
+        .and_then(Value::as_str)
+        == Some("agent");
+    let is_active = matches!(
+        object.get("status").and_then(Value::as_str),
+        Some("pending" | "streaming")
+    );
+    is_agent && is_active
 }
 
 /// Only non-terminal mid-turn streaming/progress or non-binding events without
 /// subagent payloads may skip the MySQL projection read when the task was just
 /// verified unbound.
-pub(super) fn can_skip_when_unbound(identity: &RuntimeIdentity<'_>) -> bool {
+pub(crate) fn can_skip_when_unbound(identity: &RuntimeIdentity<'_>) -> bool {
     !identity.is_private_discussion()
         && !has_terminal_status(identity.event_name, identity.payload)
         && !has_subagent_payload(identity)
@@ -157,7 +341,7 @@ pub(super) fn can_skip_when_unbound(identity: &RuntimeIdentity<'_>) -> bool {
 /// Non-terminal events (including `response.created` / `response.in_progress`)
 /// may populate the negative cache once MySQL confirms zero execution/chat
 /// bindings. Terminal events evict so the next turn starts cleanly.
-pub(super) fn may_record_unbound(identity: &RuntimeIdentity<'_>) -> bool {
+pub(crate) fn may_record_unbound(identity: &RuntimeIdentity<'_>) -> bool {
     !identity.is_private_discussion()
         && !has_terminal_status(identity.event_name, identity.payload)
         && !has_subagent_payload(identity)
@@ -208,6 +392,9 @@ fn has_subagent_payload(identity: &RuntimeIdentity<'_>) -> bool {
                     .any(|key| data.contains_key(key))
             })
 }
+
+#[cfg(test)]
+pub(crate) use tests::verify_binding_change_projection;
 
 #[cfg(test)]
 mod tests {
@@ -285,29 +472,313 @@ mod tests {
     }
 
     #[test]
-    fn cache_hits_within_ttl_isolates_owner_and_evicts_oldest_without_flushing() {
+    fn cache_hits_within_ttl_isolates_owner_and_evicts_oldest_in_shard() {
         let cache = UnboundProjectionCache::default();
         let t0 = Instant::now();
+        let epoch = cache.snapshot_epoch("task-1");
         assert!(!cache.is_unbound_at(1, "dev-1", "task-1", t0));
 
-        cache.record_unbound_at(1, "dev-1", "task-1", t0);
+        cache.record_unbound_at(1, "dev-1", "task-1", epoch, t0);
         assert!(cache.is_unbound_at(1, "dev-1", "task-1", t0 + Duration::from_millis(500)));
         assert!(!cache.is_unbound_at(2, "dev-1", "task-1", t0 + Duration::from_millis(500)));
         assert!(!cache.is_unbound_at(1, "dev-2", "task-1", t0 + Duration::from_millis(500)));
         assert!(!cache.is_unbound_at(1, "dev-1", "task-2", t0 + Duration::from_millis(500)));
         assert!(!cache.is_unbound_at(1, "dev-1", "task-1", t0 + UNBOUND_TTL));
 
-        cache.record_unbound_at(1, "dev-1", "task-1", t0);
+        // Refreshing an existing key reuses its entry and keeps order/entries invariant.
+        cache.record_unbound_at(1, "dev-1", "task-1", epoch, t0 + Duration::from_millis(200));
+        assert!(cache.is_unbound_at(1, "dev-1", "task-1", t0 + Duration::from_millis(900)));
         cache.evict(1, "dev-1", "task-1");
-        assert!(!cache.is_unbound_at(1, "dev-1", "task-1", t0));
+        assert!(!cache.is_unbound_at(1, "dev-1", "task-1", t0 + Duration::from_millis(900)));
 
-        for index in 0..(MAX_ENTRIES + 5) {
-            cache.record_unbound_at(1, "dev-1", &format!("task-{index}"), t0);
+        // Collect keys that hash to shard 0 and verify exact oldest-first eviction.
+        let same_shard_keys: Vec<String> = (0usize..)
+            .map(|index| format!("shard0-task-{index}"))
+            .filter(|key| shard_index(key) == 0)
+            .take(MAX_ENTRIES_PER_SHARD + 5)
+            .collect();
+        let shard0_epoch = cache.snapshot_epoch(&same_shard_keys[0]);
+        for key in &same_shard_keys {
+            cache.record_unbound_at(1, "dev-1", key, shard0_epoch, t0);
         }
-        assert_eq!(cache.state.lock().unwrap().entries.len(), MAX_ENTRIES);
+        let shard0 = cache.inner.shards[0].state.read().unwrap();
+        assert_eq!(shard0.entries.len(), MAX_ENTRIES_PER_SHARD);
+        assert_eq!(shard0.order.len(), MAX_ENTRIES_PER_SHARD);
+        drop(shard0);
         // Oldest 5 entries were evicted; newer entries remain hot (no full flush).
-        assert!(!cache.is_unbound_at(1, "dev-1", "task-0", t0));
-        assert!(cache.is_unbound_at(1, "dev-1", "task-5", t0));
-        assert!(cache.is_unbound_at(1, "dev-1", &format!("task-{}", MAX_ENTRIES + 4), t0));
+        assert!(!cache.is_unbound_at(1, "dev-1", &same_shard_keys[0], t0));
+        assert!(!cache.is_unbound_at(1, "dev-1", &same_shard_keys[4], t0));
+        assert!(cache.is_unbound_at(1, "dev-1", &same_shard_keys[5], t0));
+        assert!(cache.is_unbound_at(1, "dev-1", same_shard_keys.last().unwrap(), t0));
+    }
+
+    #[test]
+    fn active_invalidation_clears_task_variants_isolates_shards_and_blocks_stale_writes() {
+        let cache = UnboundProjectionCache::default();
+        let t0 = Instant::now();
+        let bind_epoch = cache.snapshot_epoch("task-bind");
+        let other_task = (0usize..)
+            .map(|index| format!("other-shard-task-{index}"))
+            .find(|key| shard_index(key) != shard_index("task-bind"))
+            .unwrap();
+        let other_epoch = cache.snapshot_epoch(&other_task);
+
+        cache.record_unbound_at(1, "dev-alias-a", "task-bind", bind_epoch, t0);
+        cache.record_unbound_at(
+            1,
+            "dev-alias-a",
+            "task-bind-manager-initial",
+            bind_epoch,
+            t0,
+        );
+        assert!(cache.is_unbound_at(1, "dev-alias-a", "task-bind", t0));
+        assert!(cache.is_unbound_at(1, "dev-alias-a", "task-bind-manager-initial", t0));
+
+        cache.invalidate("task-bind");
+        assert!(!cache.is_unbound_at(1, "dev-alias-a", "task-bind", t0));
+        assert!(!cache.is_unbound_at(1, "dev-alias-a", "task-bind-manager-initial", t0));
+
+        // Stale read from before invalidate on the same shard must not re-populate.
+        cache.record_unbound_at(1, "dev-alias-a", "task-bind", bind_epoch, t0);
+        assert!(!cache.is_unbound_at(1, "dev-alias-a", "task-bind", t0));
+
+        // An unrelated task on a different shard is unaffected by task-bind's epoch bump.
+        cache.record_unbound_at(2, "dev-other", &other_task, other_epoch, t0);
+        assert!(cache.is_unbound_at(2, "dev-other", &other_task, t0));
+
+        // Defense-in-depth invalidate_all clears every shard and advances epochs.
+        cache.invalidate_all();
+        assert!(!cache.is_unbound_at(2, "dev-other", &other_task, t0));
+        assert!(is_active_agent_created_message(&json!({
+            "sender": {"type": "agent", "id": "a1", "name": "Agent"},
+            "status": "streaming",
+            "content": "",
+            "runtimeAddress": null,
+        })));
+        assert!(!is_active_agent_created_message(&json!({
+            "sender": {"type": "agent", "id": "a1", "name": "Agent"},
+            "status": "completed",
+            "content": "done",
+        })));
+        assert!(!is_active_agent_created_message(&json!({
+            "sender": {"type": "user", "id": "1", "name": "User"},
+            "status": "sent",
+        })));
+    }
+
+    /// Real-MySQL contract check: an unbound task cached on `response.created` must
+    /// be invalidated immediately when a project binding is committed (or broadcast
+    /// via the Redis adapter) so the very next mid-turn delta projects without
+    /// waiting for TTL expiry.
+    pub(crate) async fn verify_binding_change_projection(
+        mysql: &brz_mysql::MysqlService,
+    ) -> anyhow::Result<()> {
+        use super::super::device_runtime_event::{
+            PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room, project_event,
+        };
+        use super::super::project_chat_messages::{
+            InsertMessage, insert_message, load_message_by_id, message_view_with_actor,
+            shared_message_payload,
+        };
+        use super::super::runtime::{
+            CHAT_NAMESPACE, EXECUTOR_NAMESPACE, SocketEmitters, SocketRuntime, TERMINAL_NAMESPACE,
+        };
+
+        let app = crate::app_test_support::app(mysql.clone());
+        let server = brz_socket_io::Server::builder().build().await?;
+        for namespace in [
+            CHAT_NAMESPACE,
+            EXECUTOR_NAMESPACE,
+            TERMINAL_NAMESPACE,
+            RUNTIME_NAMESPACE,
+        ] {
+            server
+                .io()
+                .ns(namespace, async |_: brz_socket_io::extract::SocketRef| {});
+        }
+        let emitters = Arc::new(
+            SocketEmitters::new(&server, None)
+                .map_err(|error| anyhow::anyhow!("Socket.IO emitters: {error}"))?,
+        );
+        let (runtime, _workers) = SocketRuntime::new();
+        runtime.install_emitters(Arc::clone(&emitters));
+        runtime.install_unbound_projection_cache(app.unbound_projection_cache.clone());
+
+        let device_id = "bind-cache-device";
+        let task_id = "bind-cache-task";
+        let created = json!({
+            "event": "response.created",
+            "payload": {
+                "taskId": task_id,
+                "deviceId": device_id,
+                "eventSeq": 1,
+                "data": {}
+            }
+        });
+        assert!(
+            !project_event(&app, &runtime, 7, device_id, &created)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?,
+            "unbound response.created must not project"
+        );
+        assert!(
+            app.unbound_projection_cache
+                .is_unbound(7, device_id, task_id),
+            "unbound response.created should populate the negative cache"
+        );
+
+        let pre_bind_delta = json!({
+            "event": "response.output_text.delta",
+            "payload": {
+                "taskId": task_id,
+                "deviceId": device_id,
+                "eventSeq": 2,
+                "data": {"delta": "before-bind"}
+            }
+        });
+        assert!(
+            !project_event(&app, &runtime, 7, device_id, &pre_bind_delta)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?,
+            "unbound delta while cached must remain unprojected"
+        );
+
+        // Immediately create a streaming project chat binding within the 1s TTL window.
+        let inserted_id = insert_message(
+            &app,
+            &InsertMessage {
+                message_id: "bind-cache-msg-1",
+                client_message_id: "bind-cache-msg-1",
+                project_id: "bind-cache-project",
+                task_id: "bind-cache-issue",
+                sender_type: "agent",
+                sender_id: "bind-cache-agent",
+                sender_name: "Bind Cache Agent",
+                message_type: "agent_chunk",
+                content: "",
+                metadata: json!({"run_status": "running"}),
+                trigger_message_id: "",
+                reply_to_message_id: "",
+                thread_root_message_id: "",
+                agent_id: "bind-cache-agent",
+                runtime_device_id: device_id,
+                runtime_task_id: task_id,
+                runtime_activity_key: "bind-cache-activity-1",
+                status: "streaming",
+            },
+        )
+        .await
+        .map_err(|ack| anyhow::anyhow!("insert_message failed: {ack}"))?;
+
+        assert!(
+            !app.unbound_projection_cache
+                .is_unbound(7, device_id, task_id),
+            "binding commit must immediately invalidate the negative cache"
+        );
+
+        let post_bind_delta = json!({
+            "event": "response.output_text.delta",
+            "payload": {
+                "taskId": task_id,
+                "deviceId": device_id,
+                "eventSeq": 3,
+                "data": {"delta": "after-bind-delta"}
+            }
+        });
+        assert!(
+            project_event(&app, &runtime, 7, device_id, &post_bind_delta)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?,
+            "mid-turn delta immediately after binding must project without waiting for TTL"
+        );
+        let (content, status): (String, String) = mysql
+        .fetch_one(
+            "SELECT content, status FROM project_chat_messages WHERE message_id = 'bind-cache-msg-1'",
+            (),
+        )
+        .await?;
+        assert_eq!(content, "after-bind-delta");
+        assert_eq!(status, "streaming");
+
+        // 1. Cross-replica `backend-rs` invalidation via dedicated internal control frame.
+        let redis_task_id = "bind-cache-redis-task";
+        let redis_created = json!({
+            "event": "response.created",
+            "payload": {
+                "taskId": redis_task_id,
+                "deviceId": device_id,
+                "eventSeq": 1,
+                "data": {}
+            }
+        });
+        assert!(
+            !project_event(&app, &runtime, 7, device_id, &redis_created)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?
+        );
+        assert!(
+            app.unbound_projection_cache
+                .is_unbound(7, device_id, redis_task_id)
+        );
+        let sink = runtime.adapter_emit_sink(Arc::clone(&emitters));
+        sink(json!({
+            "method": UNBOUND_PROJECTION_INVALIDATE_METHOD,
+            "host_id": "remote-worker-host",
+            "task_id": redis_task_id,
+        }));
+        assert!(
+            !app.unbound_projection_cache
+                .is_unbound(7, device_id, redis_task_id),
+            "cross-replica unbound_projection_invalidate control frame must evict cached task"
+        );
+
+        // 2. Defense-in-depth for legacy Python `project_chat:created` broadcasts
+        // whose production `shared_message_payload` strips `runtimeAddress` to null.
+        let python_task_id = "bind-cache-python-task";
+        let python_created = json!({
+            "event": "response.created",
+            "payload": {
+                "taskId": python_task_id,
+                "deviceId": device_id,
+                "eventSeq": 1,
+                "data": {}
+            }
+        });
+        assert!(
+            !project_event(&app, &runtime, 7, device_id, &python_created)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?
+        );
+        assert!(
+            app.unbound_projection_cache
+                .is_unbound(7, device_id, python_task_id)
+        );
+        let row = load_message_by_id(&app, inserted_id)
+            .await
+            .map_err(|ack| anyhow::anyhow!("load_message_by_id failed: {ack}"))?
+            .expect("inserted binding row");
+        let shared = shared_message_payload(
+            &message_view_with_actor(&app, 7, &row)
+                .await
+                .map_err(|ack| anyhow::anyhow!("message_view_with_actor failed: {ack}"))?,
+        );
+        assert!(
+            shared["runtimeAddress"].is_null(),
+            "production shared_message_payload strips runtimeAddress"
+        );
+        sink(json!({
+            "method": "emit",
+            "host_id": "python-worker-host",
+            "namespace": RUNTIME_NAMESPACE,
+            "room": project_chat_room("bind-cache-project", Some("bind-cache-issue")),
+            "event": PROJECT_CHAT_CREATED_EVENT,
+            "data": [shared]
+        }));
+        assert!(
+            !app.unbound_projection_cache
+                .is_unbound(7, device_id, python_task_id),
+            "legacy Python active-agent project_chat:created broadcast must evict cached unbound state"
+        );
+        Ok(())
     }
 }
