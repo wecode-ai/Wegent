@@ -468,6 +468,143 @@ async fn archive_waits_for_runtime_stopped_ack_before_marking_task_archived() {
 }
 
 #[tokio::test]
+async fn archive_drains_queued_turns_and_waits_for_active_turn_stop() {
+    let root =
+        temp_runtime_work_index_path("archive-queued-active-stop").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+
+    let mut active_req = ExecutionRequest::default();
+    active_req.task_id = "task-1".to_owned();
+    active_req.subtask_id = "sub-active".to_owned();
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_forced(SpawnTurnRequest::new(
+            "task-1".to_owned(),
+            "claude_code".to_owned(),
+            active_req,
+        ));
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (stopped_tx, stopped_rx) = oneshot::channel();
+    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
+
+    for subtask_id in ["sub-queued-1", "sub-queued-2"] {
+        let mut req = ExecutionRequest::default();
+        req.task_id = "task-1".to_owned();
+        req.subtask_id = subtask_id.to_owned();
+        handler
+            .queue_turn(SpawnTurnRequest::new(
+                "task-1".to_owned(),
+                "claude_code".to_owned(),
+                req,
+            ))
+            .await
+            .unwrap();
+    }
+
+    let archive = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            handler
+                .archive_task(json!({
+                    "taskId": "task-1",
+                    "workspacePath": "/tmp/project"
+                }))
+                .await
+        })
+    };
+
+    tokio::time::timeout(Duration::from_secs(1), cancel_rx)
+        .await
+        .expect("archive must cancel the active turn even when queued turns exist")
+        .expect("runtime cancellation channel should remain open");
+    tokio::task::yield_now().await;
+    assert!(!archive.is_finished());
+    assert!(!handler.is_queued_local_task("task-1"));
+    assert_ne!(handler.store.get_task("task-1").unwrap().status, "archived");
+
+    stopped_tx
+        .send(())
+        .expect("runtime stopped acknowledgement should be delivered");
+    let response = archive
+        .await
+        .expect("archive task should finish")
+        .expect("archive should succeed after active turn stops");
+
+    assert_eq!(response["accepted"], true);
+    assert_eq!(handler.store.get_task("task-1").unwrap().status, "archived");
+    assert!(!handler.is_active_local_task("task-1"));
+    assert!(!handler.is_queued_local_task("task-1"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn archive_refuses_to_archive_when_active_turn_stop_times_out() {
+    let root = temp_runtime_work_index_path("archive-stop-timeout").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (_stopped_tx, stopped_rx) = oneshot::channel();
+    let execution_id =
+        handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
+
+    let response = handler
+        .archive_task_with_stop_timeout(
+            json!({
+                "taskId": "task-1",
+                "workspacePath": "/tmp/project"
+            }),
+            Duration::from_millis(20),
+        )
+        .await
+        .expect("archive should return an IPC response on stop timeout");
+
+    tokio::time::timeout(Duration::from_secs(1), cancel_rx)
+        .await
+        .expect("archive should still send cancellation before timing out")
+        .expect("runtime cancellation channel should remain open");
+    assert_eq!(response["success"], false);
+    assert_eq!(response["accepted"], false);
+    assert_eq!(response["code"], "runtime_task_stop_timeout");
+    assert_ne!(handler.store.get_task("task-1").unwrap().status, "archived");
+    assert!(handler.is_active_local_task("task-1"));
+
+    assert!(handler.finish_local_task_execution("task-1", execution_id));
+    let retry = handler
+        .archive_task_with_stop_timeout(
+            json!({
+                "taskId": "task-1",
+                "workspacePath": "/tmp/project"
+            }),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("archive retry should succeed after execution exits");
+    assert_eq!(retry["accepted"], true);
+    assert_eq!(handler.store.get_task("task-1").unwrap().status, "archived");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");

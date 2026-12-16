@@ -20,10 +20,33 @@ where
         .map_err(|error| format!("Worktree restore task failed: {error}"))?
 }
 
+fn archive_stop_timeout_response(link: &RuntimeTaskLink) -> Value {
+    json!({
+        "success": false,
+        "accepted": false,
+        "taskId": link.local_task_id,
+        "workspacePath": link.workspace_path,
+        "runtime": link.runtime,
+        "error": "runtime task execution did not stop within timeout",
+        "code": "runtime_task_stop_timeout",
+    })
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn archive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.archive_task_with_stop_timeout(payload, Duration::from_secs(10))
+            .await
+    }
+
+    pub(super) async fn archive_task_with_stop_timeout(
+        &self,
+        payload: Value,
+        stop_timeout: Duration,
+    ) -> Result<Value, AppIpcError> {
         let cleanup = bool_field(&payload, "cleanupWorktree").unwrap_or(false);
-        let mut result = self.archive_task_only(payload).await?;
+        let mut result = self
+            .archive_task_only_with_stop_timeout(payload, stop_timeout)
+            .await?;
         if cleanup && result["accepted"] == true {
             // Resolve managed paths from the archived task, never from client-supplied paths.
             // Shared worktrees remain until all linked tasks have been archived.
@@ -51,7 +74,11 @@ impl RuntimeWorkRpcHandler {
         Ok(result)
     }
 
-    async fn archive_task_only(&self, payload: Value) -> Result<Value, AppIpcError> {
+    async fn archive_task_only_with_stop_timeout(
+        &self,
+        payload: Value,
+        stop_timeout: Duration,
+    ) -> Result<Value, AppIpcError> {
         log_executor_event(
             "runtime task archive requested",
             &[
@@ -87,14 +114,28 @@ impl RuntimeWorkRpcHandler {
                 "code": "worktree_runtime_stop_timeout",
             }));
         }
+        // Keep the send gate held from stop through archival so queued sequence wakeups
+        // or concurrent sends cannot start a new turn before status becomes "archived".
+        let stopped_preparation = self
+            .stop_preparing_turn_before_send_gate(&link.local_task_id, None, None)
+            .await?;
+        let send_gate = self.task_send_gate(&link.local_task_id);
+        let _send_guard = if stopped_preparation {
+            match tokio::time::timeout(stop_timeout, send_gate.lock()).await {
+                Ok(guard) => guard,
+                Err(_) => return Ok(archive_stop_timeout_response(&link)),
+            }
+        } else {
+            send_gate.lock().await
+        };
         let stop_result = self
-            .cancel_task(json!({
-                "taskId": link.local_task_id,
-                "workspacePath": link.workspace_path,
-            }))
+            .cancel_task_under_send_gate(&link.local_task_id, None, stop_timeout, true, None)
             .await?;
         if stop_result["accepted"] != true {
             return Ok(stop_result);
+        }
+        if stop_result["cleanupPending"] == true || self.is_busy_local_task(&link.local_task_id) {
+            return Ok(archive_stop_timeout_response(&link));
         }
         link = self.task_link_from_payload(&payload, false).await?;
         let archive_thread_id = is_codex_runtime(&link.runtime)

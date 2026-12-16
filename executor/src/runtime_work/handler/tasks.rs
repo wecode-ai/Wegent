@@ -2871,6 +2871,9 @@ impl RuntimeWorkRpcHandler {
         let thread = match self.read_codex_recent_turns(thread_id).await {
             Ok(thread) => thread,
             Err(error) => {
+                if codex_error_is_missing_rollout(&error, thread_id) {
+                    return true;
+                }
                 log_executor_event(
                     "runtime work provider turn read failed before interrupt",
                     &[("thread_id", thread_id.to_owned()), ("error", error)],
@@ -2879,7 +2882,7 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let Some(turn_id) = thread.active_turn_id.as_ref().cloned() else {
-            return thread.is_idle();
+            return thread.is_inactive_for_owner_resolution();
         };
         if let Err(error) = self
             .codex_app_server
@@ -2904,11 +2907,14 @@ impl RuntimeWorkRpcHandler {
         }
         for _ in 0..PROVIDER_TURN_INTERRUPT_WAIT_ATTEMPTS {
             match self.read_codex_recent_turns(thread_id).await {
-                Ok(thread) if thread.is_idle() => return true,
+                Ok(thread) if thread.is_inactive_for_owner_resolution() => return true,
                 Ok(_) => {
                     sleep(Duration::from_millis(PROVIDER_TURN_INTERRUPT_WAIT_MS)).await;
                 }
                 Err(error) => {
+                    if codex_error_is_missing_rollout(&error, thread_id) {
+                        return true;
+                    }
                     log_executor_event(
                         "runtime work provider turn read failed after interrupt",
                         &[("thread_id", thread_id.to_owned()), ("error", error)],
@@ -4044,63 +4050,79 @@ impl RuntimeWorkRpcHandler {
                 pending_client_user_message_id.as_deref(),
             )
             .await?;
-        if stopped_preparation {
+        if stopped_preparation && !require_stopped {
             // The notified owner cleans up its own preparation and queue reservation.
             // Acknowledgement must not wait behind another send or touch its state.
-            return Ok(match self.local_task_link(&local_task_id) {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
+            return Ok(self.cancel_task_response(&local_task_id, None, None));
         }
         let send_gate = self.task_send_gate(&local_task_id);
-        let _send_guard = send_gate.lock().await;
-        self.check_role_stop_attempt(&local_task_id, role_attempt)?;
+        let _send_guard = if stopped_preparation {
+            match tokio::time::timeout(stop_timeout, send_gate.lock()).await {
+                Ok(guard) => guard,
+                Err(_) => {
+                    return Ok(self.cancel_task_response(&local_task_id, None, Some(true)));
+                }
+            }
+        } else {
+            send_gate.lock().await
+        };
+        self.cancel_task_under_send_gate(
+            &local_task_id,
+            pending_client_user_message_id.as_deref(),
+            stop_timeout,
+            require_stopped,
+            role_attempt,
+        )
+        .await
+    }
+
+    pub(super) async fn cancel_task_under_send_gate(
+        &self,
+        local_task_id: &str,
+        pending_client_user_message_id: Option<&str>,
+        stop_timeout: Duration,
+        require_stopped: bool,
+        role_attempt: Option<u64>,
+    ) -> Result<Value, AppIpcError> {
+        self.check_role_stop_attempt(local_task_id, role_attempt)?;
         if let Some(message_id) = pending_client_user_message_id {
             return self
-                .cancel_client_message(&local_task_id, &message_id, role_attempt, stop_timeout)
+                .cancel_client_message(local_task_id, message_id, role_attempt, stop_timeout)
                 .await;
         }
-        if let Err(error) = self.invalidate_stand_in_owner_request(&local_task_id) {
-            self.cancel_preparing_turn(&local_task_id);
-            self.request_active_turn_stop(&local_task_id);
-            self.resolve_pending_request_user_input_for_stop(&local_task_id);
+        if let Err(error) = self.invalidate_stand_in_owner_request(local_task_id) {
+            self.cancel_preparing_turn(local_task_id);
+            self.request_active_turn_stop(local_task_id);
+            self.resolve_pending_request_user_input_for_stop(local_task_id);
             return Err(error);
         }
-        let link = self.local_task_link(&local_task_id);
+        let link = self.local_task_link(local_task_id);
         let thread_id = link.as_ref().and_then(runtime_session_id_from_link);
         let is_codex = link
             .as_ref()
             .is_none_or(|link| link.runtime.eq_ignore_ascii_case("codex"));
-        let had_active_local_execution = self.is_active_local_task(&local_task_id);
-        self.resolve_pending_request_user_input_for_stop(&local_task_id);
-        let removed_queued = self.remove_queued_turn(&local_task_id).await?;
+        let had_active_local_execution = self.is_active_local_task(local_task_id);
+        let has_active_execution = had_active_local_execution
+            || self.native_task_holds_capacity(local_task_id)
+            || link
+                .as_ref()
+                .is_some_and(|link| link.running || link.status == "running");
+        self.resolve_pending_request_user_input_for_stop(local_task_id);
+        let removed_queued = self.remove_queued_turn(local_task_id).await?;
         if removed_queued && require_stopped {
-            while self.remove_queued_turn(&local_task_id).await? {}
+            while self.remove_queued_turn(local_task_id).await? {}
         }
-        if removed_queued && (!require_stopped || !had_active_local_execution) {
-            return Ok(match link {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
+        if removed_queued && (!require_stopped || !has_active_execution) {
+            return Ok(self.cancel_task_response(local_task_id, link, None));
         }
         if !had_active_local_execution {
             if let Some(waiting) = link
                 .as_ref()
                 .filter(|link| personal_pipeline::waiting_project_pipeline(link))
             {
-                self.settle_cancelled_idle_task(&local_task_id, thread_id);
+                self.settle_cancelled_idle_task(local_task_id, thread_id);
                 self.finish_queue_run(
-                    &local_task_id,
+                    local_task_id,
                     &runtime_event_request_from_link(waiting),
                     AutomationRunStatus::Cancelled,
                     Some("cancelled".into()),
@@ -4108,50 +4130,36 @@ impl RuntimeWorkRpcHandler {
                 );
                 return Ok(task_action_success(
                     &self
-                        .local_task_link(&local_task_id)
+                        .local_task_link(local_task_id)
                         .unwrap_or_else(|| waiting.clone()),
                 ));
             }
         }
-        let cancelled_preparing_turn = self.cancel_preparing_turn(&local_task_id);
+        let cancelled_preparing_turn = self.cancel_preparing_turn(local_task_id);
         if cancelled_preparing_turn {
-            self.request_active_turn_stop(&local_task_id);
-            return Ok(match link {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
+            self.request_active_turn_stop(local_task_id);
+            if !require_stopped {
+                return Ok(self.cancel_task_response(local_task_id, link, None));
+            }
         }
         let had_active_local_execution =
-            self.request_active_turn_stop(&local_task_id) || had_active_local_execution;
+            self.request_active_turn_stop(local_task_id) || had_active_local_execution;
         if is_codex && !had_active_local_execution {
             if let Some(thread_id) = thread_id.as_deref() {
                 if self
                     .settle_local_execution_from_terminal_codex_turn(
-                        &local_task_id,
+                        local_task_id,
                         thread_id,
                         "cancel_provider_terminal",
                         PROVIDER_STATE_RECONCILIATION_TIMEOUT.min(stop_timeout),
                     )
                     .await
                 {
-                    return Ok(match self.local_task_link(&local_task_id).or(link) {
-                        Some(link) => task_action_success(&link),
-                        None => json!({
-                            "success": true,
-                            "accepted": true,
-                            "taskId": local_task_id,
-                            "runtime": "codex",
-                        }),
-                    });
+                    return Ok(self.cancel_task_response(local_task_id, link, None));
                 }
             }
         }
-        let local_stop = self.abort_active_turn_with_timeout(&local_task_id, stop_timeout);
+        let local_stop = self.abort_active_turn_with_timeout(local_task_id, stop_timeout);
         let provider_stop = async {
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
                 (true, false, Some(thread_id)) => {
@@ -4163,22 +4171,38 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        let cleanup_pending = !local_stopped || !provider_stopped;
+        let cleanup_pending =
+            !local_stopped || (!provider_stopped && (!require_stopped || has_active_execution));
+        if is_codex
+            && !had_active_local_execution
+            && provider_stopped
+            && self.native_task_holds_capacity(local_task_id)
+        {
+            self.settle_cancelled_idle_task(local_task_id, thread_id);
+        }
 
-        Ok(match self.local_task_link(&local_task_id).or(link) {
-            Some(link) => {
-                let mut response = task_action_success(&link);
-                response["cleanupPending"] = Value::Bool(cleanup_pending);
-                response
-            }
+        Ok(self.cancel_task_response(local_task_id, link, Some(cleanup_pending)))
+    }
+
+    fn cancel_task_response(
+        &self,
+        local_task_id: &str,
+        fallback_link: Option<RuntimeTaskLink>,
+        cleanup_pending: Option<bool>,
+    ) -> Value {
+        let mut response = match self.local_task_link(local_task_id).or(fallback_link) {
+            Some(link) => task_action_success(&link),
             None => json!({
                 "success": true,
                 "accepted": true,
                 "taskId": local_task_id,
                 "runtime": "codex",
-                "cleanupPending": cleanup_pending,
             }),
-        })
+        };
+        if let Some(cleanup_pending) = cleanup_pending {
+            response["cleanupPending"] = Value::Bool(cleanup_pending);
+        }
+        response
     }
 
     async fn cancel_client_message(
