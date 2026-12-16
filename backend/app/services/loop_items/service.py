@@ -574,8 +574,9 @@ class LoopItemService:
         user_id: int,
         *,
         action: IssueAction | None = None,
+        access: CloudProjectAccess | None = None,
     ) -> CloudProjectAccess:
-        access = require_item_access(db, item, user_id)
+        access = access or require_item_access(db, item, user_id)
         can_view_detail, _ = self._item_permissions(db, access, item, user_id)
         if not can_view_detail:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")

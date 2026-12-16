@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,6 +8,7 @@ import {
   bundledRuntimeCacheKey,
   linkBundledRuntimeCache,
   prepareBundledRuntimeCache,
+  prepareSharedHarnessRuntime,
 } from '../e2e/desktop/modules/bundled-runtime-cache.mjs'
 import { hashReleaseAsset } from './lib/portable-desktop-release.mjs'
 
@@ -15,7 +16,7 @@ async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'wework-installed-cache-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const source = join(root, 'source')
-  const resources = join(root, 'resources')
+  const resources = join(root, process.platform === 'darwin' ? 'Resources' : 'resources')
   const bundled = join(resources, 'harness-runtime')
   const cache = join(root, 'cache')
   await mkdir(source)
@@ -53,6 +54,21 @@ test('installs the exact bundled runtime for both roles without changing package
     JSON.parse(await readFile(join(cache, 'runtimes.json'), 'utf8')).runtimes,
     runtimes
   )
+})
+
+test('an external executable symlink finds the resources of the installed app', async t => {
+  const { root, cache, runtimes } = await fixture(t)
+  const executableDir = process.platform === 'darwin' ? join(root, 'MacOS') : root
+  await mkdir(executableDir, { recursive: true })
+  const binary = join(executableDir, 'WeWork')
+  const bin = join(root, 'external', 'bin')
+  await mkdir(bin, { recursive: true })
+  await writeFile(binary, '', { mode: 0o755 })
+  const launcher = join(bin, 'wework')
+  await symlink(binary, launcher, 'file')
+  await prepareSharedHarnessRuntime(launcher, cache)
+  const catalog = join(cache, 'harness-runtime', 'runtimes.json')
+  assert.deepEqual(JSON.parse(await readFile(catalog, 'utf8')).runtimes, runtimes)
 })
 
 test('runtime cache identity follows delivered runtime metadata rather than host version or key order', async t => {

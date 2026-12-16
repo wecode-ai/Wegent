@@ -46,6 +46,9 @@ impl RuntimeWorkRpcHandler {
                 })
         } else {
             let device = self.cloud_device_id()?;
+            let expected_assignment = binding["humanAssignmentId"]
+                .as_str()
+                .filter(|_| config["manual"] != true && !binding["triggerCommentId"].is_string());
             let existing = self
                 .runtime_http(
                     reqwest::Method::GET,
@@ -58,6 +61,14 @@ impl RuntimeWorkRpcHandler {
                     && row["device_id"] == device
                     && row["task_user_id"] == config["userId"]
                     && row["stand_in_pending"] == true
+                    // A reused Issue conversation may already have a newer assignment.
+                    // Older rows without this field require the local task's exact origin.
+                    && expected_assignment.is_none_or(|id| {
+                        row["human_assignment_id"].as_str().map_or_else(
+                            || task.runtime_handle["origin"]["humanAssignmentId"] == id,
+                            |current| current == id,
+                        )
+                    })
             })
         };
         if pending {

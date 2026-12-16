@@ -71,6 +71,8 @@ Select **Collaboration → Agents → New agent** to create a cloud agent. Sign 
 
 Use **Saved in** to store the agent in your personal resources or a Wegent group. **Maintainers** shows who can maintain the agent. Select it to open **Access and sharing** and add people or Wegent groups.
 
+In a local or cloud project, open **Project settings → Project members** and select **Assistants** while creating or editing an agent. For a new agent, fill in the basic profile and select **Create agent to add collaborators**. This saves the agent and opens the role editor. Assignments apply only to the current project.
+
 Select a card under **I maintain** to edit an agent. Creation and editing share the same page, with controls based on your permissions. Existing local agents stay on this device.
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.

@@ -1474,6 +1474,8 @@ async function main() {
         process.env
       )
     }
+    let configuredElectronCoreRuntimeRoot =
+      process.env.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() || null
     const scenarioRequiresCloudEnvironment = desktopScenario?.requiresCloudEnvironment === true
     const assistantCheckpoint =
       DESKTOP_SEGMENT?.startsWith('stand-in-') ||
@@ -1534,10 +1536,28 @@ async function main() {
         ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
-      const [builtExecutor] = await Promise.all([
+      const servicesReady = Promise.all([
         executorBinary ?? control.guard(buildExecutor()),
         control.guard(cloudEnvironment.startBackend()),
       ])
+      if (
+        desktopScenario?.preparesBundledRuntime &&
+        !configuredElectronCoreRuntimeRoot &&
+        process.env.WEWORK_E2E_APP_BIN
+      ) {
+        // A single checkpoint has no shard cache. Install the same verified package
+        // while its services start, and finish both operations before teardown.
+        const [services, runtime] = await Promise.allSettled([
+          servicesReady,
+          import('./bundled-runtime-cache.mjs').then(({ prepareSharedHarnessRuntime }) =>
+            prepareSharedHarnessRuntime(process.env.WEWORK_E2E_APP_BIN, resultDir)
+          ),
+        ])
+        if (services.status === 'rejected') throw services.reason
+        if (runtime.status === 'rejected') throw runtime.reason
+        configuredElectronCoreRuntimeRoot = runtime.value
+      }
+      const [builtExecutor] = await servicesReady
       executorBinary = builtExecutor
       if (localAssistantStory)
         assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
@@ -1654,8 +1674,6 @@ async function main() {
     const harnessRuntimes = needsPackagedHarnessRuntime
       ? await prepareHarnessRuntimeRoots(appBinary)
       : null
-    const configuredElectronCoreRuntimeRoot =
-      process.env.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() || null
     const electronCoreRuntimeRoot =
       harnessRuntimes?.harnessRuntimeRoot ||
       (usesReleasePackageRuntimeAssets ? null : configuredElectronCoreRuntimeRoot)

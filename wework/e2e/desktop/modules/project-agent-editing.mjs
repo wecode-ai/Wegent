@@ -27,6 +27,10 @@ export async function verifyProjectAgentEditing(control, content, project, agent
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
     value: 'Cancelled draft',
   })
+  await control.command('clickWhenEnabled', '[data-testid="agent-studio-tab-team"]')
+  await control.command('clickWhenEnabled', '[data-testid="agent-team-add-role"]')
+  await control.command('waitFor', '[data-testid="agent-team-role-name"]', { visible: true })
+  await control.command('click', '[data-testid="agent-studio-tab-basics"]')
   await control.command('click', '[data-testid="cloud-project-chat-agent-cancel"]')
   await control.command('waitFor', dialog, { visible: false })
   const unchanged = (await request(`/api/v1/cloud-projects/${project.id}/chat-agents`)).find(

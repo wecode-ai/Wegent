@@ -75,6 +75,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 委托 Leader 智能体 | 协作 → 新建事项 → 负责人 → 智能体 | 选择负责事项的智能体，核对它下方的协作成员和职责。见[新建事项](./projects.md#independent-issues) |
 | 新建或编辑智能体 | 协作 → 智能体 → 新建智能体，或我维护的 → 点击卡片 | 新建保存在云端，未登录时先登录。见[管理智能体](./projects.md#agent-management) |
 | 添加 MCP 服务 | 智能体管理页 → 基本资料 → 技能与工具 → 固定在智能体上 → MCP 服务 → 添加服务 | 所有者可通过地址或 JSON 配置添加服务。见[管理智能体](./projects.md#agent-management) |
+| 配置项目内的协作成员 | 项目设置 → 项目成员 → 新建智能体或编辑已有智能体 → 协作成员 | 设置当前项目的分工。见[管理智能体](./projects.md#agent-management) |
 | 设置协作成员 | 智能体详情 → 管理 → 协作成员 → 添加角色 | 指定角色、交付要求和默认人选，或由项目指定。见[管理智能体](./projects.md#agent-management) |
 | 分享智能体或添加维护者 | 智能体管理页 → 权限与共享，或基本资料 → 维护者 | 云端智能体所有者可为个人或 Wegent 组授权，也可单独为已加入的项目提供资源。见[使用和维护权限](./projects.md#agent-access) |
 | 查找协作模板 | 协作 → 项目 → 模板 | 见[协作模板与配置共享](./projects.md#template-controls) |
@@ -149,7 +150,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 登录 Wegent | 左侧栏底部 → 登录 Wegent | 配置云端地址且未登录时显示。点击右侧齿轮打开账户菜单。 |
 | 查看版本 / 检查更新             | 左下角账户菜单 → 关于 / 检查更新                                                           | 检查更新与关于是不同操作，见[设置与数据](./settings.md)                                                                                                                                                                                                         |
 | 查看剩余额度                    | 左下角账户菜单 → Codex 剩余额度 / Antigravity 剩余额度 / 云端额度                          | Codex 额度在本地订阅开启时显示，Antigravity 额度在登录官方账号且未启用自定义网关时按模型分组显示，见[账户菜单的额度查询](./settings.md#account-menu-quota-details)                                                                                      |
-| 按顺序发送消息 | 个人任务输入区 → 列表图标「按顺序发送」 | 编辑并确认一组消息，可用模式取决于会话工具。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
+| 按顺序发送消息 | 个人任务输入区 → 快捷短语 → 按顺序发送… | 编辑并确认一组消息，可用模式取决于会话工具。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
 
 输入框上方的红色错误条可通过右侧 **关闭提示** 收起，见[输入区逐项操作](./tasks.md#task-controls)。
 

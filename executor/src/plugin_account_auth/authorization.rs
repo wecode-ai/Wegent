@@ -1,5 +1,6 @@
 //! Account-scoped public routing bindings and isolated local authorization attempts.
 use super::{AuthError, ConnectionMetadata, PreparedPackage};
+use crate::file_lease::FileLease;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -247,7 +248,7 @@ fn read_attempt(path: &Path) -> Result<Option<Attempt>, AuthError> {
 }
 
 // All attempt transitions use the same per-target lock, including source removal.
-fn lock_attempt(path: &Path) -> Result<fs::File, AuthError> {
+fn lock_attempt(path: &Path) -> Result<FileLease, AuthError> {
     let parent = path
         .parent()
         .ok_or(AuthError("plugin_auth_invalid_request"))?;
@@ -268,7 +269,7 @@ fn lock_attempt(path: &Path) -> Result<fs::File, AuthError> {
         .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     file.lock_exclusive()
         .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    Ok(file)
+    Ok(FileLease(file))
 }
 
 fn owns_attempt(attempt: &Attempt, context: &Value) -> bool {
@@ -542,9 +543,10 @@ pub(crate) struct Disconnection {
     generation: String,
 }
 
-fn read_generation(lock: &fs::File) -> Result<String, AuthError> {
+fn read_generation(lease: &FileLease) -> Result<String, AuthError> {
     let mut generation = String::new();
-    lock.take(65)
+    (&lease.0)
+        .take(65)
         .read_to_string(&mut generation)
         .map_err(|_| AuthError("plugin_auth_invalid_local_configuration"))?;
     if !generation.is_empty()
@@ -555,7 +557,8 @@ fn read_generation(lock: &fs::File) -> Result<String, AuthError> {
     Ok(generation)
 }
 
-fn write_generation(mut lock: &fs::File, generation: &str) -> Result<(), AuthError> {
+fn write_generation(lease: &FileLease, generation: &str) -> Result<(), AuthError> {
+    let mut lock = &lease.0;
     lock.set_len(0)
         .and_then(|_| lock.write_all(generation.as_bytes()))
         .map_err(|_| AuthError("plugin_auth_source_unavailable"))
@@ -569,7 +572,7 @@ fn new_generation() -> Result<String, AuthError> {
 
 // A first automatic enrollment may have no explicit login. Share its generation
 // with a concurrent logout, whichever starts first.
-fn current_generation(lock: &fs::File) -> Result<String, AuthError> {
+fn current_generation(lock: &FileLease) -> Result<String, AuthError> {
     let mut generation = read_generation(lock)?;
     if generation.is_empty() {
         generation = new_generation()?;
@@ -660,8 +663,7 @@ fn disconnect_at(
     }
     // Retire this generation under the same lock as binding cleanup. A late
     // enrollment may finish at the backend but cannot recreate local state.
-    lock.set_len(0)
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    write_generation(&lock, "")?;
     let path = expected.directory.join("bindings").join(&expected.name);
     if path.exists() {
         fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;

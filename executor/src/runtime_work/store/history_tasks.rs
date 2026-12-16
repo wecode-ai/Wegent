@@ -76,6 +76,17 @@ impl<K: Ord> HistoryTasks<K> {
         self.0.get(owner).into_iter().flat_map(|tasks| &tasks.ids)
     }
 
+    pub(super) fn ids_starting_at<'a>(
+        &'a self,
+        start: K,
+        matches: impl Fn(&K) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a String> {
+        self.0
+            .range(start..)
+            .take_while(move |(key, _)| matches(key))
+            .flat_map(|(_, tasks)| &tasks.ids)
+    }
+
     pub(super) fn recent_ids_after(
         &self,
         owner: &K,
