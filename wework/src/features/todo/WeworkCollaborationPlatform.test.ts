@@ -2255,7 +2255,11 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
-  it.each(['native', 'cloud'])('recovers stale automation with %s', async source => {
+  it.each([
+    ['stale', 'native'],
+    ['stale', 'cloud'],
+    ['missing', 'native'],
+  ])('configures a %s automation model with %s', async (initial, source) => {
     const model = {
       source: 'native',
       runtime: 'codex',
@@ -2270,14 +2274,18 @@ describe('Wework collaboration workspace API', () => {
       config: { protocol: 'openai', apiFormat: 'chat/completions' },
     } as const
     const replacement = source === 'cloud' ? cloudRunnerModels([cloud])[0] : model
-    const listModels = vi.fn(async () => [cloud]).mockRejectedValueOnce(new Error('Offline'))
+    const pending = deferred<(typeof cloud)[]>()
+    const listModels = vi.fn(async () => [cloud])
+    if (initial === 'missing') listModels.mockReturnValueOnce(pending.promise)
+    else listModels.mockRejectedValueOnce(new Error('Offline'))
     const rule = {
       id: 'rule',
       version: 1,
       targetKind: 'agent',
       targetId: 'agent',
       enabled: false,
-      runnerSelection: { model: { ...model, model_id: 'removed' } },
+      runnerSelection:
+        initial === 'stale' ? { model: { ...model, model_id: 'removed' } } : undefined,
     }
     const project = {
       id: 'local-project',
@@ -2320,10 +2328,11 @@ describe('Wework collaboration workspace API', () => {
       expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
       expect(updateCloudProject).not.toHaveBeenCalled()
       const save = api.update(project.id, rule.id, { version: 1, enabled: true })
-      const retry = await screen.findByTestId('runner-selection-retry-cloud-models')
-      expect(screen.getByTestId('runner-selection-model')).toBeEnabled()
+      if (initial === 'missing') await waitFor(() => expect(listModels).toHaveBeenCalledOnce())
+      else await screen.findByTestId('runner-selection-retry-cloud-models')
+      await waitFor(() => expect(screen.getByTestId('runner-selection-model')).toBeEnabled())
       if (source === 'cloud') {
-        fireEvent.click(retry)
+        fireEvent.click(screen.getByTestId('runner-selection-retry-cloud-models'))
         await waitFor(() =>
           expect(screen.queryByTestId('runner-selection-retry-cloud-models')).toBeNull()
         )
@@ -2342,6 +2351,7 @@ describe('Wework collaboration workspace API', () => {
       expect(updateCloudProject).toHaveBeenCalledOnce()
     } finally {
       view.unmount()
+      pending.resolve([])
     }
   })
 
