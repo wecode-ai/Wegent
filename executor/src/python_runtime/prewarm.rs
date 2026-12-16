@@ -35,8 +35,6 @@ pub(crate) fn start() -> Option<tokio::task::JoinHandle<()>> {
 
 pub(crate) async fn has_demand() -> Result<bool, String> {
     let _activation = crate::services::capability_activation::begin_execution().await;
-    let home = crate::agents::wework_codex_home();
-    let _config_read = crate::agents::read_codex_config_file_gate(&home).await?;
     tokio::task::spawn_blocking(installed_plugins_need_python)
         .await
         .map_err(|_| "Plugin Python demand could not be inspected".to_owned())

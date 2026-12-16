@@ -158,8 +158,6 @@ pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_re
 mod child;
 mod exit_confirmation;
 pub use exit_confirmation::AgentShutdownError;
-#[path = "codex/config_file_gate.rs"]
-mod config_file_gate;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -167,12 +165,6 @@ mod plugin_skills;
 mod process_exit;
 mod startup;
 mod state_registry;
-pub(crate) use config_file_gate::read_codex_config_file_gate;
-use config_file_gate::{
-    codex_config_file_gate, read_codex_config_file_gate_for_client,
-    request_mutates_codex_config_file, CodexConfigFileGate, PreWriteConfigSnapshot,
-    CODEX_CONFIG_GATE_RECOVERY_BUDGET,
-};
 #[cfg(test)]
 use state_registry::SharedCodexState;
 use state_registry::{CodexAppServerStates, SharedState};
@@ -815,130 +807,30 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
-        let mut pending_guard = Some(PendingCodexRequest::new(request_id, handle.clone()));
-        let keep_guard_after_write = auth_mode::request_is_read_only(method);
-
+        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
+            request_id,
+            handle: handle.clone(),
+        });
         let message = json!({
             "method": method,
             "id": request_id,
             "params": params,
         });
-        let line = match CodexAppServerHandle::encode_message(message) {
-            Ok(line) => line,
-            Err(error) => {
-                if let Some(guard) = pending_guard.take() {
-                    handle.remove_pending(request_id).await;
-                    guard.disarm();
-                }
-                return Err(error);
-            }
-        };
-
-        // Phase 1: Acquire the config file write gate (if needed) and stdin lock
-        // under the RPC deadline/shutdown before writing any bytes to stdin.
-        let prepared = with_rpc_deadline_or_shutdown(
-            method,
-            timeout_seconds,
-            deadline,
-            &shutdown_requested,
-            async {
-                let config_write = if request_mutates_codex_config_file(method) {
-                    Some(acquire_codex_config_write_gate(&handle, &shutdown_requested).await?)
-                } else {
-                    None
-                };
-                let writer = handle.acquire_admitted_stdin(admission).await?;
-                Ok((config_write, writer))
-            },
-        )
-        .await;
-        let (config_write, writer) = match prepared {
-            Ok(pair) => pair,
-            Err(error) => {
-                if let Some(guard) = pending_guard.take() {
-                    handle.remove_pending(request_id).await;
-                    guard.disarm();
-                }
-                return Err(error);
-            }
-        };
-
-        // Phase 2: Commit the complete JSON-RPC line atomically (never aborted
-        // mid-line by RPC timeout or caller drop), transferring any config write
-        // guard to the process lifecycle so it stays held until the server
-        // finishes and replies or exits.
-        let had_config_write = config_write.is_some();
-        let mut config_write_guard = if let Some(guard) = config_write {
-            if !handle.notifications.track_config_write(request_id, guard) {
-                if let Some(pending) = pending_guard.take() {
-                    handle.remove_pending(request_id).await;
-                    pending.disarm();
-                }
-                return Err(handle.transport_error(
-                    "codex app-server closed before writing config mutation".to_owned(),
-                ));
-            }
-            Some(ConfigWriteOutcomeGuard::new(
-                request_id,
-                handle.notifications.clone(),
-            ))
-        } else {
-            None
-        };
-        if !keep_guard_after_write {
-            if let Some(guard) = pending_guard.take() {
-                guard.disarm();
-            }
-        }
-        // Bound the caller's wait on the spawned write task with the RPC deadline
-        // without aborting the spawned atomic line write if the child's stdin stalls.
-        if let Err(error) = with_rpc_deadline_or_shutdown(
-            method,
-            timeout_seconds,
-            deadline,
-            &shutdown_requested,
-            handle.write_committed_request_line(request_id, writer, line, had_config_write),
-        )
-        .await
-        {
-            if let Some(guard) = pending_guard.take() {
-                handle.remove_pending(request_id).await;
-                guard.disarm();
-            }
+        if let Err(error) = handle.write_admitted_message(message, admission).await {
+            handle.remove_pending(request_id).await;
             return Err(error);
         }
 
-        // Phase 3: Wait for the server reply using the remaining RPC deadline.
-        let result = with_rpc_deadline_or_shutdown(
-            method,
-            timeout_seconds,
-            deadline,
-            &shutdown_requested,
-            async {
-                response_rx.await.map_err(|_| {
-                    if shutdown_requested.load(Ordering::Acquire) {
-                        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                    } else {
-                        "codex app-server response channel closed".to_owned()
-                    }
-                })?
-            },
-        )
-        .await;
-
-        if result.is_ok() {
-            if let Some(guard) = config_write_guard.take() {
-                guard.disarm();
-            }
-        }
-        if let Some(guard) = pending_guard.take() {
-            if result.is_err() {
-                handle.remove_pending(request_id).await;
-            }
-            guard.disarm();
-        }
-        result
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
+            response_rx.await.map_err(|_| {
+                if shutdown_requested.load(Ordering::Acquire) {
+                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                } else {
+                    "codex app-server response channel closed".to_owned()
+                }
+            })?
+        })
+        .await
     }
 
     pub async fn ensure_started(&self) -> Result<Option<Duration>, String> {
@@ -997,18 +889,18 @@ impl CodexAppServerClient {
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
         let timeout_seconds = codex_rpc_timeout_seconds();
-        let (request_id, handle, response_rx) = self
-            .prepare_request_with_process(false, None, method, &params)
-            .await?;
-        Self::send_request_and_wait(
-            method,
-            params,
-            timeout_seconds,
-            request_id,
-            handle,
-            response_rx,
-            None,
-        )
+        let response_rx = self.start_existing_request(method, params).await?;
+        let shutdown_requested = self.state.shutdown_flag();
+
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
+            response_rx.await.map_err(|_| {
+                if shutdown_requested.load(Ordering::Acquire) {
+                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                } else {
+                    "codex app-server response channel closed".to_owned()
+                }
+            })?
+        })
         .await
     }
 
@@ -1078,7 +970,34 @@ impl CodexAppServerClient {
 
     pub async fn restart_if_idle(&self) -> Result<(), (usize, usize)> {
         let mut state = self.state.lock().await;
-        restart_state_if_idle(&mut state, None, 0, None, None).await?;
+        let pending_methods = match state.process.as_ref() {
+            Some(process) => process
+                .pending
+                .lock()
+                .await
+                .values()
+                .map(|request| request.method.clone())
+                .collect::<Vec<_>>(),
+            None => Vec::new(),
+        };
+        // A retained app owns its MCP connection between individual RPCs.
+        let mut active_threads = state.active_threads_snapshot();
+        for (thread_id, _, _) in &state.mcp_app_sessions {
+            active_threads.entry(thread_id.clone()).or_insert(1);
+        }
+        let active_task_count =
+            active_threads.values().sum::<usize>() + state.preparing_turns.count();
+        if active_task_count > 0 || !pending_methods.is_empty() {
+            log_executor_event(
+                "codex idle restart deferred",
+                &[
+                    ("active_task_count", active_task_count.to_string()),
+                    ("pending_methods", pending_methods.join(",")),
+                ],
+            );
+            return Err((active_task_count, pending_methods.len()));
+        }
+        stop_codex_app_server_process(&mut state, None).await;
         Ok(())
     }
 
@@ -1268,10 +1187,6 @@ impl CodexAppServerClient {
                 let (process, next_id) =
                     start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
                         .await?;
-                process
-                    .notifications
-                    .config_file_gate
-                    .register_owner(&self.state);
                 state.thread_context_configurations.clear();
                 state.process = Some(process);
                 state.process_environment = process_environment;
@@ -1780,10 +1695,6 @@ impl CodexAppServerClient {
             let initialize_started_at = Instant::now();
             let (process, next_id) =
                 start_persistent_codex_app_server(&self.binary, &state, &launch_config).await?;
-            process
-                .notifications
-                .config_file_gate
-                .register_owner(&self.state);
             initialize_elapsed = Some(initialize_started_at.elapsed());
             state.thread_context_configurations.clear();
             state.process = Some(process);
@@ -1830,10 +1741,6 @@ impl CodexAppServerClient {
             let (process, next_id) =
                 start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
                     .await?;
-            process
-                .notifications
-                .config_file_gate
-                .register_owner(&self.state);
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1972,89 +1879,11 @@ struct CodexAppServerSharedState {
     process_environment: BTreeMap<String, String>,
 }
 
-async fn restart_state_if_idle(
-    state: &mut CodexAppServerSharedState,
-    ignored_pending_request_ids: Option<&HashSet<u64>>,
-    ignored_preparing_turns: usize,
-    pending_error: Option<&str>,
-    stop_timeout: Option<Duration>,
-) -> Result<bool, (usize, usize)> {
-    let stop_deadline = stop_timeout.map(|budget| tokio::time::Instant::now() + budget);
-    let pending_methods = match state.process.as_ref() {
-        Some(process) => {
-            let pending_guard = match stop_deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        return Err((0, 1));
-                    }
-                    match tokio::time::timeout(remaining, process.pending.lock()).await {
-                        Ok(guard) => guard,
-                        Err(_) => return Err((0, 1)),
-                    }
-                }
-                None => process.pending.lock().await,
-            };
-            pending_guard
-                .iter()
-                .filter(|(id, _)| {
-                    ignored_pending_request_ids.is_none_or(|ignored| !ignored.contains(id))
-                })
-                .map(|(_, request)| request.method.clone())
-                .collect::<Vec<_>>()
-        }
-        None => Vec::new(),
-    };
-    // A retained app owns its MCP connection between individual RPCs.
-    let mut active_threads = state.active_threads_snapshot();
-    for (thread_id, _, _) in &state.mcp_app_sessions {
-        active_threads.entry(thread_id.clone()).or_insert(1);
-    }
-    let preparing_count = state
-        .preparing_turns
-        .count()
-        .saturating_sub(ignored_preparing_turns);
-    let active_task_count = active_threads.values().sum::<usize>() + preparing_count;
-    if active_task_count > 0 || !pending_methods.is_empty() {
-        log_executor_event(
-            "codex idle restart deferred",
-            &[
-                ("active_task_count", active_task_count.to_string()),
-                ("pending_methods", pending_methods.join(",")),
-            ],
-        );
-        return Err((active_task_count, pending_methods.len()));
-    }
-    let remaining_stop_timeout = stop_deadline
-        .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-    let terminated = Box::pin(stop_codex_app_server_process_with_timeout(
-        state,
-        pending_error,
-        remaining_stop_timeout,
-    ))
-    .await;
-    Ok(terminated)
-}
-
 // The caller holds the admission lock until the old process has exited.
 async fn stop_codex_app_server_process(
     state: &mut CodexAppServerSharedState,
     pending_error: Option<&str>,
 ) -> bool {
-    Box::pin(stop_codex_app_server_process_with_timeout(
-        state,
-        pending_error,
-        None,
-    ))
-    .await
-}
-
-async fn stop_codex_app_server_process_with_timeout(
-    state: &mut CodexAppServerSharedState,
-    pending_error: Option<&str>,
-    stop_timeout: Option<Duration>,
-) -> bool {
-    let stop_deadline = stop_timeout.map(|budget| tokio::time::Instant::now() + budget);
     state.process_environment.clear();
     state.thread_context_configurations.clear();
     let Some(mut process) = state.process.take() else {
@@ -2086,66 +1915,16 @@ async fn stop_codex_app_server_process_with_timeout(
             .then_some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
     });
     if let Some(error) = effective_pending_error {
-        match stop_deadline {
-            Some(deadline) => {
-                let _ = tokio::time::timeout_at(
-                    deadline,
-                    fail_all_pending(&process.pending, error.to_owned()),
-                )
-                .await;
-            }
-            None => fail_all_pending(&process.pending, error.to_owned()).await,
-        }
+        fail_all_pending(&process.pending, error.to_owned()).await;
     }
     process.reader_task.abort();
-    match stop_deadline {
-        Some(deadline) => {
-            let _ = tokio::time::timeout_at(deadline, &mut process.reader_task).await;
-        }
-        None => {
-            let _ = (&mut process.reader_task).await;
-        }
-    }
+    let _ = (&mut process.reader_task).await;
     checkpoint("reader_stopped");
-    let runtime_notify_timeout = stop_deadline.map(|deadline| {
-        deadline
-            .saturating_duration_since(tokio::time::Instant::now())
-            .min(Duration::from_millis(250))
-    });
-    notify_shared_process_closed_with_timeout(
-        &process.notifications,
-        "codex app-server stopped",
-        runtime_notify_timeout,
-    )
-    .await;
+    notify_shared_process_closed(&process.notifications, "codex app-server stopped").await;
     checkpoint("exit_notified");
-    let terminated = match stop_deadline {
-        Some(deadline) => match tokio::time::timeout_at(
-            deadline,
-            terminate_codex_app_server_child(&mut process.child),
-        )
-        .await
-        {
-            Ok(terminated) => terminated,
-            Err(_) => {
-                signal_codex_app_server_child(&mut process.child);
-                let exited = process.child.try_confirm_exit();
-                if !exited {
-                    checkpoint("child_kill_timed_out");
-                }
-                exited
-            }
-        },
-        None => terminate_codex_app_server_child(&mut process.child).await,
-    };
-    let mut active_writes = process.notifications.take_active_config_writes();
+    let terminated = terminate_codex_app_server_child(&mut process.child).await;
     if terminated {
-        restore_interrupted_config_writes(&mut active_writes);
         checkpoint("child_terminated");
-        drop(active_writes);
-    } else if !active_writes.is_empty() {
-        // Keep the config write lock held by the child reaper until the OS confirms exit.
-        process.child.retain_config_writes_until_exit(active_writes);
     }
     state.thread_activity_changed.notify_waiters();
     terminated
@@ -2191,31 +1970,6 @@ struct PendingServerInteraction {
 
 type RuntimeNotificationSubscribers = Arc<StdMutex<Vec<mpsc::Sender<CodexNotification>>>>;
 
-pub(super) struct ActiveConfigWrite {
-    _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
-    gate: Arc<CodexConfigFileGate>,
-    pre_write_snapshot: PreWriteConfigSnapshot,
-    timed_out: bool,
-}
-
-pub(super) fn restore_interrupted_config_writes(writes: &mut [ActiveConfigWrite]) {
-    for write in writes.iter_mut() {
-        let snapshot = std::mem::replace(
-            &mut write.pre_write_snapshot,
-            PreWriteConfigSnapshot::NoFile,
-        );
-        write.gate.restore_interrupted_write(snapshot);
-    }
-}
-
-impl Drop for ActiveConfigWrite {
-    fn drop(&mut self) {
-        if self.timed_out {
-            self.gate.unmark_stalled_write();
-        }
-    }
-}
-
 #[derive(Clone)]
 struct CodexNotificationHub {
     process_generation: u64,
@@ -2228,8 +1982,6 @@ struct CodexNotificationHub {
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
     executor_shutdown_requested: Arc<AtomicBool>,
-    config_file_gate: Arc<CodexConfigFileGate>,
-    active_config_writes: Arc<StdMutex<HashMap<u64, ActiveConfigWrite>>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -2261,129 +2013,8 @@ impl CodexNotificationHub {
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
             executor_shutdown_requested,
-            config_file_gate: CodexConfigFileGate::new(),
-            active_config_writes: Arc::new(StdMutex::new(HashMap::new())),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
-    }
-
-    fn with_config_file_gate(mut self, config_file_gate: Arc<CodexConfigFileGate>) -> Self {
-        self.config_file_gate = config_file_gate;
-        self
-    }
-
-    fn track_config_write(
-        &self,
-        request_id: u64,
-        guard: tokio::sync::OwnedRwLockWriteGuard<()>,
-    ) -> bool {
-        if self.is_closed() {
-            drop(guard);
-            return false;
-        }
-        // Caller holds the exclusive config write guard, so snapshot `config.toml`
-        // before locking `active_config_writes` to avoid blocking JSON-RPC reads.
-        let pre_write_snapshot = self.config_file_gate.capture_config_snapshot();
-        let mut active = self
-            .active_config_writes
-            .lock()
-            .expect("Codex active config writes registry should not be poisoned");
-        if self.is_closed() {
-            drop(active);
-            drop(guard);
-            return false;
-        }
-        active.insert(
-            request_id,
-            ActiveConfigWrite {
-                _guard: guard,
-                gate: Arc::clone(&self.config_file_gate),
-                pre_write_snapshot,
-                timed_out: false,
-            },
-        );
-        true
-    }
-
-    fn mark_config_write_timed_out(&self, request_id: u64) {
-        let marked = {
-            let mut active = self
-                .active_config_writes
-                .lock()
-                .expect("Codex active config writes registry should not be poisoned");
-            active.get_mut(&request_id).is_some_and(|entry| {
-                if entry.timed_out {
-                    false
-                } else {
-                    entry.timed_out = true;
-                    // Increment while still holding `active_config_writes` so a concurrent
-                    // `release_config_write` / `ActiveConfigWrite::drop` can never underflow.
-                    self.config_file_gate.increment_stalled_writes();
-                    true
-                }
-            })
-        };
-        if marked {
-            self.config_file_gate.notify_stalled_writes();
-        }
-    }
-
-    fn has_timed_out_config_writes(&self) -> bool {
-        self.active_config_writes
-            .lock()
-            .expect("Codex active config writes registry should not be poisoned")
-            .values()
-            .any(|entry| entry.timed_out)
-    }
-
-    fn timed_out_config_write_ids(&self) -> HashSet<u64> {
-        self.active_config_writes
-            .lock()
-            .expect("Codex active config writes registry should not be poisoned")
-            .iter()
-            .filter_map(|(id, entry)| entry.timed_out.then_some(*id))
-            .collect()
-    }
-
-    fn release_config_write(&self, request_id: u64) {
-        let guard = {
-            let mut active = self
-                .active_config_writes
-                .lock()
-                .expect("Codex active config writes registry should not be poisoned");
-            active.remove(&request_id)
-        };
-        drop(guard);
-    }
-
-    fn take_active_config_writes(&self) -> Vec<ActiveConfigWrite> {
-        let mut active = self
-            .active_config_writes
-            .lock()
-            .expect("Codex active config writes registry should not be poisoned");
-        std::mem::take(&mut *active).into_values().collect()
-    }
-
-    fn mark_all_active_config_writes_stalled(&self) -> bool {
-        let (has_active, newly_marked) = {
-            let mut active = self
-                .active_config_writes
-                .lock()
-                .expect("Codex active config writes registry should not be poisoned");
-            let mut newly_marked = false;
-            for entry in active.values_mut() {
-                if !entry.timed_out {
-                    entry.timed_out = true;
-                    self.config_file_gate.increment_stalled_writes();
-                    newly_marked = true;
-                }
-            }
-            (!active.is_empty(), newly_marked)
-        };
-        if newly_marked {
-            self.config_file_gate.notify_stalled_writes();
-        }
-        has_active
     }
 
     fn shutdown_requested(&self) -> bool {
@@ -2428,10 +2059,6 @@ impl CodexNotificationHub {
     }
 
     async fn send(&self, message: Value) {
-        self.send_with_runtime_timeout(message, None).await;
-    }
-
-    async fn send_with_runtime_timeout(&self, message: Value, runtime_timeout: Option<Duration>) {
         self.mcp_recovery.observe(&message);
         self.update_native_activity(|activity| activity.observe(&message));
         let message =
@@ -2485,8 +2112,7 @@ impl CodexNotificationHub {
             .as_deref()
             .is_some_and(|id| self.is_prediction_notification(id, &message))
         {
-            self.send_runtime_with_timeout(message.clone(), runtime_timeout)
-                .await;
+            self.send_runtime(message.clone()).await;
         }
         let _ = self.all.send(message.clone());
         let mut threads = self
@@ -2506,15 +2132,6 @@ impl CodexNotificationHub {
     }
 
     async fn send_runtime(&self, message: CodexNotification) {
-        self.send_runtime_with_timeout(message, None).await;
-    }
-
-    async fn send_runtime_with_timeout(
-        &self,
-        message: CodexNotification,
-        timeout: Option<Duration>,
-    ) {
-        let deadline = timeout.map(|budget| tokio::time::Instant::now() + budget);
         let message = message.with_process_generation(self.process_generation);
         let subscribers = {
             let mut subscribers = self
@@ -2526,20 +2143,7 @@ impl CodexNotificationHub {
         };
         // The lifecycle owner applies backpressure instead of dropping native events.
         for subscriber in subscribers {
-            match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        let _ = subscriber.try_send(message.clone());
-                    } else {
-                        let _ =
-                            tokio::time::timeout(remaining, subscriber.send(message.clone())).await;
-                    }
-                }
-                None => {
-                    let _ = subscriber.send(message.clone()).await;
-                }
-            }
+            let _ = subscriber.send(message.clone()).await;
         }
     }
 
@@ -2581,73 +2185,18 @@ impl CodexAppServerProcess {
 impl Drop for CodexAppServerProcess {
     fn drop(&mut self) {
         self.reader_task.abort();
-        self.notifications
-            .closed
-            .store(true, std::sync::atomic::Ordering::Release);
-        let active_writes = self.notifications.take_active_config_writes();
-        if !active_writes.is_empty() {
-            self.child.retain_config_writes_until_exit(active_writes);
-        }
-        self.notifications.thread_activity_changed.notify_waiters();
-    }
-}
-
-struct ConfigWriteOutcomeGuard {
-    request_id: u64,
-    notifications: CodexNotificationHub,
-    armed: bool,
-}
-
-impl ConfigWriteOutcomeGuard {
-    fn new(request_id: u64, notifications: CodexNotificationHub) -> Self {
-        Self {
-            request_id,
-            notifications,
-            armed: true,
-        }
-    }
-
-    fn disarm(mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for ConfigWriteOutcomeGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.notifications
-                .mark_config_write_timed_out(self.request_id);
-        }
     }
 }
 
 struct PendingCodexRequest {
     request_id: u64,
     handle: CodexAppServerHandle,
-    armed: bool,
-}
-
-impl PendingCodexRequest {
-    fn new(request_id: u64, handle: CodexAppServerHandle) -> Self {
-        Self {
-            request_id,
-            handle,
-            armed: true,
-        }
-    }
-
-    fn disarm(mut self) {
-        self.armed = false;
-    }
 }
 
 impl Drop for PendingCodexRequest {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        // A cancelled read, unsent request, or configuration reload has no receiver.
-        // Its pending entry would indefinitely defer recovery of the invalidated process.
+        // A cancelled read or configuration reload has no receiver. Its pending entry
+        // would indefinitely defer recovery of the invalidated process.
         if let Ok(mut pending) = self.handle.pending.try_lock() {
             if pending.remove(&self.request_id).is_some() {
                 self.handle
@@ -2659,37 +2208,6 @@ impl Drop for PendingCodexRequest {
             let handle = self.handle.clone();
             let request_id = self.request_id;
             tokio::spawn(async move { handle.remove_pending(request_id).await });
-        }
-    }
-}
-
-async fn acquire_codex_config_write_gate(
-    handle: &CodexAppServerHandle,
-    shutdown_requested: &AtomicBool,
-) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
-    let gate = handle.notifications.config_file_gate.lock();
-    let write_fut = gate.write_owned();
-    tokio::pin!(write_fut);
-    loop {
-        if shutdown_requested.load(Ordering::Acquire) {
-            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
-        }
-        let notified = handle.notifications.thread_activity_changed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if shutdown_requested.load(Ordering::Acquire) {
-            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
-        }
-        tokio::select! {
-            biased;
-            guard = &mut write_fut => {
-                handle
-                    .notifications
-                    .config_file_gate
-                    .recover_pending_snapshot_with_write_guard()?;
-                return Ok(guard);
-            }
-            _ = notified => {}
         }
     }
 }
@@ -2706,72 +2224,25 @@ impl CodexAppServerHandle {
         self.write_admitted_message(message, None).await
     }
 
-    async fn acquire_admitted_stdin(
-        &self,
-        admission: Option<&CodexScopedInputAdmission>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<ChildStdin>, String> {
-        let Some(admission) = admission else {
-            return Ok(Arc::clone(&self.stdin).lock_owned().await);
-        };
-        for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
-            admission.prepare().await?;
-            let writer = Arc::clone(&self.stdin).lock_owned().await;
-            // This is the dispatch admission point. A changed index or busy
-            // lifecycle gate must be resolved without holding the native writer.
-            if (admission.try_admit)()? {
-                return Ok(writer);
-            }
-        }
-        Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
-    }
-
-    async fn write_line_atomic(
-        &self,
-        mut stdin: tokio::sync::OwnedMutexGuard<ChildStdin>,
-        line: Vec<u8>,
-    ) -> Result<(), String> {
-        let handle = self.clone();
-        tokio::spawn(async move { handle.write_line(&mut stdin, &line).await })
-            .await
-            .map_err(|error| {
-                self.transport_error(format!("codex JSON-RPC write task failed: {error}"))
-            })?
-    }
-
-    async fn write_committed_request_line(
-        &self,
-        request_id: u64,
-        mut stdin: tokio::sync::OwnedMutexGuard<ChildStdin>,
-        line: Vec<u8>,
-        had_config_write: bool,
-    ) -> Result<(), String> {
-        let handle = self.clone();
-        tokio::spawn(async move {
-            let result = handle.write_line(&mut stdin, &line).await;
-            if result.is_err() {
-                if had_config_write {
-                    // Do not release the write gate before confirming child exit; a partial
-                    // or broken-pipe write may still leave the child rewriting `config.toml`.
-                    handle.notifications.mark_config_write_timed_out(request_id);
-                }
-                handle.remove_pending(request_id).await;
-            }
-            result
-        })
-        .await
-        .map_err(|error| {
-            self.transport_error(format!("codex JSON-RPC write task failed: {error}"))
-        })?
-    }
-
     async fn write_admitted_message(
         &self,
         message: Value,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
-        let writer = self.acquire_admitted_stdin(admission).await?;
-        self.write_line_atomic(writer, line).await
+        let Some(admission) = admission else {
+            return self.write_line(&mut *self.stdin.lock().await, &line).await;
+        };
+        for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
+            admission.prepare().await?;
+            let mut writer = self.stdin.lock().await;
+            // This is the dispatch admission point. A changed index or busy
+            // lifecycle gate must be resolved without holding the native writer.
+            if (admission.try_admit)()? {
+                return self.write_line(&mut writer, &line).await;
+            }
+        }
+        Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
     }
 
     fn encode_message(message: Value) -> Result<Vec<u8>, String> {
@@ -2803,9 +2274,8 @@ impl CodexAppServerHandle {
     }
 
     async fn remove_pending(&self, request_id: u64) {
-        if self.pending.lock().await.remove(&request_id).is_some() {
-            self.notifications.thread_activity_changed.notify_waiters();
-        }
+        self.pending.lock().await.remove(&request_id);
+        self.notifications.thread_activity_changed.notify_waiters();
     }
 
     fn track_server_interaction(&self, message: &Value) {
@@ -3036,8 +2506,7 @@ async fn start_persistent_codex_app_server(
                 runtime_notifications,
                 thread_activity_changed,
                 executor_shutdown_requested,
-            )
-            .with_config_file_gate(codex_config_file_gate(&home));
+            );
             let stdin = Arc::new(Mutex::new(stdin));
             let reader_task = tokio::spawn(read_persistent_codex_app_server_stdout(
                 stdout,
@@ -3181,7 +2650,6 @@ async fn read_persistent_codex_app_server_stdout(
 
         if is_json_rpc_response(&message) {
             if let Some(request_id) = response_id(&message) {
-                notifications.release_config_write(request_id);
                 if let Some(request) = pending.lock().await.remove(&request_id) {
                     let result = response_result(message);
                     if let (Some(context), Ok(response)) = (&request.native_request, &result) {
@@ -3201,15 +2669,6 @@ async fn read_persistent_codex_app_server_stdout(
         let message = external_work::project_review_notification(message);
         transport.track_server_interaction(&message);
         notifications.send(message).await;
-    }
-    if notifications.mark_all_active_config_writes_stalled() {
-        // Keep active config write guards held until the disconnected process is stopped
-        // and OS exit is confirmed, triggering bounded cleanup immediately.
-        let gate = Arc::clone(&notifications.config_file_gate);
-        tokio::spawn(async move {
-            gate.recover_closed_processes(CODEX_CONFIG_GATE_RECOVERY_BUDGET)
-                .await;
-        });
     }
     notifications.thread_activity_changed.notify_waiters();
 }
@@ -3266,14 +2725,6 @@ fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
 }
 
 async fn notify_shared_process_closed(notifications: &CodexNotificationHub, message: &str) {
-    notify_shared_process_closed_with_timeout(notifications, message, None).await;
-}
-
-async fn notify_shared_process_closed_with_timeout(
-    notifications: &CodexNotificationHub,
-    message: &str,
-    runtime_timeout: Option<Duration>,
-) {
     notifications
         .closed
         .store(true, std::sync::atomic::Ordering::Release);
@@ -3283,15 +2734,12 @@ async fn notify_shared_process_closed_with_timeout(
         .unwrap()
         .clear();
     notifications
-        .send_with_runtime_timeout(
-            json!({
-                "method": "codex/app-server/exited",
-                "params": {
-                    "message": message,
-                }
-            }),
-            runtime_timeout,
-        )
+        .send(json!({
+            "method": "codex/app-server/exited",
+            "params": {
+                "message": message,
+            }
+        }))
         .await;
 }
 
@@ -3570,22 +3018,8 @@ async fn drive_codex_turn(
         defer_interactive_forms,
     } = options;
     let prepared = prepare_codex_execution_request(request, cancellation.as_mut()).await?;
-    let startup_timeout_seconds = codex_turn_startup_timeout_seconds();
-    let startup_timeout = Duration::from_secs(startup_timeout_seconds);
-    let mut startup_deadline = Instant::now() + startup_timeout;
-    let config_home =
-        super::instance_home::request_home(&prepared.request).unwrap_or_else(wework_codex_home);
-    let mut launch_config = {
-        let _config_read = read_codex_config_file_gate_for_client(
-            &config_home,
-            client,
-            true,
-            Some((startup_deadline, startup_timeout)),
-            cancellation.as_mut(),
-        )
-        .await?;
-        build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?
-    };
+    let mut launch_config =
+        build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?;
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
     fields.push(("binary", client.binary.clone()));
     if let Some(cwd) = prepared.request.cwd() {
@@ -3866,6 +3300,8 @@ async fn drive_codex_turn(
                 sync_goal_status_from_response(&mut state, &goal_response);
             }
         }
+        let startup_timeout_seconds = codex_turn_startup_timeout_seconds();
+        let mut startup_deadline = Instant::now() + Duration::from_secs(startup_timeout_seconds);
         let mut restored_quota_goal = false;
         if let Some(goal) = quota_resume.as_ref().and_then(|recovery| recovery.goal.as_ref()) {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
@@ -5600,14 +5036,13 @@ fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
     let _ = child.start_kill();
 }
 
-async fn with_rpc_deadline_or_shutdown<T>(
+async fn with_rpc_timeout_or_shutdown<T>(
     operation: &str,
     timeout_seconds: u64,
-    deadline: tokio::time::Instant,
     shutdown_requested: &AtomicBool,
     future: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    match tokio::time::timeout_at(deadline, future).await {
+    match timeout(Duration::from_secs(timeout_seconds), future).await {
         Ok(result) => result,
         Err(_) if shutdown_requested.load(Ordering::Acquire) => {
             Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
@@ -5616,22 +5051,6 @@ async fn with_rpc_deadline_or_shutdown<T>(
             "codex app-server {operation} timed out after {timeout_seconds}s"
         )),
     }
-}
-
-async fn with_rpc_timeout_or_shutdown<T>(
-    operation: &str,
-    timeout_seconds: u64,
-    shutdown_requested: &AtomicBool,
-    future: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    with_rpc_deadline_or_shutdown(
-        operation,
-        timeout_seconds,
-        tokio::time::Instant::now() + Duration::from_secs(timeout_seconds),
-        shutdown_requested,
-        future,
-    )
-    .await
 }
 
 fn codex_rpc_timeout_seconds() -> u64 {

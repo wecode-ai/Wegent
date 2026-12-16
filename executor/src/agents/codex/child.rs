@@ -11,7 +11,7 @@ use tokio::process::{Child, Command};
 use wegent_subprocess::ProcessTreeGuard;
 
 use super::exit_confirmation::{PendingProcessExits, ProcessExitProof};
-use super::{restore_interrupted_config_writes, signal_codex_app_server_child, ActiveConfigWrite};
+use super::signal_codex_app_server_child;
 use crate::file_lease::FileLease;
 use crate::server::codex_model_catalog::ProcessCatalog;
 
@@ -38,7 +38,6 @@ pub(super) struct CodexAppServerChild {
     tree: ProcessTreeGuard,
     auth_lease: Option<FileLease>,
     catalog: Option<ProcessCatalog>,
-    config_writes: Vec<ActiveConfigWrite>,
     exit_proof: ProcessExitProof,
     #[cfg(windows)]
     completion: Option<reaper_registry::ReapCompletion<'static>>,
@@ -116,7 +115,6 @@ impl CodexAppServerChild {
             tree,
             auth_lease,
             catalog: None,
-            config_writes: Vec::new(),
             exit_proof: ProcessExitProof::default(),
             #[cfg(windows)]
             completion: Some(completion),
@@ -129,10 +127,6 @@ impl CodexAppServerChild {
 
     pub(super) fn hold_catalog(&mut self, catalog: Option<ProcessCatalog>) {
         self.catalog = catalog;
-    }
-
-    pub(super) fn retain_config_writes_until_exit(&mut self, mut writes: Vec<ActiveConfigWrite>) {
-        self.config_writes.append(&mut writes);
     }
 
     pub(super) fn has_catalog_inputs_revision(&self, revision: [u8; 32]) -> bool {
@@ -174,46 +168,6 @@ impl CodexAppServerChild {
         #[cfg(windows)]
         if let Some(mut completion) = self.completion.take() {
             completion.confirm();
-        }
-    }
-
-    pub(super) fn try_confirm_exit(&mut self) -> bool {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            if self.exit.reaped {
-                self.confirm_exit();
-                return true;
-            }
-            let Some(child) = self.child.as_mut() else {
-                return true;
-            };
-            if self.exit.try_reap(child) {
-                self.confirm_exit();
-                return true;
-            }
-            false
-        }
-        #[cfg(windows)]
-        {
-            let Some(child) = self.child.as_mut() else {
-                return true;
-            };
-            if !self.tree.requires_exit_wait() && matches!(child.try_wait(), Ok(Some(_))) {
-                self.confirm_exit();
-                return true;
-            }
-            false
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        {
-            let Some(child) = self.child.as_mut() else {
-                return true;
-            };
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                self.confirm_exit();
-                return true;
-            }
-            false
         }
     }
 
@@ -259,7 +213,6 @@ impl Drop for CodexAppServerChild {
     fn drop(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.exit.reaped {
-            restore_interrupted_config_writes(&mut self.config_writes);
             self.confirm_exit();
             return;
         }
@@ -270,7 +223,6 @@ impl Drop for CodexAppServerChild {
         if !self.tree.requires_exit_wait()
             && matches!(self.child.as_mut().unwrap().try_wait(), Ok(Some(_)))
         {
-            restore_interrupted_config_writes(&mut self.config_writes);
             self.confirm_exit();
             return;
         }
@@ -286,32 +238,24 @@ impl Drop for CodexAppServerChild {
         };
         let lease = self.auth_lease.take();
         let catalog = self.catalog.take();
-        let mut config_writes = std::mem::take(&mut self.config_writes);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.exit.try_reap(&mut child) {
-            restore_interrupted_config_writes(&mut config_writes);
             self.confirm_exit();
             return;
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         if matches!(child.try_wait(), Ok(Some(_))) {
-            restore_interrupted_config_writes(&mut config_writes);
             self.confirm_exit();
             return;
         }
         #[cfg(not(windows))]
-        if lease.is_none()
-            && catalog.is_none()
-            && config_writes.is_empty()
-            && !self.exit_proof.is_tracked()
-        {
+        if lease.is_none() && catalog.is_none() && !self.exit_proof.is_tracked() {
             return;
         }
         let cleanup = Arc::new(Mutex::new(Some(ReapResources {
             child,
             _auth_lease: lease,
             _catalog: catalog,
-            _config_writes: config_writes,
             exit_proof: self.exit_proof.clone(),
             #[cfg(windows)]
             tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
@@ -346,7 +290,6 @@ struct ReapResources {
     child: Child,
     _auth_lease: Option<FileLease>,
     _catalog: Option<ProcessCatalog>,
-    _config_writes: Vec<ActiveConfigWrite>,
     exit_proof: ProcessExitProof,
     #[cfg(windows)]
     tree: ProcessTreeGuard,
@@ -390,7 +333,6 @@ fn reap(state: ReapState) {
     }
     #[cfg(windows)]
     resources.completion.confirm();
-    restore_interrupted_config_writes(&mut resources._config_writes);
     resources.exit_proof.confirm();
 }
 
@@ -429,7 +371,6 @@ impl CodexAppServerChild {
             tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
             _auth_lease: self.auth_lease.take(),
             _catalog: self.catalog.take(),
-            _config_writes: std::mem::take(&mut self.config_writes),
             exit_proof: self.exit_proof.clone(),
             reaper_gate: self.reaper_gate.take(),
             completion: self.completion.take().unwrap(),

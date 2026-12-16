@@ -40,8 +40,11 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, "config/batchWrite", &params)
             .await?;
-        let pending = PendingCodexRequest::new(request_id, handle.clone());
-        let result = Self::send_request_and_wait(
+        let _pending = PendingCodexRequest {
+            request_id,
+            handle: handle.clone(),
+        };
+        Self::send_request_and_wait(
             "config/batchWrite",
             params,
             codex_rpc_timeout_seconds(),
@@ -50,11 +53,7 @@ impl CodexAppServerClient {
             response_rx,
             None,
         )
-        .await;
-        if result.is_ok() {
-            pending.disarm();
-        }
-        result?;
+        .await?;
         Ok(())
     }
 }
