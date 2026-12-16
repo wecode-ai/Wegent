@@ -110,6 +110,7 @@ export const setSiteRule = (rule: BrowserRule) => profileCommand<BrowserRule[]>(
 export interface DownloadCursor {
   time: number
   id: string
+  rowid?: number
 }
 export function searchDownloads(text: string, before?: DownloadCursor) {
   return invokeDesktopHost<{ entries: BrowserDownloadRecord[]; next: DownloadCursor | null }>(

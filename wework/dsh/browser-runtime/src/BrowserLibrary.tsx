@@ -195,19 +195,18 @@ function CollectionRows({
       async () => {
         if (downloads)
           return { kind: 'downloads' as const, ...(await searchDownloads(text, cursor)) }
-        const entries = await profileCommand<(BrowserBookmark & { updated: number })[]>(
-          'bookmarks',
-          {
-            text,
-            limit: 51,
-            before: cursor,
-          }
-        )
+        const entries = await profileCommand<
+          (BrowserBookmark & { updated: number; rowid?: number })[]
+        >('bookmarks', {
+          text,
+          limit: 51,
+          before: cursor,
+        })
         const last = entries[49]
         return {
           kind: 'bookmarks' as const,
           entries: entries.slice(0, 50),
-          next: entries.length > 50 ? { time: last.updated, id: last.id } : null,
+          next: entries.length > 50 ? { time: last.updated, id: last.id, rowid: last.rowid } : null,
         }
       }
     )

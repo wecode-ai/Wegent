@@ -26,9 +26,9 @@ function importBookmarks({ path, rows }: Extract<StorageTask, { kind: 'bookmarks
     )
     let count = 0
     db.exec('BEGIN IMMEDIATE')
-    const hasShortTerms = (
-      db.prepare('PRAGMA table_info(bookmarks_short_terms)').all() as Array<{ name: string }>
-    ).some(col => col.name === 'item_rowid')
+    const hasShortTerms = Boolean(
+      db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get('bookmarks_short_terms')
+    )
     const insertShort = hasShortTerms
       ? db.prepare(
           'INSERT OR IGNORE INTO bookmarks_short_terms(term,sort_time,item_rowid) VALUES(?,?,?)'

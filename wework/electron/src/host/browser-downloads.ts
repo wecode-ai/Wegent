@@ -371,20 +371,26 @@ export class BrowserDownloads {
     })
   }
 
-  async search(text: string, before?: { time: number; id: string }, limit = 50) {
+  async search(text: string, before?: { time: number; id: string; rowid?: number }, limit = 50) {
     const writing = pendingBrowserWrites(this.db)
     if (writing) await writing
     const size = Math.min(100, Math.max(1, limit))
-    const rows = await libraryRows<BrowserDownloadRecord>(
+    const rows = await libraryRows<BrowserDownloadRecord & { rowid: number }>(
       this.database(),
       'downloads',
-      columns,
+      `rowid, ${columns}`,
       text,
       size + 1,
       before
     )
     const more = rows.length > size
-    const entries = rows.slice(0, size)
+    const pageRows = rows.slice(0, size)
+    const last = pageRows.at(-1)
+    const entries: BrowserDownloadRecord[] = pageRows.map(row => {
+      const record = { ...row } as Partial<BrowserDownloadRecord & { rowid: number }>
+      delete record.rowid
+      return record as BrowserDownloadRecord
+    })
     for (let offset = 0; offset < entries.length; offset += FILE_CHECK_BATCH_SIZE) {
       await Promise.all(
         entries.slice(offset, offset + FILE_CHECK_BATCH_SIZE).map(async entry => {
@@ -392,8 +398,11 @@ export class BrowserDownloads {
         })
       )
     }
-    const last = entries.at(-1)
-    return { entries, next: more && last ? { time: last.startedAtMs, id: last.id } : null }
+    return {
+      entries,
+      next:
+        more && last ? { time: last.startedAtMs, id: last.id, rowid: Number(last.rowid) } : null,
+    }
   }
 
   async list(): Promise<BrowserDownloadList> {

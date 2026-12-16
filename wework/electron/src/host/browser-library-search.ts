@@ -2,9 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { runBrowserStorageTask, writeBrowserStore } from './browser-storage-task.js'
 
 type Library = 'bookmarks' | 'downloads'
-type Cursor = { time: number; id: string }
-const MAX_SHORT_TERM_SOURCE_CHARS = 256
-const MAX_SHORT_URL_PATH_CHARS = 64
+type Cursor = { time: number; id: string; rowid?: number }
+const MAX_SHORT_TERM_SOURCE_CHARS = 512
+const MAX_SHORT_URL_PATH_CHARS = 192
 const indexes = new WeakMap<DatabaseSync, Map<Library, Promise<void>>>()
 
 export function shortTermUrlText(url: string): string {
@@ -33,11 +33,6 @@ export function extractShortTerms(fields: readonly string[]): Set<string> {
   return terms
 }
 
-function hasCurrentShortTermsTable(db: DatabaseSync, shortTable: string): boolean {
-  const cols = db.prepare(`PRAGMA table_info(${shortTable})`).all() as Array<{ name: string }>
-  return cols.some(col => col.name === 'item_rowid')
-}
-
 export function syncLibraryShortTerms(
   db: DatabaseSync,
   table: Library,
@@ -46,7 +41,7 @@ export function syncLibraryShortTerms(
   fields: readonly string[]
 ): void {
   const shortTable = table + '_short_terms'
-  if (!hasCurrentShortTermsTable(db, shortTable)) return
+  if (!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(shortTable)) return
   db.prepare(`DELETE FROM ${shortTable} WHERE item_rowid=?`).run(itemRowid)
   const insert = db.prepare(
     `INSERT OR IGNORE INTO ${shortTable}(term,sort_time,item_rowid) VALUES(?,?,?)`
@@ -86,12 +81,7 @@ export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): voi
       CREATE TRIGGER ${index}_update AFTER UPDATE OF ${columns} ON ${table} BEGIN ${remove} ${insert} END;
       INSERT INTO ${index}(${index}) VALUES('rebuild');`)
   }
-  const shortTableExists = Boolean(check.get(shortTable))
-  if (shortTableExists && !hasCurrentShortTermsTable(db, shortTable)) {
-    db.exec(`DROP TRIGGER IF EXISTS ${shortTable}_delete;
-      DROP TABLE IF EXISTS ${shortTable};`)
-  }
-  if (!hasCurrentShortTermsTable(db, shortTable)) {
+  if (!check.get(shortTable)) {
     db.exec(`CREATE TABLE ${shortTable}(
       term TEXT NOT NULL,
       sort_time INTEGER NOT NULL,
@@ -124,9 +114,7 @@ export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): voi
 
 function hasSearchIndexes(db: DatabaseSync, table: Library) {
   const check = db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?')
-  return Boolean(
-    check.get(table + '_search') && hasCurrentShortTermsTable(db, table + '_short_terms')
-  )
+  return Boolean(check.get(table + '_search') && check.get(table + '_short_terms'))
 }
 
 function ensureIndex(db: DatabaseSync, table: Library) {
@@ -196,17 +184,23 @@ export async function libraryRows<T extends { id: string }>(
         )
         .all(query, limit) as unknown as T[]
     }
-    const cursorRow = db.prepare(`SELECT rowid FROM ${table} WHERE id=?`).get(before.id) as
-      | { rowid: number }
-      | undefined
-    if (cursorRow) {
+    const cursorRowid =
+      typeof before.rowid === 'number' && Number.isSafeInteger(before.rowid)
+        ? before.rowid
+        : (() => {
+            const row = db.prepare(`SELECT rowid FROM ${table} WHERE id=?`).get(before.id) as
+              | { rowid: number }
+              | undefined
+            return row ? Number(row.rowid) : undefined
+          })()
+    if (cursorRowid !== undefined) {
       return db
         .prepare(
           `SELECT ${qualified} FROM ${shortTable} s JOIN ${table} t ON t.rowid=s.item_rowid
           WHERE s.term=? AND (s.sort_time,s.item_rowid)<(?,?)
           ORDER BY s.sort_time DESC,s.item_rowid DESC LIMIT ?`
         )
-        .all(query, before.time, Number(cursorRow.rowid), limit) as unknown as T[]
+        .all(query, before.time, cursorRowid, limit) as unknown as T[]
     }
     return db
       .prepare(

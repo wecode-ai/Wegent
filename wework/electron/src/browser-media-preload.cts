@@ -3,6 +3,7 @@ const { ipcRenderer, contextBridge } = require('electron') as typeof import('ele
 // Only an activity bit crosses the bridge, never field values.
 // Track both the main frame and subframes so AI tab cleanup never drops iframe form edits.
 {
+  let hasEdited = false
   const edited = (event: Event) => {
     if (!event.isTrusted) return
     // A closed shadow root retargets annotation editor input to its host.
@@ -12,6 +13,7 @@ const { ipcRenderer, contextBridge } = require('electron') as typeof import('ele
       !event.target.isContentEditable
     )
       return
+    hasEdited = true
     ipcRenderer.send('wework:browser-form-edited')
     document.removeEventListener('input', edited, true)
     document.removeEventListener('change', edited, true)
@@ -22,8 +24,11 @@ const { ipcRenderer, contextBridge } = require('electron') as typeof import('ele
   }
   attach()
   // BFCache restores the document without re-running preload, while main-process did-navigate cleared dirty.
+  // Re-emit the dirty bit immediately if this page already had unsaved edits before entering BFCache.
   window.addEventListener('pageshow', event => {
-    if (event.persisted) attach()
+    if (!event.persisted) return
+    if (hasEdited) ipcRenderer.send('wework:browser-form-edited')
+    else attach()
   })
 }
 
@@ -75,11 +80,14 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
       if (!devices?.getUserMedia) return
       // Snapshot native primitives at document_start before page scripts can tamper with prototypes.
       const NativeCustomEvent = CustomEvent
+      const NativeDOMException = DOMException
       const dispatch = window.dispatchEvent.bind(window)
       const nativeStop = MediaStreamTrack.prototype.stop
       const nativeClone = MediaStreamTrack.prototype.clone
       const nativeAddListener = EventTarget.prototype.addEventListener
       const tracks = new Set<MediaStreamTrack>()
+      let cameraRevokeSeq = 0
+      let microphoneRevokeSeq = 0
       let lastCamera = false
       let lastMicrophone = false
       const notify = () => {
@@ -112,13 +120,34 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
       }
       const acquire = devices.getUserMedia.bind(devices)
       devices.getUserMedia = async constraints => {
+        const camSeq = cameraRevokeSeq
+        const micSeq = microphoneRevokeSeq
         const stream = await acquire(constraints)
-        for (const track of stream.getTracks()) monitor(track)
+        const streamTracks = stream.getTracks()
+        let revokedAny = false
+        let keptAny = false
+        for (const track of streamTracks) {
+          const revoked =
+            (track.kind === 'video' && cameraRevokeSeq !== camSeq) ||
+            (track.kind === 'audio' && microphoneRevokeSeq !== micSeq)
+          if (revoked) {
+            revokedAny = true
+            nativeStop.call(track)
+          } else {
+            keptAny = true
+            monitor(track)
+          }
+        }
         notify()
+        if (revokedAny && !keptAny) {
+          throw new NativeDOMException('Permission denied', 'NotAllowedError')
+        }
         return stream
       }
       window.addEventListener(revokeChannel, event => {
         const kind = (event as CustomEvent).detail
+        if (kind === 'camera') cameraRevokeSeq++
+        else if (kind === 'microphone') microphoneRevokeSeq++
         for (const track of tracks) {
           if (kind === (track.kind === 'video' ? 'camera' : 'microphone')) {
             nativeStop.call(track)

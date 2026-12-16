@@ -828,6 +828,11 @@ export class EmbeddedBrowserManager {
     }
     contents.on('did-navigate', (_event, url) => {
       entry.dirty = false
+      this.capturing.delete(entry)
+      entry.mediaFrames?.clear()
+      entry.mediaFrames = undefined
+      if (entry.media)
+        entry.media = { ...entry.media, microphone: false, camera: false, audible: false }
       commitNavigation(url)
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -872,12 +877,6 @@ export class EmbeddedBrowserManager {
             : 'unknown'
         entry.nextActor = undefined
         entry.nextActorUntil = undefined
-        if (!isInPlace) {
-          this.capturing.delete(entry)
-          entry.mediaFrames?.clear()
-        }
-        if (!isInPlace && entry.media)
-          entry.media = { ...entry.media, microphone: false, camera: false, audible: false }
         this.agentApprovals.cancelLabel(entry.label)
         entry.navigationError = null
         entry.historyVisit = null
@@ -1673,8 +1672,11 @@ export class EmbeddedBrowserManager {
         if (!this.observedStandaloneContents.has(standalone)) {
           this.observedStandaloneContents.add(standalone)
           standalone.once('destroyed', () => this.standaloneCaptures.delete(standalone))
-          standalone.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-            if (isMainFrame && !isInPlace) this.standaloneCaptures.delete(standalone)
+          standalone.on('did-navigate', () => {
+            this.standaloneCaptures.delete(standalone)
+          })
+          standalone.on('render-process-gone', () => {
+            this.standaloneCaptures.delete(standalone)
           })
         }
       }

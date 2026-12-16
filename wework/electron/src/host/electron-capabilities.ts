@@ -790,6 +790,7 @@ export function createElectronCapabilityRouter(
             ? {
                 time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
                 id: stringParam(recordParam(params, 'before'), 'id'),
+                rowid: integerParam(recordParam(params, 'before'), 'rowid'),
               }
             : undefined
         )
@@ -808,6 +809,7 @@ export function createElectronCapabilityRouter(
         ? {
             time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
             id: stringParam(recordParam(params, 'before'), 'id'),
+            rowid: integerParam(recordParam(params, 'before'), 'rowid'),
           }
         : undefined
     )

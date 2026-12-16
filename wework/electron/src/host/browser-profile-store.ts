@@ -269,11 +269,11 @@ export class BrowserProfileStore {
     })
   }
 
-  bookmarks(text = '', limit = 100, before?: { time: number; id: string }) {
-    return libraryRows<BrowserBookmark & { updated: number }>(
+  bookmarks(text = '', limit = 100, before?: { time: number; id: string; rowid?: number }) {
+    return libraryRows<BrowserBookmark & { updated: number; rowid: number }>(
       this.db(),
       'bookmarks',
-      'id,title,url,folder,updated',
+      'rowid,id,title,url,folder,updated',
       text,
       Math.min(200, Math.max(1, limit)),
       before

@@ -273,11 +273,9 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     [backgroundTerminals]
   )
 
-  const switchTabsKey = browserSwitchTabsKey(
-    openTabs,
-    activeView,
-    browserStates,
-    isRightWorkspaceBrowserTab
+  const switchTabsKey = useMemo(
+    () => browserSwitchTabsKey(openTabs, activeView, browserStates, isRightWorkspaceBrowserTab),
+    [activeView, browserStates, openTabs]
   )
   const findTabs = useMemo(
     () => browserSwitchTabSearch<RightWorkspacePanelTab>(switchTabsKey, 4),

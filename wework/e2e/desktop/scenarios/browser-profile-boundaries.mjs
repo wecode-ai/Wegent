@@ -156,6 +156,56 @@ export async function verifyBrowserBoundariesAndBookmarks({
     timeoutMs,
   })
 
+  // 3b. Unsaved form draft protection (and BFCache back-navigation retention when Chromium caches the page).
+  const bmInspect = await run('browser_inspect', { tabId: bmTab.tabId, interactiveOnly: true })
+  const nameField = bmInspect.nodes.find(
+    node => node.role === 'textbox' && node.name === 'Agent name' && node.ref
+  )
+  assert.ok(nameField, 'Expected Agent name input field on temporary bookmark tab')
+  // Focus the input via browser_fill, then send a real native keystroke so Chromium emits an isTrusted input event.
+  await run('browser_fill', {
+    tabId: bmTab.tabId,
+    documentId: bmInspect.documentId,
+    ref: nameField.ref,
+    text: 'draft-',
+  })
+  const bmLogicalLabel = await control.command('getAttribute', ACTIVE_BROWSER_PANEL, {
+    value: 'data-embedded-browser-label',
+  })
+  assert.ok(bmLogicalLabel, 'Expected active temporary browser panel to expose its logical label')
+  await control.command('pressWindowKey', 'body', { key: 'x', value: bmLogicalLabel })
+  await waitForValue(
+    async () => {
+      const state = await run('browser_inspect', { tabId: bmTab.tabId, interactiveOnly: true })
+      return state.nodes.find(node => node.role === 'textbox' && node.name === 'Agent name')?.value
+    },
+    value => typeof value === 'string' && value.includes('x'),
+    'Native keystroke did not update Agent name input on temporary bookmark tab',
+    timeoutMs
+  )
+  await run('browser_select_tab', { tabId: foreground.tabId })
+  await waitForInputValue(
+    control,
+    fixtureUrl,
+    timeoutMs,
+    'Foreground tab did not activate before dirty-form cleanup check'
+  )
+  const dirtyProtected = await run('browser_finish_tabs', { keep: [] })
+  assert.equal(dirtyProtected.closed.includes(bmTab.tabId), false)
+  assert.ok(
+    dirtyProtected.retained?.some(
+      entry => entry.tabId === bmTab.tabId && entry.reason === 'unsaved_input'
+    ),
+    `Expected temporary tab with form draft to be retained as unsaved_input: ${JSON.stringify(dirtyProtected)}`
+  )
+
+  await run('browser_select_tab', { tabId: bmTab.tabId })
+  await waitForInputValue(
+    control,
+    bookmarkUrlA,
+    timeoutMs,
+    'Temporary bookmark tab did not reactivate before navigating to second page'
+  )
   await control.command('submit', BROWSER_INPUT, { value: bookmarkUrlB })
   await waitForValue(
     () => run('browser_tab', { tabId: bmTab.tabId }),
@@ -178,13 +228,49 @@ export async function verifyBrowserBoundariesAndBookmarks({
     timeoutMs,
   })
 
-  await run('browser_select_tab', { tabId: foreground.tabId })
+  // Navigate Back: if Chromium restored the draft from BFCache, dirty-form protection must still hold.
+  const secondTabState = await run('browser_tab', { tabId: bmTab.tabId })
+  await run('browser_back', {
+    tabId: bmTab.tabId,
+    documentId: secondTabState.documentId,
+    timeoutMs: 8_000,
+  })
   await waitForInputValue(
     control,
-    fixtureUrl,
+    bookmarkUrlA,
     timeoutMs,
-    'Foreground tab did not restore after bookmark shortcut check'
+    'Temporary bookmark tab did not navigate back to first page'
   )
+  const backInspect = await run('browser_inspect', { tabId: bmTab.tabId, interactiveOnly: true })
+  const restoredField = backInspect.nodes.find(
+    node => node.role === 'textbox' && node.name === 'Agent name'
+  )
+  if (typeof restoredField?.value === 'string' && restoredField.value.includes('x')) {
+    await run('browser_select_tab', { tabId: foreground.tabId })
+    await waitForInputValue(
+      control,
+      fixtureUrl,
+      timeoutMs,
+      'Foreground tab did not activate before BFCache draft protection check'
+    )
+    const bfcacheProtected = await run('browser_finish_tabs', { keep: [] })
+    assert.equal(bfcacheProtected.closed.includes(bmTab.tabId), false)
+    assert.ok(
+      bfcacheProtected.retained?.some(
+        entry => entry.tabId === bmTab.tabId && entry.reason === 'unsaved_input'
+      ),
+      `Expected BFCache-restored draft tab to remain protected: ${JSON.stringify(bfcacheProtected)}`
+    )
+    await run('browser_navigate', { tabId: bmTab.tabId, url: bookmarkUrlB, timeoutMs: 8_000 })
+  } else {
+    await run('browser_select_tab', { tabId: foreground.tabId })
+    await waitForInputValue(
+      control,
+      fixtureUrl,
+      timeoutMs,
+      'Foreground tab did not restore after bookmark shortcut check'
+    )
+  }
   const finished = await run('browser_finish_tabs', { keep: [] })
   assert.ok(finished.closed.includes(bmTab.tabId))
 

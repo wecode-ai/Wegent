@@ -1,8 +1,11 @@
 import type { WebContents } from 'electron'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import ts from 'typescript'
 import { expect, test, vi } from 'vitest'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
 import { buildLibrarySearchIndexes, libraryRows } from './browser-library-search.js'
@@ -247,15 +250,22 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       await manager.clearData(['permissions'], 'all')
       expect(sent.sort()).toEqual(['win-main/microphone', 'win-sub/microphone'])
 
-      // Authoritative main-process device grants remain revocable even if the renderer spoofs inactive state
-      // or triggers a non-committing main-frame navigation (e.g., 204 or aborted navigation).
+      // Authoritative main-process device grants and media suspend protection survive non-committing
+      // navigations (e.g., 204 or aborted loads) and clear only on committed did-navigate.
       sent.length = 0
       await manager.setSiteRule({ origin: allowed, permission: 'camera', decision: 'allow' })
       manager.recordDeviceGrant(tabPage as unknown as WebContents, ['camera'])
+      manager.setMediaActivity(tabPage.id, true, false, 7)
       tabPage.emit('did-start-navigation', {}, 'https://other.test/204', false, true)
+      expect(manager.tabProtected('tab-a')).toBe('media')
       manager.setMediaActivity(tabPage.id, false, false, 7)
       await manager.setSiteRule({ origin: allowed, permission: 'camera', decision: 'block' })
       expect(sent.sort()).toEqual(['tab-main/camera', 'tab-sub/camera'])
+      // Re-activate media and confirm committed did-navigate clears active media protection.
+      manager.setMediaActivity(tabPage.id, true, false, 7)
+      expect(manager.tabProtected('tab-a')).toBe('media')
+      tabPage.emit('did-navigate', {}, `${allowed}/next`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
     } finally {
       untrack()
     }
@@ -333,13 +343,28 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         })
         const page1 = await manager.profile.bookmarks('文档', 2)
         const last1 = page1.at(-1)!
+        // Deleting the last item of page 1 must not skip remaining tied-timestamp items on page 2.
+        await manager.profile.removeBookmark(last1.id)
         const page2 = await manager.profile.bookmarks('文档', 2, {
           time: last1.updated,
           id: last1.id,
+          rowid: last1.rowid,
         })
         const seen = [...page1, ...page2].map(row => row.id)
         expect(new Set(seen)).toEqual(new Set([first.id, tiedA.id, tiedB.id, tiedC.id]))
         expect(seen).toHaveLength(4)
+
+        // Verify short-term coverage includes titles up to 512 chars and URL path segments past 64 chars.
+        const longBookmark = await manager.profile.saveBookmark({
+          url: `https://docs.example.test/${'segment/'.repeat(12)}deep-target/zy`,
+          title: `${'Prefix '.repeat(45)}尾词`,
+        })
+        expect((await manager.profile.bookmarks('尾词', 10)).map(row => row.id)).toContain(
+          longBookmark.id
+        )
+        expect((await manager.profile.bookmarks('zy', 10)).map(row => row.id)).toContain(
+          longBookmark.id
+        )
       } finally {
         clock.mockRestore()
       }
@@ -353,4 +378,99 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
     await manager.stop()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcdoc iframes, and restores BFCache dirty state', async () => {
+  const preloadPath = fileURLToPath(new URL('../browser-media-preload.cts', import.meta.url))
+  const source = await readFile(preloadPath, 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const sent: Array<{ channel: string; payload: unknown }> = []
+  const ipcHandlers = new Map<string, (...args: unknown[]) => void>()
+  const docTarget = new EventTarget()
+  const winTarget = new EventTarget()
+  let stoppedCount = 0
+  let resolveStream!: (stream: { getTracks: () => unknown[] }) => void
+  class FakeMediaStreamTrack extends EventTarget {
+    kind = 'video'
+    readyState = 'live'
+    stop() {
+      this.readyState = 'ended'
+      stoppedCount++
+    }
+    clone() {
+      return new FakeMediaStreamTrack()
+    }
+  }
+  const mediaDevices = {
+    getUserMedia: () =>
+      new Promise<{ getTracks: () => unknown[] }>(resolve => {
+        resolveStream = resolve
+      }),
+  }
+  class FakeDiv {}
+  const fakeWindow = Object.assign(winTarget, {
+    origin: 'https://allowed.test',
+    location: { origin: 'null' },
+    top: { origin: 'https://allowed.test' },
+    dispatchEvent: winTarget.dispatchEvent.bind(winTarget),
+    addEventListener: winTarget.addEventListener.bind(winTarget),
+  })
+  const sandbox = {
+    require: (id: string) => {
+      if (id !== 'electron') throw new Error(`Unexpected require: ${id}`)
+      return {
+        ipcRenderer: {
+          send: (channel: string, payload?: unknown) => sent.push({ channel, payload }),
+          on: (channel: string, handler: (...args: unknown[]) => void) =>
+            ipcHandlers.set(channel, handler),
+        },
+        contextBridge: {
+          executeInMainWorld: ({
+            func,
+            args = [],
+          }: {
+            func: (...a: unknown[]) => void
+            args?: unknown[]
+          }) => {
+            const wrapped = vm.runInContext(`(${func.toString()})`, context) as (
+              ...a: unknown[]
+            ) => void
+            wrapped(...args)
+          },
+        },
+      }
+    },
+    window: fakeWindow,
+    document: docTarget,
+    navigator: { mediaDevices },
+    HTMLDivElement: FakeDiv,
+    MediaStreamTrack: FakeMediaStreamTrack,
+    EventTarget,
+    CustomEvent,
+    DOMException,
+    crypto: globalThis.crypto,
+  }
+  const context = vm.createContext(sandbox)
+  vm.runInContext(outputText, context)
+
+  // 1. In-flight getUserMedia revoked before stream resolution must stop the track and reject.
+  const pendingCapture = (
+    mediaDevices.getUserMedia as unknown as (constraints: unknown) => Promise<unknown>
+  )({ video: true })
+  ipcHandlers.get('wework:browser-revoke-device')?.({}, 'camera')
+  resolveStream({ getTracks: () => [new FakeMediaStreamTrack()] })
+  await expect(pendingCapture).rejects.toThrow(/Permission denied/)
+  expect(stoppedCount).toBe(1)
+  expect(sent.filter(item => item.channel === 'wework:browser-media-state')).toEqual([])
+
+  // 2. Trusted form edit followed by BFCache pageshow(persisted=true) must re-emit dirty state.
+  const trustedInput = new Event('input')
+  Object.defineProperty(trustedInput, 'isTrusted', { value: true })
+  docTarget.dispatchEvent(trustedInput)
+  expect(sent.filter(item => item.channel === 'wework:browser-form-edited')).toHaveLength(1)
+  const persistedShow = Object.assign(new Event('pageshow'), { persisted: true })
+  winTarget.dispatchEvent(persistedShow)
+  expect(sent.filter(item => item.channel === 'wework:browser-form-edited')).toHaveLength(2)
 })

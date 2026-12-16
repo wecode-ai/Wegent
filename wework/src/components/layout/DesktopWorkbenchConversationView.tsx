@@ -250,7 +250,10 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
-  const browserMentionKey = browserMentionTabsKey(model.browserStates)
+  const browserMentionKey = useMemo(
+    () => browserMentionTabsKey(model.browserStates),
+    [model.browserStates]
+  )
   const browserMentionCategory = t('workbench.browser_mention')
   const findBrowserMentions = useMemo(
     () => browserTabMentionsFromKey(browserMentionKey, browserMentionCategory),
