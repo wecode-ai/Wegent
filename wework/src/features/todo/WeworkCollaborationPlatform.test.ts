@@ -1,4 +1,4 @@
-import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
+import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'

@@ -26,6 +26,8 @@ import {
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   CollaborationPlatformApp,
+  RunnerUiContext,
+  RunnerSelectionHost,
   saveBrowserIssueAttachment,
   type CollaborationLocale,
   type CollaborationPlatformHostAdapter,
@@ -652,6 +654,11 @@ export function CollaborationPage({
         }}
       >
         <PersonalIssueTranslation.Provider value={issueTranslate}>
+          {user && (
+            <RunnerUiContext.Provider value={{ t }}>
+              <RunnerSelectionHost key={accountScope} />
+            </RunnerUiContext.Provider>
+          )}
           <CollaborationPlatformApp
             api={api}
             host={platformHost}

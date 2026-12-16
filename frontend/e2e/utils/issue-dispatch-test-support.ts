@@ -151,7 +151,7 @@ export async function createProjectFixture(
   return { issueId, projectId, projectPath, workspaceId }
 }
 
-export async function initializeProjectExecutionEnvironment(page: Page): Promise<void> {
+export async function initializeProjectExecutionEnvironment(page: Page): Promise<string> {
   const deviceId =
     process.env.E2E_DEVICE_ID ||
     (process.env.E2E_SHARD_INDEX
@@ -183,6 +183,25 @@ export async function initializeProjectExecutionEnvironment(page: Page): Promise
     'ready'
   )
   await selectCollaborationProjectView(page, 'board')
+  return String(device!.id)
+}
+
+export async function confirmDispatchRunner(page: Page, deviceId: string, modelName: string) {
+  const dialog = page.getByTestId('runner-selection-dialog')
+  await expect(dialog, 'Dispatch should request the missing environment and model').toBeVisible({
+    timeout: 10000,
+  })
+  await dialog.getByTestId('runner-selection-environment').click()
+  await page.getByTestId('runner-selection-environment-option-' + deviceId).click()
+  const model = dialog.getByTestId('runner-selection-model')
+  await expect(model).toBeEnabled()
+  await model.click()
+  const menu = page.getByTestId('runner-selection-model-menu')
+  const option = menu.getByRole('option').filter({ hasText: modelName })
+  await option.click()
+  await expect(model).toContainText(modelName)
+  await dialog.getByTestId('runner-selection-confirm').click()
+  await expect(dialog).toBeHidden()
 }
 
 export async function addProjectMember(page: Page, userName: string): Promise<string> {
@@ -210,11 +229,7 @@ export async function addProjectMember(page: Page, userName: string): Promise<st
   return userId
 }
 
-export async function createProjectAgent(
-  page: Page,
-  name: string,
-  modelName: string
-): Promise<ProjectAgent> {
+export async function createProjectAgent(page: Page, name: string): Promise<ProjectAgent> {
   const issueDetail = page.getByTestId('collaboration-issue-detail')
   if ((await issueDetail.count()) > 0) {
     const closeButton = page.getByTestId('cloud-todo-detail-close')
@@ -229,7 +244,7 @@ export async function createProjectAgent(
   await page.getByTestId('project-agent-mode-create').click()
   await expect(page.getByTestId('web-agent-resource-creator')).toBeVisible()
   await page.getByTestId('web-agent-display-name').fill(name)
-  await chooseCollaborationOption(page, page.getByTestId('web-agent-model'), { label: modelName })
+  await expect(page.getByTestId('web-agent-model')).toHaveCount(0)
   await page
     .getByTestId('web-agent-system-prompt')
     .fill('Execute only the assigned dispatch task and submit evidence through Delivery.')
@@ -257,6 +272,10 @@ export async function createProjectAgent(
   })
   const agent = agents.find(candidate => candidate.name === name)
   if (!agent) throw new Error(`Created project agent ${name} was not returned by the project API`)
+  expect(agent).toMatchObject({
+    executionPolicy: { mode: 'user_select' },
+    modelPolicy: { mode: 'user_select' },
+  })
   return agent
 }
 

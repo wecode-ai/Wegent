@@ -4,8 +4,8 @@ import type {
   RunnerEnvironment,
   RunnerModelIdentity,
   RunnerSelection,
-} from '@wegent/collaboration'
-import type { UnifiedModel } from '@/types/api'
+} from './agent-form/runnerRouting'
+import type { UnifiedModel } from '@wegent/chat-core/models'
 
 export interface RunnerSelectionRequest {
   runtime: RunnerModelIdentity['runtime']
@@ -43,4 +43,17 @@ export function runnerSelectionRequest(error: unknown): RunnerSelectionRequest |
   const detail = (error as { detail?: { runner_selection_request?: RunnerSelectionRequest } })
     ?.detail
   return detail?.runner_selection_request
+}
+
+// A server challenge authorizes a single resubmission after explicit selection.
+export async function resolveRunnerSelectionBody(error: unknown, body: Record<string, unknown>) {
+  const request = runnerSelectionRequest(error)
+  if (!request) throw error
+  const selection = await requestRunnerSelection(request).catch(cause => {
+    throw request.recovery_from_environment_id ? error : cause
+  })
+  const next = { ...body }
+  delete next.runnerSelection
+  next.runner_selection = selection
+  return next
 }

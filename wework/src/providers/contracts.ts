@@ -86,7 +86,6 @@ export interface RuntimeProviderCapabilities {
   readonly requiresModelCatalogReady: boolean
   readonly usesProxyResolution: boolean
   readonly isInstanceBound: boolean
-  readonly showsAccountSources: boolean
   readonly supportsCloudModels: boolean
   readonly supportsBackgroundReview: boolean
   readonly supportsNativeCliFallback: boolean
@@ -227,8 +226,6 @@ export interface RuntimeProviderRoutingPolicy {
     selectedModel: RunnerModel | null | undefined,
     fallbackName: string
   ): string
-  formatAgentModelOptionPrefix(model: RunnerModel): string
-  filterEnvironmentAccountLabel(model: RunnerModel): string | undefined
 }
 
 export interface HarnessTerminalLaunchInput {
