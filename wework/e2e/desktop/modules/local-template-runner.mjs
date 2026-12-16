@@ -62,10 +62,19 @@ export async function verifyLocalTemplateRunner(control, content, timeoutMs) {
   await click('template-details-product-lifecycle')
   await click('template-use')
   await click('template-bindings-toggle')
-  await control.command('waitFor', scoped('template-project-environment-select') + ':enabled', {
+  const environment = scoped('template-project-environment-select') + ':enabled'
+  await control.command('scrollIntoView', environment, { visible: true, timeoutMs })
+  await control.command('waitFor', environment, { visible: true, timeoutMs })
+
+  // Defer model selection until the rule is enabled, even with a native default.
+  const model = scoped('template-model-codex')
+  await control.command('scrollIntoView', model, { visible: true, timeoutMs })
+  await click('template-model-codex')
+  await control.command('clickWhenEnabled', '[role="listbox"] [role="option"][data-value=""]', {
     visible: true,
     timeoutMs,
   })
+  await control.command('waitFor', model + ' [data-value=""]', { visible: true, timeoutMs })
   await click('template-bindings-apply')
   await control.command('waitFor', scoped('template-bindings-apply'), { visible: false, timeoutMs })
   const readProject = () => requestExecutor(control, 'projects.get', { project_id }, timeoutMs)
