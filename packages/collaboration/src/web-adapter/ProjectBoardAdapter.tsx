@@ -258,11 +258,21 @@ export function ProjectBoardAdapter({
   if (personalFilter.scope !== filterScope) {
     setPersonalFilter({ scope: filterScope, enabled: null })
   }
+  const bindingsByIssue = useMemo(() => {
+    const index = new Map<string, WorkspaceTaskBinding[]>()
+    for (const binding of taskBindings) {
+      if (binding.issueId === null) continue
+      const group = index.get(binding.issueId)
+      if (group) group.push(binding)
+      else index.set(binding.issueId, [binding])
+    }
+    return index
+  }, [taskBindings])
   const myIssues = useMemo(
     () =>
       issues.filter(issue => {
         if (handlingUserId == null) return false
-        const bindings = taskBindings.filter(binding => binding.issueId === issue.id)
+        const bindings = bindingsByIssue.get(issue.id) ?? []
         const running = isIssueRunning
           ? isIssueRunning(issue, bindings)
           : bindings.some(
@@ -277,7 +287,7 @@ export function ProjectBoardAdapter({
           handlingUserId
         )
       }),
-    [issues, handlingUserId, taskBindings, isIssueRunning, runtimeWork?.work]
+    [issues, handlingUserId, bindingsByIssue, isIssueRunning, runtimeWork?.work]
   )
   const needsMyInput =
     personalFilter.scope === filterScope
@@ -728,18 +738,17 @@ export function ProjectBoardAdapter({
               onOpen: cardProps.onOpen,
               onDelete: cardProps.onArchive,
               previewDisabled,
-              taskBindings: taskBindings.filter(binding => binding.issueId === issue.id),
+              taskBindings: bindingsByIssue.get(issue.id) ?? [],
             })
           ) : runtime ? (
             <BrowserIssueBoardCard
               {...cardProps}
               runtime={runtime}
               work={runtimeWork?.work ?? null}
-              taskBindings={taskBindings.filter(
+              taskBindings={(bindingsByIssue.get(issue.id) ?? []).filter(
                 binding =>
-                  binding.issueId === issue.id &&
-                  (project.project_store !== 'backend' ||
-                    (binding.taskUserId > 0 && binding.taskUserId === project.current_user_id))
+                  project.project_store !== 'backend' ||
+                  (binding.taskUserId > 0 && binding.taskUserId === project.current_user_id)
               )}
               focused={focused}
               previewDisabled={previewDisabled}
