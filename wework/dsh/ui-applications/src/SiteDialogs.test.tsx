@@ -1,6 +1,7 @@
 import '@/i18n'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
+import { ApiError } from '@/api/http'
 import type { Site, SitesApi, SiteAccessPolicy, SiteCollaborator } from '@/api/sites'
 import { createSiteCollaboratorsResource } from './siteCollaboratorsResource'
 import { SiteAccessDialog } from './SiteAccessDialog'
@@ -50,6 +51,33 @@ test('keeps failed access reads unsavable and retries only on request', async ()
   fireEvent.click(screen.getByTestId('site-access-retry'))
   await waitFor(() => expect(screen.getByTestId('site-access-save')).toBeEnabled())
   expect(f.getSiteAccess).toHaveBeenCalledTimes(2)
+})
+
+test('keeps the access draft editable until a revision conflict requires a reload', async () => {
+  const f = source()
+  const conflict = (reason: string) =>
+    new ApiError('internal detail', 409, 'CONFLICT', { details: { reason } })
+  f.updateSiteAccess
+    .mockRejectedValueOnce(conflict('access_managed_by_operations'))
+    .mockRejectedValueOnce(new ApiError('internal detail', 503))
+    .mockRejectedValueOnce(conflict('access_revision_conflict'))
+  render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
+  const login = await screen.findByTestId('site-access-audience-login')
+  const save = screen.getByTestId('site-access-save')
+  fireEvent.click(login)
+  for (const message of [/运维|operations/i, /访问权限保存失败|failed to save access/i]) {
+    fireEvent.click(save)
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(screen.queryByTestId('site-access-retry')).toBeNull()
+    expect(login).toBeChecked()
+    expect(save).toBeEnabled()
+  }
+  fireEvent.click(save)
+  const reload = await screen.findByTestId('site-access-retry')
+  expect(save).toBeDisabled()
+  fireEvent.click(reload)
+  await waitFor(() => expect(save).toBeEnabled())
+  expect(screen.getByTestId('site-access-audience-owner')).toBeChecked()
 })
 
 test('resets access drafts and ignores late old-owner saves', async () => {

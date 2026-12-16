@@ -18,6 +18,30 @@ interface SiteAccessDialogProps {
   onClose: () => void
 }
 
+function accessSaveErrorKey(error: unknown) {
+  const detail = error instanceof ApiError ? error.detail : null
+  if (!detail || typeof detail !== 'object' || !('details' in detail)) return 'access_save_failed'
+  const { details } = detail
+  if (!details || typeof details !== 'object' || !('reason' in details)) return 'access_save_failed'
+
+  switch (details.reason) {
+    case 'access_revision_conflict':
+      return 'access_conflict'
+    case 'department_policy_requires_client':
+      return 'access_department_client_required'
+    case 'access_managed_by_operations':
+      return 'access_managed_by_operations'
+    case 'access_capacity_exceeded':
+      return 'access_capacity_exceeded'
+    case 'department_selection_denied':
+      return 'access_department_selection_denied'
+    case 'department_directory_unavailable':
+      return 'access_directory_unavailable'
+    default:
+      return 'access_save_failed'
+  }
+}
+
 export function SiteAccessDialog(props: SiteAccessDialogProps) {
   const scope = useSiteDialogScope(props.api, props.site.siteid)
   return <SiteAccessDialogContent key={scope.key} {...props} restoreFocus={scope.restoreFocus} />
@@ -147,20 +171,9 @@ function SiteAccessDialogContent({
       resetDraft()
       setSaved(true)
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) {
-        setConflict(true)
-        setError(t('access_conflict'))
-      } else {
-        setError(
-          t(
-            reason instanceof ApiError && reason.status === 403
-              ? 'access_department_selection_denied'
-              : reason instanceof ApiError && reason.status === 503
-                ? 'access_directory_unavailable'
-                : 'access_save_failed'
-          )
-        )
-      }
+      const key = accessSaveErrorKey(reason)
+      setConflict(key === 'access_conflict')
+      setError(t(key))
     } finally {
       operation.current = false
       setSaving(false)
