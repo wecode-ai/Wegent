@@ -137,13 +137,18 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       manager.profile.readable(
         [
           { url: `view-source:${blocked}/secret` },
+          { url: ` view-source:${blocked}/secret` },
+          { url: `view-\tsource:${blocked}/secret` },
+          { url: `blob:${blocked}/1234-5678` },
+          { url: 'blob:null/opaque' },
           { url: `view-source:${allowed}/ok` },
+          { url: `blob:${allowed}/ok` },
           { url: 'view-source:file:///etc/passwd' },
         ],
         item => item.url,
         true
       )
-    ).toEqual([{ url: `view-source:${allowed}/ok` }])
+    ).toEqual([{ url: `view-source:${allowed}/ok` }, { url: `blob:${allowed}/ok` }])
 
     const tabPage = Object.assign(new FakeWebContents(), {
       isCurrentlyAudible: () => false,
@@ -167,13 +172,33 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       new AbortController().signal
     )
     expect(deniedViewSource.failure?.error.code).toBe('site_denied')
-    const deniedFileViewSource = await checkSiteAccess(
+    for (const bypassUrl of [
+      ` view-source:${blocked}/secret`,
+      `view-\tsource:${blocked}/secret`,
+      `blob:${blocked}/doc-1`,
+      'blob:null/opaque',
+      'view-source:file:///etc/passwd',
+    ]) {
+      const denied = await checkSiteAccess(
+        manager,
+        'tab-a',
+        { action: 'navigate', url: bypassUrl },
+        new AbortController().signal
+      )
+      expect(denied.failure?.error.code).toBe('site_denied')
+    }
+
+    // Oversized callWebTool arguments fail closed before approval so no hidden payload can slip past review.
+    const oversizedTool = await checkSiteAccess(
       manager,
       'tab-a',
-      { action: 'navigate', url: 'view-source:file:///etc/passwd' },
+      {
+        action: 'callWebTool',
+        options: { name: 'submit_order', arguments: { padding: 'x'.repeat(4001) } },
+      },
       new AbortController().signal
     )
-    expect(deniedFileViewSource.failure?.error.code).toBe('site_denied')
+    expect(oversizedTool.failure?.error.code).toBe('invalid_arguments')
 
     // Verify callWebTool approval includes serialized submitted arguments.
     const approvalController = new AbortController()
@@ -197,6 +222,9 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
     // Subframe capture in a tab and capture in a standalone browser window are both revoked.
     await manager.setSiteRule({ origin: allowed, permission: 'camera', decision: 'allow' })
     await manager.setSiteRule({ origin: allowed, permission: 'microphone', decision: 'allow' })
+    // Spurious idle pagehide IPC on a frame without prior capture must not mutate entry media state.
+    manager.setMediaActivity(tabPage.id, false, false, 999)
+    expect(manager.state('tab-a').media).toBeUndefined()
     manager.setMediaActivity(tabPage.id, true, false, 7)
 
     const standalone = Object.assign(new FakeWebContents(), {
@@ -218,6 +246,16 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       manager.setMediaActivity(standalone.id, false, true, 3)
       await manager.clearData(['permissions'], 'all')
       expect(sent.sort()).toEqual(['win-main/microphone', 'win-sub/microphone'])
+
+      // Authoritative main-process device grants remain revocable even if the renderer spoofs inactive state
+      // or triggers a non-committing main-frame navigation (e.g., 204 or aborted navigation).
+      sent.length = 0
+      await manager.setSiteRule({ origin: allowed, permission: 'camera', decision: 'allow' })
+      manager.recordDeviceGrant(tabPage as unknown as WebContents, ['camera'])
+      tabPage.emit('did-start-navigation', {}, 'https://other.test/204', false, true)
+      manager.setMediaActivity(tabPage.id, false, false, 7)
+      await manager.setSiteRule({ origin: allowed, permission: 'camera', decision: 'block' })
+      expect(sent.sort()).toEqual(['tab-main/camera', 'tab-sub/camera'])
     } finally {
       untrack()
     }
@@ -248,16 +286,20 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         .prepare(
           `EXPLAIN QUERY PLAN
           SELECT t.id,t.title,t.url,t.folder,t.updated
-          FROM bookmarks_short_terms s JOIN bookmarks t ON t.id=s.item_id
-          WHERE s.term=? AND s.sort_time<=? AND (s.sort_time<? OR s.item_id>?)
-          ORDER BY s.sort_time DESC,s.item_id ASC LIMIT ?`
+          FROM bookmarks_short_terms s JOIN bookmarks t ON t.rowid=s.item_rowid
+          WHERE s.term=? AND (s.sort_time,s.item_rowid)<(?,?)
+          ORDER BY s.sort_time DESC,s.item_rowid DESC LIMIT ?`
         )
-        .all('文档', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, '', 20)
+        .all('文档', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, 20)
         .map(row => String(row.detail))
       expect(plan.some(line => /SCAN bookmarks\b/.test(line))).toBe(false)
-      expect(plan.some(line => /SEARCH s USING PRIMARY KEY/.test(line))).toBe(true)
+      expect(
+        plan.some(line =>
+          /SEARCH s USING PRIMARY KEY \(term=\? AND \(sort_time,item_rowid\)</.test(line)
+        )
+      ).toBe(true)
 
-      const zhMatches = await libraryRows<{ id: string }>(
+      const zhMatches = await libraryRows<{ id: string; updated: number }>(
         db,
         'bookmarks',
         'id,title,url,folder,updated',
@@ -273,11 +315,39 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         20
       )
       expect(aiMatches.map(row => row.id)).toEqual([first.id])
+
+      // Verify keyset pagination across tied timestamps returns every item without skips or duplicates.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+      try {
+        const tiedA = await manager.profile.saveBookmark({
+          url: 'https://tied.example.test/a',
+          title: '文档 A',
+        })
+        const tiedB = await manager.profile.saveBookmark({
+          url: 'https://tied.example.test/b',
+          title: '文档 B',
+        })
+        const tiedC = await manager.profile.saveBookmark({
+          url: 'https://tied.example.test/c',
+          title: '文档 C',
+        })
+        const page1 = await manager.profile.bookmarks('文档', 2)
+        const last1 = page1.at(-1)!
+        const page2 = await manager.profile.bookmarks('文档', 2, {
+          time: last1.updated,
+          id: last1.id,
+        })
+        const seen = [...page1, ...page2].map(row => row.id)
+        expect(new Set(seen)).toEqual(new Set([first.id, tiedA.id, tiedB.id, tiedC.id]))
+        expect(seen).toHaveLength(4)
+      } finally {
+        clock.mockRestore()
+      }
     } finally {
       db.close()
     }
     await manager.profile.removeBookmark(first.id)
-    const afterRemove = await manager.profile.bookmarks('文档', 20)
+    const afterRemove = await manager.profile.bookmarks('AI', 20)
     expect(afterRemove).toEqual([])
   } finally {
     await manager.stop()

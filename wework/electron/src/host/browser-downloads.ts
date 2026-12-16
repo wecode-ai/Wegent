@@ -1,5 +1,9 @@
 import { writeBrowserStore, pendingBrowserWrites } from './browser-storage-task.js'
-import { libraryRows, syncLibraryShortTerms } from './browser-library-search.js'
+import {
+  clearLibrarySearchIndexes,
+  libraryRows,
+  syncLibraryShortTerms,
+} from './browser-library-search.js'
 import { shell, type DownloadItem } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
@@ -22,8 +26,8 @@ const columns =
   'id, label, nativeLabel, fileName, path, status, receivedBytes, totalBytes, startedAtMs, updatedAtMs'
 const insertSql = `INSERT INTO downloads (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-function insertDownload(statement: StatementSync, record: BrowserDownloadRecord): void {
-  statement.run(
+function insertDownload(statement: StatementSync, record: BrowserDownloadRecord): number {
+  const result = statement.run(
     record.id,
     record.label,
     record.nativeLabel,
@@ -35,6 +39,7 @@ function insertDownload(statement: StatementSync, record: BrowserDownloadRecord)
     record.startedAtMs,
     record.updatedAtMs
   )
+  return Number(result.lastInsertRowid)
 }
 
 function cancelUnfinishedDownload(item: DownloadItem): void {
@@ -88,7 +93,8 @@ export class BrowserDownloads {
         id TEXT PRIMARY KEY, label TEXT NOT NULL, nativeLabel TEXT NOT NULL, fileName TEXT NOT NULL,
         path TEXT, status TEXT NOT NULL, receivedBytes INTEGER NOT NULL, totalBytes INTEGER NOT NULL,
         startedAtMs INTEGER NOT NULL, updatedAtMs INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS downloads_by_start ON downloads(startedAtMs DESC, id ASC);`)
+        CREATE INDEX IF NOT EXISTS downloads_by_start ON downloads(startedAtMs DESC, id ASC);
+        CREATE INDEX IF NOT EXISTS downloads_by_start_desc ON downloads(startedAtMs DESC, id DESC);`)
       this.db = db
       return db
     } catch (error) {
@@ -222,8 +228,8 @@ export class BrowserDownloads {
       try {
         db = this.database()
         db.exec('BEGIN')
-        insertDownload(db.prepare(insertSql), record)
-        syncLibraryShortTerms(db, 'downloads', record.id, record.startedAtMs, [record.fileName])
+        const rowid = insertDownload(db.prepare(insertSql), record)
+        syncLibraryShortTerms(db, 'downloads', rowid, record.startedAtMs, [record.fileName])
         db.exec('COMMIT')
       } catch (error) {
         if (this.db?.isTransaction) this.db.exec('ROLLBACK')
@@ -243,8 +249,8 @@ export class BrowserDownloads {
       const insert = db.prepare(insertSql)
       db.exec('BEGIN')
       for (const pending of this.unsaved.values()) {
-        insertDownload(insert, pending)
-        syncLibraryShortTerms(db, 'downloads', pending.id, pending.startedAtMs, [pending.fileName])
+        const rowid = insertDownload(insert, pending)
+        syncLibraryShortTerms(db, 'downloads', rowid, pending.startedAtMs, [pending.fileName])
       }
       db.exec('COMMIT')
       this.unsaved.clear()
@@ -339,7 +345,16 @@ export class BrowserDownloads {
         return
       }
       try {
-        this.database().prepare('DELETE FROM downloads').run()
+        const db = this.database()
+        db.exec('BEGIN')
+        try {
+          clearLibrarySearchIndexes(db, 'downloads')
+          db.prepare('DELETE FROM downloads').run()
+          db.exec('COMMIT')
+        } catch (inner) {
+          if (db.isTransaction) db.exec('ROLLBACK')
+          throw inner
+        }
       } catch (error) {
         if (!isCorruptDatabase(error)) throw error
         this.db?.close()

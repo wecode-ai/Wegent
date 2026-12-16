@@ -1,4 +1,5 @@
 import {
+  isRestrictedSchemeUrl,
   siteAccessOrigin,
   type SitePermission,
   type SiteDecision,
@@ -62,19 +63,21 @@ export function siteDenied(message = 'This website or operation is blocked by br
   return { ok: false, error: { code: 'site_denied', message, recoverable: false } }
 }
 
-const MAX_APPROVAL_ARGS_CHARS = 4000
+export const MAX_WEB_TOOL_ARGUMENTS_CHARS = 4000
 
-function formatApprovalArguments(value: unknown): string | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+function serializeWebToolArguments(
+  value: unknown
+): { ok: true; text: string } | { ok: false; reason: 'invalid' | 'too_large' } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, reason: 'invalid' }
+  }
   try {
     const raw = JSON.stringify(value)
-    if (!raw) return undefined
-    const clean = raw.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
-    return clean.length > MAX_APPROVAL_ARGS_CHARS
-      ? `${clean.slice(0, MAX_APPROVAL_ARGS_CHARS)}… (${clean.length} chars)`
-      : clean
+    if (!raw) return { ok: false, reason: 'invalid' }
+    if (raw.length > MAX_WEB_TOOL_ARGUMENTS_CHARS) return { ok: false, reason: 'too_large' }
+    return { ok: true, text: raw.replace(/[\p{Cc}\p{Cf}]/gu, ' ') }
   } catch {
-    return undefined
+    return { ok: false, reason: 'invalid' }
   }
 }
 
@@ -87,7 +90,7 @@ export function canReadSite(
   if (browser.handoff?.(label)) return false
   const currentUrl = browser.approvalPage(label)?.url ?? ''
   const current = siteAccessOrigin(currentUrl)
-  if (!current && /^view-source:/i.test(currentUrl)) return false
+  if (!current && isRestrictedSchemeUrl(currentUrl)) return false
   if (!current || current === granted) return true
   try {
     return !['ask', 'block'].includes(browser.profile.rule(current, 'browse'))
@@ -111,9 +114,16 @@ export async function checkSiteAccess(
     : page?.url
   const origin = request.action === 'history' ? '*' : siteAccessOrigin(destination ?? '')
   const permission = operation(request)
-  if (!origin && /^view-source:/i.test(destination ?? '')) return { failure: siteDenied() }
+  if (!origin && isRestrictedSchemeUrl(destination ?? '')) return { failure: siteDenied() }
   if (!origin && fileActions.has(request.action)) return { failure: siteDenied() }
-  if (!origin && !sensitive.has(permission)) return { forceApproval: false }
+  if (!origin && !sensitive.has(permission)) {
+    const version = browser.profile.version
+    return {
+      forceApproval: false,
+      canRead: (target = label) =>
+        browser.profile.version === version && canReadSite(browser, target, null),
+    }
+  }
   const profile = browser.profile
   const version = profile.version
   let permissionDecision, browseDecision
@@ -138,6 +148,26 @@ export async function checkSiteAccess(
   }
   if (browseDecision === 'block' || permissionDecision === 'block' || interaction === 'block')
     return { failure: siteDenied() }
+  let serializedWebToolArgs: string | undefined
+  if (request.action === 'callWebTool') {
+    const serialized = serializeWebToolArguments(request.options?.arguments)
+    if (!serialized.ok) {
+      return {
+        failure: {
+          ok: false,
+          error: {
+            code: 'invalid_arguments',
+            message:
+              serialized.reason === 'too_large'
+                ? `Web tool arguments exceed the reviewable approval limit (${MAX_WEB_TOOL_ARGUMENTS_CHARS} characters).`
+                : 'Web tool arguments must be a JSON object.',
+            recoverable: false,
+          },
+        },
+      }
+    }
+    serializedWebToolArgs = serialized.text
+  }
   const plan =
     request.action === 'exportDocument'
       ? workspaceExportTarget(page?.url ?? '', request.options?.format)
@@ -169,9 +199,7 @@ export async function checkSiteAccess(
       ...(request.action === 'callWebTool'
         ? {
             name: String(request.options?.name ?? '').slice(0, 160),
-            ...(formatApprovalArguments(request.options?.arguments)
-              ? { arguments: formatApprovalArguments(request.options?.arguments) }
-              : {}),
+            ...(serializedWebToolArgs ? { arguments: serializedWebToolArgs } : {}),
           }
         : {}),
       ...(request.action === 'clipboard'

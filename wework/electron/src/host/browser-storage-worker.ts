@@ -7,7 +7,11 @@ import {
   persistHistory,
   type BrowserHistoryEntry,
 } from './browser-history-store.js'
-import { buildLibrarySearchIndexes, extractShortTerms } from './browser-library-search.js'
+import {
+  bookmarkShortTermFields,
+  buildLibrarySearchIndexes,
+  extractShortTerms,
+} from './browser-library-search.js'
 import type { BrowserImportItem } from '../shared/browser-profile.js'
 import type { StorageTask } from './browser-storage-task.js'
 
@@ -22,26 +26,29 @@ function importBookmarks({ path, rows }: Extract<StorageTask, { kind: 'bookmarks
     )
     let count = 0
     db.exec('BEGIN IMMEDIATE')
-    const hasShortTerms = Boolean(
-      db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get('bookmarks_short_terms')
-    )
+    const hasShortTerms = (
+      db.prepare('PRAGMA table_info(bookmarks_short_terms)').all() as Array<{ name: string }>
+    ).some(col => col.name === 'item_rowid')
     const insertShort = hasShortTerms
       ? db.prepare(
-          'INSERT OR IGNORE INTO bookmarks_short_terms(term,sort_time,item_id) VALUES(?,?,?)'
+          'INSERT OR IGNORE INTO bookmarks_short_terms(term,sort_time,item_rowid) VALUES(?,?,?)'
         )
       : null
+    let nextUpdated = Date.now()
     for (const item of rows) {
       if (!permitted(item)) continue
       const url = new URL(item.url)
       const title = normalizedTitle(item.title ?? null) ?? url.hostname
       const folder = normalizedTitle(item.folder ?? null) ?? ''
       const id = randomUUID()
-      const updated = Date.now()
-      const changes = Number(insert.run(id, url.href, title, folder, updated).changes)
+      const updated = nextUpdated--
+      const result = insert.run(id, url.href, title, folder, updated)
+      const changes = Number(result.changes)
       count += changes
       if (changes && insertShort) {
-        for (const term of extractShortTerms([title, url.href, folder])) {
-          insertShort.run(term, updated, id)
+        const rowid = Number(result.lastInsertRowid)
+        for (const term of extractShortTerms(bookmarkShortTermFields(title, url.href, folder))) {
+          insertShort.run(term, updated, rowid)
         }
       }
     }

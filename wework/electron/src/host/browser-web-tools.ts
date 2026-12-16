@@ -3,6 +3,7 @@ import type { WebContents } from 'electron'
 import { withDebuggerSession, type DebuggerSession } from './debugger-session.js'
 import { browserCommand, cleanupBrowserCommand } from './browser-debugger-command.js'
 import { withTimeout } from './browser-operation-timeout.js'
+import { MAX_WEB_TOOL_ARGUMENTS_CHARS } from './browser-site-access.js'
 import { staleTab } from './browser-tab-actions.js'
 
 interface WebTool {
@@ -85,6 +86,18 @@ export class BrowserWebTools {
         Array.isArray(options.arguments))
     ) {
       return fail('web_tool_changed', 'List the tools again on this document.')
+    }
+    if (call) {
+      try {
+        if (JSON.stringify(options.arguments).length > MAX_WEB_TOOL_ARGUMENTS_CHARS) {
+          return fail(
+            'invalid_arguments',
+            `Web tool arguments exceed the reviewable approval limit (${MAX_WEB_TOOL_ARGUMENTS_CHARS} characters).`
+          )
+        }
+      } catch {
+        return fail('invalid_arguments', 'Web tool arguments must be a JSON object.')
+      }
     }
     return withDebuggerSession(page, async session => {
       const { frameTree } = await browserCommand(session, 'Page.getFrameTree', undefined, signal)

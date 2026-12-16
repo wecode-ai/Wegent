@@ -78,7 +78,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
   const updatePageUrl = (url: string | null, pageTitle?: string | null): void => {
     const pendingNavigationUrl = model.runtime.pendingNavigationUrl
     if (pendingNavigationUrl && url && url !== pendingNavigationUrl) return
-    if (url !== model.state.pageUrl) {
+    if (model.state.bookmarkDialogRequest && url !== model.state.bookmarkDialogRequest.url) {
       model.set('bookmarkDialogRequest', null)
     }
     model.set('pageUrl', url)

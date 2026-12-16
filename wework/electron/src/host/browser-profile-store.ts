@@ -5,6 +5,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
   SITE_PERMISSIONS,
   DEFAULT_BROWSER_DISPLAY,
+  isRestrictedSchemeUrl,
   siteAccessOrigin,
   siteOrigin,
   type SitePermission,
@@ -15,7 +16,11 @@ import {
   type BrowserDisplayOptions,
   type BrowserRule,
 } from '../shared/browser-profile.js'
-import { libraryRows, syncLibraryShortTerms } from './browser-library-search.js'
+import {
+  bookmarkShortTermFields,
+  libraryRows,
+  syncLibraryShortTerms,
+} from './browser-library-search.js'
 import { writeBrowserStore, runBrowserStorageTask } from './browser-storage-task.js'
 import { isHistoryRecordableUrl } from './browser-history-store.js'
 
@@ -47,7 +52,7 @@ export class BrowserProfileStore {
   private db() {
     if (this.database) return this.database
     mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(join(this.directory, 'browser-profile.sqlite'))
+    const db = new DatabaseSync(join(this.directory, 'browser-profile.sqlite'), { timeout: 5000 })
     try {
       db.exec(`PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS permissions(
@@ -56,8 +61,7 @@ export class BrowserProfileStore {
         CREATE INDEX IF NOT EXISTS settings_by_time ON permissions(updated);
         CREATE TABLE IF NOT EXISTS bookmarks(
           id TEXT PRIMARY KEY,title TEXT NOT NULL, url TEXT NOT NULL UNIQUE,folder TEXT NOT NULL, updated INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS bookmarks_by_date ON bookmarks(updated DESC, id);
-        CREATE INDEX IF NOT EXISTS bookmarks_by_folder ON bookmarks(folder,updated DESC,id);
+        CREATE INDEX IF NOT EXISTS bookmarks_by_date_desc ON bookmarks(updated DESC, id DESC);
         CREATE TABLE IF NOT EXISTS extensions(key TEXT PRIMARY KEY,metadata TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS display(id INTEGER PRIMARY KEY,fullUrl INTEGER,deviceToolbar INTEGER,bookmarks TEXT,memoryLimit INTEGER,recordHistory INTEGER);`)
       this.database = db
@@ -146,7 +150,7 @@ export class BrowserProfileStore {
     const fallback = rules.get('*')?.get('browse')
     return items.filter((_item, index) => {
       const origin = origins[index]
-      if (!origin) return !/^view-source:/i.test(urls[index]) && includeLocal
+      if (!origin) return !isRestrictedSchemeUrl(urls[index]) && includeLocal
       const decision = rules.get(origin)?.get('browse') ?? fallback
       return decision !== 'ask' && decision !== 'block'
     })
@@ -303,12 +307,22 @@ export class BrowserProfileStore {
         DO UPDATE SET title=excluded.title,folder=excluded.folder,updated=excluded.updated`
           ).run(randomUUID(), title, url.href, folder, updated)
         }
-        const saved = this.bookmark(url.href)!
-        syncLibraryShortTerms(db, 'bookmarks', saved.id, updated, [
-          saved.title,
-          saved.url,
-          saved.folder,
-        ])
+        const savedRow = db
+          .prepare('SELECT rowid,id,url,title,folder FROM bookmarks WHERE url=?')
+          .get(url.href) as unknown as (BrowserBookmark & { rowid: number }) | undefined
+        const saved: BrowserBookmark = {
+          id: savedRow!.id,
+          url: savedRow!.url,
+          title: savedRow!.title,
+          folder: savedRow!.folder,
+        }
+        syncLibraryShortTerms(
+          db,
+          'bookmarks',
+          Number(savedRow!.rowid),
+          updated,
+          bookmarkShortTermFields(saved.title, saved.url, saved.folder)
+        )
         db.exec('COMMIT')
         return saved
       } catch (error) {
@@ -378,7 +392,10 @@ export class BrowserProfileStore {
     return writeBrowserStore(this.database, () => {
       this.decisions.clear()
       this.wildcardDecisions = undefined
+      this.preferences = undefined
+      this.ruleQuery = undefined
       this.database?.close()
+      this.database = undefined
     })
   }
 }

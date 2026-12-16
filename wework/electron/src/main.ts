@@ -1013,7 +1013,7 @@ ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
     event.sender.id,
     'camera' in state && state.camera === true,
     'microphone' in state && state.microphone === true,
-    event.senderFrame.routingId
+    event.senderFrame.frameTreeNodeId
   )
 })
 
@@ -2935,7 +2935,8 @@ async function configureDesktopRuntime(): Promise<void> {
   installDevicePermissions(
     browserSession,
     embeddedBrowser.profile,
-    () => nativeDialogLanguage ?? app.getLocale()
+    () => nativeDialogLanguage ?? app.getLocale(),
+    (page, keys) => embeddedBrowser?.recordDeviceGrant(page, keys)
   )
   browserSession.registerPreloadScript({
     type: 'frame',

@@ -149,7 +149,7 @@ export function createWorkspaceBrowserSession(
     runtime: initialState.runtime,
     dom,
     get observed() {
-      return listeners.size > 0 || sessionObserved
+      return listeners.size > 0
     },
     get actions() {
       if (!actions) throw new Error('Browser session commands are not initialized')
@@ -186,7 +186,7 @@ export function createWorkspaceBrowserSession(
       return Boolean(model.activePageUrl) && !model.internalExtensionPage
     },
     set(key, update) {
-      if (!model.observed) return
+      if (!listeners.size && !sessionObserved) return
       const value = typeof update === 'function' ? update(state[key]) : update
       if (Object.is(state[key], value)) return
       state = { ...state, [key]: value }
@@ -514,25 +514,33 @@ export function createWorkspaceBrowserSession(
           if (first) {
             const stopNativeEvents = observeBrowserNativeEvents(model)
             const initialDeviceState = state.deviceToolbar
+            let unsubscribeDisplay: (() => void) | undefined
             const applyDevicePreference = () => {
-              const data = browserDisplay.getSnapshot().data
-              if (initializedDevice || !data) return
+              const snapshot = browserDisplay.getSnapshot()
+              if (initializedDevice || snapshot.status !== 'ready' || !snapshot.data) return
               initializedDevice = true
+              unsubscribeDisplay?.()
+              unsubscribeDisplay = undefined
               if (
-                data.deviceToolbar &&
+                snapshot.data.deviceToolbar &&
                 initialDeviceState === state.deviceToolbar &&
                 !initialDeviceState.isEnabled &&
                 !model.options.hideToolbar
               )
                 model.actions.updateDeviceToolbar({ isEnabled: true })
             }
-            const unsubscribe = model.embeddedBrowserAvailable
-              ? browserDisplay.subscribe(applyDevicePreference)
-              : undefined
-            applyDevicePreference()
+            if (!initializedDevice && model.embeddedBrowserAvailable) {
+              unsubscribeDisplay = browserDisplay.subscribe(applyDevicePreference)
+              applyDevicePreference()
+              if (initializedDevice) {
+                unsubscribeDisplay?.()
+                unsubscribeDisplay = undefined
+              }
+            }
             stopEvents = () => {
               stopNativeEvents()
-              unsubscribe?.()
+              unsubscribeDisplay?.()
+              unsubscribeDisplay = undefined
             }
           }
           observeOverlays(options.active)

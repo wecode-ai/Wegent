@@ -1,4 +1,7 @@
-import { tabSearch } from '@/features/browser-tabs/browserMentions'
+import {
+  browserSwitchTabSearch,
+  browserSwitchTabsKey,
+} from '@/features/browser-tabs/browserMentions'
 import { useBrowserTabMenu } from './BrowserTabMenu'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { McpAppPanelSlot } from '@/features/mcp-apps/McpAppPanelSlot'
@@ -270,20 +273,15 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     [backgroundTerminals]
   )
 
+  const switchTabsKey = browserSwitchTabsKey(
+    openTabs,
+    activeView,
+    browserStates,
+    isRightWorkspaceBrowserTab
+  )
   const findTabs = useMemo(
-    () =>
-      tabSearch(
-        () =>
-          openTabs.flatMap(tab => {
-            if (tab === activeView || !isRightWorkspaceBrowserTab(tab)) return []
-            const state = browserStates[tab]
-            if (!state?.url || state.developmentPreview || state.activity === 'handoff') return []
-            const title = state.customTitle || state.title || state.url
-            return [{ terms: [title, state.url], item: { id: tab, title, url: state.url } }]
-          }),
-        4
-      ),
-    [activeView, browserStates, openTabs]
+    () => browserSwitchTabSearch<RightWorkspacePanelTab>(switchTabsKey, 4),
+    [switchTabsKey]
   )
   const suggestTabs = useStableEvent((query: string) =>
     findTabs(query).map(item => ({ ...item, select: () => selectTab(item.id) }))

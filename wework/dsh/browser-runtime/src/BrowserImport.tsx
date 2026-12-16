@@ -5,7 +5,7 @@ import { SettingsGroup, SettingsRow, SettingsSwitch } from '@/components/setting
 import { useTranslation } from '@/hooks/useTranslation'
 import { BrowserChoice } from '@/features/browser-tabs/BrowserChoice'
 import { collectImports, type ImportKind } from '@/features/browser-tabs/browserImport'
-import { profileCommand, bookmarkBar } from '@/features/browser-tabs/browserProfile'
+import { profileCommand, invalidateBookmarkBar } from '@/features/browser-tabs/browserProfile'
 
 export function BrowserImport() {
   const { t } = useTranslation('common')
@@ -35,7 +35,7 @@ export function BrowserImport() {
       try {
         const { rows, skipped, invalidFiles, limited } = parsed[kind]
         const saved = rows.length ? await profileCommand<number>('import', { kind, rows }) : 0
-        if (kind === 'bookmarks' && saved && bookmarkBar.hasSubscribers()) void bookmarkBar.reload()
+        if (kind === 'bookmarks' && saved) invalidateBookmarkBar()
         const result = t('workbench.browser_import_result', {
           label,
           saved,

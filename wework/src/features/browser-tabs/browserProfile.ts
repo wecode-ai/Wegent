@@ -12,31 +12,67 @@ export function profileCommand<T>(operation: string, params: Record<string, unkn
   return invokeDesktopHost<T>('browser.profile', { operation, ...params })
 }
 
-export const browserDisplay = createAsyncResource(
-  'browser/display',
-  () => profileCommand<BrowserDisplayOptions>('display'),
-  { refreshOnSubscribe: true }
+let displayVersion = 0
+let bookmarkBarVersion = 0
+let profileEventsInstalled = false
+
+function ensureProfileEvents() {
+  if (profileEventsInstalled) return
+  profileEventsInstalled = true
+  subscribeDesktopHostEvents(event => {
+    if (event.type !== 'browser.event') return
+    if (event.payload.type === 'display-changed') {
+      if (rawBrowserDisplay.hasSubscribers()) void rawBrowserDisplay.reload()
+      else displayVersion++
+    } else if (event.payload.type === 'bookmarks-changed') {
+      if (rawBookmarkBar.hasSubscribers()) void rawBookmarkBar.reload()
+      else bookmarkBarVersion++
+    }
+  })
+}
+
+const rawBrowserDisplay = createAsyncResource('browser/display', () =>
+  profileCommand<BrowserDisplayOptions>('display')
 )
-export const bookmarkBar = createAsyncResource(
-  'browser/bookmark-bar',
-  () => profileCommand<BrowserBookmark[]>('bookmarks', { limit: 16 }),
-  { refreshOnSubscribe: true }
+export const browserDisplay = {
+  ...rawBrowserDisplay,
+  subscribe: (listener: () => void) => {
+    ensureProfileEvents()
+    return rawBrowserDisplay.subscribe(listener, displayVersion)
+  },
+}
+
+const rawBookmarkBar = createAsyncResource('browser/bookmark-bar', () =>
+  profileCommand<BrowserBookmark[]>('bookmarks', { limit: 16 })
 )
+export const bookmarkBar = {
+  ...rawBookmarkBar,
+  subscribe: (listener: () => void) => {
+    ensureProfileEvents()
+    return rawBookmarkBar.subscribe(listener, bookmarkBarVersion)
+  },
+}
+
+export function invalidateBookmarkBar() {
+  if (rawBookmarkBar.hasSubscribers()) void rawBookmarkBar.reload()
+  else bookmarkBarVersion++
+}
 
 export async function updateBrowserDisplay(patch: Partial<BrowserDisplayOptions>) {
   const next = await profileCommand<BrowserDisplayOptions>('setDisplay', { patch })
-  browserDisplay.update(() => next)
+  if (rawBrowserDisplay.hasSubscribers()) rawBrowserDisplay.update(() => next)
+  else displayVersion++
   return next
 }
 
 export async function saveBookmark(bookmark: Partial<BrowserBookmark>) {
   const saved = await profileCommand<BrowserBookmark>('saveBookmark', { bookmark })
-  if (bookmarkBar.hasSubscribers()) void bookmarkBar.reload()
+  invalidateBookmarkBar()
   return saved
 }
 export async function removeBookmark(id: string) {
   await profileCommand('removeBookmark', { id })
-  if (bookmarkBar.hasSubscribers()) void bookmarkBar.reload()
+  invalidateBookmarkBar()
 }
 
 // Only mounted lists need to refresh after a clear in this or another browser window.

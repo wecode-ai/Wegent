@@ -45,6 +45,8 @@ function useExtensions() {
         language: i18n.language,
       })
       extensions.update(() => entries)
+      if (pinned.hasSubscribers()) void pinned.reload()
+      else pinnedVersion++
     } catch {
       setFailed(true)
     } finally {
@@ -140,35 +142,32 @@ export function BrowserExtensions() {
   )
 }
 
-const pinned = createAsyncResource(
-  'browser/pinned-extensions',
-  () => profileCommand<Pick<BrowserExtensionInfo, 'key' | 'name'>[]>('pinnedExtensions'),
-  { refreshOnSubscribe: true }
+let pinnedVersion = 0
+const pinned = createAsyncResource('browser/pinned-extensions', () =>
+  profileCommand<Pick<BrowserExtensionInfo, 'key' | 'name'>[]>('pinnedExtensions')
 )
-let stopEvents: (() => void) | undefined
-function subscribeExtensions(listener: () => void) {
-  return subscribeChanges(extensions, listener)
-}
-function subscribePinned(listener: () => void) {
-  return subscribeChanges(pinned, listener)
-}
-function subscribeChanges(resource: typeof pinned | typeof extensions, listener: () => void) {
-  stopEvents ??= subscribeDesktopHostEvents(event => {
+let extensionEventsInstalled = false
+function ensureExtensionEvents() {
+  if (extensionEventsInstalled) return
+  extensionEventsInstalled = true
+  // Keep host-event invalidation attached across unsubscribes so background/cross-window extension changes never go stale.
+  subscribeDesktopHostEvents(event => {
     if (event.type !== 'browser.event' || event.payload.type !== 'extensions-changed') return
     if (pinned.hasSubscribers()) void pinned.reload()
+    else pinnedVersion++
     // Settings already receives the result of its own changes. A runtime reload can
     // independently suspend an extension while this list is open.
     const change = event.payload.payload as { reviewRequired?: boolean } | undefined
     if (extensions.hasSubscribers() && change?.reviewRequired) void extensions.reload()
   })
-  const stop = resource.subscribe(listener)
-  return () => {
-    stop()
-    if (!pinned.hasSubscribers() && !extensions.hasSubscribers()) {
-      stopEvents?.()
-      stopEvents = undefined
-    }
-  }
+}
+function subscribeExtensions(listener: () => void) {
+  ensureExtensionEvents()
+  return extensions.subscribe(listener)
+}
+function subscribePinned(listener: () => void) {
+  ensureExtensionEvents()
+  return pinned.subscribe(listener, pinnedVersion)
 }
 export function BrowserPinnedExtensions({ active }: { active: boolean }) {
   const { t } = useTranslation('common')

@@ -4,10 +4,11 @@ import { app, BrowserWindow, dialog, type WebContents } from 'electron'
 const PRINT_IMMEDIATE_ERROR_TIMEOUT_MS = 300
 
 export function viewSourceInnerUrl(value: string): URL | null {
-  if (!/^view-source:/i.test(value)) return null
-  const inner = value.slice('view-source:'.length)
-  if (!inner) return null
   try {
+    const outer = new URL(value)
+    if (outer.protocol !== 'view-source:') return null
+    const inner = outer.href.slice('view-source:'.length)
+    if (!inner) return null
     const parsed = new URL(inner)
     if (
       (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||

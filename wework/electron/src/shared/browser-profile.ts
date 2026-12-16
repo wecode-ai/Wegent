@@ -71,8 +71,27 @@ export function siteOrigin(url: string) {
 }
 
 export function siteAccessOrigin(url: string) {
-  const direct = siteOrigin(url)
-  if (direct) return direct
-  if (!/^view-source:/i.test(url)) return null
-  return siteOrigin(url.slice('view-source:'.length))
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin
+    if (parsed.protocol === 'view-source:') {
+      return siteOrigin(parsed.href.slice('view-source:'.length))
+    }
+    if (parsed.protocol === 'blob:') {
+      return siteOrigin(parsed.origin)
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** True for view-source: or blob: URLs that must fail closed when lacking a valid web origin. */
+export function isRestrictedSchemeUrl(url: string) {
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'view-source:' || protocol === 'blob:'
+  } catch {
+    return /^\s*(?:view-source|blob)\s*:/i.test(url)
+  }
 }

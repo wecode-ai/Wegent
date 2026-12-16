@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { BrowserDownloadChange } from '../shared/browser-download.js'
 import { BrowserDownloads } from './browser-downloads.js'
+import { buildLibrarySearchIndexes } from './browser-library-search.js'
 import { watchDownload } from './browser-trigger-events.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { writeBrowserStore } from './browser-storage-task.js'
@@ -16,6 +17,28 @@ const shell = vi.hoisted(() => ({
   showItemInFolder: vi.fn(),
 }))
 vi.mock('electron', () => ({ shell }))
+vi.mock('./browser-storage-task.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('./browser-storage-task.js')>()
+  return {
+    ...actual,
+    runBrowserStorageTask: vi.fn(async batch => {
+      if (batch.kind === 'index') {
+        await Promise.resolve()
+        const workerDb = new DatabaseSync(batch.path)
+        try {
+          workerDb.exec('BEGIN IMMEDIATE')
+          buildLibrarySearchIndexes(workerDb, batch.table)
+          workerDb.exec('COMMIT')
+        } finally {
+          if (workerDb.isTransaction) workerDb.exec('ROLLBACK')
+          workerDb.close()
+        }
+        return
+      }
+      return actual.runBrowserStorageTask(batch as never)
+    }),
+  }
+})
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return { ...actual, stat: vi.fn(actual.stat) }
@@ -466,6 +489,11 @@ test.each(['list retry', 'download completion'])(
       downloads.stop()
       downloads = new BrowserDownloads(directory, () => {})
       expect((await downloads.list()).downloads).toEqual(recovered)
+      // Concurrent full clear while a search builds or reads indexes must never throw no such table.
+      const racingSearch = downloads.search('ke')
+      const racingClear = downloads.clearHistory(0)
+      await expect(Promise.all([racingSearch, racingClear])).resolves.toBeDefined()
+      expect((await downloads.search('ke')).entries).toEqual([])
     } finally {
       db.close()
       downloads.stop()

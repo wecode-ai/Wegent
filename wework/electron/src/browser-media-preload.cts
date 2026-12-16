@@ -16,30 +16,72 @@ const { ipcRenderer, contextBridge } = require('electron') as typeof import('ele
     document.removeEventListener('input', edited, true)
     document.removeEventListener('change', edited, true)
   }
-  document.addEventListener('input', edited, true)
-  document.addEventListener('change', edited, true)
+  const attach = () => {
+    document.addEventListener('input', edited, true)
+    document.addEventListener('change', edited, true)
+  }
+  attach()
+  // BFCache restores the document without re-running preload, while main-process did-navigate cleared dirty.
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) attach()
+  })
 }
 
-// The page supplies activity hints only. Device grants are decided by the session.
-if (navigator.mediaDevices) {
-  window.addEventListener('wework-media-state', event => {
+const isSameOriginAsTop = () => {
+  if (window.top === window) return true
+  try {
+    // Use window.origin rather than location.origin so same-origin about:blank/srcdoc iframes are still monitored.
+    return window.origin !== 'null' && window.top?.origin === window.origin
+  } catch {
+    return false
+  }
+}
+
+const randomChannel = (prefix: string) => {
+  const token =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+  return `${prefix}-${token}`
+}
+
+// The page supplies activity hints only. Device grants are decided by the session,
+// which already blocks cross-origin subframes from acquiring camera/microphone.
+if (navigator.mediaDevices && isSameOriginAsTop()) {
+  const stateEvent = randomChannel('wework-media-state')
+  const revokeEvent = randomChannel('wework-revoke-device')
+  let reportedCamera = false
+  let reportedMicrophone = false
+  const report = (camera: boolean, microphone: boolean) => {
+    if (camera === reportedCamera && microphone === reportedMicrophone) return
+    reportedCamera = camera
+    reportedMicrophone = microphone
+    ipcRenderer.send('wework:browser-media-state', { camera, microphone })
+  }
+  window.addEventListener(stateEvent, event => {
     const detail = (event as CustomEvent).detail
-    ipcRenderer.send('wework:browser-media-state', {
-      camera: detail?.camera === true,
-      microphone: detail?.microphone === true,
-    })
+    report(detail?.camera === true, detail?.microphone === true)
   })
   window.addEventListener('pagehide', () => {
-    ipcRenderer.send('wework:browser-media-state', { camera: false, microphone: false })
+    if (reportedCamera || reportedMicrophone) report(false, false)
   })
   ipcRenderer.on('wework:browser-revoke-device', (_event, kind: string) => {
-    window.dispatchEvent(new CustomEvent('wework-revoke-device', { detail: kind }))
+    window.dispatchEvent(new CustomEvent(revokeEvent, { detail: kind }))
   })
   contextBridge.executeInMainWorld({
-    func: () => {
+    args: [stateEvent, revokeEvent],
+    func: (stateChannel: string, revokeChannel: string) => {
       const devices = navigator.mediaDevices
       if (!devices?.getUserMedia) return
+      // Snapshot native primitives at document_start before page scripts can tamper with prototypes.
+      const NativeCustomEvent = CustomEvent
+      const dispatch = window.dispatchEvent.bind(window)
+      const nativeStop = MediaStreamTrack.prototype.stop
+      const nativeClone = MediaStreamTrack.prototype.clone
+      const nativeAddListener = EventTarget.prototype.addEventListener
       const tracks = new Set<MediaStreamTrack>()
+      let lastCamera = false
+      let lastMicrophone = false
       const notify = () => {
         let camera = false,
           microphone = false
@@ -48,26 +90,25 @@ if (navigator.mediaDevices) {
           else if (track.kind === 'video') camera = true
           else if (track.kind === 'audio') microphone = true
         }
-        window.dispatchEvent(
-          new CustomEvent('wework-media-state', { detail: { camera, microphone } })
-        )
+        if (camera === lastCamera && microphone === lastMicrophone) return
+        lastCamera = camera
+        lastMicrophone = microphone
+        dispatch(new NativeCustomEvent(stateChannel, { detail: { camera, microphone } }))
       }
       const monitor = (track: MediaStreamTrack) => {
         if (tracks.has(track)) return
         tracks.add(track)
-        const stop = track.stop.bind(track)
         track.stop = () => {
-          stop()
+          nativeStop.call(track)
           notify()
         }
-        const clone = track.clone.bind(track)
         track.clone = () => {
-          const cloned = clone()
+          const cloned = nativeClone.call(track)
           monitor(cloned)
           notify()
           return cloned
         }
-        track.addEventListener('ended', notify, { once: true })
+        nativeAddListener.call(track, 'ended', notify, { once: true })
       }
       const acquire = devices.getUserMedia.bind(devices)
       devices.getUserMedia = async constraints => {
@@ -76,11 +117,14 @@ if (navigator.mediaDevices) {
         notify()
         return stream
       }
-      window.addEventListener('wework-revoke-device', event => {
+      window.addEventListener(revokeChannel, event => {
         const kind = (event as CustomEvent).detail
         for (const track of tracks) {
-          if (kind === (track.kind === 'video' ? 'camera' : 'microphone')) track.stop()
+          if (kind === (track.kind === 'video' ? 'camera' : 'microphone')) {
+            nativeStop.call(track)
+          }
         }
+        notify()
       })
     },
   })

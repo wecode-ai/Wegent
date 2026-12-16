@@ -228,7 +228,9 @@ export class BrowserHistoryStore {
       const normalized = normalizedTitle(title)
       if (!normalized) return
       await this.load()
-      const entry = this.entries.find(candidate => candidate.id === id && candidate.title == null)
+      const entry = this.entries.findLast(
+        candidate => candidate.id === id && candidate.title == null
+      )
       if (!entry) return
       entry.title = normalized
       this.terms.delete(entry)

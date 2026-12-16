@@ -1,4 +1,4 @@
-import { dialog, type Session } from 'electron'
+import { dialog, type Session, type WebContents } from 'electron'
 import { readNativeDialogCopy } from './native-dialog-copy.js'
 import { siteOrigin, type SitePermission } from '../shared/browser-profile.js'
 import type { BrowserProfileStore } from './browser-profile-store.js'
@@ -13,7 +13,8 @@ function deviceKeys(permission: string, media: readonly string[] | undefined): S
 export function installDevicePermissions(
   session: Session,
   profile: BrowserProfileStore,
-  language: () => string
+  language: () => string,
+  onGranted?: (page: WebContents, keys: SitePermission[]) => void
 ) {
   const unrestricted = new Set([
     'fullscreen',
@@ -66,6 +67,12 @@ export function installDevicePermissions(
         page.getURL() === url
       )
     }
-    void request().then(callback, () => callback(false))
+    void request().then(
+      allowed => {
+        if (allowed && !page.isDestroyed()) onGranted?.(page, keys)
+        callback(allowed)
+      },
+      () => callback(false)
+    )
   })
 }

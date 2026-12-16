@@ -1,7 +1,7 @@
 import { File } from 'node:buffer'
 import { expect, test } from 'vitest'
 import { parseImports } from './browserImportParser'
-import { tabSearch } from './browserMentions'
+import { browserMentionTabsKey, browserTabMentionsFromKey, tabSearch } from './browserMentions'
 
 test('parses inert bookmark exports and separates visits while ignoring unsafe links and malformed files', async () => {
   const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -60,4 +60,25 @@ test('tabSearch indexes short and multi-character queries without full scans', (
   expect(search('example')).toEqual(['a', 'b'])
   expect(search('missing')).toEqual([])
   expect(search('bill')).toEqual(['c'])
+
+  // Unrelated browser state mutations (faviconUrl, media) must not change the mention key or rebuild the index.
+  const base = {
+    'browser-1': {
+      nativeLabel: 'browser-1',
+      documentId: 'browser-1@doc1',
+      url: 'https://docs.example.test/guide',
+      title: 'Docs Guide',
+      isLoading: false,
+      faviconUrl: 'https://docs.example.test/a.ico',
+    },
+  }
+  const sameKey = browserMentionTabsKey({
+    'browser-1': { ...base['browser-1'], faviconUrl: 'https://docs.example.test/b.ico' },
+  })
+  expect(sameKey).toBe(browserMentionTabsKey(base))
+  const updatedKey = browserMentionTabsKey({
+    'browser-1': { ...base['browser-1'], documentId: 'browser-1@doc2', title: 'Updated Guide' },
+  })
+  expect(updatedKey).not.toBe(sameKey)
+  expect(browserTabMentionsFromKey(updatedKey, 'Browser')('updated')).toHaveLength(1)
 })

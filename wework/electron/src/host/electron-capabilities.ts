@@ -794,9 +794,9 @@ export function createElectronCapabilityRouter(
             : undefined
         )
       case 'saveBookmark':
-        return profile.saveBookmark(recordParam(params, 'bookmark'))
+        return browser.saveBookmark(recordParam(params, 'bookmark'))
       case 'removeBookmark':
-        return profile.removeBookmark(stringParam(params, 'id'))
+        return browser.removeBookmark(stringParam(params, 'id'))
       default:
         throw new Error('Unsupported browser profile operation.')
     }

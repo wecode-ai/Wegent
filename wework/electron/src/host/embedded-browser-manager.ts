@@ -27,10 +27,12 @@ import { BrowserTabLifecycle } from './browser-tab-lifecycle.js'
 import {
   RANGE_DAYS,
   validateDataRange,
+  type BrowserBookmark,
   type BrowserDisplayOptions,
   type BrowserDataRange,
   type BrowserHistoryActor,
   type BrowserRule,
+  type SitePermission,
   siteAccessOrigin,
   siteOrigin,
 } from '../shared/browser-profile.js'
@@ -191,6 +193,8 @@ export interface BrowserHostEvent {
     | 'popup'
     | 'draft-image'
     | 'extensions-changed'
+    | 'bookmarks-changed'
+    | 'display-changed'
     | 'site-rules-cleared'
     | 'annotation-request'
     | 'toggle-panel-request'
@@ -284,6 +288,8 @@ export class EmbeddedBrowserManager {
     Map<number, { camera: boolean; microphone: boolean }>
   >()
   private readonly observedStandaloneContents = new WeakSet<WebContents>()
+  private readonly grantedDevices = new Map<WebContents, Set<'camera' | 'microphone'>>()
+  private readonly observedGrantedContents = new WeakSet<WebContents>()
   private readonly expiredAgentOperations = new Map<
     string,
     { action: string; target: string | null; message: string | null; createdAtUnixMs: number }
@@ -948,7 +954,20 @@ export class EmbeddedBrowserManager {
   async setDisplay(patch: Partial<BrowserDisplayOptions>) {
     const next = await this.profile.setDisplay(patch)
     if (!next.memoryLimit) this.lifecycle.disable()
+    this.emit('display-changed', {})
     return next
+  }
+
+  async saveBookmark(bookmark: Partial<BrowserBookmark>) {
+    const saved = await this.profile.saveBookmark(bookmark)
+    this.emit('bookmarks-changed', {})
+    return saved
+  }
+
+  async removeBookmark(id: string) {
+    const removed = await this.profile.removeBookmark(id)
+    if (removed) this.emit('bookmarks-changed', {})
+    return removed
   }
 
   setAnnotationActivity(label: string, active: boolean) {
@@ -1558,7 +1577,7 @@ export class EmbeddedBrowserManager {
     }
   }
 
-  importBrowserData(kind: string, rows: unknown) {
+  async importBrowserData(kind: string, rows: unknown) {
     if (!Array.isArray(rows) || rows.length > 5000) throw new Error('Invalid import batch')
     const items = rows.filter(
       item =>
@@ -1568,7 +1587,11 @@ export class EmbeddedBrowserManager {
         (item.title == null || (typeof item.title === 'string' && item.title.length <= 512)) &&
         (item.folder == null || (typeof item.folder === 'string' && item.folder.length <= 256))
     )
-    if (kind === 'bookmarks') return this.profile.importBookmarks(items)
+    if (kind === 'bookmarks') {
+      const saved = await this.profile.importBookmarks(items)
+      if (saved) this.emit('bookmarks-changed', {})
+      return saved
+    }
     if (kind === 'history') return this.history.importVisits(items)
     throw new Error('Unknown import category')
   }
@@ -1612,6 +1635,31 @@ export class EmbeddedBrowserManager {
     this.emitPageState(entry)
   }
 
+  recordDeviceGrant(contents: WebContents, keys: readonly SitePermission[]) {
+    if (contents.isDestroyed()) return
+    const mediaKeys = keys.filter(
+      (key): key is 'camera' | 'microphone' => key === 'camera' || key === 'microphone'
+    )
+    if (!mediaKeys.length) return
+    let granted = this.grantedDevices.get(contents)
+    if (!granted) {
+      granted = new Set()
+      this.grantedDevices.set(contents, granted)
+      if (!this.observedGrantedContents.has(contents)) {
+        this.observedGrantedContents.add(contents)
+        contents.once('destroyed', () => this.grantedDevices.delete(contents))
+        // Clear authoritative grants only on committed navigation or crash, not non-committing did-start-navigation.
+        contents.on('did-navigate', () => {
+          this.grantedDevices.delete(contents)
+        })
+        contents.on('render-process-gone', () => {
+          this.grantedDevices.delete(contents)
+        })
+      }
+    }
+    for (const key of mediaKeys) granted.add(key)
+  }
+
   setMediaActivity(id: number, camera: boolean, microphone: boolean, frameId = 0) {
     const label = this.labelForContentsId(id)
     if (!label) {
@@ -1636,16 +1684,24 @@ export class EmbeddedBrowserManager {
       return
     }
     const entry = this.required(label)
+    if (!camera && !microphone && !entry.mediaFrames?.has(frameId)) return
     const frames = (entry.mediaFrames ??= new Map())
     if (camera || microphone) frames.set(frameId, { camera, microphone })
-    else frames.delete(frameId)
+    else {
+      frames.delete(frameId)
+      if (!frames.size) entry.mediaFrames = undefined
+    }
     let activeCamera = false
     let activeMicrophone = false
     for (const state of frames.values()) {
       if (state.camera) activeCamera = true
       if (state.microphone) activeMicrophone = true
     }
-    if (entry.media?.camera === activeCamera && entry.media.microphone === activeMicrophone) return
+    if (
+      Boolean(entry.media?.camera) === activeCamera &&
+      Boolean(entry.media?.microphone) === activeMicrophone
+    )
+      return
     if (activeCamera || activeMicrophone) this.capturing.add(entry)
     else this.capturing.delete(entry)
     entry.media = {
@@ -1687,12 +1743,23 @@ export class EmbeddedBrowserManager {
   }
 
   private *activeCaptures() {
+    const emitted = new Map<WebContents, Set<'camera' | 'microphone'>>()
+    const mark = (contents: WebContents, permission: 'camera' | 'microphone') => {
+      let seen = emitted.get(contents)
+      if (!seen) {
+        seen = new Set()
+        emitted.set(contents, seen)
+      }
+      if (seen.has(permission)) return false
+      seen.add(permission)
+      return true
+    }
     for (const entry of this.capturing) {
       if (entry.contents.isDestroyed()) continue
       const origin = siteOrigin(entry.contents.getURL())
       if (!origin) continue
       for (const permission of ['camera', 'microphone'] as const) {
-        if (entry.media?.[permission])
+        if (entry.media?.[permission] && mark(entry.contents, permission))
           yield {
             origin,
             permission,
@@ -1714,11 +1781,32 @@ export class EmbeddedBrowserManager {
         if (state.microphone) microphone = true
       }
       for (const permission of ['camera', 'microphone'] as const) {
-        if ((permission === 'camera' && camera) || (permission === 'microphone' && microphone)) {
+        if (
+          ((permission === 'camera' && camera) || (permission === 'microphone' && microphone)) &&
+          mark(standalone, permission)
+        ) {
           yield {
             origin,
             permission,
             revoke: () => this.revokeDeviceInContents(standalone, permission),
+          }
+        }
+      }
+    }
+    // Authoritative main-process device grants ensure a page cannot evade revocation by spoofing media-state IPC.
+    for (const [contents, permissions] of this.grantedDevices) {
+      if (contents.isDestroyed()) {
+        this.grantedDevices.delete(contents)
+        continue
+      }
+      const origin = siteOrigin(contents.getURL())
+      if (!origin) continue
+      for (const permission of permissions) {
+        if (mark(contents, permission)) {
+          yield {
+            origin,
+            permission,
+            revoke: () => this.revokeDeviceInContents(contents, permission),
           }
         }
       }

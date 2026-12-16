@@ -1,4 +1,7 @@
-import { browserTabMentions } from '@/features/browser-tabs/browserMentions'
+import {
+  browserMentionTabsKey,
+  browserTabMentionsFromKey,
+} from '@/features/browser-tabs/browserMentions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -247,11 +250,12 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const browserMentionKey = browserMentionTabsKey(model.browserStates)
+  const browserMentionCategory = t('workbench.browser_mention')
   const findBrowserMentions = useMemo(
-    () => browserTabMentions(model.browserStates, t('workbench.browser_mention')),
-    [model.browserStates, t]
+    () => browserTabMentionsFromKey(browserMentionKey, browserMentionCategory),
+    [browserMentionCategory, browserMentionKey]
   )
-  const getBrowserMentions = useStableEvent(findBrowserMentions)
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
   const paneInlineGuidanceIds = paneSession.status.isPersistentTurnActive
@@ -654,7 +658,7 @@ function DesktopWorkbenchConversationSurface({
                                   />
                                 )}
                                 <ScopedDraftChatInput
-                                  externalMentionCandidates={getBrowserMentions}
+                                  externalMentionCandidates={findBrowserMentions}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
                                   nativeEmptyCaret
@@ -827,7 +831,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <ScopedDraftChatInput
-                      externalMentionCandidates={getBrowserMentions}
+                      externalMentionCandidates={findBrowserMentions}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus
