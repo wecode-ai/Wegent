@@ -1,7 +1,32 @@
 import { useState } from 'react'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
-import { isCodexOfficialModel, isSameModelSelection, MODEL_SELECTION_OPTION } from './model-ui'
+import {
+  isCodexOfficialModel,
+  isSameModelSelection,
+  MODEL_SELECTION_OPTION,
+  normalizeModelOptionValue,
+} from './model-ui'
 import { isSelectedPowerSetting, type ModelPowerPreset } from './model-selector-utils'
+
+function matchesPresetSetting(
+  setting: ModelPowerPreset['settings'][number],
+  selectedModel: UnifiedModel | null,
+  options: ModelOptions,
+  persisted: boolean
+) {
+  if (options.reasoning !== 'persistent') {
+    return isSelectedPowerSetting(setting, selectedModel, options.reasoning)
+  }
+  if (persisted) {
+    return Boolean(selectedModel && isSameModelSelection(selectedModel, setting.model))
+  }
+  const priorReasoning = normalizeModelOptionValue('reasoning', options.reasoningBeforePersistent)
+  return isSelectedPowerSetting(
+    setting,
+    selectedModel,
+    priorReasoning && priorReasoning !== 'persistent' ? priorReasoning : undefined
+  )
+}
 
 export function useModelPresetSelection(
   presets: ModelPowerPreset[],
@@ -31,9 +56,7 @@ export function useModelPresetSelection(
   const initialPreset =
     persistedPreset ??
     presets.find(preset =>
-      preset.settings.some(setting =>
-        isSelectedPowerSetting(setting, selectedModel, options.reasoning)
-      )
+      preset.settings.some(setting => matchesPresetSetting(setting, selectedModel, options, false))
     ) ??
     defaultPreset
   const [choice, setChoice] = useState({
@@ -44,7 +67,7 @@ export function useModelPresetSelection(
     persistedPreset ?? presets.find(preset => preset.key === choice.presetKey) ?? defaultPreset
   const selectedInPreset = Boolean(
     activePreset?.settings.some(setting =>
-      isSelectedPowerSetting(setting, selectedModel, options.reasoning)
+      matchesPresetSetting(setting, selectedModel, options, Boolean(persistedPreset))
     )
   )
   const [selection, setSelection] = useState({ intent, selectedInPreset })

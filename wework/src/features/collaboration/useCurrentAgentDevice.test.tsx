@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import '@/i18n'
+import { mergeDeviceLists } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/devices'
 import { useCurrentAgentDevice } from './useCurrentAgentDevice'
 
@@ -58,8 +59,16 @@ test('isolates an API replacement and rejects the previous device response', asy
     ),
     listSkills: oldSkills,
   } as unknown as DeviceApi
+  const local = { ...device('new'), id: 0, runtime_instance_id: 'runtime' }
+  const registered = {
+    ...local,
+    id: 7,
+    device_id: 'registered',
+    device_type: 'app' as const,
+    name: 'Studio Mac',
+  }
   const nextApi = {
-    listDevices: vi.fn().mockResolvedValue([device('new')]),
+    listDevices: vi.fn().mockResolvedValue(mergeDeviceLists<DeviceInfo>([local], [registered])),
     listSkills: vi.fn().mockResolvedValue([]),
   } as unknown as DeviceApi
   const { result, rerender } = renderHook(({ api }) => useCurrentAgentDevice(api), {
@@ -68,7 +77,7 @@ test('isolates an API replacement and rejects the previous device response', asy
   rerender({ api: nextApi })
   await waitFor(() => expect(result.current.currentDevice?.id).toBe('new'))
   await act(async () => finish([device('old')]))
-  expect(result.current.currentDevice?.id).toBe('new')
+  expect(result.current.currentDevice).toEqual({ id: 'new', name: 'Studio Mac' })
   expect(oldSkills).not.toHaveBeenCalled()
 })
 

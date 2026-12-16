@@ -98,7 +98,7 @@ pub(super) async fn compile_request(
     let continuing = context["comment_continue_task_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
-    let manager_execution_id = if group_dispatch {
+    let manager_dispatch_id = if group_dispatch {
         Some(row.id)
     } else if continuing && context["dispatch_role"] == "manager" {
         Some(
@@ -108,22 +108,29 @@ pub(super) async fn compile_request(
     } else {
         None
     };
+    let offer = crate::loop_item_executions::agent_offer::checked_on(
+        &mut &app.mysql,
+        &row.cloud_project_id,
+        &row.agent_id,
+        &selection["runner_routing"],
+    )
+    .await?
+    .context("Project agent resources are no longer available")?;
     let mut payload = compile_wire(
         app,
         command,
-        actor,
         &context,
         request,
         prepared,
-        if group_dispatch
-            || wegent_project_coordination::project_execution::is_group_execution(&context)
-        {
-            ExecutionIdentity::Group {
-                manager_execution_id,
-            }
-        } else {
-            ExecutionIdentity::Personal
-        },
+        &offer,
+        execution_identity(
+            &context,
+            group_dispatch,
+            manager_dispatch_id,
+            actor,
+            row.assigner_user_id,
+            row.id,
+        ),
     )
     .await?;
     if group_dispatch {
@@ -133,7 +140,7 @@ pub(super) async fn compile_request(
             "managerRuntimeRequest": payload, "memberRuntimeProfiles": members
         }));
     }
-    if let Some(dispatch_id) = manager_execution_id {
+    if let Some(dispatch_id) = manager_dispatch_id {
         let dispatch: QueueExecutionRow = app
             .mysql
             .fetch_optional(
@@ -147,7 +154,18 @@ pub(super) async fn compile_request(
             original.selection()["executor_kind"] == "collaboration_group_dispatch"
                 && dispatch.cloud_project_id == row.cloud_project_id
                 && dispatch.loop_item_id == row.loop_item_id
+                && dispatch.executor_owner_user_id == command.owner_user_id
+                && original.context()["manager_agent_id"] == row.agent_id
                 && original.context()["dispatch_id"] == context["dispatch_id"]
+                && !dispatch.runtime_device_id.is_empty()
+                && (dispatch.runtime_device_id == command.runtime_device_id
+                    || same_runtime_device(
+                        app,
+                        command.owner_user_id,
+                        &dispatch.runtime_device_id,
+                        command.runtime_device_id,
+                    )
+                    .await?)
                 && !dispatch.runtime_task_id.is_empty()
                 && crate::background_jobs::robot::authority::authorized(app, &original).await?,
             "The collaboration manager dispatch is unavailable"
@@ -163,17 +181,49 @@ pub(super) async fn compile_request(
 }
 
 enum ExecutionIdentity {
-    Personal,
-    Group { manager_execution_id: Option<i64> },
+    Personal {
+        actor: i64,
+    },
+    Group {
+        actor: i64,
+        manager_execution_id: Option<i64>,
+    },
+}
+
+fn execution_identity(
+    context: &Value,
+    group_dispatch: bool,
+    manager_dispatch_id: Option<i64>,
+    actor: i64,
+    assigner: i64,
+    execution_id: i64,
+) -> ExecutionIdentity {
+    if !group_dispatch
+        && !wegent_project_coordination::project_execution::is_group_execution(context)
+    {
+        return ExecutionIdentity::Personal { actor };
+    }
+    // Bind a v2 reply to the admitted queue turn and its actual commenter.
+    if !group_dispatch && manager_dispatch_id.is_some() && context["dispatch_protocol_version"] == 2
+    {
+        return ExecutionIdentity::Group {
+            actor: assigner,
+            manager_execution_id: Some(execution_id),
+        };
+    }
+    ExecutionIdentity::Group {
+        actor,
+        manager_execution_id: manager_dispatch_id,
+    }
 }
 
 async fn compile_wire(
     app: &AppState,
     command: &super::device_pull::PullCommand<'_>,
-    actor: i64,
     context: &Value,
     mut request: Value,
     prepared: &ClaimPreparation,
+    offer: &crate::loop_item_executions::agent_offer::AgentOffer,
     identity: ExecutionIdentity,
 ) -> Result<Value> {
     let continuing = context["comment_continue_task_id"]
@@ -197,6 +247,13 @@ async fn compile_wire(
             "Execution request target does not match the claimed queue"
         );
     }
+    let (actor, project_group_execution, manager_execution_id) = match identity {
+        ExecutionIdentity::Personal { actor } => (actor, false, None),
+        ExecutionIdentity::Group {
+            actor,
+            manager_execution_id,
+        } => (actor, true, manager_execution_id),
+    };
     let user: crate::auth::UserRow = app
         .mysql
         .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
@@ -210,13 +267,7 @@ async fn compile_wire(
     } else {
         message.to_owned()
     };
-    let (project_group_execution, manager_execution_id) = match identity {
-        ExecutionIdentity::Personal => (false, None),
-        ExecutionIdentity::Group {
-            manager_execution_id,
-        } => (true, manager_execution_id),
-    };
-    let mut execution_request = runtime_rpc::direct_execution(
+    let mut execution_request = runtime_rpc::direct_execution_with_offer(
         app,
         &user,
         &prepared.runtime_task_id,
@@ -225,6 +276,8 @@ async fn compile_wire(
         request.get("modelSelection"),
         manager_execution_id,
         project_group_execution,
+        offer,
+        None,
     )
     .await?;
     if project_group_execution {
@@ -238,6 +291,9 @@ async fn compile_wire(
     }
     execution_request["subtask_id"] = json!(prepared.runtime_turn_id);
     execution_request["new_session"] = json!(!continuing);
+    if offer.device.is_some() {
+        constrain_shared_runtime(&mut request)?;
+    }
     let options = &request["modelOptions"];
     if let Some(mode) = options
         .get("permissionMode")
@@ -258,6 +314,37 @@ async fn compile_wire(
         payload["queueIfBusy"] = json!(true);
     }
     Ok(payload)
+}
+
+// Runtime normalizes modelSelection over modelOptions on creation. Keep
+// both representations constrained, including on a continuation.
+fn constrain_shared_runtime(request: &mut Value) -> Result<()> {
+    ensure!(
+        request["modelOptions"].is_null() || request["modelOptions"].is_object(),
+        "Invalid model options"
+    );
+    let read_only = [
+        &request["modelOptions"],
+        &request["modelSelection"]["options"],
+    ]
+    .iter()
+    .any(|options| {
+        options["permissionMode"] == "read-only" || options["permission_mode"] == "read-only"
+    }) || request["runtimePermissionMode"] == "plan";
+    let mode = if read_only {
+        "read-only"
+    } else {
+        "workspace-write"
+    };
+    for path in ["/modelOptions", "/modelSelection/options"] {
+        if let Some(options) = request.pointer_mut(path).and_then(Value::as_object_mut) {
+            options.remove("permission_mode");
+            options.insert("permissionMode".into(), json!(mode));
+        }
+    }
+    request["modelOptions"]["permissionMode"] = json!(mode);
+    request["runtimePermissionMode"] = json!(if read_only { "plan" } else { "acceptEdits" });
+    Ok(())
 }
 
 fn claude_application_prompt(message: &str, context: &Value) -> String {
@@ -308,8 +395,9 @@ async fn dispatch_profiles(
     let issue = store::get(&app.mysql, "task", &row.loop_item_id)
         .await?
         .context("Issue execution task is unavailable")?;
-    let runner = crate::device_identity::resolve_owned_device_alias(
-        &app.mysql,
+    let runner = super::device_pull_claim::resolve_claim_runner_on(
+        &mut &app.mysql,
+        &row.execution(),
         command.owner_user_id,
         command.execution_target_id,
     )
@@ -342,8 +430,16 @@ async fn dispatch_profiles(
         .await?;
         let config = agents::compile(app, &visible_agent, row.assigner_user_id).await?;
         let routed = selection["runner_routing"].is_object();
+        let route = &selection["group_runner_requirements"][&agent_id];
+        let offer = crate::loop_item_executions::agent_offer::checked_on(
+            &mut &app.mysql,
+            &row.cloud_project_id,
+            &agent_id,
+            route,
+        )
+        .await?
+        .context("Member agent resources are no longer available")?;
         let member_model = if routed {
-            let route = &selection["group_runner_requirements"][&agent_id];
             ensure!(
                 route.is_object(),
                 "Configure every group member's environment and model policies"
@@ -353,6 +449,7 @@ async fn dispatch_profiles(
                 row.assigner_user_id,
                 &runner.json,
                 &route["model"],
+                offer.model.as_ref(),
             )
             .await?
             .context("Collaboration Agent model is unavailable on this Executor")?
@@ -409,11 +506,12 @@ async fn dispatch_profiles(
         let runtime = compile_wire(
             app,
             command,
-            actor,
             &member_context,
             request,
             &template,
+            &offer,
             ExecutionIdentity::Group {
+                actor,
                 manager_execution_id: None,
             },
         )
@@ -563,6 +661,45 @@ pub(super) fn wire_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_reply_uses_commenter_and_current_execution_only_for_v2() {
+        for (version, expected) in [(1, (17, 41)), (2, (23, 52))] {
+            let context = json!({"dispatch_protocol_version":version, "collaboration_dispatch_execution_id":41});
+            let ExecutionIdentity::Group {
+                actor,
+                manager_execution_id: Some(id),
+            } = execution_identity(&context, false, Some(41), 17, 23, 52)
+            else {
+                panic!("expected manager identity")
+            };
+            assert_eq!((actor, id), expected);
+        }
+    }
+
+    #[test]
+    fn offered_device_permissions_never_allow_bypass_or_upgrade_read_only() {
+        for (input, profile, claude) in [
+            ("full-access", "workspace-write", "acceptEdits"),
+            ("read-only", "read-only", "plan"),
+        ] {
+            let mut request = json!({"modelOptions":{"permissionMode":"full-access"},
+                "modelSelection":{"options":{"permission_mode":input}},
+                "runtimePermissionMode":"bypassPermissions"});
+            constrain_shared_runtime(&mut request).unwrap();
+            assert_eq!(request["modelOptions"]["permissionMode"], profile);
+            assert_eq!(
+                request["modelSelection"]["options"]["permissionMode"],
+                profile
+            );
+            assert!(
+                request["modelSelection"]["options"]
+                    .get("permission_mode")
+                    .is_none()
+            );
+            assert_eq!(request["runtimePermissionMode"], claude);
+        }
+    }
 
     #[test]
     fn board_issue_presents_the_issue_title_without_replacing_the_execution_prompt() {

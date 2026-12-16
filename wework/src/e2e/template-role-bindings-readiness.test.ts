@@ -7,7 +7,7 @@ const customize =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="template-customize-main"]'
 const role = (index: number) =>
   `[data-workspace-tab-content][aria-hidden="false"] [data-testid="template-role-main-role-${index}"]`
-const humanOption = '[id="role-0"] [role="option"][data-value^="human:"]'
+const leaderOption = '[id="role-0"] [role="option"][data-value="agent:template-agent:main-role-0"]'
 const agentChoice = (index: number) => `agent:template-agent:main-role-${index}`
 
 function createControl(collapsed = false, onOption?: (selector: string) => Promise<void>) {
@@ -30,7 +30,7 @@ function createControl(collapsed = false, onOption?: (selector: string) => Promi
         throw new Error('Role does not own the active listbox')
       return `role-${activeRole}`
     }
-    if (action === 'waitFor' && selector === humanOption) await onOption?.(selector)
+    if (action === 'waitFor' && selector === leaderOption) await onOption?.(selector)
     if (action === 'clickWhenEnabled' && selector.includes('[role="option"]')) {
       if (!selector.startsWith(`[id="role-${activeRole}"]`))
         throw new Error('Option does not belong to the active role')
@@ -45,7 +45,7 @@ function createControl(collapsed = false, onOption?: (selector: string) => Promi
 }
 
 test.each([
-  ['human coordinator', humanOption, role(1)],
+  ['lead agent', leaderOption, role(1)],
   ['embedded Agent', agentChoice(1), role(2)],
 ])('waits for the %s before opening the next role', async (_label, delayed, next) => {
   let release!: () => void
@@ -68,7 +68,7 @@ test.each([
   expect(control.command).not.toHaveBeenCalledWith('select', next, expect.anything())
   release()
   await result
-  expect(control.command).toHaveBeenCalledWith('clickWhenEnabled', humanOption, visible)
+  expect(control.command).toHaveBeenCalledWith('clickWhenEnabled', leaderOption, visible)
   expect(control.command).toHaveBeenCalledWith('select', role(1), { value: agentChoice(1) })
   expect(control.command).toHaveBeenCalledWith('select', role(2), { value: agentChoice(2) })
 })
@@ -91,6 +91,6 @@ test('opens collapsed template customization before reading its role catalog', a
   const control = createControl(true)
   await expect(fillTemplateRoleBindings(control, 3)).resolves.toBeUndefined()
   expect(control.command).toHaveBeenCalledWith('clickWhenEnabled', customize, visible)
-  expect(control.command).toHaveBeenCalledWith('clickWhenEnabled', humanOption, visible)
+  expect(control.command).toHaveBeenCalledWith('clickWhenEnabled', leaderOption, visible)
   expect(control.command).toHaveBeenCalledWith('select', role(2), { value: agentChoice(2) })
 })

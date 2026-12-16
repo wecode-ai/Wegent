@@ -58,16 +58,17 @@ def _require_agent_use(
 ) -> None:
     from app.services.execution.team_readiness import validate_team_execution_readiness
 
+    team = None
     if agent_id:
         agent = db.get(ProjectChatAgent, agent_id)
         if agent is not None:
-            agent = collaboration_permission_service.require_project_agent(
+            agent, team = collaboration_permission_service.resolve_project_agent(
                 db,
                 execution.cloud_project_id,
                 agent_id,
                 user_id=execution.assigner_user_id,
             )
-            team_id = (agent.metadata_json or {}).get("wegent_team_id")
+            team_id = None
             profile_id = execution.runtime_selection.get("runtime_profile_id") or (
                 agent.metadata_json or {}
             ).get("default_runtime_profile_id")
@@ -89,10 +90,10 @@ def _require_agent_use(
         team = collaboration_permission_service.require_project_team(
             db, execution.cloud_project_id, int(team_id)
         )
-        if not execution.assignment_pending:
-            validate_team_execution_readiness(
-                db, team=team, execution_user_id=execution.assigner_user_id
-            )
+    if team is not None and not execution.assignment_pending:
+        validate_team_execution_readiness(
+            db, team=team, execution_user_id=execution.assigner_user_id
+        )
 
 
 def _members(group: dict) -> list[dict]:
@@ -204,13 +205,25 @@ def _device_authorized(db: Session, execution: LoopItemExecution) -> bool:
     if execution.execution_environment == "wegent":
         return True
     device_id = execution.runtime_device_id or execution.execution_device_id
-    if not device_id:
-        return True
-    from app.services.device.identity import resolve_owned_device_alias
+    from app.services.project_runner_grants import (
+        checked_offers,
+        resolve_execution_device,
+    )
+
+    selection = execution.runtime_selection or {}
+    try:
+        routes = list(selection.get("group_runner_requirements", {}).items())
+        if not device_id:
+            routes.append((execution.agent_id, selection.get("runner_routing") or {}))
+        checked_offers(db, execution.cloud_project_id, routes)
+        if not device_id:
+            return True
+    except HTTPException:
+        return False
     from app.services.runner_routing import execution_device_authorized
 
-    runner = resolve_owned_device_alias(
-        db, user_id=execution.executor_owner_user_id, device_id=device_id
+    runner = resolve_execution_device(
+        db, execution, user_id=execution.executor_owner_user_id, device_id=device_id
     )
     return runner is not None and execution_device_authorized(db, execution, runner)
 

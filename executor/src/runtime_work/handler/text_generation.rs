@@ -61,6 +61,8 @@ impl RuntimeWorkRpcHandler {
             // not discovered here because prediction does not create conversations.
             if source.status == "archived"
                 || source.running
+                // A shared Issue grants one turn, not a follow-up prediction.
+                || source.runtime_handle["origin"]["type"] == "personal_issue_agent_run"
                 || runtime_task_uses_ephemeral_codex_thread(source)
             {
                 return None;

@@ -25,7 +25,7 @@ export function assignmentHistoryLabels(
     system: t("todo.status_history_system", "系统/机器人"),
     team: t("todo.assignment_chain_team", "Wegent 智能体"),
     agent: t("todo.assignment_chain_agent", "机器人"),
-    group: t("todo.assignment_chain_group", "协作小组"),
+    group: t("todo.assignment_chain_group", "负责智能体"),
     unassigned: t("todo.assignment_chain_unassigned", "未指派"),
     actions: {
       assign: t("todo.assignment_action_assign", "指派"),

@@ -128,12 +128,12 @@ describe('Project member settings presentation', () => {
     return container.querySelector<T>(`[data-testid="${id}"]`)!
   }
 
-  it('keeps each member in four cells, with a localized role and named source', async () => {
+  it('keeps each member in five cells, with a separate localized role and named source', async () => {
     await render()
     const row = find('cloud-project-member-1')
     expect(
       row.querySelectorAll(':scope > [role="cell"], :scope > [role="rowheader"]')
-    ).toHaveLength(4)
+    ).toHaveLength(5)
     expect(find('cloud-project-member-effective-role-1').textContent).toContain('管理员')
     expect(find('cloud-project-member-source-1').textContent).toBe('继承自 研发空间 · 管理员')
     expect(row.textContent).not.toContain('Maintainer')

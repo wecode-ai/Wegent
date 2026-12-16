@@ -31,7 +31,7 @@ async fn group_model(
     } else {
         mysql.fetch_all(format!(
             "SELECT resource_members.resource_id AS resource_members_resource_id, namespace.name AS namespace_name \
-             FROM resource_members INNER JOIN namespace ON resource_members.entity_id = CAST(namespace.id AS CHAR) \
+             FROM resource_members INNER JOIN namespace ON resource_members.entity_id = CAST(namespace.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci \
              WHERE resource_members.resource_type = 'Model' AND resource_members.resource_id IN ({}) \
              AND resource_members.entity_type = 'namespace' AND resource_members.status = 'approved' \
              AND namespace.is_active IS true",sources.join(", ")

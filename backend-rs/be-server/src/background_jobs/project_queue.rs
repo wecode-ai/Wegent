@@ -38,7 +38,7 @@ pub(crate) async fn prepare_on(
 ) -> Result<()> {
     authority::require_on(query, &issue.cloud_project_id, input.assigner).await?;
     if !input.agent_id.is_empty() {
-        authority::agent_on(
+        let agent = authority::agent_on(
             query,
             &issue.cloud_project_id,
             &input.agent_id,
@@ -46,17 +46,35 @@ pub(crate) async fn prepare_on(
             true,
         )
         .await?;
-    }
-    if input.team_id != 0 {
+        if input.team_id != 0
+            && authority::integer(&agent.metadata.0["wegent_team_id"]) != Some(input.team_id)
+        {
+            bail!("Project Agent authorization changed")
+        }
+    } else if input.team_id != 0 {
         authority::team_on(query, &issue.cloud_project_id, input.team_id).await?;
     }
+    let offer = crate::loop_item_executions::agent_offer::checked_on(
+        query,
+        &issue.cloud_project_id,
+        &input.agent_id,
+        &input.runtime_selection["runner_routing"],
+    )
+    .await?
+    .context("Project resource offer revoked")?;
     if !input.device_id.is_empty() {
-        let device = crate::device_identity::resolve_owned_device_alias_on(
-            query,
-            input.owner,
-            &input.device_id,
-        )
-        .await?
+        let device = if let Some(device) = offer.device {
+            device
+                .resolve_on(query, input.owner, &input.device_id)
+                .await?
+        } else {
+            crate::device_identity::resolve_owned_device_alias_on(
+                query,
+                input.owner,
+                &input.device_id,
+            )
+            .await?
+        }
         .context("Execution device is unavailable")?;
         let personal = super::device_access::DeviceAccess {
             actor: input.assigner,
@@ -67,7 +85,8 @@ pub(crate) async fn prepare_on(
             super::device_access::personal_owner(input.owner, &device.json),
             device.id,
         );
-        if !personal
+        if offer.device.is_none()
+            && !personal
             && !routing::allowed_devices_on(query, &issue.cloud_project_id, &input.agent_id)
                 .await?
                 .contains(&device.id)

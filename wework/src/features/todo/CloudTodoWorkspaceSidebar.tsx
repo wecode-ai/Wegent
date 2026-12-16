@@ -82,7 +82,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
                 icon: <Plus className="h-4 w-4 text-current" />,
                 label: isMyTasksBoard
                   ? t('todo.new_task', '新建任务')
-                  : t('todo.new_issue', '新建 Issue'),
+                  : t('todo.new_issue', '新建事项'),
                 testId: 'cloud-create-issue',
                 selected: issueComposerOpen || createTodoOpen,
                 onClick: () => openIssueCreation(),

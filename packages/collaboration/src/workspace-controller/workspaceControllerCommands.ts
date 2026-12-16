@@ -734,13 +734,16 @@ export function createCollaborationWorkspaceControllerCommands(
         reportError(messages.loadFailed, 'load')
       }
     },
-    async refreshProjectAgents(projectId) {
+    async refreshProjectAgents(projectId, roster) {
       if (!ownerIsCurrent()) return
       try {
         dispatch({
           type: 'replace-project-agents',
           projectId,
-          agents: await api.agents.list(projectId),
+          // The management list includes archived agents. Only active rows can be assigned.
+          agents: roster
+            ? roster.filter(agent => agent.status === 'active' || agent.status == null)
+            : await api.agents.list(projectId),
         })
       } catch {
         reportError(messages.loadFailed, 'load')

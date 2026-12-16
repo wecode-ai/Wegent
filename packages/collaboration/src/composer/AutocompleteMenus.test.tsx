@@ -199,6 +199,62 @@ describe('shared autocomplete menus without desktop imports', () => {
     await click('slash-model-option-gpt-available')
     expect(select).toHaveBeenCalledWith(models[0])
   })
+
+  it('distinguishes same-name models from different providers', async () => {
+    const providerA: UnifiedModel = {
+      name: 'gpt-5.4',
+      displayName: 'GPT-5.4',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { provider: 'provider-a' },
+      config: { codexProviderId: 'provider-a' },
+    }
+    const providerB: UnifiedModel = {
+      name: 'gpt-5.4',
+      displayName: 'GPT-5.4',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { provider: 'provider-b' },
+      config: { codexProviderId: 'provider-b' },
+    }
+    const select = vi.fn()
+    await act(async () =>
+      root.render(
+        <ComposerAutocompletePopup
+          anchor={container}
+          editorRef={{ current: null }}
+          label="Models"
+          className=""
+          onClose={vi.fn()}
+        >
+          <SlashModelMenu
+            translate={t}
+            models={[providerA, providerB]}
+            selectedModel={providerA}
+            selectedModelOptions={{}}
+            query=""
+            selectedIndex={0}
+            className=""
+            searchPlaceholder="Search models"
+            noResultsLabel="No models"
+            onQueryChange={vi.fn()}
+            onSelectedIndexChange={vi.fn()}
+            onSelectModel={select}
+            onClose={vi.fn()}
+            getCompatibilityDisabledMessage={() => undefined}
+          />
+        </ComposerAutocompletePopup>
+      )
+    )
+    const optionA = document.querySelector<HTMLElement>('[data-model-provider-id="provider-a"]')!
+    const optionB = document.querySelector<HTMLElement>('[data-model-provider-id="provider-b"]')!
+    expect(optionA.querySelector('svg')).not.toBeNull()
+    expect(optionB.querySelector('svg')).toBeNull()
+    await act(async () => {
+      optionB.click()
+    })
+    expect(select).toHaveBeenCalledWith(providerB)
+  })
   it('keeps the editor focused and delegates candidate dismissal to the SDK popup', async () => {
     const editor = document.createElement('div')
     editor.contentEditable = 'true'

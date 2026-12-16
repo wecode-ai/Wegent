@@ -31,6 +31,42 @@ function createTransport(): {
 }
 
 describe("createSharedWorkspaceHttpApi", () => {
+  it('uses the agent group directory and preserves distinct person and namespace identities', async () => {
+    const { transport, get, patch } = createTransport()
+    const access = createSharedWorkspaceHttpApi(transport).resources.agentAccess!
+    const group = { entity_type: 'namespace', entity_id: '12' } as const
+    const person = { entity_type: 'user', entity_id: '12' } as const
+    get
+      .mockResolvedValueOnce({ items: [], next_cursor: 'member:192' })
+      .mockResolvedValueOnce({ items: [{ ...group, display_name: 'R&D' }] })
+      .mockResolvedValueOnce({ items: [] })
+    const { signal } = new AbortController()
+    const first = await access.listGroups({ signal })
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/access-groups', { signal })
+    await access.listGroups({ q: 'R&D', cursor: first.next_cursor!, signal })
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/access-groups?q=R%26D&cursor=member%3A192',
+      { signal }
+    )
+    expect(get.mock.lastCall![1].signal).toBe(signal)
+    await access.list(42, { targets: [group, person] })
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/42/access?targets=namespace%3A12%2Cuser%3A12'
+    )
+    const changes = [{ ...group, role: 'Maintainer' as const }, { ...person, role: null }]
+    await access.resourceOptions!(undefined, signal, 'org/R&D')
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/resource-options?namespace=org%2FR%26D',
+      { signal }
+    )
+    await access.resourceOptions!(42, signal, 'ignored')
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/42/resource-options', { signal })
+    await access.projectOptions!(42, signal)
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/42/project-options', { signal })
+    await access.change(42, changes)
+    expect(patch).toHaveBeenCalledExactlyOnceWith('/v1/collaboration-agents/42/access', { changes })
+  })
+
   it("keeps project and personal metrics fresh and scoped to their endpoints", async () => {
     const { transport, get } = createTransport();
     const api = createSharedWorkspaceHttpApi(transport);

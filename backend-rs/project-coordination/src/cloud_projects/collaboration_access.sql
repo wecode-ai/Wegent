@@ -10,6 +10,7 @@ WITH parents AS (
     FROM resource_members
     WHERE entity_type = 'user' AND entity_id = '{user_id}' AND status = 'approved'
       AND `role` IN ('Owner', 'Maintainer', 'Developer', 'Reporter', 'Viewer')
+      {membership_filter}
     GROUP BY resource_type, resource_id
 ), access AS (
     SELECT loop_items.id AS project_id, parents.workspace_id,

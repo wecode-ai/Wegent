@@ -730,6 +730,12 @@ export function GeneralSettingsPage() {
           {t('workbench.general_settings_ai_title')}
         </div>
         <SettingsGroup className="rounded-xl !bg-background">
+          {renderSwitchRow({
+            preferenceKey: 'persistentModeEnabled',
+            testId: 'general-persistent-mode-toggle',
+            label: t('workbench.general_settings_persistent_mode'),
+            description: t('workbench.general_settings_persistent_mode_description'),
+          })}
           <SettingsRow
             label={t('workbench.friendly_task_titles_title', '使用友好标题')}
             description={t(

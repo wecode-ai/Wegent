@@ -5,7 +5,7 @@ import { expect } from '@playwright/test'
 import { REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { projectTest, type Resource } from '../../utils/collaboration-project-fixture'
-import { webApi } from '../../utils/collaboration-test-support'
+import { openIssueParticipants, webApi } from '../../utils/collaboration-test-support'
 
 projectTest(
   'finds project members and outsiders by email and grants access to the selected Issue only',
@@ -47,7 +47,6 @@ projectTest(
 
       await page.goto(`${path}/issues/${issue.id}`)
       const step = { timeout: 10_000 }
-      const detail = page.getByTestId('issue-primary-metadata')
       const expectMemberFirst = async (prefix: string) => {
         const memberOption = page.getByTestId(prefix + member.id)
         const outsiderOption = page.getByTestId(prefix + outsider.id)
@@ -67,7 +66,8 @@ projectTest(
       await page.getByTestId('issue-outside-assignee-cancel').click(step)
       expect((await guest.get(issuePath)).status).toBe(404)
 
-      await detail.getByTestId('cloud-todo-add-collaborator').click(step)
+      const participants = await openIssueParticipants(page)
+      await participants.getByTestId('cloud-todo-add-collaborator').click(step)
       await page.getByTestId('cloud-todo-collaborator-select').fill(query, step)
       const participant = await expectMemberFirst('cloud-todo-collaborator-option-')
       await participant.click(step)

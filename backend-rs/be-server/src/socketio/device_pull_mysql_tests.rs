@@ -54,7 +54,7 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         )
         .await
         .unwrap();
-    let runner = resolve_owned_device_alias(&mysql, 7, "runner")
+    let runner = crate::device_identity::resolve_owned_device_alias(&mysql, 7, "runner")
         .await
         .unwrap()
         .unwrap();
@@ -259,6 +259,102 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     assert_eq!(title, "Collect runtime evidence");
     verify_cleanup_intents(&app).await;
     crate::background_jobs::robot::ready::verify_window(app.redis.as_ref().unwrap()).await;
+    verify_group_device_claim(&mysql, &candidate).await;
+}
+
+async fn verify_group_device_claim(mysql: &MysqlService, candidate: &claim::QueueExecutionRow) {
+    for sql in [
+        "CREATE TABLE namespace (id BIGINT PRIMARY KEY, name VARCHAR(64), level VARCHAR(32), owner_user_id INT, is_active BOOL)",
+        "INSERT INTO namespace VALUES (9001,'design','group',7,true)",
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json) VALUES
+         (9002,7,'review','Team','design',true,JSON_OBJECT()),
+         (9003,8,'design-runner','Device','design',true,JSON_OBJECT('spec',JSON_OBJECT('runtimeInstanceId','design-runtime')))",
+        "INSERT INTO loop_items (id,resource_type,cloud_project_id,status,created_by_user_id,metadata)
+         VALUES ('9004','chat_agent','1001','active',7,JSON_OBJECT('wegent_team_id','9002'))",
+        "INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,status,role,invited_by_user_id) VALUES
+         (9005,'CollaborationAgent',9002,'project','1001','approved','Developer',7),
+         (9006,'CollaborationAgentDevice',9003,'agent_grant','9005','approved','Developer',7)",
+    ] {
+        mysql.execute(sql, ()).await.unwrap();
+    }
+    let mut execution = candidate.execution();
+    execution.execution_payload = json!({"runner_routing":{
+        "execution_policy":{"mode":"fixed","environment_id":"9003"},
+        "project_device_offer":"9006","model":{"source":"cloud"}
+    }})
+    .to_string();
+    // A different member of this project cannot reuse the leader's route.
+    assert!(
+        claim::resolve_claim_runner_on(&mut &*mysql, &execution, 8, "design-runner")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    verify_project_device_isolation(mysql, candidate).await;
+    execution.agent_id = "9004".into();
+    let runner = claim::resolve_claim_runner_on(&mut &*mysql, &execution, 8, "design-runner")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.id, 9003);
+    assert!(
+        claim::resolve_claim_runner_on(&mut &*mysql, &execution, 7, "design-runner")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    mysql
+        .execute("UPDATE namespace SET owner_user_id=9 WHERE id=9001", ())
+        .await
+        .unwrap();
+    for (owner, alias) in [(8, "design-runner"), (7, "runner")] {
+        assert!(
+            claim::resolve_claim_runner_on(&mut &*mysql, &execution, owner, alias)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+async fn verify_project_device_isolation(
+    mysql: &MysqlService,
+    candidate: &claim::QueueExecutionRow,
+) {
+    // Same workspace, same Team and same device, but distinct project grants.
+    mysql.execute(
+        "INSERT INTO loop_items (id,resource_type,cloud_project_id,status,created_by_user_id,metadata)
+         VALUES ('9007','chat_agent','1002','active',7,JSON_OBJECT('wegent_team_id','9002'))",
+        (),
+    ).await.unwrap();
+    mysql.execute(
+        "INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,status,role,invited_by_user_id) VALUES
+         (9008,'CollaborationAgent',9002,'project','1002','approved','Developer',7),
+         (9009,'CollaborationAgentDevice',9003,'agent_grant','9008','approved','Developer',7)",
+        (),
+    ).await.unwrap();
+    let runner = async |grant: &str| {
+        let mut execution = candidate.execution();
+        execution.cloud_project_id = "1002".into();
+        execution.agent_id = "9007".into();
+        execution.execution_payload = json!({"runner_routing":{
+            "execution_policy":{"mode":"fixed","environment_id":"9003"},
+            "project_device_offer":grant,"model":{"source":"cloud"}
+        }})
+        .to_string();
+        claim::resolve_claim_runner_on(&mut &*mysql, &execution, 8, "design-runner")
+            .await
+            .unwrap()
+            .map(|device| device.id)
+    };
+    assert_eq!(runner("9006").await, None);
+    assert_eq!(runner("9009").await, Some(9003));
+    mysql
+        .execute("DELETE FROM resource_members WHERE id=9009", ())
+        .await
+        .unwrap();
+    assert_eq!(runner("9009").await, None);
+    assert_eq!(runner("9006").await, None);
 }
 
 async fn verify_due_redispatch(

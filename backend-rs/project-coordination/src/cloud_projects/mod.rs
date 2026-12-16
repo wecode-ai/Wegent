@@ -74,6 +74,7 @@ pub struct CloudMetadataInput {
     pub provider_config: Option<OpaqueJson>,
     pub card_display: Option<OpaqueJson>,
     pub board_config: Option<OpaqueJson>,
+    pub leader_agent_id: Option<String>,
     pub board_views: Option<OpaqueJson>,
     pub ai_automation: Option<OpaqueJson>,
     pub pull_request_automation: Option<OpaqueJson>,
@@ -151,6 +152,7 @@ mod archive;
 pub(crate) mod collaboration_groups;
 mod collaboration_writes;
 mod execution_environments;
+mod leader_agent;
 mod runner_selection;
 mod task_files;
 pub(crate) mod update;

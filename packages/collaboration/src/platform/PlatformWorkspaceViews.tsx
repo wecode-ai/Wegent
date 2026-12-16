@@ -591,8 +591,7 @@ export function WorkspaceSettings({
   const [description, setDescription] = useState(workspace.description)
   const [saving, setSaving] = useState(false)
   return (
-    <section className="collaboration-platform-panel collaboration-workspace-settings">
-      <h2>{messages.settings}</h2>
+    <section aria-label={messages.basicInformation} className="collaboration-workspace-settings">
       <p>{messages.workspaceSettingsHint}</p>
       <label>
         {messages.name}

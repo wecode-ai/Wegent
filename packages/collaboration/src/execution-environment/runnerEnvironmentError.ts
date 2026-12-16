@@ -55,6 +55,7 @@ export function runnerEnvironmentError(
     value.error_code ??
     value.detail?.error_code ??
     (error instanceof Error ? error.message.split(':', 1)[0] : undefined)
+  if (code === 'RUNNER_MODEL_UNAVAILABLE') return translate('todo.runner_model_unavailable')
   if (
     !code ||
     ![

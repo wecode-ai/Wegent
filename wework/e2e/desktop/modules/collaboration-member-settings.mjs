@@ -1,5 +1,29 @@
 import assert from 'node:assert/strict'
 import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
+
+export async function assertMemberRemovalAction(control, scoped, userId, expected) {
+  const trigger = scoped(`[data-testid="cloud-project-member-actions-${userId}"]`)
+  const menu = `[data-testid="cloud-project-member-actions-${userId}-menu"]`
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  await control.command('clickWhenEnabled', trigger, { timeoutMs })
+  await control.command('waitFor', menu + ` [data-testid="cloud-project-member-edit-${userId}"]`, {
+    visible: true,
+    timeoutMs,
+  })
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        `[data-testid="cloud-project-member-remove-${userId}"]`
+      )
+    ),
+    expected ? 1 : 0,
+    'Only a directly assigned project role can be removed'
+  )
+  await control.command('click', trigger)
+  await control.command('waitFor', menu, { visible: false, timeoutMs })
+}
 
 // Called by the existing shared-core checkpoint after creating its own project.
 export async function verifyCollaborationMemberSettings(
@@ -17,8 +41,8 @@ export async function verifyCollaborationMemberSettings(
         `${row} > [role="cell"], ${row} > [role="rowheader"]`
       )
     ),
-    4,
-    'Identity, responsibilities, role/source and actions must occupy exactly four columns'
+    5,
+    'Identity, responsibilities, source, role and actions must occupy exactly five columns'
   )
   const roster = await request(`/api/v1/cloud-projects/${project.id}/members`)
   const member = roster.find(candidate => candidate.user_id === owner.id)
@@ -47,15 +71,7 @@ export async function verifyCollaborationMemberSettings(
       ),
       0
     )
-    assert.equal(
-      Number(
-        await control.command(
-          'getElementCount',
-          scoped(`[data-testid="cloud-project-member-remove-${owner.id}"]`)
-        )
-      ),
-      0
-    )
+    await assertMemberRemovalAction(control, scoped, owner.id, false)
   }
   await control.command('waitFor', scoped('[data-testid="cloud-project-members-inheritance-note"]'))
   await selectCollaborationProjectView(control, scoped('').trim(), 'board')

@@ -6359,14 +6359,18 @@ fn normalize_reasoning(value: Option<&Value>) -> NormalizedReasoning {
 
 fn normalize_reasoning_effort(value: Option<&str>) -> String {
     let aliased = normalize_reasoning_effort_alias(value.unwrap_or_default());
-    if matches!(
-        aliased.as_str(),
-        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-    ) {
+    if is_codex_reasoning_effort(&aliased) {
         aliased
     } else {
         DEFAULT_REASONING_EFFORT.to_owned()
     }
+}
+
+pub(crate) fn is_codex_reasoning_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+    )
 }
 
 /// Canonicalize aliases without replacing unsupported or disabled values with a default.

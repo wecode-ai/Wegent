@@ -67,6 +67,8 @@ pub(crate) struct AgentView {
     name: String,
     runtime: String,
     wegent_team_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authorization_version: Option<u8>,
     model: Option<String>,
     model_type: Option<String>,
     model_options: serde_json::Map<String, serde_json::Value>,
@@ -241,9 +243,13 @@ async fn project_agent_authorized(
     }
     match config.wegent_team_id() {
         Some(team_id) => {
-            let grant = team_grant(&state.mysql, team_id, workspace_id)
-                .await
-                .map_err(internal_error)?;
+            let grant = if config.project_only() {
+                super::permissions::project_team_grant(&state.mysql, team_id, &row.cloud_project_id)
+                    .await
+            } else {
+                team_grant(&state.mysql, team_id, workspace_id).await
+            }
+            .map_err(internal_error)?;
             let Some(team) = team else {
                 return Ok(false);
             };
@@ -251,6 +257,7 @@ async fn project_agent_authorized(
                 return Ok(false);
             }
             match grant {
+                None if config.project_only() => return Ok(false),
                 None => {
                     let bindings = team_bound_agents(&state.mysql, &row.cloud_project_id, team_id)
                         .await
@@ -269,6 +276,9 @@ async fn project_agent_authorized(
                         return Ok(false);
                     }
                 }
+            }
+            if config.project_only() {
+                return Ok(true);
             }
             team_binding_exists(&state.mysql, &row.cloud_project_id, team_id)
                 .await
@@ -333,6 +343,7 @@ pub(crate) fn agent_view_from_row(
         name,
         runtime: config.runtime(),
         wegent_team_id: config.wegent_team_id(),
+        authorization_version: config.project_only().then_some(3),
         model: config.model(),
         model_type: config.model_type(),
         model_options: config.model_options(),

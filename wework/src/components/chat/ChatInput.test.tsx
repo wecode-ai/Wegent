@@ -26,6 +26,9 @@ import {
   type WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
+import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
+import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
+import { defaultAppPreferences } from '@/desktop/appPreferences'
 import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
@@ -706,45 +709,91 @@ describe('ChatInput', () => {
     expect(onSubmit).toHaveBeenCalledWith('继续修复')
   })
 
-  test('uses the selected follow-up behavior for the primary streaming action', async () => {
-    const onSubmit = vi.fn()
-
-    render(
-      <WorkbenchContext.Provider
-        value={
-          {
-            services: {},
-            state: {
-              user: {
-                id: 1,
-                user_name: 'alice',
-                email: 'alice@example.com',
-                preferences: {
-                  send_key: 'cmd_enter',
-                  follow_up_behavior: 'guide',
+  test.each([
+    { behavior: 'guide', persistent: false },
+    { behavior: 'queue', persistent: true },
+  ] as const)(
+    'guides the active turn with $behavior preference and persistent=$persistent',
+    async ({ behavior, persistent }) => {
+      const onSubmit = vi.fn()
+      const queuedMessages = [
+        {
+          id: 'live',
+          content: '已追加',
+          status: 'sending' as const,
+          deliveryMode: 'guidance' as const,
+          awaitingGuidanceAcceptance: persistent ? true : undefined,
+          createdAt: '',
+        },
+        {
+          id: 'retry',
+          content: '请重试',
+          status: 'failed' as const,
+          deliveryMode: 'guidance' as const,
+          createdAt: '',
+        },
+        { id: 'later', content: '稍后处理', status: 'queued' as const, createdAt: '' },
+      ]
+      const renderInput = (inlineGuidanceMessageIds?: ReadonlySet<string>) => (
+        <WorkbenchContext.Provider
+          value={
+            {
+              services: {},
+              state: {
+                user: {
+                  id: 1,
+                  user_name: 'alice',
+                  email: 'alice@example.com',
+                  preferences: {
+                    send_key: persistent ? 'enter' : 'cmd_enter',
+                    follow_up_behavior: behavior,
+                  },
                 },
               },
-            },
-          } as WorkbenchContextValue
-        }
-      >
-        <ChatInput
-          value="调整当前回复"
-          onChange={vi.fn()}
-          onSubmit={onSubmit}
-          disabled={false}
-          variant="desktop"
-          isStreaming
-        />
-      </WorkbenchContext.Provider>
-    )
+            } as WorkbenchContextValue
+          }
+        >
+          <ChatInput
+            value="调整当前回复"
+            onChange={vi.fn()}
+            onSubmit={onSubmit}
+            disabled={false}
+            variant="desktop"
+            isStreaming
+            isPersistentTurnActive={persistent}
+            inlineGuidanceMessageIds={inlineGuidanceMessageIds}
+            queuedMessages={queuedMessages}
+          />
+        </WorkbenchContext.Provider>
+      )
 
-    await userEvent.click(screen.getByTestId('send-message-button'))
+      const { rerender } = render(renderInput())
 
-    expect(onSubmit).toHaveBeenCalledWith('调整当前回复', {
-      guideWhenBusy: true,
-    })
-  })
+      expect(screen.getByTestId('conversation-queue-row-live')).toBeInTheDocument()
+      expect(screen.getByTestId('conversation-queue-row-retry')).toBeInTheDocument()
+      expect(screen.getByTestId('conversation-queue-row-later')).toBeInTheDocument()
+      rerender(renderInput(new Set(['live'])))
+      expect(Boolean(screen.queryByTestId('conversation-queue-row-live'))).toBe(!persistent)
+      expect(screen.getByTestId('conversation-queue-row-retry')).toBeInTheDocument()
+      expect(screen.getByTestId('conversation-queue-row-later')).toBeInTheDocument()
+      fireEvent.keyDown(screen.getByTestId('chat-message-input'), {
+        key: 'Enter',
+        metaKey: !persistent,
+      })
+      expect(onSubmit).toHaveBeenNthCalledWith(1, '调整当前回复', { guideWhenBusy: true })
+      await userEvent.click(screen.getByTestId('send-message-button'))
+      expect(onSubmit).toHaveBeenNthCalledWith(2, '调整当前回复', { guideWhenBusy: true })
+      if (persistent) {
+        expect(screen.queryByTestId('send-mode-menu-button')).not.toBeInTheDocument()
+        fireEvent.keyDown(screen.getByTestId('chat-message-input'), {
+          key: 'Enter',
+          metaKey: true,
+          shiftKey: true,
+        })
+        expect(onSubmit).toHaveBeenNthCalledWith(3, '调整当前回复', { guideWhenBusy: true })
+      }
+    }
+  )
 
   test('offers interrupt-and-send while the assistant is streaming', async () => {
     const onSubmit = vi.fn()
@@ -2571,6 +2620,217 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByTestId('add-context-button'))
     await userEvent.click(screen.getByTestId('set-goal-button'))
     expect(onSetGoal).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    { enabled: false, supported: true, command: 'goal', action: 'goal' },
+    { enabled: true, supported: false, command: 'goal', action: 'goal' },
+    { enabled: true, supported: true, command: 'goal', action: 'persistent' },
+    { enabled: true, supported: true, command: 'persistent', action: 'persistent' },
+  ])(
+    'routes /$command to $action when persistent setting=$enabled and support=$supported',
+    async ({ enabled, supported, command, action }) => {
+      const ref = createRef<ChatInputHandle>()
+      const onSetGoal = vi.fn()
+      const setSelectedModelAndOptions = vi.fn()
+      const model: UnifiedModel = {
+        name: 'astra',
+        type: 'runtime',
+        ...localCodexModelSource({
+          providerId: 'openai',
+          providerName: 'ChatGPT',
+          providerType: 'official',
+          defaultReasoningEffort: 'high',
+          supportedReasoningEfforts: supported
+            ? ['high', 'ultra', 'persistent']
+            : ['high', 'ultra'],
+        }),
+      }
+      const options = { reasoning: 'ultra', permissionMode: 'read-only' }
+      render(
+        <AppPreferencesContext.Provider
+          value={{
+            loaded: true,
+            preferences: { ...defaultAppPreferences, persistentModeEnabled: enabled },
+          }}
+        >
+          <ChatInput
+            ref={ref}
+            value=""
+            onChange={vi.fn()}
+            onSubmit={vi.fn()}
+            disabled={false}
+            variant="desktop"
+            onSetGoal={onSetGoal}
+            projectChat={projectChatControls({
+              models: [model],
+              selectedModel: model,
+              selectedModelOptions: options,
+              setSelectedModelAndOptions,
+            })}
+          />
+        </AppPreferencesContext.Provider>
+      )
+      const editor = screen.getByTestId('chat-message-input')
+      act(() => {
+        ref.current!.setValue('/' + command)
+        ref.current!.focus()
+        fireEvent.keyUp(editor, { key: command.at(-1) })
+      })
+      await userEvent.click(await screen.findByTestId('slash-command-option-' + command))
+      expect(ref.current!.getValue()).toBe('')
+      if (action === 'goal') {
+        expect(onSetGoal).toHaveBeenCalledOnce()
+        expect(setSelectedModelAndOptions).not.toHaveBeenCalled()
+      } else {
+        expect(onSetGoal).not.toHaveBeenCalled()
+        expect(setSelectedModelAndOptions).toHaveBeenCalledWith(model, {
+          ...options,
+          reasoning: 'persistent',
+          reasoningBeforePersistent: 'ultra',
+        })
+      }
+    }
+  )
+
+  test('preserves permissions and collaboration mode when enabling persistent across models', async () => {
+    const ref = createRef<ChatInputHandle>()
+    const setSelectedModelAndOptions = vi.fn()
+    const currentModel: UnifiedModel = {
+      name: 'claude-sonnet',
+      type: 'public',
+      provider: 'anthropic',
+      runtime: { family: 'claude' },
+    }
+    const persistentModel: UnifiedModel = {
+      name: 'astra',
+      type: 'runtime',
+      ...localCodexModelSource({
+        providerId: 'openai',
+        providerName: 'ChatGPT',
+        providerType: 'official',
+        defaultReasoningEffort: 'high',
+        supportedReasoningEfforts: ['high', 'ultra', 'persistent'],
+      }),
+    }
+    render(
+      <AppPreferencesContext.Provider
+        value={{
+          loaded: true,
+          preferences: { ...defaultAppPreferences, persistentModeEnabled: true },
+        }}
+      >
+        <ChatInput
+          ref={ref}
+          value=""
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          disabled={false}
+          variant="desktop"
+          projectChat={projectChatControls({
+            models: [currentModel, persistentModel],
+            selectedModel: currentModel,
+            selectedModelOptions: {
+              permissionMode: 'read-only',
+              commandApproval: 'manual',
+              collaborationMode: 'plan',
+            },
+            setSelectedModelAndOptions,
+          })}
+        />
+      </AppPreferencesContext.Provider>
+    )
+    const editor = screen.getByTestId('chat-message-input')
+    act(() => {
+      ref.current!.setValue('/persistent')
+      ref.current!.focus()
+      fireEvent.keyUp(editor, { key: 't' })
+    })
+    await userEvent.click(await screen.findByTestId('slash-command-option-persistent'))
+    await userEvent.click(await screen.findByTestId('slash-model-option-astra'))
+    expect(setSelectedModelAndOptions).toHaveBeenCalledWith(
+      persistentModel,
+      expect.objectContaining({
+        modelSelection: 'model',
+        permissionMode: 'read-only',
+        commandApproval: 'manual',
+        collaborationMode: 'plan',
+        reasoning: 'persistent',
+        reasoningBeforePersistent: 'high',
+      })
+    )
+  })
+
+  test('prefers authoritative task permissionControls over stale model options on /persistent', async () => {
+    const ref = createRef<ChatInputHandle>()
+    const setSelectedModelAndOptions = vi.fn()
+    const currentModel: UnifiedModel = {
+      name: 'claude-sonnet',
+      type: 'public',
+      provider: 'anthropic',
+      runtime: { family: 'claude' },
+    }
+    const persistentModel: UnifiedModel = {
+      name: 'astra',
+      type: 'runtime',
+      ...localCodexModelSource({
+        providerId: 'openai',
+        providerName: 'ChatGPT',
+        providerType: 'official',
+        defaultReasoningEffort: 'high',
+        supportedReasoningEfforts: ['high', 'ultra', 'persistent'],
+      }),
+    }
+    render(
+      <AppPreferencesContext.Provider
+        value={{
+          loaded: true,
+          preferences: { ...defaultAppPreferences, persistentModeEnabled: true },
+        }}
+      >
+        <ChatInput
+          ref={ref}
+          value=""
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          disabled={false}
+          variant="desktop"
+          projectChat={projectChatControls({
+            models: [currentModel, persistentModel],
+            selectedModel: currentModel,
+            selectedModelOptions: {
+              permissionMode: 'full-access',
+              commandApproval: 'automatic',
+              collaborationMode: 'plan',
+            },
+            permissionControls: {
+              value: 'read-only',
+              commandApproval: 'manual',
+              onChange: vi.fn(),
+              onCommandApprovalChange: vi.fn(),
+            },
+            setSelectedModelAndOptions,
+          })}
+        />
+      </AppPreferencesContext.Provider>
+    )
+    const editor = screen.getByTestId('chat-message-input')
+    act(() => {
+      ref.current!.setValue('/persistent')
+      ref.current!.focus()
+      fireEvent.keyUp(editor, { key: 't' })
+    })
+    await userEvent.click(await screen.findByTestId('slash-command-option-persistent'))
+    await userEvent.click(await screen.findByTestId('slash-model-option-astra'))
+    expect(setSelectedModelAndOptions).toHaveBeenCalledWith(
+      persistentModel,
+      expect.objectContaining({
+        permissionMode: 'read-only',
+        commandApproval: 'manual',
+        collaborationMode: 'plan',
+        reasoning: 'persistent',
+      })
+    )
   })
 
   test('renders desktop goal status bar actions', async () => {

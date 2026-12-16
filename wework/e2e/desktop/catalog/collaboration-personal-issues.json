@@ -27,6 +27,9 @@
   },
   "paths": [
     "wework/e2e/desktop/modules/independent-issue-draft.mjs",
+    "wework/e2e/desktop/modules/agent-sharing-story.mjs",
+    "wework/e2e/desktop/modules/agent-project-grant.mjs",
+    "wework/e2e/desktop/modules/agent-recipient-ui.mjs",
     "wework/src/components/settings/DefaultRunnerSetting*",
     "backend-rs/src/personal_issues.rs",
     "backend-rs/src/personal_issues/*",

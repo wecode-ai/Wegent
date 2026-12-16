@@ -5,7 +5,8 @@ import {
 } from '../modules/collaboration-board-issue.mjs'
 import {
   inCollaborationSidebar,
-  revealCollaborationSidebarElement,
+  openCollaborationCatalog,
+  revealCollaborationCatalogLink,
 } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
@@ -715,11 +716,7 @@ export function createDesktopScenario({
         await projectOnlyNavigation.verify(control, scoped)
         await capture(control, 'collaboration-shared-core-project-only-navigation.png')
 
-        await revealCollaborationSidebarElement(
-          control,
-          scoped('[data-testid="collaboration-primary-devices"]')
-        )
-        await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+        await openCollaborationCatalog(control, 'devices')
         const deviceRow = scoped(`[data-testid="collaboration-devices-row-${remoteDevice.id}"]`)
         await control.command('waitFor', deviceRow, { visible: true, timeoutMs: uiTimeoutMs })
         const currentDeviceRows = scoped(
@@ -735,13 +732,10 @@ export function createDesktopScenario({
           'Only the active local runtime may be labelled as the current device'
         )
         await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-        await control.command(
-          'clickThenMacrotask',
-          scoped('[data-testid="collaboration-primary-devices"]'),
-          {
-            target: scoped('[data-testid="collaboration-devices-scope-all"]'),
-          }
-        )
+        const devicesLink = await revealCollaborationCatalogLink(control, 'devices')
+        await control.command('clickThenMacrotask', devicesLink, {
+          target: scoped('[data-testid="collaboration-devices-scope-all"]'),
+        })
         assert.equal(
           Number(await control.command('getElementCount', deviceRow)),
           1,

@@ -1233,6 +1233,23 @@ async fn call_individual_tool(
         }
     }
     if should_use_backend {
+        // The personal assignment endpoint accepts a user session. A device
+        // manager instead carries the signed task binding required by MCP.
+        if name == "assign_board_item"
+            && arguments["assignee_type"] == "agent"
+            && !context.managed_manager
+            && is_manager_context(grant)
+            && grant.is_some_and(|g| {
+                g.automation_run_id.is_none()
+                    && g.dispatch_id.is_some()
+                    && g.item_id.as_deref() == arguments["item_id"].as_str()
+            })
+        {
+            return match batch::cloud(context, name, arguments).await {
+                Ok(item) => text_result(item.to_string(), false),
+                Err(error) => text_result(error, true),
+            };
+        }
         let project_id = requested_project_id.as_deref().unwrap_or_default();
         let backend_context = BackendToolContext {
             backend_url: backend_url.unwrap_or_default(),
@@ -5124,6 +5141,7 @@ mod tests {
                     model_namespace: None,
                     allowed_models: Some(Vec::new()),
                     capability_description: None,
+                    category: None,
                     capability_mode: Some("follow_device".to_owned()),
                     system_prompt: None,
                     visibility: Some("creator_admin".to_owned()),

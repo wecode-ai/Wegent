@@ -96,6 +96,7 @@ type ExecutionEnvironmentProps = {
   presentation?: 'page' | 'devices'
   onEnvironmentsChange?(): void
   onManageDevices?(): void
+  onOpenMembers?(): void
   onProjectChange?(project: CollaborationProject): void
   translate: CollaborationTranslate
 } & ExecutionEnvironmentScope
@@ -140,6 +141,7 @@ export function ProjectExecutionEnvironments(props: ExecutionEnvironmentProps) {
 function ExecutionEnvironmentEditor({
   api,
   onManageDevices,
+  onOpenMembers,
   onProjectChange,
   project,
   translate,
@@ -160,6 +162,9 @@ function ExecutionEnvironmentEditor({
     : 'collaboration-project-execution-environment'
   const accessRole = workspace?.access_role ?? project?.access_role
   const canManage = canManageEnvironment(accessRole, isWorkspaceScope)
+  // The local device list is supplied by the desktop. It supports preparing
+  // a project on a device, but has no per-project device grants.
+  const canAssignDevices = canManage && (workspace?.location ?? api.projects?.location) !== 'local'
   const assigned = useExecutionEnvironmentList(
     api,
     isWorkspaceScope ? 'workspace' : 'project',
@@ -169,7 +174,7 @@ function ExecutionEnvironmentEditor({
     api,
     'workspace',
     project?.workspace_id ?? '',
-    !isWorkspaceScope && Boolean(project?.workspace_id)
+    !isWorkspaceScope && api.projects.location !== 'local' && Boolean(project?.workspace_id)
   )
   // Cloud grants require registered cloud IDs; local placeholder IDs are only valid locally.
   const localScope = workspace?.location === 'local' || project?.project_store === 'local'
@@ -179,7 +184,7 @@ function ExecutionEnvironmentEditor({
     api,
     localScope ? 'device-local' : 'device-cloud',
     '',
-    pickerOpen && canManage
+    pickerOpen && canAssignDevices
   )
   const assignedItems = assigned.items ?? NO_ENVIRONMENTS
   const workspaceItems = shared.items ?? NO_ENVIRONMENTS
@@ -785,35 +790,27 @@ function ExecutionEnvironmentEditor({
   return (
     <div className={presentation === 'devices' ? 'min-w-0' : projectSettingsPageClassName}>
       <div className={projectSettingsContentClassName}>
-        {presentation === 'page' && (
-          <>
+        {presentation === 'page' && isWorkspaceScope && (
+          <header className="mb-6">
             <h1 className="heading-base text-text-primary">
-              {translate(
-                isWorkspaceScope
-                  ? 'todo.workspace_execution_environments'
-                  : 'todo.project_execution_environments',
-                '执行环境'
-              )}
+              {translate('todo.workspace_execution_environments', '执行环境')}
             </h1>
             <p className="mt-1 text-sm text-text-secondary">
               {translate(
-                isWorkspaceScope
-                  ? 'todo.workspace_execution_environments_intro'
-                  : 'todo.project_execution_environments_intro',
-                isWorkspaceScope
-                  ? '管理共享给分组内项目的执行环境。'
-                  : '选择此项目可以使用的执行环境，项目目录会在首次运行时自动准备。'
+                'todo.workspace_execution_environments_intro',
+                '管理共享给分组内项目的执行环境。'
               )}
             </p>
-          </>
+          </header>
         )}
-        <section className={presentation === 'devices' ? '' : 'mt-6'}>
+        <section>
           <ProjectEnvironmentDevices
             {...{
               testIdPrefix,
               translate,
               isWorkspaceScope,
               requireWorkspaceSharing,
+              canAssignDevices,
               canManage,
               saving,
               loading,
@@ -841,6 +838,7 @@ function ExecutionEnvironmentEditor({
               statusFilter,
               pickerOpen,
               onManageDevices,
+              onOpenMembers,
               addEnvironment,
               removeEnvironment,
               createEnvironmentOnDevice,
@@ -919,7 +917,7 @@ function ExecutionEnvironmentEditor({
                         )
                       : translate(
                           'todo.execution_environment_preparation_default',
-                          '默认使用空白工作目录，可按需添加仓库和初始化命令。'
+                          '项目目录会在首次运行时自动准备，可按需添加仓库和初始化命令。'
                         )}
                   </span>
                 </span>

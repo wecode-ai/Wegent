@@ -69,6 +69,7 @@ export interface ConversationToolInstance {
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
   models: UnifiedModel[]
+  selectableModels?: Map<string, UnifiedModel>
   preferredModel: UnifiedModel | null
 }
 
@@ -394,17 +395,30 @@ export interface RuntimeUsageWindowDisplay {
   hideWhenNull?: boolean
 }
 
+export interface RuntimeUsageGroupDisplay {
+  id: string
+  title: string
+  windows: readonly RuntimeUsageWindowDisplay[]
+}
+
 export interface RuntimeUsageDisplay {
   status: 'available' | 'none'
   windows: readonly RuntimeUsageWindowDisplay[]
+  groups?: readonly RuntimeUsageGroupDisplay[]
   trayTitle: string
   tooltip: string
 }
 
+export interface RuntimeUsageAvailability {
+  available: boolean
+  scope: string | null
+}
+
 export interface RuntimeProviderUsageService {
+  getUsageAvailability?(): Promise<RuntimeUsageAvailability>
   getUsageDisplay(): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
-  formatUsageResetTime(resetsAt: number | null, now?: Date): string | null
+  formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null
 }
 
 export interface RuntimeTransportOption {
@@ -515,6 +529,7 @@ export interface ManagedProviderInstance {
   executable?: string
   args?: string[]
   available: boolean
+  quota_available?: boolean
   error?: string
 }
 

@@ -1,6 +1,7 @@
+import { runtimeConversationTurnActiveSleep } from '@wegent/chat-core/runtime-conversation-turns'
 import { isRuntimeQueueBusyError } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import type { RuntimeTaskAddress } from '@/types/api'
-import type { WorkbenchMessage } from '@/types/workbench'
+import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
 import i18n from '@/i18n'
 import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle'
 
@@ -20,6 +21,7 @@ export interface RuntimePaneStatus {
   isCreatingTask: boolean
   isAwaitingAssistant: boolean
   isAssistantStreaming: boolean
+  isPersistentTurnActive: boolean
   isResponseActive: boolean
   isBusy: boolean
   isWaitingForAssistantIndicator: boolean
@@ -42,6 +44,52 @@ export function isCreatingRuntimeTask(lifecycle: RuntimeTaskLifecycleSnapshot | 
     lifecycle?.turn.phase === 'submitting' &&
     (!lifecycle.task || lifecycle.task.status === 'creating')
   )
+}
+
+// Use the executing task's selection. The composer can already be set for the next turn.
+function isPersistentTurnActive(lifecycle: RuntimeTaskLifecycleSnapshot | null): boolean {
+  // The executor can already accept guidance while an admitted turn starts.
+  return (
+    (lifecycle?.turn.phase === 'streaming' || lifecycle?.turn.phase === 'awaiting') &&
+    (lifecycle.execution.phase === 'running' || lifecycle.execution.phase === 'starting') &&
+    lifecycle.task?.runtime === 'codex' &&
+    lifecycle.task.modelSelection?.options?.reasoning === 'persistent'
+  )
+}
+
+export type PersistentTurnTiming =
+  | { state: 'working'; startedAt?: number }
+  | { state: 'sleeping'; wakeAt?: number }
+
+export function persistentTurnTiming(
+  lifecycle: RuntimeTaskLifecycleSnapshot | null,
+  turn: RuntimeConversationTurn | undefined,
+  previous?: PersistentTurnTiming | null
+): PersistentTurnTiming | null {
+  if (
+    lifecycle?.turn.phase !== 'streaming' ||
+    !isPersistentTurnActive(lifecycle) ||
+    turn?.status !== 'streaming' ||
+    (lifecycle.turn.id && lifecycle.turn.id !== turn.id)
+  ) {
+    return null
+  }
+  const block = runtimeConversationTurnActiveSleep(turn)
+  if (block) {
+    // A sleep's duration is the requested delay. Only the native item status signals wakeup.
+    const duration = block.toolInput?.duration_ms ?? block.durationMs
+    const wakeAt =
+      typeof duration === 'number' && duration >= 0 && Number.isFinite(block.createdAt + duration)
+        ? block.createdAt + duration
+        : undefined
+    return previous?.state === 'sleeping' && previous.wakeAt === wakeAt
+      ? previous
+      : { state: 'sleeping', wakeAt }
+  }
+  // Pane subscribers compare snapshots by reference on every transcript update.
+  return previous?.state === 'working' && previous.startedAt === turn.startedAt
+    ? previous
+    : { state: 'working', startedAt: turn.startedAt }
 }
 
 export function deriveRuntimePaneStatus({
@@ -97,6 +145,7 @@ export function deriveRuntimePaneStatus({
     isCreatingTask: isCreatingRuntimeTask(lifecycle),
     isAwaitingAssistant,
     isAssistantStreaming,
+    isPersistentTurnActive: isPersistentTurnActive(lifecycle),
     isResponseActive,
     isBusy,
     isWaitingForAssistantIndicator:

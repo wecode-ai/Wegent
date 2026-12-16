@@ -25,6 +25,10 @@ type IssueAssignmentSnapshot = Pick<
   | 'assignment_history'
 >
 
+export function isAgentAssignee(target?: string): boolean {
+  return Boolean(target && /^(agent|team|group|resource):/.test(target))
+}
+
 export function commentAssigneeValue(target: IssueAssigneeTarget): string {
   return target.startsWith('user:') ? target.slice(5) : target
 }

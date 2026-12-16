@@ -532,6 +532,29 @@ async fn exact_project_agent_reads_retain_team_grants_and_legacy_identity_priori
         assert!(authority::agent(&mysql, "1001", "2010", 7, true).await.is_err());
         mysql.execute("UPDATE loop_items SET status='archived' WHERE id='2010'", ()).await.unwrap();
         assert_eq!(groups::resolve_agent(&mysql, "1001", "2010").await.unwrap().id, "agent-1");
+
+        // Both projects share a workspace. Only one has an explicit v3 definition grant.
+        mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,status,metadata,created_by_user_id)
+            VALUES ('v3-p','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2010,'authorization_version',3),7),
+                   ('v3-q','chat_agent','1002','active',JSON_OBJECT('wegent_team_id',2010,'authorization_version',3),7)", ()).await.unwrap();
+        mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role)
+            VALUES ('Team',2010,'project','1001','approved','Developer')", ()).await.unwrap();
+        let invited = authority::agent(&mysql, "1001", "v3-p", 7, true).await.unwrap();
+        assert!(authority::team_for_agent(&mysql, &invited, 2010).await.is_ok());
+        assert!(authority::agent(&mysql, "1002", "v3-q", 7, true).await.is_err());
+        assert!(authority::agent(&mysql, "1001", "agent-1", 7, true).await.is_err());
+        assert!(authority::agent_execution_on(&mut &mysql, "1001", 2001, "v3-p", 7).await.unwrap().is_some());
+        mysql.execute("UPDATE resource_members SET status=IF(entity_type='project','pending','approved') WHERE resource_type='Team' AND resource_id=2010", ()).await.unwrap();
+        assert!(authority::agent(&mysql, "1001", "v3-p", 7, true).await.is_err());
+        assert!(authority::agent_execution_on(&mut &mysql, "1001", 2001, "v3-p", 7).await.is_err());
+        assert!(authority::team_for_agent(&mysql, &invited, 2010).await.is_err());
+        mysql.execute("UPDATE loop_items SET status='archived' WHERE id='agent-2'", ()).await.unwrap();
+        assert!(authority::team(&mysql, "1002", 2010).await.is_err());
+        assert!(authority::team_execution_on(&mut &mysql, "1002", 2001, 2010).await.is_err());
+        assert!(authority::agent(&mysql, "1002", "v3-q", 7, true).await.is_err());
+        assert!(authority::agent(&mysql, "1001", "agent-1", 7, true).await.is_ok());
+        mysql.execute("DELETE FROM resource_members WHERE resource_type='Team' AND entity_type='project'", ()).await.unwrap();
+        assert!(authority::agent(&mysql, "1001", "v3-p", 7, true).await.is_err());
     })
     .await;
 }

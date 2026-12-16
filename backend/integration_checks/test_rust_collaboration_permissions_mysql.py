@@ -80,6 +80,7 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     columns="loop_items.id AS project_id",
                     user_id=int(user_id),
                     parent_filter="",
+                    membership_filter="",
                     candidate_filter="",
                     project_filter="",
                     workspace_filter="",
@@ -108,6 +109,7 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                         columns="loop_items.id AS project_id",
                         user_id=int(user_id),
                         parent_filter="",
+                        membership_filter="",
                         candidate_filter="",
                         project_filter=f"AND loop_items.id = '{project_id}'",
                         workspace_filter="",
@@ -125,6 +127,10 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                         columns="loop_items.id AS project_id",
                         user_id=int(user_id),
                         parent_filter=f" AND resource_id IN ({int(project_id)})",
+                        membership_filter=(
+                            f"AND ((resource_type='CloudProject' AND resource_id IN ({int(project_id)})) "
+                            "OR (resource_type='Workspace' AND resource_id IN (SELECT workspace_id FROM parents)))"
+                        ),
                         candidate_filter=f" AND loop_items.id IN ('{project_id}')",
                         project_filter="",
                         workspace_filter="",

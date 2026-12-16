@@ -198,7 +198,7 @@ describe('project collaboration-group loading', () => {
       new Error('Groups unavailable')
     )
     await render(api)
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Failed to load collaboration groups')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not load team roles.')
     expect(view.props!.members).toEqual([member])
   })
 })
@@ -237,7 +237,7 @@ it.each(['success', 'failure'] as const)(
       outcome === 'success' ? [{ ...group, id: 'workspace-b' }] : []
     )
     expect(view.props!.agents).toEqual(outcome === 'success' ? [{ ...agent, id: 'b' }] : [])
-    expect(container.textContent?.includes('Failed to load collaboration groups')).toBe(outcome === 'failure')
+    expect(container.textContent?.includes('Could not load team roles.')).toBe(outcome === 'failure')
     if (outcome === 'success') {
       await act(async () => {
         await view.props!.commands.updateCollaborationGroup!(bGroup.id, {
@@ -344,7 +344,7 @@ it('ignores an earlier same-scope reload after a newer reload fails', async () =
     await first
   })
   expect(view.props!.groups).toEqual([group])
-  expect(container.textContent).toContain('Failed to load collaboration groups')
+  expect(container.textContent).toContain('Could not load team roles.')
 })
 
 it('keeps groups scoped when the real metadata-only controller switches cached projects in one batch', async () => {

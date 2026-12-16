@@ -85,6 +85,7 @@ export interface ComposerAutocompleteInputProps<
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onSetGoal?: () => void
+  onSelectPersistentModel?: (model: UnifiedModel) => void
   onDraw?: () => void
   onSelectModel?: (model: UnifiedModel | null) => void
   onOpenModelSelector?: () => void

@@ -25,7 +25,7 @@ export const boardViewMessages = {
     'todo.board_view_tag': '标签',
     'todo.board_view_unmatched': '其它（未匹配）',
     'todo.board_view_unmatched_name': '泳道名称',
-    'todo.board_view_create_unmatched': '新建 Issue',
+    'todo.board_view_create_unmatched': '新建事项',
     'todo.board_view_unmatched_hint': '展示未匹配当前视图其它泳道的 Issue，每个视图最多一个。',
     'todo.board_drop_unmatched_filter': '移除阶段标签后将不满足当前视图筛选，无法移入',
     'todo.board_drop_unmatched': '移除当前视图的阶段标签，保留其它标签和状态',

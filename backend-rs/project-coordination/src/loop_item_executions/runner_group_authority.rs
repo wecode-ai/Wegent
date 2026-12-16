@@ -17,7 +17,7 @@ use super::{
     runner_annotation::{IssueMeta, integer, truthy},
     runner_eligibility::{
         ChatAgentRow, kind_by_id, require_agent_use, require_project_agent, require_project_team,
-        resolve_agent,
+        resolve_agents,
     },
 };
 use crate::{
@@ -105,16 +105,21 @@ pub(super) async fn require_current_group(
     let Ok(members) = participants(&snapshot) else {
         return Ok(false);
     };
-    for member in members {
-        let identity = member_identity(member);
-        if !current.contains(&identity) {
-            return Ok(false);
-        }
-        let (kind, id) = identity;
+    let identities: HashSet<_> = members.into_iter().map(member_identity).collect();
+    if !identities.is_subset(&current) {
+        return Ok(false);
+    }
+    let ids = identities
+        .iter()
+        .filter(|(kind, _)| *kind == "agent")
+        .map(|(_, id)| id.clone())
+        .collect();
+    let agents = resolve_agents(mysql, &execution.cloud_project_id, ids, retained_agent).await?;
+    for (kind, id) in identities {
         let allowed = if kind == "human" {
             id.parse().is_ok_and(|id| humans.contains(&id))
         } else if delegated {
-            require_delegated_agent(mysql, execution, access.workspace_id, &id, retained_agent)
+            require_delegated_agent(mysql, execution, access.workspace_id, &id, agents.get(&id))
                 .await?
         } else {
             require_agent_use(
@@ -124,7 +129,7 @@ pub(super) async fn require_current_group(
                 access.workspace_id,
                 &id,
                 None,
-                retained_agent,
+                agents.get(&id),
             )
             .await?
         };
@@ -237,17 +242,12 @@ async fn require_delegated_agent(
 ) -> MysqlResult<bool> {
     let project_id = &execution.cloud_project_id;
     // A delegated member can refer to either a project Agent or a Team.
-    // The existence probe does not retain the ORM entity. The authorization
-    // helper then loads its own copy unless the writer is already editing it.
-    if resolve_agent(mysql, id, retained_agent).await?.is_some() {
-        let Some(agent) = resolve_agent(mysql, id, retained_agent).await? else {
-            return Ok(false);
-        };
+    if let Some(agent) = retained_agent {
         return Ok(require_project_agent(
             mysql,
             project_id,
             workspace_id,
-            &agent,
+            agent,
             execution.assigner_user_id,
         )
         .await?
@@ -257,7 +257,7 @@ async fn require_delegated_agent(
         return Ok(false);
     };
     Ok(
-        require_project_team(mysql, project_id, workspace_id, team_id)
+        require_project_team(mysql, project_id, workspace_id, team_id, false)
             .await?
             .is_some(),
     )

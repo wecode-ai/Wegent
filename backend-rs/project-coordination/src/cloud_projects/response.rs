@@ -460,6 +460,7 @@ pub fn project_response(
         board_config: board_config_value(
             metadata.and_then(|metadata| metadata.board_config.as_ref()),
         ),
+        leader_agent_id: metadata.and_then(|m| m.leader_agent_id.clone()),
         board_views: metadata
             .and_then(|metadata| metadata.board_views.as_ref())
             .map(|value| brz_json::to_raw_value(value).unwrap()),
@@ -513,6 +514,8 @@ pub struct CloudProjectBody {
     board_config: BoardConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     board_views: Option<RawJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    leader_agent_id: Option<String>,
     ai_automation: AiAutomation,
     pull_request_automation: PullRequestAutomation,
     workflow_definition: WorkflowDefinition,

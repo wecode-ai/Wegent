@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.mcp_server.auth import MCPAuthInfo
 from app.mcp_server.tools.decorator import mcp_tool
+from app.mcp_server.tools.wework_space_assignment import prepare_manager_handoff
 from app.models.cloud_project import LoopItemTaskBinding
 from app.models.delivery import (
     CloudProject,
@@ -604,16 +605,29 @@ async def assign_board_item(
         project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
         resolved_item_id = _item_id(db, token_info, item_id)
         current = _read_item(db, project, resolved_item_id, token_info.user_id)
+        runner, handoff = (
+            prepare_manager_handoff(
+                db, token_info, project.id, resolved_item_id, assignee_id
+            )
+            if assignee_type == "agent"
+            else (None, None)
+        )
         values = LoopItemAssign(
             version=int(current["version"]),
+            runner_selection=runner,
             assignee_type=assignee_type,
             assignee_id=assignee_id,
             notify_assignee=notify_assignee,
             notify_self=True,
         )
+        hooks = {"on_agent_enqueued": handoff} if handoff else {}
         if project.task_provider in {"github", "gitlab"}:
             external_loop_item_provider.assign(
-                db, resolved_item_id, token_info.user_id, values
+                db,
+                resolved_item_id,
+                token_info.user_id,
+                values,
+                **hooks,
             )
         else:
             loop_item_service.assign(
@@ -622,6 +636,15 @@ async def assign_board_item(
                 item_id=resolved_item_id,
                 user_id=token_info.user_id,
                 values=values,
+                **hooks,
+            )
+        if handoff and handoff.completed:
+            from app.services.loop_item_executions.service import (
+                loop_item_execution_service,
+            )
+
+            loop_item_execution_service.publish_terminal_projection(
+                db, handoff.completed
             )
         return _read_item(db, project, resolved_item_id, token_info.user_id)
 
