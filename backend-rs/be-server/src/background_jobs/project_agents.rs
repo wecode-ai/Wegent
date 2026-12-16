@@ -333,12 +333,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
             "RUNNER_CONFIGURATION_REQUIRED: Review the migrated agent's environment and model policies"
         )
     }
-    // Explicit project bindings take precedence over legacy Bot defaults.
-    if !config["execution_policy"].is_object() && !config["model_policy"].is_object() {
-        for key in ["execution_policy", "model_policy"] {
-            config[key] = spec[key].clone();
-        }
-    }
+    wegent_project_coordination::cloud_projects::inherit_runner_policies(&mut config, spec);
     let policy_model = &config["model_policy"]["model"];
     let cloud = &policy_model["cloud_model"];
     let has_policy = config["execution_policy"].is_object();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A shared agent permits one Issue turn, never general control of another account.
-mod binding;
+pub(super) mod binding;
 use super::*;
 use crate::{
     background_jobs::project::{agents, runtime_rpc},

@@ -164,9 +164,46 @@ pub fn normalize_runner_selection(selection: &mut Value, field: &str) -> Result<
     Ok(())
 }
 
+/// A project binding is a policy pair. Never fill half a pair from a reusable Bot.
+pub fn inherit_runner_policies(config: &mut Value, bot: &Value) {
+    if config["execution_policy"].is_null() && config["model_policy"].is_null() {
+        for key in ["execution_policy", "model_policy"] {
+            if bot[key].is_object() {
+                config[key] = bot[key].clone();
+            }
+        }
+    }
+}
+
+/// Only a project-owned group has passed the project agent edit check.
+pub fn project_member_model<'a>(group: &Value, member: &'a Value) -> Option<&'a Value> {
+    (group["owner_type"] == "project")
+        .then(|| member.get("model_override"))
+        .flatten()
+        .filter(|m| m.is_object())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_project_binding_and_member_selection_leave_source_policies_unchanged() {
+        let bot = json!({"execution_policy":{"mode":"fixed","environment_id":"4"},"model_policy":{"mode":"fixed","model":{"model_id":"source"}}});
+        let mut inherited = json!({});
+        inherit_runner_policies(&mut inherited, &bot);
+        assert_eq!(inherited, bot);
+        let mut binding = json!({"execution_policy":{"mode":"user_select"},"model_policy":{"mode":"user_select"}});
+        inherit_runner_policies(&mut binding, &bot);
+        assert_eq!(binding["model_policy"]["mode"], "user_select");
+        assert_eq!(binding["execution_policy"]["mode"], "user_select");
+        let member = json!({"model_override":{"model_id":"role"}});
+        assert!(project_member_model(&json!({"owner_type":"workspace"}), &member).is_none());
+        assert_eq!(
+            project_member_model(&json!({"owner_type":"project"}), &member),
+            Some(&member["model_override"])
+        );
+    }
+
     #[test]
     fn runner_selection_checks_model_policy_and_recovery_identifiers() {
         for mut bad in [

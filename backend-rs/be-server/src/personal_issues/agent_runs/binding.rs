@@ -3,6 +3,10 @@
 
 //! Private actor/Issue preferences keyed by Team, separate from run receipts. They grant no authority.
 use super::*;
+use crate::sql_support::{
+    StatementArg::{Int, Str},
+    placeholders,
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -95,25 +99,73 @@ async fn save_bindings(
     if teams.is_empty() || teams[0] <= 0 {
         return Err(invalid("Invalid agent binding"));
     }
-    let mut changes = serde_json::Map::new();
-    for (team, value) in body {
-        changes.insert(team.to_string(), value.normalized()?);
-    }
     let actor = user.id;
     let id = key(actor, issue_id);
-    let saved=state.mysql.with_transaction(async |tx| {
-        if !participates(tx,actor,issue_id,&teams).await? || !participants::agents_allowed(tx,actor,teams.iter().copied()).await? {return Ok(false);}
-        wegent_project_coordination::project_store::insert_once(tx,"issue_agent_bindings",
-            json!({"id":id,"created_by_user_id":actor,"loop_item_id":issue_id,"cloud_project_id":""})).await?;
-        let Some((Json(mut stored),)):Option<(Json<serde_json::Map<String,Value>>,)> = tx.fetch_optional(
-            "SELECT metadata FROM loop_items WHERE id=? AND resource_type='issue_agent_bindings' AND created_by_user_id=? AND loop_item_id=? FOR UPDATE",
-            (id.as_str(),actor,issue_id)).await? else {return Ok(false)};
-        stored.extend(changes);
-        tx.execute("UPDATE loop_items SET metadata=? WHERE id=? AND resource_type='issue_agent_bindings'",
-            (Json(&stored),id.as_str())).await?;
+    let mut args = Vec::with_capacity(2 * teams.len() + 3);
+    for (team, value) in body {
+        args.push(Str(format!(r#"$."{team}""#)));
+        args.push(Str(value.normalized()?.to_string()));
+    }
+    args.extend([Str(id.clone()), Int(i64::from(actor)), Str(issue_id.into())]);
+    let paths = vec!["?, CAST(? AS JSON)"; teams.len()].join(",");
+    let sql = format!("UPDATE loop_items SET metadata=JSON_SET(metadata,{paths})
+         WHERE id=? AND resource_type='issue_agent_bindings' AND created_by_user_id=? AND loop_item_id=?");
+    let saved = state.mysql.with_transaction(async |tx| {
+        if !participates(tx,actor,issue_id,&teams).await?
+            || !participants::agents_allowed(tx,actor,teams.iter().copied()).await? {
+            return Ok(false);
+        }
+        let entry = json!({"id":id,"created_by_user_id":actor,"loop_item_id":issue_id,"cloud_project_id":""});
+        wegent_project_coordination::project_store::insert_once(tx,"issue_agent_bindings",entry).await?;
+        tx.execute(sql,args).await?;
         Ok(true)
     }).await.map_err(internal)?;
     saved.then(|| json!({"saved":true})).ok_or_else(missing)
+}
+
+// Removing an agent clears its preferences without scanning unrelated Issues.
+pub(in crate::personal_issues) async fn remove_departed(
+    tx: &mut impl MysqlTransaction,
+    issue: &str,
+    creator: i32,
+    before: &Metadata,
+    after: &Metadata,
+) -> brz_mysql::MysqlResult<()> {
+    if before.resource_participants.is_empty() {
+        return Ok(());
+    }
+    let current: std::collections::HashSet<_> = after
+        .resource_participants
+        .iter()
+        .filter(|r| r.kind == "agent")
+        .map(|r| r.id)
+        .collect();
+    let mut args: Vec<_> = before
+        .resource_participants
+        .iter()
+        .filter(|r| r.kind == "agent" && !current.contains(&r.id))
+        .map(|r| Str(format!(r#"$."{}""#, r.id)))
+        .collect();
+    if args.is_empty() {
+        return Ok(());
+    }
+    let paths = placeholders(args.len());
+    let ids = placeholders(1 + before.participants.len());
+    args.extend(
+        std::iter::once(creator)
+            .chain(before.participants.iter().copied())
+            .map(|actor| Str(key(actor, issue))),
+    );
+    args.push(Str(issue.into()));
+    tx.execute(
+        format!(
+            "UPDATE loop_items SET metadata=JSON_REMOVE(metadata,{paths})
+        WHERE id IN ({ids}) AND resource_type='issue_agent_bindings' AND loop_item_id=?"
+        ),
+        args,
+    )
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

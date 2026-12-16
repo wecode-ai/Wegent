@@ -348,9 +348,10 @@ export function resolveRunnerSelection(input: {
 // A group override only changes the member's execution copy, never its source.
 export function groupAgentModels(group: import('../types').CollaborationGroup) {
   const members = new Map<string, RunnerModelIdentity | undefined>()
-  for (const member of group.members) {
-    if (member.kind === 'agent') members.set(member.id, member.model_override)
-  }
   if (group.leader.kind === 'agent') members.set(group.leader.id, undefined)
+  for (const member of group.members) {
+    if (member.kind === 'agent' && !members.has(member.id))
+      members.set(member.id, member.model_override)
+  }
   return members
 }
