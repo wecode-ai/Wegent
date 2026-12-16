@@ -94,11 +94,15 @@ export function OfferedIssueRun(props: Props) {
   const { t } = useTranslation('common')
   const { services } = useWorkbench()
   const [choice, setChoice] = useState<IssueRunSettingsDraft>()
-  const settings = choice ?? {
-    personalDevice: !offers.offered_device,
-    personalModel: !offers.offered_model,
-    ...props.settings,
-  }
+  const settings = useMemo(
+    () =>
+      choice ?? {
+        personalDevice: !offers.offered_device,
+        personalModel: !offers.offered_model,
+        ...props.settings,
+      },
+    [choice, offers.offered_device, offers.offered_model, props.settings]
+  )
   const selected = selectedIssueOffers(offers, settings)
   const { offered_device: runner, offered_model: provider } = selected
   const [message, setMessage] = useState(composer?.initialInput ?? '')

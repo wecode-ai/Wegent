@@ -451,7 +451,8 @@ export function ProjectAgentConfiguration({
                   onChange={value => setBinding({ key, value })}
                 />
               ) : (
-                <button
+                <ControlButton
+                  variant="ghost"
                   type="button"
                   data-testid="project-binding-configure"
                   className="mb-2 min-h-11 text-sm underline md:min-h-8"
@@ -459,7 +460,7 @@ export function ProjectAgentConfiguration({
                   onClick={() => setBinding({ key, value: deferredBinding })}
                 >
                   {bindingCopy.binding}
-                </button>
+                </ControlButton>
               )
             ) : null
           }

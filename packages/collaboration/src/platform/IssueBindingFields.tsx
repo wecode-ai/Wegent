@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useState } from 'react'
+import { Button } from '../markdown/Button'
 import { SelectField } from '../controls/SelectField'
 import type { CollaborationLocale } from '../i18n'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
@@ -69,9 +70,15 @@ export function IssueBindingFields({
   const { data, error, refresh } = usePanelData(load)
   if (error)
     return (
-      <button type="button" data-testid="issue-binding-retry" onClick={() => void refresh()}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        data-testid="issue-binding-retry"
+        onClick={() => void refresh()}
+      >
         {copy.environmentFailed} · {copy.retry}
-      </button>
+      </Button>
     )
   if (!data) return <span role="status">{copy.loading}</span>
   const {

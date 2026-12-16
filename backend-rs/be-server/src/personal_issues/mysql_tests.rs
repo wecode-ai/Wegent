@@ -125,11 +125,11 @@ async fn seed(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql.execute("INSERT INTO users(id,user_name,is_active) VALUES (7,'Owner',true),(8,'Participant',true),(9,'Outsider',true),(10,'Inactive',false)",()).await.unwrap();
-    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME)",()).await.unwrap();
+    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",()).await.unwrap();
     mysql
         .execute(
             "CREATE TABLE namespace (
-            id INT PRIMARY KEY, owner_user_id INT NOT NULL, level VARCHAR(20), is_active BOOL
+            id INT PRIMARY KEY, name VARCHAR(64), owner_user_id INT NOT NULL, level VARCHAR(20), is_active BOOL
          ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
             (),
         )

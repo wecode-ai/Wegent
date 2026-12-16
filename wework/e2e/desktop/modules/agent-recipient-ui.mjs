@@ -433,7 +433,8 @@ export async function prepareIssueActors(request, cloud) {
       'POST',
       {
         name,
-        bots: [{ bot_id: botId, role: 'worker', bot_prompt: '' }],
+        workflow: { mode: 'solo', leader_bot_id: botId },
+        bots: [{ bot_id: botId, role: 'leader', bot_prompt: '' }],
         namespace: 'default',
         bind_mode: ['task'],
         requires_workspace: false,
