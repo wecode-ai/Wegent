@@ -292,13 +292,15 @@ bash executor/scripts/dev-cloud-device.sh stop     # stop
   the cloud-device protocol and write back comments and execution records.
 - Runtime data and logs live in `~/.wegent-executor-cloud-device/`.
 
+<a id="task-execution-tool"></a>
+
 ## Models and devices
 
 The model provides the AI capability; the device determines where files and commands run. Local models run on the local device. Cloud models and devices require a Wegent connection.
 
-The coding-tool selector in the task composer chooses a local runtime such as Codex or Claude Code. The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
+The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
-Enable **Experimental features** in **Settings → Personal → General** to choose a conversation tool in the desktop composer, then select a model from that tool instance. With Experimental features off, use the model selector directly. For example, choosing Antigravity shows its available models in the model menu. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
+When starting a desktop task, click **Choose execution tool** or the current tool name in the composer. Choose an available tool such as Codex or Claude Code, then select one of its models. This works with **Experimental features** off. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
 
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
@@ -315,7 +317,7 @@ Wework remembers the model, selection mode, and reasoning effort separately for 
 
 After a conversation starts, you can still switch between official GPT/Codex models and third-party models. Wework asks for confirmation when the selected model changes, and the new model applies to the next message.
 
-In a desktop task, choose **Continue in new conversation** when switching between recognized execution tools such as Codex and Claude Code. The new conversation uses the original workspace, preselects the target model, and includes a reference to the original conversation and the current text draft. Attachments stay in the original conversation. Choose **Cancel** to stay in the original conversation.
+Once the task is created, the execution tool menu disappears. You can still switch between models supported by the current tool. To use a different tool, start a new task.
 
 In Codex tasks using official OAuth, official GPT and third-party models share the same compatibility layer. On a switch, the executor clears encrypted reasoning or compaction state owned by the previous provider. If third-party history stores readable reasoning in `reasoning.content`, the request sent to official GPT promotes it to `summary_text` and clears the restricted `content` array. These changes apply only to the outgoing copy; the original thread history stays intact. Portable messages, tool results, and other context remain available, so switching models does not require a new conversation or a reference to the old one.
 
