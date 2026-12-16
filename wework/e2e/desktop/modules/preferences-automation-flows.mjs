@@ -175,6 +175,48 @@ async function ensureExperimentalFeaturesEnabled(control) {
   await setExperimentalFeaturesEnabled(control, true)
 }
 
+async function setRuntimeTokenMetricsEnabled(control, enabled) {
+  await control.command('navigate', 'body', { value: '/settings/general' })
+  await control.command('waitFor', '[data-testid="general-settings-page"]', {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  const toggleSelector = '[data-testid="general-runtime-token-metrics-toggle"]'
+  await waitForSnapshot(
+    control,
+    snapshot => snapshot.testIds.includes('general-runtime-token-metrics-toggle'),
+    'The runtime token metrics control did not mount'
+  )
+  await control.command('waitFor', '[data-testid="dsh-settings-loading"]', {
+    visible: false,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await control.command('scrollIntoView', toggleSelector, { visible: true })
+  await control.command('waitFor', toggleSelector, { visible: true })
+  if (
+    (await control.command('getAttribute', toggleSelector, { value: 'aria-checked' })) !==
+    String(enabled)
+  ) {
+    await control.command('click', toggleSelector)
+    await waitForAttribute(
+      control,
+      toggleSelector,
+      'aria-checked',
+      String(enabled),
+      `${enabled ? 'Enabling' : 'Disabling'} runtime token metrics was not persisted`
+    )
+  }
+  assert.equal(
+    JSON.parse(await control.command('getAppPreferences', 'body')).runtimeTokenMetricsEnabled,
+    enabled,
+    'The runtime token metrics preference did not reach desktop preferences'
+  )
+  await control.command('navigate', 'body', { value: '/' })
+}
+
+async function ensureRuntimeTokenMetricsEnabled(control) {
+  await setRuntimeTokenMetricsEnabled(control, true)
+}
+
 async function ensureExperimentalFeaturesDisabled(control) {
   await setExperimentalFeaturesEnabled(control, false)
 }
@@ -365,6 +407,8 @@ function installedMiniProgramPlugin(deviceId = 'local-device') {
 export {
   verifyInitialTelemetryConsent,
   declineInitialTelemetryConsent,
+  ensureRuntimeTokenMetricsEnabled,
+  setRuntimeTokenMetricsEnabled,
   ensureExperimentalFeaturesDisabled,
   ensureExperimentalFeaturesEnabled,
   verifySitesAccessConfiguration,

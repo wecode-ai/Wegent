@@ -445,6 +445,18 @@ export function createRuntimeTaskStreamHandlers(
       settledAssistantTurnIds.delete(oldestTurnId);
     }
   };
+  // Providers can start a turn under a provisional id and finish it under a
+  // canonical one. Both the start and the settlement of a turn must resolve to
+  // the same lifecycle id, otherwise the metrics turn never settles.
+  const resolveLifecycleTurnId = (
+    terminalTurnId: string,
+    allowProviderAlias: boolean,
+  ): string => {
+    if (unsettledAssistantTurnIds.has(terminalTurnId)) return terminalTurnId;
+    if (allowProviderAlias && unsettledAssistantTurnIds.size > 0)
+      return unsettledAssistantTurnIds.values().next().value ?? terminalTurnId;
+    return terminalTurnId;
+  };
   const settleAssistantTurn = (
     terminalTurnId: string,
     outcome: "succeeded" | "failed" | "cancelled",
@@ -578,6 +590,7 @@ export function createRuntimeTaskStreamHandlers(
         (!blocks || blocks.length === 0)
       ) {
         if (contextUsage) {
+          handlers.onAssistantUsageUpdated?.(identity.subtaskId, contextUsage);
           handlers.onContextUsageUpdated?.(contextUsage);
           return;
         }
@@ -590,6 +603,7 @@ export function createRuntimeTaskStreamHandlers(
         return;
       }
       if (contextUsage) {
+        handlers.onAssistantUsageUpdated?.(identity.subtaskId, contextUsage);
         handlers.onContextUsageUpdated?.(contextUsage);
       }
       if (payload.content || reasoningChunk) {
@@ -673,8 +687,15 @@ export function createRuntimeTaskStreamHandlers(
         hasFileChanges: Boolean(fileChanges),
         blockCount: blocks?.length ?? 0,
       });
-      startAssistantTurn(identity.subtaskId);
+      const allowProviderAlias = !payload.task?.executionState;
+      startAssistantTurn(
+        resolveLifecycleTurnId(identity.subtaskId, allowProviderAlias),
+      );
       if (payload.result.contextUsage) {
+        handlers.onAssistantUsageUpdated?.(
+          identity.subtaskId,
+          payload.result.contextUsage,
+        );
         handlers.onContextUsageUpdated?.(payload.result.contextUsage);
       }
       handlers.onMessageAction({
@@ -725,11 +746,7 @@ export function createRuntimeTaskStreamHandlers(
           new TextEncoder().encode(assistantText).byteLength,
         );
       }
-      settleAssistantTurn(
-        identity.subtaskId,
-        "succeeded",
-        !payload.task?.executionState,
-      );
+      settleAssistantTurn(identity.subtaskId, "succeeded", allowProviderAlias);
     },
     onChatError: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) {
@@ -832,13 +849,16 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       if (!block) return;
-      // A settled turn must not be reopened by a block that arrives late.
-      if (settledAssistantTurnIds.has(identity.subtaskId)) return;
-      startAssistantTurn(identity.subtaskId);
+      // A settled turn must not be reopened by a block that arrives late, but
+      // background terminals keep streaming blocks after the assistant turn
+      // completes, so those updates still have to reach the message layer.
+      const settled = settledAssistantTurnIds.has(identity.subtaskId);
+      if (!settled) startAssistantTurn(identity.subtaskId);
       if (
-        block.type === "thinking" ||
-        block.type === "text" ||
-        block.type === "tool"
+        !settled &&
+        (block.type === "thinking" ||
+          block.type === "text" ||
+          block.type === "tool")
       ) {
         rememberBlockKind(block.id, block.type);
         generationStarted(identity.subtaskId);
@@ -876,9 +896,11 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
-      // A settled turn must not be reopened by a block that arrives late.
-      if (settledAssistantTurnIds.has(identity.subtaskId)) return;
-      startAssistantTurn(identity.subtaskId);
+      // A settled turn must not be reopened by a block that arrives late, but
+      // background terminals keep streaming blocks after the assistant turn
+      // completes, so those updates still have to reach the message layer.
+      const settled = settledAssistantTurnIds.has(identity.subtaskId);
+      if (!settled) startAssistantTurn(identity.subtaskId);
       if (!snapshot && payload.content !== undefined) {
         const normalized = normalizeChatBlock(identity.subtaskId, {
           id: payload.blockId,
@@ -918,12 +940,14 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
-      recordBlockOutputDelta(
-        identity.subtaskId,
-        payload.blockId,
-        payload.contentDelta,
-      );
-      recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+      if (!settled) {
+        recordBlockOutputDelta(
+          identity.subtaskId,
+          payload.blockId,
+          payload.contentDelta,
+        );
+        recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+      }
       if (fileChanges) {
         rememberStreamedFileChanges(
           streamedFileChanges,

@@ -658,6 +658,35 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantSettled).toHaveBeenCalledWith('provisional-turn', 'succeeded')
   })
 
+  test('starts the lifecycle turn when a provider renames the completion', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantStart = vi.fn()
+    const onAssistantSettled = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantStart,
+      onAssistantSettled,
+    })
+
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'provisional-turn',
+      deviceId: 'device-1',
+    })
+    handlers.onChatDone?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'canonical-turn',
+      deviceId: 'device-1',
+      result: {},
+    })
+
+    expect(onAssistantStart.mock.calls).toEqual([['provisional-turn']])
+    expect(onAssistantSettled).toHaveBeenCalledWith('provisional-turn', 'succeeded')
+  })
+
   test('ignores a canonical start that arrives after its aliased turn settled', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
@@ -1817,7 +1846,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(output.text).toBe(toolInputDelta)
   })
 
-  test('ignores block events that arrive after the turn settled', () => {
+  test('keeps forwarding settled-turn block events without reopening metrics', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
       taskId: 'runtime-task-1',
@@ -1862,7 +1891,13 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
     expect(onAssistantStart).not.toHaveBeenCalled()
     expect(onAssistantOutputDelta).not.toHaveBeenCalled()
-    expect(actions).toHaveLength(0)
+    expect(actions.map(action => action.type)).toEqual(['block_created', 'block_updated'])
+    expect(actions[1]).toMatchObject({
+      type: 'block_updated',
+      subtaskId: 'turn-1',
+      blockId: 'text-2',
+      updates: { contentDelta: 'late' },
+    })
   })
 
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
