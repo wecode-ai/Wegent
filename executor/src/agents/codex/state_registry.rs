@@ -14,6 +14,9 @@ use super::{
 };
 
 pub(super) struct SharedCodexState {
+    // Native marketplace add/remove truncate config.toml in place. Only launches
+    // sharing this app-server Home need to wait for those edits.
+    native_config: Arc<tokio::sync::RwLock<()>>,
     shutdown_requested: Arc<AtomicBool>,
     inner: tokio::sync::Mutex<CodexAppServerSharedState>,
 }
@@ -21,9 +24,39 @@ pub(super) struct SharedCodexState {
 impl SharedCodexState {
     pub(super) fn new(state: CodexAppServerSharedState) -> SharedState {
         Arc::new(Self {
+            native_config: Arc::default(),
             shutdown_requested: Arc::clone(&state.executor_shutdown_requested),
             inner: tokio::sync::Mutex::new(state),
         })
+    }
+
+    pub(super) async fn begin_marketplace_edit(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+        self.wait_for_config(Arc::clone(&self.native_config).write_owned())
+            .await
+    }
+
+    pub(super) async fn config_snapshot(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, String> {
+        if let Ok(snapshot) = self.native_config.try_read() {
+            return Ok(snapshot);
+        }
+        self.wait_for_config(self.native_config.read()).await
+    }
+
+    async fn wait_for_config<T>(
+        &self,
+        lock: impl std::future::Future<Output = T>,
+    ) -> Result<T, String> {
+        super::with_rpc_timeout_or_shutdown(
+            "marketplace configuration",
+            super::codex_rpc_timeout_seconds(),
+            &self.shutdown_requested,
+            async { Ok(lock.await) },
+        )
+        .await
     }
 
     pub(super) async fn lock(&self) -> tokio::sync::MutexGuard<'_, CodexAppServerSharedState> {

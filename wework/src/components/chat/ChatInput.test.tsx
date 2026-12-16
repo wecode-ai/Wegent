@@ -205,6 +205,11 @@ function projectWorkControls(overrides: Partial<ProjectWorkControls> = {}): Proj
   }
 }
 
+async function openMessageSequence() {
+  await userEvent.click(screen.getByTestId('quick-phrase-button'))
+  await userEvent.click(screen.getByTestId('composer-message-sequence'))
+}
+
 describe('ChatInput', () => {
   beforeEach(async () => {
     await installDshUiTestContributions(
@@ -309,7 +314,7 @@ describe('ChatInput', () => {
           messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
         />
       )
-      fireEvent.click(screen.getByTestId('composer-message-sequence'))
+      await openMessageSequence()
       fireEvent.change(screen.getByTestId('sequence-files-1'), {
         target: { files: [existingFile] },
       })
@@ -384,7 +389,7 @@ describe('ChatInput', () => {
         }}
       />
     )
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     const editor = screen.getByTestId('sequence-content-1')
     await waitFor(() => expect(editor).toHaveFocus())
     const placeCaret = (element: HTMLElement, offset: number) => {
@@ -398,7 +403,7 @@ describe('ChatInput', () => {
     })
     fireEvent.click(screen.getByTestId('sequence-return'))
     expect(editor).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     const reopened = screen.getByTestId('sequence-content-1') as HTMLElement & { value: string }
     await waitFor(() => expect(reopened).toHaveFocus())
     act(() => placeCaret(reopened, 2))
@@ -409,7 +414,7 @@ describe('ChatInput', () => {
     expect(window.getSelection()!.focusOffset).toBe(2)
   })
 
-  test('integrates work-item context and goal into the composer without a separate card', () => {
+  test('integrates work-item context and goal into the composer without a separate card', async () => {
     const goal: RuntimeGoal = {
       threadId: 'thread-1',
       objective: '完成工作项验收',
@@ -455,9 +460,10 @@ describe('ChatInput', () => {
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
     rerender(<ChatInput {...props} allowContextHeaderCollapse />)
     expect(composer).toHaveAttribute('data-short-collapse', 'true')
-    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
+    expect(composer).toContainElement(screen.getByTestId('quick-phrase-button'))
+    expect(screen.queryByTestId('composer-message-sequence')).not.toBeInTheDocument()
     expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
@@ -1233,7 +1239,21 @@ describe('ChatInput', () => {
         },
       },
     }
-    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />)
+    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />, {
+      wrapper: ({ children }) => (
+        <AppPreferencesContext.Provider
+          value={{
+            loaded: true,
+            preferences: {
+              ...defaultAppPreferences,
+              quickPhrases: [{ id: 'saved', title: 'Saved', steps: [delivered, pending] }],
+            },
+          }}
+        >
+          {children}
+        </AppPreferencesContext.Provider>
+      ),
+    })
 
     expect(screen.getByTestId('composer-message-sequence-queue')).toHaveTextContent(pending.content)
     expect(screen.queryByTestId('conversation-queue-row-first')).not.toBeInTheDocument()
@@ -1252,6 +1272,14 @@ describe('ChatInput', () => {
 
     rerender(<ChatInput {...props} />)
     expect(screen.getByTestId('chat-message-input')).toHaveValue(props.value)
+    await userEvent.click(screen.getByTestId('queue-more-button-second'))
+    await userEvent.click(screen.getByTestId('queue-edit-button-second'))
+    await userEvent.click(screen.getByTestId('quick-phrase-button'))
+    expect(screen.queryByTestId('composer-message-sequence')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('quick-phrase-option-saved'))
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(pending.content)
+    await userEvent.click(screen.getByTestId('cancel-sequence-composer-edit'))
+    expect(screen.getByTestId('sequence-content-1')).toHaveValue(delivered.content)
   })
 
   test('renders queued messages and guidance controls above the composer', async () => {
@@ -2384,8 +2412,9 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
     expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT-6 Luna Extra High')
-    expect(screen.getByTestId('model-simple-header')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('GPT-6 Luna')
+    expect(screen.getByTestId('model-simple-header')).not.toHaveTextContent('Extra High')
+    expect(screen.getByTestId('model-control-reasoning-slider')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-control-reasoning-track')).toHaveAttribute(
       'aria-valuetext',
       'Extra High'

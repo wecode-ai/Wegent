@@ -2265,6 +2265,15 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+          // Surface wall time and thread CPU together without changing the wall-time gate.
+          for (const { status, task } of singleTaskTrace?.result?.turnTasks ?? []) {
+            if (!task || task.dur < limits.maxTurnUpdateLongTaskMs * 1000) continue
+            console.warn('[renderer-profile] Long turn update', {
+              status,
+              wallMs: task.dur / 1000,
+              threadCpuMs: Number.isFinite(task.tdur) ? task.tdur / 1000 : null,
+            })
+          }
         }
         const idleCpuExceeded = measurements.idleCpuPercent >= limits.idleCpuPercent
         const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
@@ -2344,6 +2353,8 @@ export function createDesktopScenario({
           if (enforceBudgets && verificationFailed && !reportWritten) {
             await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
               incomplete: true,
+              // Preserve completed CPU counters when a later workload fails.
+              idleCpuWindow,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               concurrentTrace: concurrentTrace?.result,

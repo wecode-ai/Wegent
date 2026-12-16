@@ -55,6 +55,9 @@ export function measureResourceUsage(before, after) {
   }
   const previous = totalsByDigest(before.mysql.digests)
   const digests = []
+  // MySQL versions differ in which prepared statement events appear in the digest table.
+  // This breakdown is diagnostic only. All events still contribute to the budget.
+  const prepared = { prepare: 0, execute: 0, deallocate: 0, rowsExamined: 0 }
   for (const row of totalsByDigest(after.mysql.digests).values()) {
     const old = previous.get(row.digest)
     const statements = increment(old?.statements ?? 0, row.statements, `COUNT_STAR ${row.digest}`)
@@ -64,6 +67,13 @@ export function measureResourceUsage(before, after) {
       `SUM_ROWS_EXAMINED ${row.digest}`
     )
     if (statements || rowsExamined) {
+      const pattern = row.statementPattern
+      if (pattern?.startsWith('PREPARE ')) prepared.prepare += statements
+      else if (pattern?.startsWith('DEALLOCATE ')) prepared.deallocate += statements
+      else if (pattern?.startsWith('EXECUTE ')) {
+        prepared.execute += statements
+        prepared.rowsExamined += rowsExamined
+      }
       digests.push({
         digest: row.digest,
         statementPattern: row.statementPattern,
@@ -94,6 +104,7 @@ export function measureResourceUsage(before, after) {
     if (count) commands[command] = count
   }
   return {
+    mysqlPreparedStatementDigests: prepared,
     mysqlStatements: digests.reduce((total, row) => total + row.statements, 0),
     mysqlRowsExamined: digests.reduce((total, row) => total + row.rowsExamined, 0),
     redisCommands: Object.values(commands).reduce((total, count) => total + count, 0),

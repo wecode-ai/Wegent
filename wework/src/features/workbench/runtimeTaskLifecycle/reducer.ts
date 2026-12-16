@@ -32,7 +32,12 @@ function reduceNativeSnapshot(
     sameIdleTurn && (state.turnPhase === 'submitting' || state.turnPhase === 'awaiting')
   return {
     ...state,
-    address: mergeAddress(state.address, event.address),
+    // Keep the first snapshot detached from its caller. Subsequent turn events
+    // reuse the indexed address without rewriting the active-turn and task ID indexes.
+    address:
+      previous && state.address === event.address
+        ? state.address
+        : mergeAddress(state.address, event.address),
     task: state.task ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task) : event.task,
     executionPhase: pendingAdmission ? state.executionPhase : execution.phase,
     turnPhase: pendingAdmission

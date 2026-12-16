@@ -610,7 +610,12 @@ class RealCloudEnvironment {
       )
     )
 
-    const backendRsBinary = await resolveBackendRsBinary()
+    await this.startRustGateway(rustLogDirectory)
+  }
+
+  async startRustGateway(rustLogDirectory = join(resultDir, 'backend-rs-logs')) {
+    await mkdir(rustLogDirectory, { recursive: true })
+    const backendRsBinary = (this.backendRsBinary ??= await resolveBackendRsBinary())
     this.rustBackend = spawn(backendRsBinary, [], {
       cwd: join(repoDir, 'backend-rs'),
       env: {
@@ -645,6 +650,11 @@ class RealCloudEnvironment {
     )
   }
 
+  async stopRustGateway() {
+    await stopProcessGroup(this.rustBackend)
+    this.rustBackend = null
+  }
+
   async configurePublicSandboxRestart() {
     assert.ok(this.usePublicSandboxController)
     const response = await fetch(
@@ -659,9 +669,8 @@ class RealCloudEnvironment {
   }
 
   async stopBackend() {
-    await stopProcessGroup(this.rustBackend)
+    await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
-    this.rustBackend = null
     this.pythonBackend = null
   }
 
@@ -675,11 +684,11 @@ class RealCloudEnvironment {
         // MySQL bug 35239372 exposes discarded digest slots through this index.
         sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
                      SUM_ROWS_EXAMINED AS rowsExamined, SUM_SELECT_SCAN AS firstTableFullScans,
-                     FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
+                     FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen, NULL AS serverVersion
               FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
-              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL
+              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL, VERSION()
               FROM performance_schema.global_status
               WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
                 AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
@@ -702,6 +711,7 @@ class RealCloudEnvironment {
     return {
       mysql: {
         processId: this.mysql.pid,
+        serverVersion: status.serverVersion,
         lost: Number(status.statements),
         digests: rows
           .filter(row => row.digest !== null)

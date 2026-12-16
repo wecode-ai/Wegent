@@ -154,6 +154,7 @@ export interface RuntimeDeviceWorkspace {
   label?: string | null
   workspaceSource?: 'local' | 'remote' | string | null
   remoteHostId?: string | null
+  remoteAccountScope?: string | null
   repoUrl?: string | null
   repoRootFingerprint?: string | null
   mapped?: boolean
