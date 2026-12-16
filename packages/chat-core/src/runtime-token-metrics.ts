@@ -177,14 +177,25 @@ function displaySignature(snapshot: RuntimeTokenMetricsSnapshot): string {
 }
 
 function formatDisplayPercent(value: number | null): string {
-  if (value === null || !Number.isFinite(value) || value < 0) return "empty";
+  const formatted = formatCacheHitPercent(value);
+  return formatted === null ? "empty" : formatted;
+}
+
+/**
+ * Formats a cache-hit percentage for display. Only a true full hit reads as
+ * 100%, so a near-total hit keeps showing the remaining uncached share.
+ */
+export function formatCacheHitPercent(value: number | null): string | null {
+  if (value === null || !Number.isFinite(value) || value < 0) return null;
   if (value >= 100) return "100";
   for (let decimals = 0; decimals < 3; decimals += 1) {
     const factor = 10 ** decimals;
     const rounded = Math.round(value * factor) / factor;
     if (rounded < 100) return rounded.toFixed(decimals);
   }
-  return value.toFixed(3).replace(/\.?0+$/, "");
+  // Rounding to three decimals must not invent a full hit, so truncate
+  // the remaining fraction instead of rounding it up to 100.
+  return (Math.floor(value * 1000) / 1000).toFixed(3).replace(/\.?0+$/, "");
 }
 
 function clearPublishTimer(taskKey: string): void {
@@ -202,7 +213,10 @@ function publishNow(
 ): void {
   const taskKey = runtimeTokenMetricsKey(identity.address);
   clearPublishTimer(taskKey);
-  if (!hasListeners(taskKey)) return;
+  // A settled snapshot outlives the component that produced it. Visibility
+  // changes unmount the indicator without settling the turn, and the final
+  // value must still be there when it remounts.
+  if (!hasListeners(taskKey) && phase !== "settled") return;
   publish(taskKey, buildSnapshot(turn, phase, now));
   turn.lastPublishAt = now;
 }

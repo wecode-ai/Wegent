@@ -62,7 +62,6 @@ import {
 export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
 const MAX_TRACKED_STREAM_BLOCKS = 64;
-const MAX_TOOL_ARGUMENT_DELTA_CHARS = 4_096;
 
 export type RuntimePaneMessageAction = WorkbenchMessageAction<
   Attachment,
@@ -405,9 +404,10 @@ export function createRuntimeTaskStreamHandlers(
   ) => {
     if (!toolInputDelta) return;
     handlers.onAssistantOutputDelta?.(subtaskId, {
-      text: "x".repeat(
-        Math.min(toolInputDelta.length, MAX_TOOL_ARGUMENT_DELTA_CHARS),
-      ),
+      // estimateTextTokens samples a bounded slice, so handing it the full
+      // delta keeps large tool arguments from under-counting the output speed
+      // without allocating a copy of the argument.
+      text: toolInputDelta,
       reasoning: "",
       contentMode: "delta",
     });
@@ -832,8 +832,9 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       if (!block) return;
-      startAssistantTurn(identity.subtaskId);
+      // A settled turn must not be reopened by a block that arrives late.
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
+      startAssistantTurn(identity.subtaskId);
       if (
         block.type === "thinking" ||
         block.type === "text" ||
@@ -875,8 +876,9 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
-      startAssistantTurn(identity.subtaskId);
+      // A settled turn must not be reopened by a block that arrives late.
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
+      startAssistantTurn(identity.subtaskId);
       if (!snapshot && payload.content !== undefined) {
         const normalized = normalizeChatBlock(identity.subtaskId, {
           id: payload.blockId,

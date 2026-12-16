@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   beginRuntimeTokenMetrics,
+  formatCacheHitPercent,
   clearRuntimeTokenMetrics,
   clearRuntimeTokenMetricsForTests,
   getRuntimeTokenMetrics,
@@ -334,6 +335,40 @@ describe("runtime token metrics", () => {
     expect(getRuntimeTokenMetrics(address)).toBeNull();
     stop();
   });
+
+  test("keeps the settled snapshot when no indicator is listening", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "streamed text", reasoning: "" },
+      100,
+    );
+    recordRuntimeTokenUsage(identity, usage({ input: 100, cached: 50 }), 200);
+    stop();
+    settleRuntimeTokenMetrics(identity, 300);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      turnId: "turn-1",
+      phase: "settled",
+      cacheHitPercent: 50,
+    });
+  });
+
+  test.each([
+    [99.06, "99"],
+    [99.5, "99.5"],
+    [99.995, "99.995"],
+    [99.999996, "99.999"],
+    [100, "100"],
+    [null, null],
+  ])(
+    "formats %s%% cache hits without rounding to a false 100%%",
+    (value, label) => {
+      expect(formatCacheHitPercent(value)).toBe(label);
+    },
+  );
 
   test("does not collect when the preference is disabled", () => {
     setRuntimeTokenMetricsCollectionEnabled(false);

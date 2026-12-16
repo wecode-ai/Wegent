@@ -1785,10 +1785,84 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
 
     expect(onAssistantOutputDelta).toHaveBeenCalledWith('turn-1', {
-      text: 'xxxxx',
+      text: ' test',
       reasoning: '',
       contentMode: 'delta',
     })
+  })
+
+  test('forwards large tool argument deltas in full for speed estimation', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantOutputDelta,
+    })
+    const toolInputDelta = '+'.repeat(20_000)
+
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      toolInputDelta,
+      status: 'generating_arguments',
+    })
+
+    const [, output] = onAssistantOutputDelta.mock.calls[0]
+    expect(output.text).toHaveLength(toolInputDelta.length)
+    expect(output.text).toBe(toolInputDelta)
+  })
+
+  test('ignores block events that arrive after the turn settled', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantStart = vi.fn()
+    const onAssistantOutputDelta = vi.fn()
+    const actions: RuntimePaneMessageAction[] = []
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: action => actions.push(action),
+      onAssistantStart,
+      onAssistantOutputDelta,
+    })
+
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+    })
+    handlers.onChatDone?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      result: { value: 'done' },
+    })
+    onAssistantStart.mockClear()
+    actions.length = 0
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'text-2', type: 'text', content: 'late', status: 'streaming' },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'text-2',
+      contentDelta: 'late',
+      status: 'streaming',
+    })
+
+    expect(onAssistantStart).not.toHaveBeenCalled()
+    expect(onAssistantOutputDelta).not.toHaveBeenCalled()
+    expect(actions).toHaveLength(0)
   })
 
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {

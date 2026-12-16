@@ -1,4 +1,7 @@
-import type { RuntimeTokenMetricsSnapshot } from "@wegent/chat-core/runtime-token-metrics";
+import {
+  formatCacheHitPercent,
+  type RuntimeTokenMetricsSnapshot,
+} from "@wegent/chat-core/runtime-token-metrics";
 import { controlPopup } from "../controls/recipes";
 import { Popover, PopoverContent, PopoverTrigger } from "../controls/Popover";
 import type { CollaborationTranslate } from "../i18n";
@@ -18,7 +21,7 @@ export function RuntimeTokenMetricsIndicator({
 }: RuntimeTokenMetricsIndicatorProps) {
   const portalTheme = useCollaborationPortalTheme();
   const speed = formatSpeed(snapshot.tokensPerSecond);
-  const cacheHit = formatPercent(snapshot.cacheHitPercent);
+  const cacheHit = formatCacheHitPercent(snapshot.cacheHitPercent);
   const speedWaiting =
     snapshot.phase === "streaming" && !snapshot.outputStarted;
   const speedMeasuring =
@@ -170,17 +173,6 @@ export function RuntimeTokenMetricsIndicator({
 function formatSpeed(value: number | null): string | null {
   if (value === null || !Number.isFinite(value) || value < 0) return null;
   return value < 10 ? value.toFixed(1) : String(Math.round(value));
-}
-
-function formatPercent(value: number | null): string | null {
-  if (value === null || !Number.isFinite(value) || value < 0) return null;
-  if (value >= 100) return "100";
-  for (let decimals = 0; decimals < 3; decimals += 1) {
-    const factor = 10 ** decimals;
-    const rounded = Math.round(value * factor) / factor;
-    if (rounded < 100) return rounded.toFixed(decimals);
-  }
-  return value.toFixed(3).replace(/\.?0+$/, "");
 }
 
 function formatTokens(value: number | null): string {

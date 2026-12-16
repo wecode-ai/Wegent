@@ -203,4 +203,66 @@ describe("token usage identity", () => {
       }),
     );
   });
+
+  it("forwards snake_case usage fields and nested response usage", () => {
+    const breakdown = {
+      total_tokens: 120,
+      input_tokens: 100,
+      cached_input_tokens: 80,
+      output_tokens: 20,
+      reasoning_output_tokens: 0,
+    };
+
+    for (const payload of [
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          subtask_id: "2",
+          turn_id: "turn-1",
+          token_usage: {
+            total: breakdown,
+            last: breakdown,
+            model_context_window: 100_000,
+          },
+        },
+      },
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          subtask_id: "2",
+          turn_id: "turn-1",
+          response: {
+            token_usage: {
+              total: breakdown,
+              last: breakdown,
+              model_context_window: 100_000,
+            },
+          },
+        },
+      },
+    ]) {
+      const onChatChunk = vi.fn();
+      emitResponseApiEvent(
+        { onChatChunk },
+        "thread/tokenUsage/updated",
+        payload,
+        createResponseApiStreamState(),
+      );
+
+      expect(onChatChunk).toHaveBeenCalledTimes(1);
+      expect(onChatChunk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subtaskId: "2",
+          turnId: "turn-1",
+          result: expect.objectContaining({
+            contextUsage: expect.objectContaining({
+              modelContextWindow: 100_000,
+            }),
+          }),
+        }),
+      );
+    }
+  });
 });

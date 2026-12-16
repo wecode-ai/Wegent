@@ -135,7 +135,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [MemberSearchPicker](../../../wework/src/stories/MemberSearchPicker.stories.tsx)               | 生产组件与适用状态                                                       |
 | [MenuPrimitives](../../../wework/src/stories/MenuPrimitives.stories.tsx)                       | 生产组件与适用状态                                                       |
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | 生产组件与适用状态                                                       |
-| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 生产组件与适用状态                                                       |
+| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 模型选择、推理滑杆及支持模型的 ∞ 持续模式。在 Persistent Mode 示例中先打开演示开关，再从 Ultra 直接右拖观察 ∞ 填充。填满后松手，向左拖动 ∞ 试选普通档位。选中持续模式后可演示运行计时和休眠倒计时 |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | 浮层箭头、快捷键、上下文菜单、数据菜单                                   |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | 生产组件与适用状态                                                       |
 | [Popover](../../../wework/src/stories/Popover.stories.tsx)                                     | 生产组件与适用状态                                                       |

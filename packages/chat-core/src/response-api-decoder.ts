@@ -132,7 +132,10 @@ export function eventBase(
 ) {
   return {
     taskId: idField(payload, "taskId") ?? idField(data, "taskId"),
-    subtaskId: idField(payload, "subtaskId") ?? idField(data, "subtaskId"),
+    subtaskId:
+      idField(payload, "subtaskId") ??
+      idField(data, "subtaskId") ??
+      idField(data, "subtask_id"),
     clientUserMessageId:
       idField(payload, "clientUserMessageId") ??
       idField(payload, "client_user_message_id") ??
