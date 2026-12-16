@@ -637,7 +637,7 @@ class TestSandboxManager:
         mock_redis_client.hget.return_value = None
         call_order = []
 
-        async def start_container(sandbox, *, lease=None):
+        async def start_container(sandbox, *, lease=None, reservation=None):
             sandbox.set_running("http://sandbox.example:8080")
             return skill_error
 
@@ -681,7 +681,7 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
 
-        async def start_container(sandbox, *, lease=None):
+        async def start_container(sandbox, *, lease=None, reservation=None):
             sandbox.set_running("http://sandbox.example:8080")
 
         mocker.patch.object(
@@ -725,7 +725,7 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
 
-        async def start_container(sandbox, *, lease=None):
+        async def start_container(sandbox, *, lease=None, reservation=None):
             sandbox.set_running("http://sandbox.example:8080")
             return skill_error
 
@@ -785,7 +785,7 @@ class TestSandboxManager:
         container_running = False
         runtime_names = []
 
-        async def start_container(sandbox, *, lease=None):
+        async def start_container(sandbox, *, lease=None, reservation=None):
             nonlocal container_running
             assert not container_running
             container_running = True
@@ -907,7 +907,7 @@ class TestSandboxManager:
             saved.append(copy.deepcopy(sandbox))
             return True
 
-        async def start(sandbox, *, lease=None):
+        async def start(sandbox, *, lease=None, reservation=None):
             nonlocal lifecycle
             lifecycle = lease
             sandbox.container_name = "actual-runtime-name"
@@ -1129,7 +1129,7 @@ class TestSandboxManager:
         start_entered = asyncio.Event()
         release_start = asyncio.Event()
 
-        async def start_sandbox(sandbox, *, lease=None):
+        async def start_sandbox(sandbox, *, lease=None, reservation=None):
             nonlocal start_count
             start_count += 1
             start_entered.set()
@@ -1224,7 +1224,7 @@ class TestSandboxManager:
         started = asyncio.Event()
         finish = asyncio.Event()
 
-        async def start_container(sandbox, *, lease=None):
+        async def start_container(sandbox, *, lease=None, reservation=None):
             started.set()
             await finish.wait()
             return "Container unavailable"
@@ -1332,7 +1332,7 @@ class TestSandboxManager:
         assert task["bot"][0]["skill_refs"] == resolved.skill_refs
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("storage_failure", [None, "session", "skills"])
+    @pytest.mark.parametrize("storage_failure", [None, "session", "identity", "skills"])
     async def test_cold_sandbox_confirms_running_and_skill_state(
         self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, storage_failure
     ):
@@ -1376,6 +1376,13 @@ class TestSandboxManager:
             "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
             return_value=executor,
         )
+        writes = []
+
+        def save_state(sandbox, **kwargs):
+            writes.append((sandbox.status, sandbox.container_name))
+            index = {"session": 1, "identity": 2, "skills": 3}.get(storage_failure)
+            return len(writes) != index
+
         mocker.patch.object(
             manager,
             "_wait_for_container_ready",
@@ -1398,7 +1405,7 @@ class TestSandboxManager:
         save = mocker.patch.object(
             manager._repository,
             "save_sandbox",
-            side_effect=[storage_failure != "session", storage_failure != "skills"],
+            side_effect=save_state,
         )
         mocker.patch(
             "executor_manager.services.sandbox.manager.Sandbox.create",
@@ -1420,6 +1427,12 @@ class TestSandboxManager:
             bind.assert_not_awaited()
             sync.assert_not_awaited()
             executor.submit_executor.assert_not_called()
+            return
+        assert writes[1] == (SandboxStatus.PENDING, "cold-sandbox")
+        if storage_failure == "identity":
+            assert error
+            bind.assert_not_awaited()
+            sync.assert_not_awaited()
             return
         assert sample_sandbox.status == SandboxStatus.RUNNING
         assert sample_sandbox.metadata["heartbeat_monitoring"] == "active"

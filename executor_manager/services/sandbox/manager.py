@@ -556,7 +556,9 @@ class SandboxManager(metaclass=SingletonMeta):
         reservation = replace(sandbox)
 
         try:
-            error = await self._start_sandbox_container(sandbox, lease=lease)
+            error = await self._start_sandbox_container(
+                sandbox, lease=lease, reservation=reservation
+            )
         except Exception as e:
             error = f"Failed to start container: {e}"
             logger.exception("[SandboxManager] %s", error)
@@ -643,7 +645,11 @@ class SandboxManager(metaclass=SingletonMeta):
         return sandbox, error
 
     async def _start_sandbox_container(
-        self, sandbox: Sandbox, *, lease: _TaskLifecycleLease | None = None
+        self,
+        sandbox: Sandbox,
+        *,
+        lease: _TaskLifecycleLease | None = None,
+        reservation: Sandbox | None = None,
     ) -> Optional[str]:
         """Start the container for a sandbox.
 
@@ -697,6 +703,24 @@ class SandboxManager(metaclass=SingletonMeta):
         if executor_namespace:
             sandbox.executor_namespace = executor_namespace
             sandbox.metadata["executor_namespace"] = executor_namespace
+
+        if (
+            lease is not None
+            and reservation is not None
+            and (
+                sandbox.container_name != reservation.container_name
+                or sandbox.executor_namespace != reservation.executor_namespace
+            )
+        ):
+            # Publish the submitted identity while the sandbox is still pending.
+            if not self._repository.save_sandbox(
+                sandbox,
+                lease_owner=(lease.lock_name, lease.owner_token),
+                previous_runtime=reservation,
+            ):
+                lease.lost.set()
+                return SANDBOX_LIFECYCLE_LOCK_LOST
+            reservation.container_name = sandbox.container_name
 
         # Wait for container to be ready and get base_url
         base_url = await self._wait_for_container_ready(executor, container_name)
@@ -2774,7 +2798,8 @@ class SandboxManager(metaclass=SingletonMeta):
         is older than the configured TTL.
         """
         lock = get_distributed_lock()
-        if not lock.acquire("sandbox_gc", expire_seconds=300):
+        owner = lock.acquire_owned("sandbox_gc", expire_seconds=300)
+        if owner is None:
             logger.info(
                 "[SandboxManager] Sandbox GC already running on another instance, skipping"
             )
@@ -2794,7 +2819,12 @@ class SandboxManager(metaclass=SingletonMeta):
                 f"[SandboxManager] Found {len(expired_task_ids)} expired sandboxes to clean up"
             )
 
+            renew_at = time.monotonic() + 60
             for task_id_str in expired_task_ids:
+                if time.monotonic() >= renew_at:
+                    if not lock.renew_owned("sandbox_gc", owner, expire_seconds=300):
+                        return
+                    renew_at = time.monotonic() + 60
                 try:
                     await self._terminate_expired_sandbox(task_id_str)
                 except Exception as e:
@@ -2802,7 +2832,7 @@ class SandboxManager(metaclass=SingletonMeta):
                         f"[SandboxManager] Failed to terminate expired sandbox {task_id_str}: {e}"
                     )
         finally:
-            lock.release("sandbox_gc")
+            lock.release_owned("sandbox_gc", owner)
 
 
 def get_sandbox_manager() -> SandboxManager:
