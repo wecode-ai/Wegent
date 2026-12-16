@@ -6,6 +6,8 @@ sidebar_position: 6
 
 The built-in browser opens in the right workspace so you can inspect websites, verify local applications, and provide page context to AI.
 
+When the right workspace is empty, type a URL or search term in the address bar above the shortcuts and press `Enter`. To open a blank browser tab, click the shortcut at the right end of the address bar or press `⌘T` on macOS or `Ctrl+T` on Windows and Linux.
+
 Open the new-tab menu, choose **Browser**, and enter an `http`, `https`, or `file://` address, or a local absolute path. The current page remains loaded when you switch to file or review tabs. `file://` addresses and paths such as `/Users/.../file.html` are useful for previewing local HTML, PDF, image, and text files, and they can also open local folders. Markdown and extensionless text files also render as text. Folders render as read-only index pages where you can enter child folders or open files. When a local file cannot be previewed, Wework cancels the local-file download and shows a short toast.
 
 You can keep multiple task tabs open at the top, and each task owns an independent built-in browser page. After you switch to another task, the previous task's browser keeps running while hidden. AI in that task can continue opening, waiting for, and inspecting pages, and the latest page state appears when you switch back. Browser pages are not shared across tasks. The right workspace currently provides one browser tab per task; it does not provide a browser-internal tab strip.

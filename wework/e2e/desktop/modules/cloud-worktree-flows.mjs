@@ -158,6 +158,26 @@ async function selectExecutionMode(control, mode, ref = null) {
   await control.command('waitFor', '[data-testid="project-worktree-branch-menu"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="project-worktree-branch-option"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const [triggerMetrics] = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-worktree-branch-button"]')
+  )
+  const [menuMetrics] = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-worktree-branch-menu"]', {
+      value: JSON.stringify({ attributeNames: ['data-side'] }),
+    })
+  )
+  assert.equal(
+    menuMetrics?.attributes?.['data-side'],
+    'top',
+    `Expected worktree branch menu to open above the composer, got ${JSON.stringify(menuMetrics)}`
+  )
+  assert.ok(
+    menuMetrics.bottom <= triggerMetrics.top,
+    `Expected worktree branch menu bottom (${menuMetrics.bottom}) to stay above trigger top (${triggerMetrics.top})`
+  )
   await control.command('fill', '[data-testid="project-worktree-branch-search-input"]', {
     value: ref,
   })
