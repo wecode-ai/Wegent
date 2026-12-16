@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementBadge } from './AgreementCenter'
 import {
   Bot,
   ChevronRight,
@@ -114,6 +115,7 @@ function NavigationLink({
     >
       <Icon aria-hidden="true" />
       <span className="truncate">{label}</span>
+      {view === 'agents' && <AgreementBadge />}
     </Button>
   )
 }

@@ -1539,3 +1539,7 @@ path = "/api/v1/cloud-projects/:project_id/workbench-links/:issue_id"
 [[routes]]
 methods = ["GET", "POST"]
 path = "/api/v1/smart-apps/project-releases"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/agent-project-agreements"

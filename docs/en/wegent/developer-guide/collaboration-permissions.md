@@ -456,6 +456,14 @@ In the Agent catalog, `can_delegate` and `can_maintain` reflect personal grants.
 
 Personal Runtime checks the grant and execution dependencies on creation and continuation. Recipients delegate under their own identity and supply any resources the agent does not offer. Execution carries member roles, instructions and exclusive resource restrictions. It inherits no owner credentials, MCP settings, plugins or skills. Project dispatch still checks project and Issue access, Agent resource authorization, an enabled binding and device authority. Revoking a Team workspace share invalidates the corresponding project bindings even when a user retains maintenance access through a Wegent group.
 
+#### Agent project invitations
+
+GET/POST `/api/v1/agent-project-agreements` require a user session. Owners version their approval policy and offered resources. Requesters need both project management and agent use rights. The server resolves selected resources from that policy. The Team lock serializes writes and only one agreement is current per pair. Reading, requesting, declining and withdrawing grant no access.
+
+The unique Team/project relationship in `resource_members` uses the separate `AgentProjectInvitation` type and grants no access. In `kinds`, `AgentProjectPolicy` holds the policy and `AgentProjectTerms` holds the terms and read state of each proposal. Resubmitting replaces the active terms so an earlier decision cannot approve a revised proposal.
+
+Manual and automatic acceptance share a transaction that checks current requester, owner and resource authority, then writes the project Team grant, enabled binding and selected child offers. The owner can inspect and leave without project content access. Departure revokes project authority and requests cancellation. Withdrawal or rejection cannot clear the next approval requirement. CP04, CP09–CP13, CP15 and CP16 are unchanged. The desktop collaboration-personal-issues scenario covers both parties.
+
 #### Runtime resources per grant
 
 Before creation, Rust lists resources for the selected save location through `GET /api/v1/collaboration-agents/resource-options`. For a saved agent, `GET resource-options` uses the Team’s actual namespace and `GET project-options` lists eligible bound projects. Listing an option confers no authority.

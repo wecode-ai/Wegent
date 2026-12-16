@@ -481,6 +481,23 @@ export function createSharedWorkspaceHttpApi(
     },
     resources: {
       agentAccess: {
+        agreements: {
+          count: () => transport.get('/v1/agent-project-agreements?view=count'),
+          policy: (team, project) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
+            view: project ? 'terms':'policy', team:String(team), ...(project ? {project}:{}),
+          })),
+          list: (view,team,project,before) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
+            view, ...(team ? {team:String(team)}:{}), ...(project ? {project}:{}), ...(before ? {before}:{}),
+          })),
+          async change(body) {
+            const result = await transport.post<{ status?: string }>('/v1/agent-project-agreements', body)
+            if (result.status === 'accepted' || result.status === 'left') {
+              invalidateAgents('project' in body ? body.project : undefined)
+              if (body.action === 'accept') cache.invalidate('/v1/cloud-projects/')
+            }
+            return result
+          },
+        },
         resourceOptions(teamId, signal, namespace = 'default') {
           const path =
             teamId === undefined

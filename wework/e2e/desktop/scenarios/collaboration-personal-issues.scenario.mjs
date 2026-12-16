@@ -199,6 +199,7 @@ export function createDesktopScenario({
         },
       })
       await verifyRecipientStory(control, {
+        project,
         story: actors.recipientStory,
         deviceEnvironment,
         request,

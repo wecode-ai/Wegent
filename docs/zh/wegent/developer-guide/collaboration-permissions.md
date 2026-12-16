@@ -439,6 +439,14 @@ Rust 在 `/api/v1/collaboration-agents/{team_id}` 下校验以下操作。
 
 个人 Runtime 在创建和续聊时复查授权及执行依赖。受权用户以自己的身份发起委托，未获提供的资源需自行准备。执行请求保留成员职责、指令和独占资源限制，不继承所有者的凭据、MCP 配置、插件或技能。项目派发继续检查项目和 Issue 权限、智能体资源授权、启用绑定及设备授权。即使用户仍通过 Wegent 组获得维护权，撤销 Team 空间共享也会使相应项目绑定失效。
 
+#### 智能体项目邀请
+
+GET/POST `/api/v1/agent-project-agreements` 使用登录会话。所有者通过版本化规则选择可提供的资源和是否需要人工审批。项目管理者必须同时持有智能体使用权。后端从当前规则解析请求中勾选的资源，拒绝客户端指定替代资源。Team 行串行化并发写入。每个智能体与项目只有一条当前记录。已读、待确认、拒绝和撤回均不建立绑定。
+
+邀请关系使用 `resource_members` 中独立的 `AgentProjectInvitation` 类型，同一智能体和项目共用一条关系。它不授予使用权。`kinds` 中的 `AgentProjectPolicy` 保存规则，`AgentProjectTerms` 按申请保存条款和已读状态。重新申请会替换当前条款，旧编号不能审批新申请。
+
+手动接受与自动签约共用同一事务。复查发起人项目管理权、智能体授权、所有者和资源有效性，写入项目 Team 授权、启用绑定及明确选择的项目资源子授权。所有者无需读取项目内容即可查阅邀请和退出。退出撤销对应授权并触发执行取消。该项目后续的撤回或拒绝不会清除重新审批要求。CP04、CP09–CP13、CP15 和 CP16 保持不变。桌面 collaboration-personal-issues 场景覆盖两侧流程。
+
 #### 按授权对象提供运行资源
 
 Rust 在创建前通过 `GET /api/v1/collaboration-agents/resource-options` 按保存位置查询资源。创建后由 `GET resource-options` 读取 Team 的实际命名空间，`GET project-options` 查询可选的已绑定项目。选项列表不构成授权。
