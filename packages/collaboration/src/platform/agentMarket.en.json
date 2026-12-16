@@ -39,6 +39,7 @@
   "allMatches": "See matches across all categories ({{count}})",
   "resetSearch": "Show all agents",
   "matchCount": "Matches ({{count}})",
+  "completed": "Completed in 30 days · {{count}}",
   "showMore": "View all {{count}}",
   "unnamed": "Untitled agent",
   "createdBy": "Created by {{name}}",

@@ -27,7 +27,8 @@ const getInitialWidth = (
   storageKey: string,
   defaultWidth: number,
   minWidth: number,
-  maxWidth: number
+  maxWidth: number,
+  clamp: boolean
 ): number => {
   if (typeof window === 'undefined') return defaultWidth
   let savedWidth: string | null
@@ -38,6 +39,8 @@ const getInitialWidth = (
   }
   if (savedWidth) {
     const width = Math.round(Number(savedWidth))
+    if (clamp && Number.isFinite(width) && width > 0)
+      return Math.max(minWidth, Math.min(maxWidth, width))
     if (width >= minWidth && width <= maxWidth) {
       return width
     }
@@ -51,6 +54,7 @@ interface ResizableSidebarProps {
   maxWidth?: number
   defaultWidth?: number
   storageKey?: string
+  projectLayout?: boolean
   flush?: boolean
   isCollapsed?: boolean
   onToggleCollapsed?: () => void
@@ -62,6 +66,7 @@ export default function ResizableSidebar({
   maxWidth = 500,
   defaultWidth = 244, // 增加 20px，原来是 224px
   storageKey = 'task-sidebar-width',
+  projectLayout = false,
   flush = false,
   isCollapsed = false,
   onToggleCollapsed,
@@ -69,16 +74,18 @@ export default function ResizableSidebar({
   const embedded = useWeworkEmbedded()
   const { t } = useTranslation('common')
   const viewportWidth = useSyncExternalStore(subscribeViewport, readViewport, () => 1280)
-  const minimum = embedded ? DESKTOP_SIDEBAR_MIN_WIDTH : minWidth
-  const maximum = embedded ? desktopSidebarMaxWidth(viewportWidth) : maxWidth
-  const preferenceMaximum = embedded ? DESKTOP_SIDEBAR_MAX_WIDTH : maxWidth
-  const initialWidth = embedded ? DESKTOP_SIDEBAR_DEFAULT_WIDTH : defaultWidth
+  const breakpoint = projectLayout ? 768 : 1024
+  const desktopSizing = embedded || projectLayout
+  const minimum = desktopSizing ? DESKTOP_SIDEBAR_MIN_WIDTH : minWidth
+  const maximum = desktopSizing ? desktopSidebarMaxWidth(viewportWidth) : maxWidth
+  const preferenceMaximum = desktopSizing ? DESKTOP_SIDEBAR_MAX_WIDTH : maxWidth
+  const initialWidth = desktopSizing ? DESKTOP_SIDEBAR_DEFAULT_WIDTH : defaultWidth
   const preferenceKey = embedded ? 'wework.desktop.sidebar.width' : storageKey
   const collapseThreshold = embedded ? DESKTOP_SIDEBAR_COLLAPSE_WIDTH : 80
 
   // Use lazy initialization to get width from localStorage immediately
   const [preferredWidth, setPreferredWidth] = useState(() =>
-    getInitialWidth(preferenceKey, initialWidth, minimum, preferenceMaximum)
+    getInitialWidth(preferenceKey, initialWidth, minimum, preferenceMaximum, projectLayout)
   )
   const [isResizing, setIsResizing] = useState(false)
   // Track if initial render is complete to enable transitions
@@ -96,10 +103,16 @@ export default function ResizableSidebar({
 
   // The embedded application has its own desktop layout preference.
   useEffect(() => {
-    const next = getInitialWidth(preferenceKey, initialWidth, minimum, preferenceMaximum)
+    const next = getInitialWidth(
+      preferenceKey,
+      initialWidth,
+      minimum,
+      preferenceMaximum,
+      projectLayout
+    )
     widthRef.current = next
     setPreferredWidth(next)
-  }, [preferenceKey, initialWidth, minimum, preferenceMaximum])
+  }, [preferenceKey, initialWidth, minimum, preferenceMaximum, projectLayout])
 
   // Save width to localStorage
   const saveWidth = React.useCallback(
@@ -122,7 +135,7 @@ export default function ResizableSidebar({
   )
 
   useEffect(() => {
-    if (!embedded || viewportWidth < 1024 || !onToggleCollapsed) return
+    if (!embedded || viewportWidth < breakpoint || !onToggleCollapsed) return
     const mac = getPlatform() === 'mac'
     const toggle = (event: KeyboardEvent) => {
       const target = event.target
@@ -145,7 +158,7 @@ export default function ResizableSidebar({
     }
     window.addEventListener('keydown', toggle)
     return () => window.removeEventListener('keydown', toggle)
-  }, [embedded, viewportWidth, onToggleCollapsed])
+  }, [embedded, viewportWidth, breakpoint, onToggleCollapsed])
 
   const finishResize = React.useCallback(() => {
     const pointerId = dragPointer.current
@@ -181,7 +194,7 @@ export default function ResizableSidebar({
       onToggleCollapsed()
       return
     }
-    const width = embedded ? Math.min(maximum, Math.max(minimum, newWidth)) : newWidth
+    const width = desktopSizing ? Math.min(maximum, Math.max(minimum, newWidth)) : newWidth
     if (width >= minimum && width <= maximum) {
       resizeTo(width)
       if (width > collapseThreshold && isCollapsed && onToggleCollapsed) onToggleCollapsed()
@@ -194,7 +207,7 @@ export default function ResizableSidebar({
 
   useEffect(() => {
     if (!isResizing) return
-    if (viewportWidth < 1024) {
+    if (viewportWidth < breakpoint) {
       finishResize()
       return
     }
@@ -209,11 +222,11 @@ export default function ResizableSidebar({
       style.userSelect = previousSelection
       style.cursor = previousCursor
     }
-  }, [isResizing, viewportWidth, finishResize])
+  }, [isResizing, viewportWidth, breakpoint, finishResize])
 
   return (
     <div
-      className={`web-workbench-sidebar hidden lg:flex relative ${isInitialized && !isResizing ? 'transition-all duration-200' : ''} ${flush ? '' : 'pl-3'} z-20`}
+      className={`web-workbench-sidebar hidden ${projectLayout ? 'md:flex' : 'lg:flex'} relative ${isInitialized && !isResizing ? 'transition-all duration-200' : ''} ${flush ? '' : 'pl-3'} z-20`}
       style={{ width: `${sidebarWidth}px`, overflow: 'visible' }}
       ref={sidebarRef}
       onPointerMove={handlePointerMove}
@@ -229,20 +242,28 @@ export default function ResizableSidebar({
       {/* Resizer handle - disabled when collapsed */}
       {!isCollapsed && (
         <div
-          role={embedded ? 'separator' : undefined}
-          tabIndex={embedded ? 0 : undefined}
-          aria-orientation={embedded ? 'vertical' : undefined}
-          aria-controls={embedded ? sidebarId : undefined}
-          aria-label={embedded ? t('sidebar.resize') : undefined}
-          aria-valuemin={embedded ? minimum : undefined}
-          aria-valuemax={embedded ? maximum : undefined}
-          aria-valuenow={embedded ? sidebarWidth : undefined}
-          aria-valuetext={embedded ? t('sidebar.width_pixels', { width: sidebarWidth }) : undefined}
-          data-testid={embedded ? 'wework-web-sidebar-resize' : undefined}
+          role={desktopSizing ? 'separator' : undefined}
+          tabIndex={desktopSizing ? 0 : undefined}
+          aria-orientation={desktopSizing ? 'vertical' : undefined}
+          aria-controls={desktopSizing ? sidebarId : undefined}
+          aria-label={desktopSizing ? t('sidebar.resize') : undefined}
+          aria-valuemin={desktopSizing ? minimum : undefined}
+          aria-valuemax={desktopSizing ? maximum : undefined}
+          aria-valuenow={desktopSizing ? sidebarWidth : undefined}
+          aria-valuetext={
+            desktopSizing ? t('sidebar.width_pixels', { width: sidebarWidth }) : undefined
+          }
+          data-testid={
+            embedded
+              ? 'wework-web-sidebar-resize'
+              : projectLayout
+                ? 'collaboration-sidebar-resize-handle'
+                : undefined
+          }
           className="web-workbench-resize absolute top-0 right-0 bottom-0 z-[80] w-1 cursor-col-resize touch-none hover:bg-primary/30 transition-colors group"
           onPointerDown={handlePointerDown}
           onKeyDown={
-            embedded
+            desktopSizing
               ? event => {
                   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
                   const widths: Record<string, number> = {

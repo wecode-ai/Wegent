@@ -17,6 +17,8 @@ import {
 import { Button as ControlButton } from '../markdown/Button'
 import { registerBoardCursorPolicy } from '../project-board/boardCursorPolicy'
 
+export const ProjectWorkbenchMenu = createContext<ReactNode>(null)
+
 export const ProjectWorkbenchContext = createContext<{
   projectsLabel: string
   openProjects(): void
@@ -148,6 +150,7 @@ export function ProjectShell({
   })
   const [level, setLevel] = useState(0)
   const [navigationCompact, setNavigationCompact] = useState(false)
+  const workbenchMenu = useContext(ProjectWorkbenchMenu)
   const projectNavigation = useContext(ProjectWorkbenchContext)
   const workbench = projectNavigation !== null
   const placement = workbench ? 'below-header' : viewSwitcherPlacement
@@ -292,6 +295,7 @@ export function ProjectShell({
             {compactIdentity && compactTitle ? compactTitle : title}
           </span>
         </div>
+        {workbenchMenu}
         {headerSwitcher}
         <span className="flex-1" />
         {assistantAction?.renderTooltip && assistantButton

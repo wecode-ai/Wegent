@@ -63,3 +63,25 @@ it('restricts independent delegation to selectable personal cloud Teams without 
   expect(marketPermissions({ ...personal, status: 'unavailable' }, 7).delegate).toBe(false)
   expect(marketPermissions(local, 7)).toMatchObject({ delegate: false, invite: true })
 })
+
+it('ranks the full discovery category before previewing, preserving ties and management order', () => {
+  const agents = [0, 2, 2, 1, 5].map((count, index) =>
+    mapCollaborationOwnedAgentDto({
+      team_id: index + 1,
+      owner_id: 7,
+      owner_type: 'user',
+      category: 'other',
+      completed_tasks_30d: count,
+    })
+  )
+  const local = {
+    ...personal,
+    id: 'local',
+    location: 'local' as const,
+    completedTasks30d: 99,
+  }
+  const catalog = buildAgentMarket([...agents, local], [], agentMarketMessages.en, 7)
+  expect(catalog.sections[0].items.map(item => item.agent.team_id)).toEqual([5, 2, 3, 4, 1])
+  const mine = catalog.filter('mine', { query: '', device: false, model: false }, '')
+  expect(mine.items.map(item => item.agent.team_id)).toEqual([1, 2, 3, 4, 5, 12])
+})

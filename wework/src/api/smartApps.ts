@@ -1,5 +1,5 @@
 import { observeOperation } from '@/telemetry/observeOperation'
-import type { HttpClient } from './http'
+import type { createHttpClient } from './http'
 import type { PluginShareGroupSearchItem, PluginShareUserSearchItem } from './plugins'
 import { sha256Hex } from './fileHash'
 import { resolveApiUrl } from './resolveApiUrl'
@@ -122,7 +122,7 @@ export interface SmartAppSubmissionCompleteResponse {
   item: SmartAppMarketplaceItem | null
 }
 
-export function createSmartAppsApi(client: HttpClient, apiBaseUrl = '') {
+export function createSmartAppsApi(client: ReturnType<typeof createHttpClient>, apiBaseUrl = '') {
   const initSubmission = async (
     packageInfo: SmartAppPreparedPackage,
     metadata: SmartAppSubmissionMetadata
@@ -144,6 +144,12 @@ export function createSmartAppsApi(client: HttpClient, apiBaseUrl = '') {
   const cancelSubmission = (id: number) => client.post(`/smart-apps/submissions/${id}/cancel`)
 
   return {
+    requestProjectReleases<T>(path: string, init?: RequestInit) {
+      if (path.split('?')[0] !== '/api/v1/smart-apps/project-releases') {
+        throw new Error('Unexpected publisher endpoint')
+      }
+      return client.requestJson<T>(path.slice('/api'.length), init)
+    },
     listMarketplace(params: { q?: string; source?: string; tag?: string } = {}) {
       const query = new URLSearchParams()
       if (params.q?.trim()) query.set('q', params.q.trim())

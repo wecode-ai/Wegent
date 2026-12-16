@@ -5,6 +5,7 @@ import { collaborationMessages, type CollaborationLocale } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { toSharedIssueDetailTaskBinding } from '../issue-detail/createSharedIssueDetailPort'
 import type { PersonalHomeIssueDetailContext } from './PersonalIssuesView'
+import type { CollaborationIssue } from '../types'
 import { Button } from '../markdown/Button'
 import { ArrowLeft, ArrowUpRight } from 'lucide-react'
 
@@ -16,14 +17,23 @@ export function BrowserPersonalHomeIssue({
 }: {
   api: SharedWorkspaceApi
   locale: CollaborationLocale
-  context: PersonalHomeIssueDetailContext
+  context:
+    | PersonalHomeIssueDetailContext
+    | (Omit<PersonalHomeIssueDetailContext, 'issue' | 'onUpdated'> & {
+        issueId: string
+        onUpdated(issue: CollaborationIssue): void
+      })
   translate(key: string): string
 }) {
-  const { issue, project, taskRequest, onUpdated, onClose, onOpenInProject } = context
-  const id = issue.id
+  const { project, taskRequest, onClose, onOpenInProject } = context
+  const id = 'issue' in context ? context.issue.id : context.issueId
   const { detail, comments, assignments, issues, members, agents, executions } = useMemo(
     () => ({
-      detail: createAsyncResource(id, () => api.issues.get(id)),
+      detail: createAsyncResource(id, async () => {
+        const issue = await api.issues.get(id)
+        if (issue.cloud_project_id !== project.id) throw new Error('Issue unavailable')
+        return issue
+      }),
       comments: createAsyncResource(id, () => api.comments.list(id)),
       assignments: createAsyncResource(id, () => api.assignments?.list(id) ?? Promise.resolve([])),
       issues: createAsyncResource(project.id, () => api.issues.list(project.id)),
@@ -118,7 +128,8 @@ export function BrowserPersonalHomeIssue({
   }
   const update = (next: typeof data) => {
     detail.update(() => next)
-    onUpdated({ ...issue, ...next })
+    if ('issue' in context) context.onUpdated({ ...context.issue, ...next })
+    else context.onUpdated(next)
   }
   return (
     <>
