@@ -123,11 +123,15 @@ async fn verify_local_write_rollback(base: &str, mysql: &MysqlService, path: &st
             assert_eq!(body["id"], "TEST-2");
         }
     }
-    let (next, request_id): (i64, String) = mysql.fetch_one(
-        "SELECT p.next_item_number, JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.creation_request_id'))
-         FROM loop_items p JOIN loop_items i ON i.cloud_project_id=p.id
-         WHERE p.id='1001' AND i.id='TEST-2'",
-        (),
-    ).await.unwrap();
-    assert_eq!((next, request_id.as_str()), (3, "one-deadlock"));
+    let (next,): (i64,) = mysql
+        .fetch_one(
+            "SELECT p.next_item_number FROM loop_items p
+             JOIN loop_items i ON i.cloud_project_id=p.id
+             WHERE p.id='1001' AND i.id='TEST-2'
+               AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.creation_request_id')) = ?",
+            ("one-deadlock",),
+        )
+        .await
+        .expect("TEST-2 must retain the recovered request ID");
+    assert_eq!(next, 3);
 }
