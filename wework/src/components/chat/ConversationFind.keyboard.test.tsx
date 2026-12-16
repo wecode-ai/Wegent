@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, renderHook } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { EMBEDDED_BROWSER_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
+import {
+  CONVERSATION_FIND_OPENED_EVENT,
+  EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+} from '@/lib/embedded-browser'
 import { createBrowserActions } from '@/components/layout/workspace-panels/workspaceBrowserActions'
 import {
   createBrowserSessionInitial,
@@ -162,9 +165,25 @@ test('Cmd+G and Shift+Cmd+G step between matches while find is open', () => {
   expect(result.current.result.active).toBe(1)
 })
 
-test('open searchable browser page takes Cmd+F over conversation find and closes existing conversation find', () => {
+test('Cmd+F follows focus between conversation and open browser panel without closing browser', () => {
+  const browserPanel = document.createElement('div')
+  browserPanel.dataset.keyboardFixture = ''
+  browserPanel.dataset.testid = 'workspace-browser-panel'
+  const browserInput = document.createElement('input')
+  browserPanel.append(browserInput)
+  document.body.append(browserPanel)
+
+  const conversationArea = document.createElement('div')
+  conversationArea.dataset.keyboardFixture = ''
+  const conversationMessage = document.createElement('p')
+  conversationMessage.textContent = 'assistant reply'
+  const conversationInput = document.createElement('input')
+  conversationArea.append(conversationMessage, conversationInput)
+  document.body.append(conversationArea)
+
   const options: BrowserSessionOptions = {
     active: true,
+    expanded: false,
     hideToolbar: false,
     label: 'workspace-browser-collaboration-1',
     browserTabId: 'workspace-browser-collaboration-1',
@@ -185,7 +204,7 @@ test('open searchable browser page takes Cmd+F over conversation find and closes
     },
     options,
     runtime: initial.runtime,
-    dom: { host: null, addressInput: null },
+    dom: { panel: browserPanel, host: null, addressInput: browserInput },
     observed: true,
     electronRuntime: true,
     embeddedBrowserAvailable: true,
@@ -214,45 +233,78 @@ test('open searchable browser page takes Cmd+F over conversation find and closes
 
   const { result } = renderHook(() => useConversationFind(props, true))
 
-  // First open conversation find while browser is inactive/closed, then open browser find.
-  const conversationInput = inputIn().input
-  const browserInput = inputIn().input
-  conversationInput.focus()
-  act(() => {
-    fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
+  document.addEventListener('pointerdown', browserActions.handleDocumentPointerOrFocus, {
+    capture: true,
   })
-  expect(result.current.open).toBe(true)
-
-  // Now browser panel becomes active and attaches its capture listener.
+  document.addEventListener('focusin', browserActions.handleDocumentPointerOrFocus, {
+    capture: true,
+  })
+  window.addEventListener(
+    CONVERSATION_FIND_OPENED_EVENT,
+    browserActions.handleConversationFindOpened
+  )
   window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
   try {
-    browserInput.focus()
+    // 1. Newly opened browser page owns Cmd+F immediately.
     act(() => {
       fireEvent.keyDown(window, { key: 'f', metaKey: true })
     })
     expect(browserState.findOpen).toBe(true)
     expect(browserState.findFocusRequest).toBe(1)
     expect(result.current.open).toBe(false)
-    // Closing conversation find via browser-find takeover must not steal focus back to conversation.
-    expect(browserInput).toHaveFocus()
 
-    // Repeated Cmd+F increments browser focusRequest and keeps conversation find closed.
+    // 2. Clicking a non-focusable message on the conversation page yields Cmd+F back to conversation
+    //    search and dismisses the browser find bar while the browser stays open.
     act(() => {
-      fireEvent.keyDown(window, { key: 'f', metaKey: true })
+      fireEvent.pointerDown(conversationMessage)
+      fireEvent.keyDown(conversationMessage, { key: 'f', metaKey: true })
     })
+    expect(result.current.open).toBe(true)
+    expect(browserState.findOpen).toBe(false)
+
+    // 3. Clicking back into the browser panel reclaims Cmd+F for browser find and dismisses
+    //    conversation find without stealing focus back to the conversation.
+    conversationInput.focus()
+    act(() => {
+      fireEvent.pointerDown(browserInput)
+      browserInput.focus()
+      fireEvent.keyDown(browserInput, { key: 'f', metaKey: true })
+    })
+    expect(browserState.findOpen).toBe(true)
     expect(browserState.findFocusRequest).toBe(2)
     expect(result.current.open).toBe(false)
+    expect(browserInput).toHaveFocus()
 
-    // Escape closes browser find.
+    // 4. Expanded full-width browser always owns Cmd+F even after an outside pointerdown.
+    options.expanded = true
+    act(() => {
+      fireEvent.pointerDown(conversationMessage)
+      fireEvent.keyDown(conversationMessage, { key: 'f', metaKey: true })
+    })
+    expect(browserState.findOpen).toBe(true)
+    expect(browserState.findFocusRequest).toBe(3)
+    expect(result.current.open).toBe(false)
+
+    // 5. Escape closes browser find.
     act(() => {
       fireEvent.keyDown(window, { key: 'Escape' })
     })
     expect(browserState.findOpen).toBe(false)
   } finally {
+    document.removeEventListener('pointerdown', browserActions.handleDocumentPointerOrFocus, {
+      capture: true,
+    })
+    document.removeEventListener('focusin', browserActions.handleDocumentPointerOrFocus, {
+      capture: true,
+    })
+    window.removeEventListener(
+      CONVERSATION_FIND_OPENED_EVENT,
+      browserActions.handleConversationFindOpened
+    )
     window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
   }
 
-  // Direct event notification also dismisses conversation find without stealing focus.
+  // Direct browser-find event still dismisses conversation find without stealing focus.
   conversationInput.focus()
   act(() => {
     fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })

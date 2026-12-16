@@ -34,6 +34,19 @@ import {
   BROWSER_CLEAR_STARTED_NOTICE_MIN_MS,
   type BrowserAgentState,
 } from './workspaceBrowserSessionTypes'
+function isEventInBrowserSurface(
+  target: EventTarget | null,
+  panel: HTMLDivElement | null
+): boolean {
+  if (!(target instanceof Node)) return false
+  if (panel?.contains(target)) return true
+  if (!(target instanceof Element)) return false
+  if (target.closest('[data-testid="workspace-browser-find-bar"]')) return true
+  const collaborationHost = panel?.closest('[data-testid="collaboration-embedded-browser-panel"]')
+  if (collaborationHost?.contains(target)) return true
+  return false
+}
+
 export function createBrowserActions(model: BrowserSessionModel) {
   const clearBrowserData = async (kinds: EmbeddedBrowserDataKind[]): Promise<void> => {
     if (model.state.clearingDataKind) return
@@ -143,6 +156,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
       })
   }
   const openFindBar = (): void => {
+    model.runtime.findFocusOwned = true
     model.set('findOpen', true)
     model.set('findFocusRequest', current => current + 1)
     window.dispatchEvent(new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT))
@@ -255,6 +269,14 @@ export function createBrowserActions(model: BrowserSessionModel) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
   }
+  const handleDocumentPointerOrFocus = (event: Event): void => {
+    if (!model.observed || !model.options.active) return
+    model.runtime.findFocusOwned = isEventInBrowserSurface(event.target, model.dom.panel)
+  }
+  const handleConversationFindOpened = (): void => {
+    model.runtime.findFocusOwned = false
+    if (model.state.findOpen) model.actions.closeFindBar()
+  }
   const handleWindowKeyDown = (event: KeyboardEvent): void => {
     if (
       !model.observed ||
@@ -282,6 +304,12 @@ export function createBrowserActions(model: BrowserSessionModel) {
     const primary =
       platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      const ownsFind =
+        Boolean(model.options.expanded) ||
+        model.runtime.findFocusOwned ||
+        isEventInBrowserSurface(event.target, model.dom.panel) ||
+        isEventInBrowserSurface(document.activeElement, model.dom.panel)
+      if (!ownsFind) return
       event.preventDefault()
       event.stopPropagation()
       model.actions.openFindBar()
@@ -327,6 +355,8 @@ export function createBrowserActions(model: BrowserSessionModel) {
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
+    handleDocumentPointerOrFocus,
+    handleConversationFindOpened,
     handleWindowKeyDown,
   }
 }

@@ -575,6 +575,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             <RightWorkspaceBrowserPanelSlot
               tab={tab}
               active={visible && activeView === tab}
+              expanded={expanded}
               state={browserState}
               transferFromLabel={browserTransferSourceLabels[tab]}
               codeCommentCount={codeCommentCount}

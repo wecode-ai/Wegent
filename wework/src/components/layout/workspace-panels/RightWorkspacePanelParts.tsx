@@ -56,6 +56,7 @@ import {
 export function RightWorkspaceBrowserPanelSlot({
   tab,
   active,
+  expanded,
   state,
   transferFromLabel,
   codeCommentCount,
@@ -98,6 +99,7 @@ export function RightWorkspaceBrowserPanelSlot({
   return (
     <WorkspaceBrowserPanel
       active={active}
+      expanded={expanded}
       hideToolbar={Boolean(state.developmentPreview)}
       label={state.label}
       transferFromLabel={transferFromLabel}

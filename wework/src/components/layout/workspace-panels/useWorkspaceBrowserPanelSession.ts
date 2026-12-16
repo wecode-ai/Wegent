@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { useDOMEvent, useElementGeometry, useWindowEvent } from '@wegent/collaboration/dom-events'
+import { CONVERSATION_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
 import {
   createWorkspaceBrowserSession,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
@@ -10,6 +11,7 @@ import type { BrowserSessionOptions } from './workspaceBrowserSessionTypes'
 import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
 export function useWorkspaceBrowserPanelSession({
   active,
+  expanded,
   hideToolbar,
   label,
   transferFromLabel,
@@ -39,6 +41,7 @@ export function useWorkspaceBrowserPanelSession({
       bindPanel,
       bindHost,
       bindAddressInput,
+      readPanel,
       readHost,
       readAddressInput,
     },
@@ -47,6 +50,7 @@ export function useWorkspaceBrowserPanelSession({
   const options = useMemo(
     () => ({
       active,
+      expanded,
       hideToolbar,
       label,
       transferFromLabel,
@@ -72,6 +76,7 @@ export function useWorkspaceBrowserPanelSession({
     }),
     [
       active,
+      expanded,
       hideToolbar,
       label,
       transferFromLabel,
@@ -98,6 +103,9 @@ export function useWorkspaceBrowserPanelSession({
   )
   const [source] = useState(() =>
     createWorkspaceBrowserSession(options, {
+      get panel() {
+        return readPanel()
+      },
       get host() {
         return readHost()
       },
@@ -120,6 +128,22 @@ export function useWorkspaceBrowserPanelSession({
   useDOMEvent('document', 'pointerout', source.recheckOverlay, { capture: true })
   useDOMEvent('document', 'focusin', source.recheckOverlay, { capture: true })
   useDOMEvent('document', 'focusout', source.recheckOverlay, { capture: true })
+  useDOMEvent('document', 'pointerdown', source.actions.handleDocumentPointerOrFocus, {
+    enabled: active,
+    capture: true,
+  })
+  useDOMEvent('document', 'focusin', source.actions.handleDocumentPointerOrFocus, {
+    enabled: active,
+    capture: true,
+  })
+  useDOMEvent(
+    'window',
+    CONVERSATION_FIND_OPENED_EVENT,
+    source.actions.handleConversationFindOpened,
+    {
+      enabled: active,
+    }
+  )
   useWindowEvent('keydown', source.actions.handleWindowKeyDown, { enabled: active, capture: true })
   const state = useSyncExternalStore(observation.subscribe, source.getSnapshot, source.getSnapshot)
 

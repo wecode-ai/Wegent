@@ -64,6 +64,7 @@ export function WorkspaceBrowserTabPanel(props: WorkspaceBrowserPanelProps) {
 const EMPTY_COMMENT_CONTEXTS: NonNullable<WorkspaceBrowserPanelProps['codeCommentContexts']> = []
 function WorkspaceBrowserSession({
   active,
+  expanded = false,
   hideToolbar = false,
   label = 'workspace-browser',
   transferFromLabel,
@@ -89,6 +90,7 @@ function WorkspaceBrowserSession({
   const { state, source, browserPanelRef, bindPanel, bindHost, bindAddressInput } =
     useWorkspaceBrowserPanelSession({
       active,
+      expanded,
       hideToolbar,
       label,
       transferFromLabel,

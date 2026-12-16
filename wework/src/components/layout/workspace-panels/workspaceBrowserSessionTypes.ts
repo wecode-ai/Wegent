@@ -87,6 +87,7 @@ export function browserOcclusionReducer(
 }
 export interface WorkspaceBrowserPanelProps {
   active: boolean
+  expanded?: boolean
   hideToolbar?: boolean
   label?: string
   transferFromLabel?: string
@@ -323,6 +324,7 @@ export interface BrowserSessionRuntime {
   viewportObserver: BrowserViewportObserver | null
   findRequestSequence: number
   findPageUrl: string | null
+  findFocusOwned: boolean
   deviceResizeState: {
     pointerId: number
     edge: BrowserDeviceResizeEdge
@@ -341,6 +343,7 @@ export interface BrowserSessionOptions extends WorkspaceBrowserPanelProps {
   geometry: GeometrySnapshot | null
 }
 export interface BrowserSessionDom {
+  readonly panel: HTMLDivElement | null
   readonly host: HTMLDivElement | null
   readonly addressInput: HTMLInputElement | null
 }
@@ -450,6 +453,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     viewportObserver: null,
     findRequestSequence: 0,
     findPageUrl: null,
+    findFocusOwned: Boolean(options.active),
     deviceResizeState: null,
   }
   return { state, runtime }

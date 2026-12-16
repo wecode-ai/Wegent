@@ -34,6 +34,7 @@ export const EMBEDDED_BROWSER_AGENT_CURSOR_EVENT = 'wework:embedded-browser-agen
 export const EMBEDDED_BROWSER_POPUP_EVENT = 'wework:embedded-browser-popup'
 export const EMBEDDED_BROWSER_ANNOTATION_STATE_EVENT = 'wework:embedded-browser-annotation-state'
 export const EMBEDDED_BROWSER_FIND_OPENED_EVENT = 'wework:embedded-browser-find-opened'
+export const CONVERSATION_FIND_OPENED_EVENT = 'wework:conversation-find-opened'
 
 export function browserDiagnosticUrl(value: string): string {
   try {

@@ -257,12 +257,16 @@ export function createWorkspaceBrowserSession(
     }
     if (activeChanged) {
       model.runtime.pageStateRequestGeneration += 1
+      model.runtime.findFocusOwned = Boolean(options.active)
       if (options.active && model.runtime.nativeLabel)
         model.actions.reconcileDownloadSnapshot(model.runtime.nativeLabel)
       if (!options.active) {
         model.set('originalViewHeld', false)
         model.set('occlusionSnapshot', null)
       }
+    }
+    if (options.active && !before?.currentUrl && Boolean(state.currentUrl)) {
+      model.runtime.findFocusOwned = true
     }
     model.actions.consumeOpenRequest()
     model.actions.consumeAnnotationCommand()

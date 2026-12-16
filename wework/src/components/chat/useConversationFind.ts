@@ -27,7 +27,10 @@ import {
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
 import { getPlatform } from '@/lib/platform'
-import { EMBEDDED_BROWSER_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
+import {
+  CONVERSATION_FIND_OPENED_EVENT,
+  EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+} from '@/lib/embedded-browser'
 import { isImeComposingEvent } from '@/lib/ime'
 import {
   conversationMatchKey,
@@ -477,6 +480,7 @@ export function useConversationFind(
         if (selection && !/[\r\n]/.test(selection)) changeQuery(selection)
         setOpen(true)
         setFocusRequest(current => current + 1)
+        window.dispatchEvent(new CustomEvent(CONVERSATION_FIND_OPENED_EVENT))
       } else if (
         open &&
         ((primary && !event.altKey && event.key.toLowerCase() === 'g') ||
