@@ -291,6 +291,15 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
             ),
         )
         .route(
+            "/api/v1/loop-items/ISSUE-2/collaborators",
+            post(|headers: HeaderMap, axum::extract::Query(query): axum::extract::Query<BTreeMap<String,String>>, Json(body): Json<Value>| async move {
+                assert_eq!(headers.get("authorization").unwrap(), "Bearer unit-token");
+                assert_eq!(query["project_id"], "99");
+                assert_eq!(body, json!({"user_id":7}));
+                (StatusCode::NOT_FOUND, "TODO not found")
+            }),
+        )
+        .route(
             &format!("/api/v1/cloud-projects/{target_project_id}/loop-items/{{item_id}}/activity-comments"),
             post(
                 |headers: HeaderMap,
@@ -321,6 +330,18 @@ async fn assert_cloud_issue_access(target_project_id: &'static str) {
     );
     assert_eq!(read["id"], "ISSUE-2");
     assert_eq!(read["cloud_project_id"], target_project_id);
+    let wrong_project = call_tool_with_runtime_context(
+        &runtime,
+        collaborators::ADD,
+        json!({"space_id":"99","item_id":"ISSUE-2","user_id":7}),
+        &context,
+    )
+    .await;
+    assert_eq!(wrong_project["isError"], true);
+    assert!(wrong_project["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("TODO not found"));
     let updated = result_value(
         call_tool_with_runtime_context(
             &runtime,
