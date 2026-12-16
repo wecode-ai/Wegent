@@ -954,7 +954,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneMessages: terminalMessages,
     updateBrowserState: browserActions.updateBrowserState,
     syncActiveEmbeddedBrowserLabel: browserActions.syncActiveEmbeddedBrowserLabel,
-    openBrowserTab: browserActions.openBrowserTab,
     closeSmartAppDevelopmentPreviewBrowser: browserActions.closeSmartAppDevelopmentPreviewBrowser,
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
@@ -1038,12 +1037,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     canBrowseFiles: paneLayout.canBrowseFiles,
     onNavigate: panelActions.navigateRightWorkspace,
     onSelectReview: fileActions.selectReviewView,
-    onSelectBrowser: panelActions.selectBrowserView,
+    onSelectBrowser: browserActions.selectBrowserView,
     onToggleBrowserPanel: () => {
       const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
       if (rightPanelOpen) panelActions.toggleRightPanel()
       else if (isRightWorkspaceBrowserTab(rightPanelView)) panelState.setRightPanelOpen(true)
-      else panelActions.selectBrowserView()
+      else browserActions.selectBrowserView()
     },
     onSelectChat: panelActions.selectChatView,
     onSelectFiles: fileActions.selectFilesView,
