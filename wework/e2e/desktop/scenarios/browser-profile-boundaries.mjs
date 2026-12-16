@@ -14,12 +14,10 @@ const EXTENSION_NAME = 'E2E Smoke Extension'
 
 async function waitForInputValue(control, expected, timeoutMs, message) {
   return waitForValue(
-    async () => {
-      const value = await control.command('getValue', BROWSER_INPUT)
-      return value === expected ? value : null
-    },
-    timeoutMs,
-    message
+    () => control.command('getValue', BROWSER_INPUT),
+    value => value === expected,
+    message,
+    timeoutMs
   )
 }
 
@@ -84,21 +82,26 @@ export async function verifyBrowserBoundariesAndBookmarks({
 
   await waitForValue(
     async () => {
-      const denied = await run(
-        'browser_navigate',
-        { url: `view-source:${fixtureUrl}`, timeoutMs: 5_000 },
-        true
-      )
-      return denied.error?.code === 'site_denied' ? denied : null
+      try {
+        return await run(
+          'browser_navigate',
+          { url: `view-source:${fixtureUrl}`, timeoutMs: 5_000 },
+          true
+        )
+      } catch {
+        return null
+      }
     },
-    timeoutMs,
-    'view-source navigation did not inherit site browse block'
+    denied => denied?.error?.code === 'site_denied',
+    'view-source navigation did not inherit site browse block',
+    timeoutMs
   )
   const deniedInspect = await run('browser_inspect', { tabId: foreground.tabId }, true)
   assert.equal(deniedInspect.error?.code, 'site_denied')
 
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-browse"]', visible)
   await control.command('clickWhenEnabled', '[data-testid="browser-rule-browse-inherit"]', visible)
+  await control.command('waitFor', '[data-testid="browser-rule-browse"]:not(:disabled)', visible)
   await control.command('click', '[data-testid="browser-permissions-dialog-close"]')
   await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', {
     visible: false,
@@ -106,11 +109,15 @@ export async function verifyBrowserBoundariesAndBookmarks({
   })
   await waitForValue(
     async () => {
-      const restored = await run('browser_inspect', { tabId: foreground.tabId })
-      return restored.ok ? restored : null
+      try {
+        return await run('browser_inspect', { tabId: foreground.tabId })
+      } catch {
+        return null
+      }
     },
-    timeoutMs,
-    'Site access did not recover after restoring browse rule to inherit'
+    restored => restored?.ok === true,
+    'Site access did not recover after restoring browse rule to inherit',
+    timeoutMs
   )
 
   // 2. Handoff & takeover recovery: handoff pauses AI reads until the user resumes control.
