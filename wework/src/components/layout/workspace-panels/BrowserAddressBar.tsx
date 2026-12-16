@@ -27,10 +27,11 @@ interface BrowserAddressBarProps {
   active: boolean
   address: string
   historyAvailable: boolean
-  inputRef: Ref<HTMLInputElement>
+  inputTestId?: string
+  inputRef?: Ref<HTMLInputElement>
   onChange: (address: string) => void
-  onFocus: () => void
-  onBlur: () => void
+  onFocus?: () => void
+  onBlur?: () => void
   onNavigate: (address: string) => void
 }
 
@@ -38,6 +39,7 @@ export function BrowserAddressBar({
   active,
   address,
   historyAvailable,
+  inputTestId = 'workspace-browser-url-input',
   inputRef,
   onChange,
   onFocus,
@@ -115,7 +117,7 @@ export function BrowserAddressBar({
       >
         <AutocompleteInput
           ref={inputRef}
-          data-testid="workspace-browser-url-input"
+          data-testid={inputTestId}
           aria-label={t('workbench.browser_url_placeholder')}
           placeholder={t('workbench.browser_url_placeholder')}
           autoCapitalize="none"
@@ -125,7 +127,7 @@ export function BrowserAddressBar({
           onFocus={onFocus}
           onBlur={event => {
             // Window deactivation can emit blur while this field retains DOM focus.
-            if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) onBlur()
+            if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) onBlur?.()
           }}
           className={cn(
             controlInput,
