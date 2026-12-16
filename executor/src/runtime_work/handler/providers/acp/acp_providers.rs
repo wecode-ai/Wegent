@@ -13,6 +13,8 @@ use super::*;
 
 #[path = "acp_providers/model_index.rs"]
 pub(super) mod model_index;
+#[path = "acp_providers/stale_models.rs"]
+mod stale_models;
 #[path = "../antigravity/verification.rs"]
 mod verification;
 
@@ -428,10 +430,19 @@ impl RuntimeWorkRpcHandler {
             ),
             Ok(1)
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
-            && tx.commit().is_ok()
         {
-            self.live_acp_sessions
-                .clear_idle(ANTIGRAVITY_ID, expected_revision);
+            let new_revision = stale_models::read_revision(&tx);
+            if tx.commit().is_ok() {
+                if let Some(new_revision) = new_revision {
+                    stale_models::record_cleaned(
+                        &provider_db_path(),
+                        expected_generation.to_owned(),
+                        new_revision,
+                    );
+                }
+                self.live_acp_sessions
+                    .clear_idle(ANTIGRAVITY_ID, expected_revision);
+            }
         }
     }
 
@@ -515,10 +526,14 @@ pub(super) fn read_catalog(
             true,
         ));
     }
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok((descriptors, Vec::new()));
     }
-    let db = provider_db()?;
+    let mut db = provider_db()?;
+    if include_models {
+        stale_models::prune_antigravity_cache(&mut db, &path)?;
+    }
     let mut query = db
         .prepare("SELECT config, snapshot FROM providers ORDER BY id")
         .map_err(store_error)?;
@@ -695,7 +710,13 @@ fn persist_provider(
         ));
     }
     model_index::replace(&tx, provider, discovery)?;
+    let new_revision = (provider.id == ANTIGRAVITY_ID)
+        .then(|| stale_models::read_revision(&tx))
+        .flatten();
     tx.commit().map_err(store_error)?;
+    if let Some(new_revision) = new_revision {
+        stale_models::record_cleaned(&provider_db_path(), generation, new_revision);
+    }
     Ok(previous)
 }
 

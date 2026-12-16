@@ -1,7 +1,108 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashSet;
+
 use crate::models::{Choices, SessionModelEffort, SessionModelFamily};
+
+const ORCHESTRATOR_MODEL_ID: &str = "gemini-pro-orchestrator";
+const ORCHESTRATOR_MODEL_PREFIX: &str = "gemini-pro-orchestrator-";
+const MAX_INDEXED_WORDS: usize = 12;
+const MAX_SPAN_WORDS: usize = 4;
+
+fn is_orchestrator_model_id(id: &str) -> bool {
+    id.eq_ignore_ascii_case(ORCHESTRATOR_MODEL_ID)
+        || (id.len() > ORCHESTRATOR_MODEL_PREFIX.len()
+            && id.as_bytes()[..ORCHESTRATOR_MODEL_PREFIX.len()]
+                .eq_ignore_ascii_case(ORCHESTRATOR_MODEL_PREFIX.as_bytes()))
+}
+
+fn normalized_words(text: &str) -> Vec<String> {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(MAX_INDEXED_WORDS)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn orchestrator_planner_key(id: &str, label: &str) -> Option<String> {
+    if !is_orchestrator_model_id(id) {
+        return None;
+    }
+    let raw = if id.len() > ORCHESTRATOR_MODEL_PREFIX.len() {
+        id[ORCHESTRATOR_MODEL_PREFIX.len()..].trim()
+    } else {
+        let start = label.rfind('(')?;
+        let end = label.rfind(')')?;
+        if end <= start + 1 {
+            return None;
+        }
+        label[start + 1..end].trim()
+    };
+    let words = normalized_words(raw);
+    if words.is_empty() {
+        return None;
+    }
+    Some(words.join("-"))
+}
+
+fn index_word_spans(text: &str, spans: &mut HashSet<String>) {
+    let words = normalized_words(text);
+    for start in 0..words.len() {
+        let max_end = (start + MAX_SPAN_WORDS).min(words.len());
+        let mut span = words[start].clone();
+        spans.insert(span.clone());
+        for word in &words[start + 1..max_end] {
+            span.push('-');
+            span.push_str(word);
+            spans.insert(span.clone());
+        }
+    }
+}
+
+/// Drops legacy flat Antigravity Orchestrator rows whose planner model is not
+/// offered as a standalone model on the current account, while retaining them
+/// whenever the backing planner is present (e.g. Enterprise Argon) or when no
+/// standalone models exist to compare against.
+pub fn retain_available_antigravity_models<T>(
+    models: &mut Vec<T>,
+    id: impl Fn(&T) -> &str,
+    label: impl Fn(&T) -> &str,
+) -> Vec<String> {
+    if !models
+        .iter()
+        .any(|model| is_orchestrator_model_id(id(model)))
+    {
+        return Vec::new();
+    }
+    let mut standalone_spans = HashSet::new();
+    let mut has_standalone = false;
+    for model in models.iter() {
+        let model_id = id(model);
+        if is_orchestrator_model_id(model_id) {
+            continue;
+        }
+        has_standalone = true;
+        index_word_spans(model_id, &mut standalone_spans);
+        index_word_spans(label(model), &mut standalone_spans);
+    }
+    if !has_standalone {
+        return Vec::new();
+    }
+
+    let mut removed = Vec::new();
+    models.retain(|model| {
+        let Some(planner) = orchestrator_planner_key(id(model), label(model)) else {
+            return true;
+        };
+        if standalone_spans.contains(&planner) {
+            return true;
+        }
+        removed.push(id(model).to_owned());
+        false
+    });
+    removed
+}
 
 pub(super) fn project_families(legacy: &mut Choices, families: &Choices, thoughts: &Choices) {
     if let Some((family, effort)) = families.current.as_ref().zip(thoughts.current.as_ref()) {

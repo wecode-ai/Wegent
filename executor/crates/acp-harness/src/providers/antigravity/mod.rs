@@ -13,6 +13,7 @@ use crate::models::{select_config, Choices, Models};
 use crate::Launch;
 
 pub use login::AntigravityLogin;
+pub use model_families::retain_available_antigravity_models;
 
 impl Launch {
     /// Antigravity's ACP mode uses the installed CLI and its native sign-in.
@@ -29,8 +30,16 @@ impl Launch {
 }
 
 pub(super) fn models(metadata: &Value) -> Models {
-    let configured = select_config(metadata, "model").map(Choices::from_config);
+    let mut configured = select_config(metadata, "model").map(Choices::from_config);
+    if let Some(choices) = configured.as_mut() {
+        choices.retain_entries(|entries| {
+            retain_available_antigravity_models(entries, |model| &model.id, |model| &model.name);
+        });
+    }
     let mut legacy = Choices::from_legacy(metadata);
+    legacy.retain_entries(|entries| {
+        retain_available_antigravity_models(entries, |model| &model.id, |model| &model.name);
+    });
     if legacy.entries.is_empty() {
         return Models::from_choices(configured, legacy);
     }

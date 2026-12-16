@@ -783,6 +783,7 @@ export async function createDesktopScenario({
       await verifyAntigravityAccountMenuQuota({
         control,
         executorHome,
+        projectRow,
         resultDir,
         probeTimeoutMs: ACP_PROBE_SETTLE_MS,
         uiTimeoutMs,

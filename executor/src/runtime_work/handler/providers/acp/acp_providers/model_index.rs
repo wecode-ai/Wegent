@@ -217,10 +217,14 @@ pub(in crate::runtime_work::handler) fn search(
     name: &str,
     provider: Option<&str>,
 ) -> Result<Vec<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(Vec::new());
     }
-    let db = provider_db()?;
+    let mut db = provider_db()?;
+    if stale_models::should_check_provider(provider) {
+        stale_models::prune_antigravity_cache(&mut db, &path)?;
+    }
     let matched = exact_matches(&db, name, provider)?;
     if !matched.is_empty() {
         return Ok(matched);
@@ -264,10 +268,15 @@ pub(in crate::runtime_work::handler) fn pinned_labels(
 }
 
 fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedModel>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    pinned_model_from(&provider_db()?, provider, model_id)
+    let mut db = provider_db()?;
+    if provider == ANTIGRAVITY_ID {
+        stale_models::prune_antigravity_cache(&mut db, &path)?;
+    }
+    pinned_model_from(&db, provider, model_id)
 }
 
 fn pinned_model_from(
@@ -361,10 +370,14 @@ const FUZZY_QUERY: &str = "
 pub(in crate::runtime_work::handler) fn default_model(
     provider: Option<&str>,
 ) -> Result<Option<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    let db = provider_db()?;
+    let mut db = provider_db()?;
+    if stale_models::should_check_provider(provider) {
+        stale_models::prune_antigravity_cache(&mut db, &path)?;
+    }
     default_from(&db, provider)
 }
 

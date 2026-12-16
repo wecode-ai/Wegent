@@ -8,7 +8,7 @@ mod models;
 mod prompt;
 
 mod providers;
-pub use providers::AntigravityLogin;
+pub use providers::{retain_available_antigravity_models, AntigravityLogin};
 mod transport;
 
 use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};

@@ -6,7 +6,7 @@ mod antigravity;
 use crate::models::Models;
 use serde_json::Value;
 
-pub use antigravity::AntigravityLogin;
+pub use antigravity::{retain_available_antigravity_models, AntigravityLogin};
 
 #[derive(Clone, Copy)]
 pub(crate) enum SessionProfile {
