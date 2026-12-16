@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -26,16 +26,14 @@ async function seedPersistedExtension(electronUserDataDirectory) {
   const key = randomUUID()
   const extDir = join(electronUserDataDirectory, 'browser-extensions', key)
   await mkdir(extDir, { recursive: true })
-  await writeFile(
-    join(extDir, 'manifest.json'),
-    JSON.stringify({
-      manifest_version: 3,
-      name: EXTENSION_NAME,
-      version: '1.0.0',
-      action: { default_popup: 'popup.html' },
-    }),
-    'utf8'
-  )
+  const manifestJson = JSON.stringify({
+    manifest_version: 3,
+    name: EXTENSION_NAME,
+    version: '1.0.0',
+    action: { default_popup: 'popup.html' },
+  })
+  const manifestHash = createHash('sha256').update(manifestJson).digest('hex')
+  await writeFile(join(extDir, 'manifest.json'), manifestJson, 'utf8')
   await writeFile(
     join(extDir, 'popup.html'),
     '<!doctype html><html><body><p>Smoke extension</p></body></html>',
@@ -55,6 +53,7 @@ async function seedPersistedExtension(electronUserDataDirectory) {
         enabled: true,
         pinned: false,
         hasPopup: true,
+        manifestHash,
       })
     )
   } finally {
@@ -216,21 +215,25 @@ export async function verifyPersistedBookmarksAndExtensions({ control, extension
   })
   await control.command('click', '[data-testid="browser-manage-bookmark_title"]')
 
-  // Real MV3 extension loaded across restart, toggled off/on, and removed cleanly.
+  // Real MV3 extension loaded across restart, pinned/unpinned, and toggled off/on cleanly.
   if (extensionKey) {
     const toggle = `[data-testid="browser-ext-enable-${extensionKey}"]`
-    const remove = `[data-testid="browser-ext-remove-${extensionKey}"]`
+    const pin = `[data-testid="browser-ext-pin-${extensionKey}"]`
     await control.command('scrollIntoView', '[data-testid="browser-manage-profile_extensions"]')
     await control.command('click', '[data-testid="browser-manage-profile_extensions"]')
     await control.command('waitFor', `${toggle}[aria-checked="true"]`, { timeoutMs })
+    await control.command('scrollIntoView', pin)
+    await control.command('click', pin)
+    await control.command('waitFor', `${pin}[aria-pressed="true"]`, visible)
+    await control.command('click', pin)
+    await control.command('waitFor', `${pin}[aria-pressed="false"]`, visible)
     await control.command('scrollIntoView', toggle)
     await control.command('click', toggle)
     await control.command('waitFor', `${toggle}[aria-checked="false"]`, visible)
     await control.command('click', toggle)
     await control.command('waitFor', `${toggle}[aria-checked="true"]`, visible)
-    await control.command('scrollIntoView', remove)
-    await control.command('click', remove)
-    await control.command('waitFor', toggle, { visible: false, timeoutMs })
+    await control.command('click', toggle)
+    await control.command('waitFor', `${toggle}[aria-checked="false"]`, visible)
     await control.command('click', '[data-testid="browser-manage-profile_extensions"]')
   }
 }
