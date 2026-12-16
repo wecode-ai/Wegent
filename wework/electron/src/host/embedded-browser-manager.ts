@@ -119,6 +119,8 @@ export interface BrowserPageState {
 interface BrowserEntry extends BrowserTab {
   annotating?: boolean
   dirty?: boolean
+  dirtyHistoryEntries?: Map<number, string>
+  lastHistoryIndex?: number
   suspended?: boolean
   label: string
   nativeLabel: string
@@ -800,7 +802,37 @@ export class EmbeddedBrowserManager {
     contents.on('page-title-updated', (_event, title) => {
       if (entry.historyVisit?.id) void this.history.backfillTitle(entry.historyVisit.id, title)
     })
-    const commitNavigation = (url: string) => {
+    const syncDirtyHistory = (url: string, inPage: boolean) => {
+      const history = contents.navigationHistory
+      const activeIndex = history.getActiveIndex()
+      const previousIndex = entry.lastHistoryIndex
+      entry.lastHistoryIndex = activeIndex
+      if (!history.canGoForward() && entry.dirtyHistoryEntries) {
+        for (const index of [...entry.dirtyHistoryEntries.keys()]) {
+          if (index > activeIndex) entry.dirtyHistoryEntries.delete(index)
+        }
+      }
+      if (inPage) {
+        if (entry.dirty && activeIndex >= 0 && url) {
+          ;(entry.dirtyHistoryEntries ??= new Map()).set(activeIndex, url)
+        } else if (!entry.dirty) {
+          entry.dirtyHistoryEntries?.delete(activeIndex)
+        }
+        return
+      }
+      if (previousIndex !== undefined && activeIndex === previousIndex) {
+        entry.dirty = false
+        entry.dirtyHistoryEntries?.delete(activeIndex)
+        return
+      }
+      if (activeIndex >= 0 && entry.dirtyHistoryEntries?.get(activeIndex) === url) {
+        entry.dirty = true
+      } else {
+        entry.dirty = false
+        entry.dirtyHistoryEntries?.delete(activeIndex)
+      }
+    }
+    const commitNavigation = (url: string, inPage = false) => {
       // The host's bootstrap commit can arrive after the requested navigation
       // starts. It must not replace that destination while it is still loading.
       if (entry.initialNavigation && url === 'about:blank' && entry.requestedUrl !== url) {
@@ -815,6 +847,7 @@ export class EmbeddedBrowserManager {
           history.removeEntryAtIndex(0)
         }
       }
+      syncDirtyHistory(url, inPage)
       // A committed main-frame navigation means a page is on screen again, so
       // any failure recorded by a superseded load is now stale.
       entry.navigationError = null
@@ -827,16 +860,15 @@ export class EmbeddedBrowserManager {
       emitPageState()
     }
     contents.on('did-navigate', (_event, url) => {
-      entry.dirty = false
       this.capturing.delete(entry)
       entry.mediaFrames?.clear()
       entry.mediaFrames = undefined
       if (entry.media)
         entry.media = { ...entry.media, microphone: false, camera: false, audible: false }
-      commitNavigation(url)
+      commitNavigation(url, false)
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) commitNavigation(url)
+      if (isMainFrame) commitNavigation(url, true)
     })
     contents.on('render-process-gone', (_event, details) => {
       if (
@@ -846,6 +878,10 @@ export class EmbeddedBrowserManager {
       )
         return
       entry.navigationRevision++
+      entry.dirty = false
+      entry.dirtyHistoryEntries?.clear()
+      entry.dirtyHistoryEntries = undefined
+      entry.lastHistoryIndex = undefined
       this.agentApprovals.cancelLabel(entry.label)
       this.capturing.delete(entry)
       entry.mediaFrames?.clear()
@@ -972,6 +1008,18 @@ export class EmbeddedBrowserManager {
   setAnnotationActivity(label: string, active: boolean) {
     const entry = this.entries.get(label)
     if (entry) entry.annotating = active
+  }
+
+  markFormEdited(contentsId: number) {
+    const label = this.labelForContentsId(contentsId)
+    const entry = label ? this.entries.get(label) : undefined
+    if (!entry || entry.contents.isDestroyed()) return
+    entry.dirty = true
+    const activeIndex = entry.contents.navigationHistory.getActiveIndex()
+    const url = entry.contents.getURL()
+    if (activeIndex >= 0 && url) {
+      ;(entry.dirtyHistoryEntries ??= new Map()).set(activeIndex, url)
+    }
   }
 
   guestIdentity(label: string): number | null {

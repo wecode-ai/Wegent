@@ -1003,8 +1003,7 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
 
 ipcMain.on('wework:browser-form-edited', event => {
   if (!event.senderFrame) return
-  const record = embeddedBrowser?.tabs.byGuest(event.sender.id)
-  if (record) record.tab.dirty = true
+  embeddedBrowser?.markFormEdited(event.sender.id)
 })
 
 ipcMain.on('wework:browser-media-state', (event, state: unknown) => {

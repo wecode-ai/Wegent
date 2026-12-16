@@ -264,7 +264,63 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       // Re-activate media and confirm committed did-navigate clears active media protection.
       manager.setMediaActivity(tabPage.id, true, false, 7)
       expect(manager.tabProtected('tab-a')).toBe('media')
-      tabPage.emit('did-navigate', {}, `${allowed}/next`)
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/form-a`)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+
+      // History-indexed unsaved form protection survives Back/Forward (both Blink FormController
+      // and early BFCache pageshow), clears on same-index Reload, and prunes truncated forward state.
+      manager.markFormEdited(tabPage.id)
+      expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
+
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/page-b`)
+      tabPage.emit('did-navigate', {}, `${allowed}/page-b`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+
+      // Early pageshow arriving before did-navigate on Back must not misclassify Back as Reload.
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(true)
+      tabPage.commitUrl(`${allowed}/form-a`)
+      manager.markFormEdited(tabPage.id)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
+
+      // Forward then Back without any preload event still restores unsaved_input protection.
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/page-b`)
+      tabPage.emit('did-navigate', {}, `${allowed}/page-b`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(true)
+      tabPage.commitUrl(`${allowed}/form-a`)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
+
+      // Same-index Reload clears unsaved_input protection.
+      tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+
+      // Truncating a dirty forward entry by navigating to a new page clears that forward index.
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/form-b`)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-b`)
+      manager.markFormEdited(tabPage.id)
+      expect(manager.tabProtected('tab-a')).toBe('unsaved_input')
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(true)
+      tabPage.commitUrl(`${allowed}/form-a`)
+      tabPage.emit('did-navigate', {}, `${allowed}/form-a`)
+      expect(manager.tabProtected('tab-a')).toBeNull()
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/page-c`)
+      tabPage.emit('did-navigate', {}, `${allowed}/page-c`)
       expect(manager.tabProtected('tab-a')).toBeNull()
     } finally {
       untrack()
