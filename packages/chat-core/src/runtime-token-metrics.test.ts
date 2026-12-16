@@ -515,6 +515,53 @@ describe("runtime token metrics", () => {
     stop();
   });
 
+  test("does not fabricate a speed when the call lasts zero milliseconds", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 100);
+    // First delta, completion snapshot, usage and settlement all land in the
+    // same millisecond, so there is no measurable duration.
+    recordRuntimeTokenOutput(identity, { text: "ok", reasoning: "" }, 100);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "ok", reasoning: "", contentMode: "snapshot" },
+      100,
+    );
+    recordRuntimeTokenUsage(
+      identity,
+      usage({ input: 100, cached: 60, output: 20 }),
+      100,
+    );
+    settleRuntimeTokenMetrics(identity, 100);
+
+    const settled = getRuntimeTokenMetrics(address);
+    expect(settled?.tokensPerSecond).toBeNull();
+    // The cache rate is still informative without a duration.
+    expect(settled?.cacheHitPercent).toBe(60);
+    stop();
+  });
+
+  test("keeps a short but measurable call's usage-based speed", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(identity, { text: "ok", reasoning: "" }, 0);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "ok", reasoning: "", contentMode: "snapshot" },
+      40,
+    );
+    recordRuntimeTokenUsage(
+      identity,
+      usage({ input: 100, cached: 0, output: 2 }),
+      40,
+    );
+    settleRuntimeTokenMetrics(identity, 40);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBe(50);
+    stop();
+  });
+
   test("resumes a turn that started while collection was disabled", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();

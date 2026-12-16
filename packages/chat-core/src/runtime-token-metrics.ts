@@ -407,13 +407,18 @@ function settledTokensPerSecond(turn: TurnState): number | null {
       outputTokens > 0 &&
       completedAt !== null
     ) {
-      const elapsedMs = Math.max(1, completedAt - turn.firstDeltaAt);
-      const measured = Math.min(
-        MAX_TOKENS_PER_SECOND,
-        outputTokens / (elapsedMs / 1_000),
-      );
-      if (measured > 0) turn.lastPositiveTokensPerSecond = measured;
-      return measured;
+      // A zero-width measurement (output and completion in the same instant)
+      // cannot be turned into a rate. Rounding it up to 1ms would fabricate a
+      // ceiling-speed sample, so fall through to the retained value instead.
+      const elapsedMs = completedAt - turn.firstDeltaAt;
+      if (elapsedMs > 0) {
+        const measured = Math.min(
+          MAX_TOKENS_PER_SECOND,
+          outputTokens / (elapsedMs / 1_000),
+        );
+        if (measured > 0) turn.lastPositiveTokensPerSecond = measured;
+        return measured;
+      }
     }
   }
   // A follow-up model call that never produced output must not erase the
