@@ -77,23 +77,33 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
         (row, dispatch) = prepared;
     }
     let execution = row.execution();
+    let selection = execution.selection();
+    let pending = selection["assignment_request"].is_object();
     let protocol = execution.context()["dispatch_protocol_version"]
         .as_u64()
         .unwrap_or(1);
-    let target = if protocol <= 2 && !execution.assignment_pending() {
-        select_target(app, &row, &execution, dispatch.dispatch_device_id).await?
+    let decision = if pending {
+        Decision::Blocked("assignment_pending", None)
+    } else if protocol > 2 {
+        Decision::Blocked("dispatch_protocol", None)
     } else {
-        None
+        select_target(
+            app,
+            &row,
+            &execution,
+            dispatch.dispatch_device_id,
+            &selection,
+        )
+        .await?
     };
-    let device = target.as_ref().map_or(0, |target| target.device_id);
+    let device = match &decision {
+        Decision::Selected(target) => target.device_id,
+        Decision::Blocked(..) => 0,
+    };
     let changed = dispatch.dispatch_device_id != device;
     // Retry shortly when preparation was skipped due to a transient Issue lock.
     let delay = if device == 0 {
-        if execution.assignment_pending() {
-            1
-        } else {
-            15
-        }
+        if pending { 1 } else { 15 }
     } else {
         60
     };
@@ -116,7 +126,32 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
     if updated.rows_affected == 0 {
         return Ok(());
     }
-    if let Some(target) = target {
+    if let Decision::Blocked(reason, candidate) = &decision {
+        let route = &selection["runner_routing"];
+        let fixed_device =
+            super::super::project::authority::integer(&route["execution_policy"]["environment_id"]);
+        let source = match route["source"].as_str() {
+            Some(
+                value @ ("fixed"
+                | "pool"
+                | "project_agent"
+                | "execution_selection"
+                | "issue_binding"
+                | "personal_default"),
+            ) => value,
+            _ => "unspecified",
+        };
+
+        tracing::debug!(
+            execution_id = id,
+            reason,
+            candidate,
+            fixed_device,
+            source,
+            "Runtime dispatch blocked"
+        );
+    }
+    if let Decision::Selected(target) = decision {
         let version = row.version + i64::from(changed);
         let members = [member(
             &row,
@@ -127,6 +162,11 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
         )];
         ready::insert(redis, target.device_id, &members).await?;
         if changed {
+            tracing::info!(
+                execution_id = id,
+                device_id = device,
+                "Runtime dispatch ready"
+            );
             notify(app, target.owner, &target.route).await?;
         }
     }
@@ -196,20 +236,30 @@ struct Target {
     environment: &'static str,
 }
 
+enum Decision {
+    Selected(Target),
+    Blocked(&'static str, Option<i64>),
+}
+
 async fn select_target(
     app: &AppState,
     row: &claim::QueueExecutionRow,
     execution: &Execution,
     previous: i64,
-) -> Result<Option<Target>> {
+    selection: &Value,
+) -> Result<Decision> {
     if !row.execution_scope.is_empty()
         && !claim::occupied_execution_scopes(app, std::slice::from_ref(&row.execution_scope))
             .await?
             .is_empty()
     {
-        return Ok(None);
+        return Ok(Decision::Blocked("scope_busy", None));
     }
-    let mut devices = candidate_devices(app, execution).await?;
+    let mut devices = candidate_devices(app, execution, selection).await?;
+    if devices.is_empty() {
+        return Ok(Decision::Blocked("no_candidates", None));
+    }
+    let mut blocked = Decision::Blocked("no_matching_online_device", None);
     // Give another eligible device a turn when a delivery goes unclaimed.
     // Fixed routing and a live Issue binding are still checked below.
     devices.sort_unstable_by_key(|device| (device.id == previous, device.id));
@@ -245,35 +295,40 @@ async fn select_target(
         {
             continue;
         }
-        if !claim::claimable_by_device(
+        if let Some(reason) = claim::claim_blocker(
             app,
             device.user_id,
             &identity.runtime_device_id,
             &kind,
-            row,
+            execution,
             &reads,
             claim::CandidateSource::Queue,
         )
         .await?
         {
+            blocked = Decision::Blocked(reason, Some(kind.id));
             continue;
         }
         if !workday::eligible(app, execution).await? {
-            return Ok(None);
+            return Ok(Decision::Blocked("workday", Some(kind.id)));
         }
-        return Ok(Some(Target {
+        return Ok(Decision::Selected(Target {
             device_id: device.id,
             owner: device.user_id,
             route: identity.runtime_device_id,
             environment,
         }));
     }
-    Ok(None)
+    Ok(blocked)
 }
 
-async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<Device>> {
+async fn candidate_devices(
+    app: &AppState,
+    execution: &Execution,
+    selection: &Value,
+) -> Result<Vec<Device>> {
     const DEVICES: &str = "SELECT id,user_id,name,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true";
-    if !execution.routed() {
+    if !selection["runner_routing"].is_object() {
         let devices = app
             .mysql
             .fetch_all(
@@ -286,7 +341,7 @@ async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<
     if !authority::authorized(app, execution).await? {
         return Ok(Vec::new());
     }
-    let ids = match routed_candidates(app, execution).await {
+    let ids = match routed_candidates(app, execution, selection).await {
         Ok(ids) => ids,
         Err(error) if authority::infrastructure(&error) => return Err(error),
         Err(_) => return Ok(Vec::new()),
@@ -334,10 +389,13 @@ pub(super) async fn notify(app: &AppState, owner: i64, device: &str) -> Result<(
 
 // Narrow the devices before the shared eligibility check. A manually fixed
 // personal device can be eligible without an explicit sharing grant.
-async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i64>> {
-    let selection = row.selection();
+async fn routed_candidates(
+    app: &AppState,
+    row: &Execution,
+    selection: &Value,
+) -> Result<BTreeSet<i64>> {
     let mut result: Option<BTreeSet<i64>> = None;
-    for (agent, route) in runner_routes(&row.agent_id, &selection) {
+    for (agent, route) in runner_routes(&row.agent_id, selection) {
         let policy = &route["execution_policy"];
         let fixed = super::super::project::authority::integer(&policy["environment_id"]);
         let mut allowed =
