@@ -27,6 +27,20 @@ describe('delegated Issue execution targets', () => {
     modelOptions: { reasoning: 'high' },
   }
 
+  it('lets a personal delegation replace the Agent defaults even when its device disappears', () => {
+    const model = { runtime: 'codex' as const, provider: 'openai', model_id: 'preferred' }
+    const target = (settings?: typeof draft, catalog = devices) =>
+      resolveIssueRunTarget(catalog, '7', settings, undefined, 'local', { model })
+    expect(target()).toMatchObject({ deviceId: 'agent', defaultModel: model })
+    expect(target(undefined, [])).toMatchObject({ deviceId: 'local', defaultModel: undefined })
+    expect(target(draft)).toMatchObject({ deviceId: 'personal', draft, defaultModel: undefined })
+    expect(target(undefined, [{ ...devices[0], status: 'offline' }])).toMatchObject({
+      deviceId: 'local',
+      defaultModel: undefined,
+    })
+    expect(target(draft, [])).toMatchObject({ deviceId: 'personal', draft })
+  })
+
   it('rechecks fixed settings at launch and never transfers the draft to another group leader', async () => {
     const group = { kind: 'group' as const, id: 8, team_id: 21, name: 'Design' }
     const run = { resource: group, settings: draft }
