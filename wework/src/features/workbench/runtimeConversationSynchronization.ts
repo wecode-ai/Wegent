@@ -9,6 +9,7 @@ import {
   transcriptRangeFromPage,
 } from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimePaneTranscript } from '@/types/workbench'
+import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
   abortableRuntimeRead,
@@ -80,18 +81,21 @@ export function synchronizeRuntimeConversation(
     generation: 0,
     controllers: new Set(),
   }
-  if (address.threadId && writer.threadId && address.threadId !== writer.threadId) {
+  // An assistant's native thread can rotate while its viewers still hold the
+  // previous address. Only the transcript identifies its current thread.
+  const threadId = isStandInIdentityTask(address) ? undefined : address.threadId
+  if (threadId && writer.threadId && threadId !== writer.threadId) {
     writer.generation += 1
     for (const controller of writer.controllers) controller.abort()
     writer.pending = undefined
   }
-  if (address.threadId) writer.threadId = address.threadId
+  if (threadId) writer.threadId = threadId
   conversations.set(conversationKey, writer)
   const generation = writer.generation
   const requestKey = JSON.stringify([
     conversationKey,
     authorityScope,
-    writer.threadId,
+    address.threadId ?? writer.threadId,
     generation,
     address.projectSession?.projectId ?? null,
     address.projectSession?.issueId ?? null,
@@ -133,7 +137,7 @@ export function synchronizeRuntimeConversation(
             getRuntimeConversationTurns(address)
           ),
         }
-    if (!options.navigationOnly) adoptRuntimeConversationThread(address, address.threadId)
+    if (!options.navigationOnly) adoptRuntimeConversationThread(address, threadId)
     const token = options.navigationOnly ? null : beginRuntimeConversationHydration(address)
     try {
       diagnoseRead('start', address, options)
