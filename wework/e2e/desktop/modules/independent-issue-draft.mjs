@@ -255,10 +255,15 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     )
   const deviceOnly = 'collaboration-agents-row-' + sharing.deviceOnlyAgent
   await wait(control, section + ' ' + testId(deviceOnly), { visible: true })
-  const allCards = await cards()
-  const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
-  assert.ok(allCards.includes(supplied))
   await capture('market')
+  // The account's default assistant can appear independently of this scenario.
+  await control.command('fill', search, { value: 'review-' })
+  await wait(control, section + ' h2', { visible: false })
+  const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
+  await wait(control, testId(supplied), { visible: true })
+  const allCards = await cards()
+  assert.equal(allCards.length, 3)
+  assert.ok(allCards.includes(deviceOnly) && allCards.includes(supplied))
   for (const [key, pressed] of [
     ['device', true],
     ['model', true],
@@ -276,6 +281,8 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     else assert.deepEqual(filtered, allCards)
     await capture('toggle-' + key)
   }
+  await click(control, 'collaboration-agents-clear-search')
+  await wait(control, section + ' h2', { visible: true })
   await openEditor('collaboration-agents-create')
   await capture('new-agent')
   await click(control, 'agent-studio-tab-team')

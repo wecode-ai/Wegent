@@ -243,12 +243,20 @@ test.describe('Collaboration group Executor coordination', () => {
         '/api/v1/cloud-projects/' + fixture.projectId + '/executions?include_terminal=true'
       )
       expect(before.items.filter(item => item.loopItemId === fixture.issueId)).toEqual([])
-      await expect(page.getByTestId('cloud-todo-detail-assignee')).not.toHaveAttribute(
+      const cancelled = await apiRequest<CollaborationIssue>(
+        request,
+        model.token,
+        `/api/v1/loop-items/${fixture.issueId}`
+      )
+      expect(cancelled.assignee_agent_id).toBeNull()
+      await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
+        'Execution configuration cancelled'
+      )
+      await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
         'agent:' + agent.id
       )
-      await page.getByTestId('cloud-todo-detail-assignee').click()
-      await assign.click()
+      await page.getByTestId('cloud-todo-field-retry').click()
       await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
       await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
