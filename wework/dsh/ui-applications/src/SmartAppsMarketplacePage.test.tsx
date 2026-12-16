@@ -1141,7 +1141,7 @@ describe('SmartAppsMarketplacePage', () => {
     })
     expect(nameInput).toHaveValue('blank-')
     fireEvent.change(nameInput, {
-      target: { value: 'blank-workbench-' },
+      target: { value: '-blank.workbench-' },
     })
     expect(nameInput).toHaveValue('blank-workbench-')
     fireEvent.blur(nameInput)

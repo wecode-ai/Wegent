@@ -86,9 +86,8 @@ function smartAppSlug(value: string): string {
 function smartAppSlugDraft(value: string): string {
   return value
     .toLowerCase()
-    .replace(/[\s_]+/g, '-')
-    .replace(/[^a-z0-9-]+/g, '')
-    .replace(/-{2,}/g, '-')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
     .slice(0, 64)
 }
 
