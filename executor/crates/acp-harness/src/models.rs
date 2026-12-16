@@ -39,6 +39,7 @@ pub(crate) struct Models {
 pub(crate) struct Choices {
     config_id: Option<String>,
     pub(crate) current: Option<String>,
+    default_index: Option<usize>,
     pub(crate) entries: Vec<SessionModel>,
     pub(crate) by_id: BTreeMap<String, usize>,
 }
@@ -157,6 +158,7 @@ impl Choices {
         Self {
             config_id,
             current: current.map(str::to_owned),
+            default_index: None,
             entries: Vec::new(),
             by_id: BTreeMap::new(),
         }
@@ -169,26 +171,30 @@ impl Choices {
         if self.by_id.contains_key(id) {
             return;
         }
-        self.by_id.insert(id.to_owned(), self.entries.len());
+        let index = self.entries.len();
+        let is_default = self.current.as_deref() == Some(id);
+        self.by_id.insert(id.to_owned(), index);
+        if is_default {
+            self.default_index = Some(index);
+        }
         self.entries.push(SessionModel {
             id: id.to_owned(),
             name: string(option, &["name"]).unwrap_or(id).to_owned(),
-            is_default: self.current.as_deref() == Some(id),
+            is_default,
             family: None,
         });
     }
 
     pub(crate) fn set_current(&mut self, model: &str) {
-        if let Some(previous) = self.current.as_ref().and_then(|id| self.by_id.get(id)) {
-            self.entries[*previous].is_default = false;
-        } else {
-            for entry in &mut self.entries {
+        if let Some(previous) = self.default_index.take() {
+            if let Some(entry) = self.entries.get_mut(previous) {
                 entry.is_default = false;
             }
         }
         self.current = Some(model.to_owned());
-        if let Some(current) = self.by_id.get(model) {
-            self.entries[*current].is_default = true;
+        if let Some(&current) = self.by_id.get(model) {
+            self.entries[current].is_default = true;
+            self.default_index = Some(current);
         }
     }
 
@@ -199,8 +205,12 @@ impl Choices {
             return;
         }
         self.by_id.clear();
+        self.default_index = None;
         for (index, entry) in self.entries.iter().enumerate() {
             self.by_id.insert(entry.id.clone(), index);
+            if entry.is_default {
+                self.default_index = Some(index);
+            }
         }
         if self
             .current
@@ -213,6 +223,7 @@ impl Choices {
             self.current = None;
             if let Some(first) = self.entries.first_mut() {
                 first.is_default = true;
+                self.default_index = Some(0);
             }
         }
     }
@@ -372,7 +383,7 @@ mod tests {
                 ]
             }
         });
-        let consumer_models = crate::providers::SessionProfile::Antigravity.models(&consumer);
+        let mut consumer_models = crate::providers::SessionProfile::Antigravity.models(&consumer);
         let ids: Vec<&str> = consumer_models
             .entries()
             .iter()
@@ -403,6 +414,23 @@ mod tests {
             consumer_models.select("gemini-pro-orchestrator-argon"),
             Err(AcpError::ModelUnavailable)
         ));
+        // Switching away after the previous current model was removed clears the
+        // fallback default in O(1) via `default_index` without scanning all entries.
+        consumer_models.set_current("gemini-4-carbon-high");
+        assert!(!consumer_models.entries()[0].is_default);
+        assert_eq!(
+            consumer_models
+                .entries()
+                .iter()
+                .filter(|m| m.is_default)
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["gemini-4-carbon-high"]
+        );
+        assert_eq!(
+            consumer_models.select("gemini-4-carbon-high").unwrap(),
+            None
+        );
 
         let enterprise = json!({
             "models":{

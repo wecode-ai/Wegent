@@ -2,8 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashSet;
-
 use super::*;
 
 #[path = "model_index/page.rs"]
@@ -215,18 +213,20 @@ pub(super) fn search_scope(provider: &str) -> String {
     format!("z{}z", search_text(provider))
 }
 
-fn is_stale_antigravity_payload(value: &Value, stale: &HashSet<String>) -> bool {
-    !stale.is_empty()
-        && value["provider_instance_id"].as_str() == Some(ANTIGRAVITY_ID)
-        && value["model_id"]
-            .as_str()
-            .is_some_and(|model_id| stale.contains(model_id))
-}
-
-fn filter_stale_models(mut models: Vec<Value>, stale: &HashSet<String>) -> Vec<Value> {
-    if !stale.is_empty() {
-        models.retain(|model| !is_stale_antigravity_payload(model, stale));
-    }
+fn apply_stale_overlay(
+    mut models: Vec<Value>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
+) -> Vec<Value> {
+    let Some(overlay) = overlay else {
+        return models;
+    };
+    models.retain_mut(|model| {
+        if overlay.is_stale_payload(model) {
+            return false;
+        }
+        overlay.normalize_payload(model);
+        true
+    });
     models
 }
 
@@ -239,18 +239,18 @@ pub(in crate::runtime_work::handler) fn search(
         return Ok(Vec::new());
     }
     let mut db = provider_db()?;
-    let stale = if stale_models::should_check_provider(provider) {
+    let overlay = if stale_models::should_check_provider(provider) {
         stale_models::ensure_antigravity_clean(&mut db, &path)
     } else {
-        HashSet::new()
+        None
     };
-    let matched = filter_stale_models(exact_matches(&db, name, provider)?, &stale);
+    let matched = apply_stale_overlay(exact_matches(&db, name, provider)?, overlay.as_deref());
     if !matched.is_empty() {
         return Ok(matched);
     }
-    Ok(filter_stale_models(
+    Ok(apply_stale_overlay(
         fuzzy_matches(&db, name, provider)?,
-        &stale,
+        overlay.as_deref(),
     ))
 }
 
@@ -295,13 +295,25 @@ fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedMode
         return Ok(None);
     }
     let mut db = provider_db()?;
-    if provider == ANTIGRAVITY_ID {
-        let stale = stale_models::ensure_antigravity_clean(&mut db, &path);
-        if stale.contains(model_id) {
+    let overlay = if provider == ANTIGRAVITY_ID {
+        let overlay = stale_models::ensure_antigravity_clean(&mut db, &path);
+        if overlay
+            .as_deref()
+            .is_some_and(|overlay| overlay.is_stale(model_id))
+        {
             return Ok(None);
         }
+        overlay
+    } else {
+        None
+    };
+    let mut pinned = pinned_model_from(&db, provider, model_id)?;
+    if let (Some(model), Some(overlay)) = (pinned.as_mut(), overlay.as_deref()) {
+        if overlay.is_promoted_default(model_id) {
+            model.is_default = true;
+        }
     }
-    pinned_model_from(&db, provider, model_id)
+    Ok(pinned)
 }
 
 fn pinned_model_from(
@@ -400,26 +412,26 @@ pub(in crate::runtime_work::handler) fn default_model(
         return Ok(None);
     }
     let mut db = provider_db()?;
-    let stale = if stale_models::should_check_provider(provider) {
+    let overlay = if stale_models::should_check_provider(provider) {
         stale_models::ensure_antigravity_clean(&mut db, &path)
     } else {
-        HashSet::new()
+        None
     };
-    default_from_with_stale(&db, provider, &stale)
+    default_from_with_overlay(&db, provider, overlay.as_deref())
 }
 
 #[cfg(test)]
 fn default_from(db: &Connection, provider: Option<&str>) -> Result<Option<Value>, AppIpcError> {
-    default_from_with_stale(db, provider, &HashSet::new())
+    default_from_with_overlay(db, provider, None)
 }
 
-fn default_from_with_stale(
+fn default_from_with_overlay(
     db: &Connection,
     provider: Option<&str>,
-    stale: &HashSet<String>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<Option<Value>, AppIpcError> {
     if let Some(provider) = provider {
-        return default_for_provider(db, provider, stale);
+        return default_for_provider(db, provider, overlay);
     }
     let first: Option<String> = db
         .query_row(
@@ -442,15 +454,15 @@ fn default_from_with_stale(
     if another {
         return Ok(None);
     }
-    default_for_provider(db, &provider, stale)
+    default_for_provider(db, &provider, overlay)
 }
 
 fn default_for_provider(
     db: &Connection,
     provider: &str,
-    stale: &HashSet<String>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<Option<Value>, AppIpcError> {
-    if provider == ANTIGRAVITY_ID && !stale.is_empty() {
+    if let Some(overlay) = overlay.filter(|_| provider == ANTIGRAVITY_ID) {
         let mut query = db
             .prepare_cached(
                 "SELECT model_id, payload, is_default FROM provider_models WHERE provider_id = ?1
@@ -467,11 +479,9 @@ fn default_for_provider(
             })
             .map_err(store_error)?;
         let mut kept: Vec<(String, bool)> = Vec::with_capacity(2);
-        let mut skipped_default = false;
         while let Some(row) = rows.next().transpose().map_err(store_error)? {
             let (model_id, payload, is_default) = row;
-            if stale.contains(&model_id) {
-                skipped_default |= is_default;
+            if overlay.is_stale(&model_id) {
                 continue;
             }
             kept.push((payload, is_default));
@@ -479,16 +489,14 @@ fn default_for_provider(
                 break;
             }
         }
-        let Some((payload, first_is_default)) = kept.first() else {
+        let Some((payload, _)) = kept.first() else {
             return Ok(None);
         };
         if kept.get(1).is_some_and(|(_, is_default)| *is_default) {
             return Ok(None);
         }
         let mut model: Value = serde_json::from_str(payload).map_err(store_error)?;
-        if !*first_is_default && skipped_default {
-            model["is_default"] = Value::Bool(true);
-        }
+        overlay.normalize_payload(&mut model);
         return Ok(Some(model));
     }
     let mut query = db

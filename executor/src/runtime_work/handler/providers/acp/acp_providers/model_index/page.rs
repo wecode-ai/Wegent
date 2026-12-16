@@ -69,19 +69,19 @@ pub(in crate::runtime_work::handler) fn search_page(
         };
     }
     let mut db = provider_db()?;
-    let stale = if stale_models::should_check_provider(provider) {
+    let overlay = if stale_models::should_check_provider(provider) {
         if cursor.is_none() {
             stale_models::ensure_antigravity_clean(&mut db, &path)
         } else {
             // Avoid mutating `providers` while a caller is paging against an existing
-            // cursor revision; detect stale IDs read-only and filter them in memory.
+            // cursor revision; detect stale overlay read-only and apply it in memory.
             stale_models::detect_stale_antigravity_models(&db, &path)
         }
     } else {
-        HashSet::new()
+        None
     };
     let snapshot = db.transaction().map_err(store_error)?;
-    page_from_with_stale(&snapshot, name, provider, cursor, &stale)
+    page_from_with_overlay(&snapshot, name, provider, cursor, overlay.as_deref())
 }
 
 #[cfg(test)]
@@ -91,15 +91,15 @@ fn page_from(
     provider: Option<&str>,
     cursor: Option<&str>,
 ) -> Result<ModelPage, AppIpcError> {
-    page_from_with_stale(db, name, provider, cursor, &HashSet::new())
+    page_from_with_overlay(db, name, provider, cursor, None)
 }
 
-fn page_from_with_stale(
+fn page_from_with_overlay(
     db: &Connection,
     name: &str,
     provider: Option<&str>,
     cursor: Option<&str>,
-    stale: &HashSet<String>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<ModelPage, AppIpcError> {
     let query = format!(
         "{:x}",
@@ -134,12 +134,12 @@ fn page_from_with_stale(
         Some(Position::Exact {
             provider: after,
             ordinal,
-        }) => collect_exact_page(db, name, provider, after, ordinal, stale)?,
-        Some(Position::Fuzzy(after)) => collect_fuzzy_page(db, name, provider, after, stale)?,
+        }) => collect_exact_page(db, name, provider, after, ordinal, overlay)?,
+        Some(Position::Fuzzy(after)) => collect_fuzzy_page(db, name, provider, after, overlay)?,
         None => {
-            let exact = collect_exact_page(db, name, provider, String::new(), -1, stale)?;
+            let exact = collect_exact_page(db, name, provider, String::new(), -1, overlay)?;
             if exact.is_empty() {
-                collect_fuzzy_page(db, name, provider, 0, stale)?
+                collect_fuzzy_page(db, name, provider, 0, overlay)?
             } else {
                 exact
             }
@@ -169,18 +169,19 @@ fn collect_exact_page(
     provider: Option<&str>,
     mut after: String,
     mut ordinal: i64,
-    stale: &HashSet<String>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<Vec<(Value, Position)>, AppIpcError> {
-    if stale.is_empty() {
+    let Some(overlay) = overlay else {
         return exact_page(db, name, provider, &after, ordinal);
-    }
+    };
     let mut kept = Vec::with_capacity(PAGE_SIZE + 1);
     loop {
         let batch = exact_page(db, name, provider, &after, ordinal)?;
         let full_batch = batch.len() > PAGE_SIZE;
         let last_pos = batch.last().map(|(_, pos)| pos.clone());
-        for item in batch {
-            if !is_stale_antigravity_payload(&item.0, stale) {
+        for mut item in batch {
+            if !overlay.is_stale_payload(&item.0) {
+                overlay.normalize_payload(&mut item.0);
                 kept.push(item);
                 if kept.len() > PAGE_SIZE {
                     return Ok(kept);
@@ -208,18 +209,19 @@ fn collect_fuzzy_page(
     name: &str,
     provider: Option<&str>,
     mut after: i64,
-    stale: &HashSet<String>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<Vec<(Value, Position)>, AppIpcError> {
-    if stale.is_empty() {
+    let Some(overlay) = overlay else {
         return fuzzy_page(db, name, provider, after);
-    }
+    };
     let mut kept = Vec::with_capacity(PAGE_SIZE + 1);
     loop {
         let batch = fuzzy_page(db, name, provider, after)?;
         let full_batch = batch.len() > PAGE_SIZE;
         let last_pos = batch.last().map(|(_, pos)| pos.clone());
-        for item in batch {
-            if !is_stale_antigravity_payload(&item.0, stale) {
+        for mut item in batch {
+            if !overlay.is_stale_payload(&item.0) {
+                overlay.normalize_payload(&mut item.0);
                 kept.push(item);
                 if kept.len() > PAGE_SIZE {
                     return Ok(kept);

@@ -529,7 +529,7 @@ pub(super) fn read_catalog(
     let stale_antigravity = if include_models {
         stale_models::ensure_antigravity_clean(&mut db, &path)
     } else {
-        std::collections::HashSet::new()
+        None
     };
     let mut query = db
         .prepare("SELECT config, snapshot FROM providers ORDER BY id")
@@ -545,7 +545,7 @@ pub(super) fn read_catalog(
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery = if include_models {
             let mut parsed: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
-            if provider.id == ANTIGRAVITY_ID && !stale_antigravity.is_empty() {
+            if provider.id == ANTIGRAVITY_ID && stale_antigravity.is_some() {
                 stale_models::prune_discovery(&mut parsed);
             }
             parsed
