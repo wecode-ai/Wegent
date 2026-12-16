@@ -68,6 +68,7 @@ export async function openProjectTeamRoles(control, content, timeoutMs = DEFAULT
     content + ' [data-testid="collaboration-primary-agents"]',
     { timeoutMs }
   )
+  await click('collaboration-agents-scope-mine')
   await click('agent-market-project')
   await click('agent-market-project-' + id)
   await control.command(

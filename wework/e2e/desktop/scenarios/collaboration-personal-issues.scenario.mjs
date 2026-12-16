@@ -174,6 +174,8 @@ export function createDesktopScenario({
         captureScreenshot,
         workbenchReadyTimeoutMs
       )
+      // Establish a fifth cloud Agent before opening discovery, independent of default provisioning.
+      const deviceAgent = await actors.createDeviceAgent(sharingDevice)
       await click(control, 'workspace-tab-select-fixed-board')
       const steps = sharingSteps(control, { click, wait, captureScreenshot })
       await verifyCatalogDelegation(control, {
@@ -186,6 +188,7 @@ export function createDesktopScenario({
         sharing: {
           ...actors.offers,
           ...steps,
+          deviceOnlyAgent: deviceAgent.id,
           modelOnlyAgent: actors.recipientStory.supplied,
           device: String(sharingDevice.id),
           uiTimeoutMs,

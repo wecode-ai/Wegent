@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ResourceScope } from './resourceCatalogModel'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
@@ -110,22 +111,23 @@ export function createCollaborationPlatformSource(
     state = typeof value === 'function' ? value(state) : value
     listeners.forEach(listener => listener())
   }
-  function refreshMarket() {
+  function refreshMarket(scope: ResourceScope = state.agentScope ?? 'all') {
     if (!api.resources || !observation) return
     const revision = ++marketRevision
     const route = loadRevision
     const current = () => listeners.size > 0 && route === loadRevision && revision === marketRevision
     const { loadFailedMessage } = observation
-    void api.resources.list({ market: true }).then(
+    setState(state => ({ ...state, agentScope: scope, marketPending: true, error: null }))
+    void api.resources.list({ market: true, discovery: scope !== 'mine' }).then(
       response => {
         if (!current()) return
         marketCatalog ??= createAgentCatalog()
         const resources = marketCatalog.replace(response)
-        setState(state => ({ ...state, resources, loading: false, error: null }))
+        setState(state => ({ ...state, resources, marketPending: false, loading: false, error: null }))
       },
       () => {
         if (current())
-          setState(state => ({ ...state, error: loadFailedMessage, loading: false }))
+          setState(state => ({ ...state, marketPending: false, error: loadFailedMessage, loading: false }))
       }
     )
   }
@@ -180,6 +182,7 @@ export function createCollaborationPlatformSource(
         agents: [],
         collaborationGroups: [],
         executionEnvironments: [],
+        agentScope: marketResources ? current.agentScope : 'all',
         resources: marketResources ?? emptyResources,
         loading: Boolean(market && !marketResources),
         projectLists: { ...projectLists },
@@ -769,8 +772,13 @@ export function createCollaborationPlatformSource(
   })
   const commands = {
     reload: () => load(true),
+    retryMarket: () => refreshMarket(),
     async retryProjects(location: CollaborationDomain) {
       await projectRetries.get(location)?.()
+    },
+    selectAgentScope(scope: ResourceScope) {
+      if ((scope === 'mine') !== (state.agentScope === 'mine')) refreshMarket(scope)
+      else setState(state => ({ ...state, agentScope: scope }))
     },
     async refreshAfterAgentRemoval(agent: CollaborationOwnedAgent) {
       if (!marketCatalog) return
