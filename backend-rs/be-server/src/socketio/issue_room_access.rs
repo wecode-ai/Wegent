@@ -7,7 +7,7 @@
 use brz_socket_io::extract::SocketRef;
 use wegent_socket_adapter::IssueRoomAccess;
 
-use crate::board_snapshot::repository::{ProjectRow, has_permission};
+use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow, has_permission};
 use crate::loop_item_pages::{PageIssue, projection::issue_response};
 use crate::loop_tasks::assignments;
 use crate::state::AppState;
@@ -20,30 +20,30 @@ async fn member_can_read(
     issue_id: &str,
     user_id: i32,
     document: &tokio::sync::OnceCell<Option<PageIssue>>,
-) -> bool {
-    let Ok(access) =
-        assignments::require_cloud_project_role(&state.mysql, &project.id, user_id).await
+) -> Option<bool> {
+    // None suppresses this emission without dropping a potentially valid subscription.
+    let Some(access) = BoardSnapshotRepository::new(&state.mysql)
+        .require_cloud_project_role(project.id.parse().ok()?, user_id)
+        .await
+        .ok()?
     else {
-        return false;
+        return Some(false);
     };
     if !has_permission(&access.role, "Viewer") {
-        return false;
+        return Some(false);
     }
-    let Some(issue) = document
-        .get_or_init(|| async {
-            let number = assignments::item_number(issue_id)?;
-            assignments::get_issue(state, project, number)
-                .await
-                .ok()
-                .filter(|issue| issue.number() == number)
-        })
+    let number = assignments::item_number(issue_id)?;
+    let issue = document
+        .get_or_init(|| async { assignments::get_issue(state, project, number).await.ok() })
         .await
-    else {
-        return false;
-    };
+        .as_ref()?;
+    if issue.number() != number {
+        return Some(false);
+    }
     issue_response(&state.mysql, project, &access.role, user_id, issue)
         .await
-        .is_ok_and(|view| view.can_view_detail())
+        .ok()
+        .map(|view| view.can_view_detail())
 }
 
 pub(super) struct ProjectIssueRoomAccess(pub(super) std::sync::Weak<AppState>);
@@ -119,21 +119,24 @@ impl IssueRoomAccess for ProjectIssueRoomAccess {
         let mut decisions = std::collections::HashMap::new();
         for (socket, user_id) in pending {
             let permitted = if invited.contains(&user_id) {
-                true
+                Some(true)
             } else if let Some(permitted) = decisions.get(&user_id) {
                 *permitted
             } else {
                 let permitted = if let Some(project) = &external {
                     member_can_read(&state, project, issue_id, user_id as i32, &document).await
                 } else {
-                    crate::socketio::project_chat_events::permits_comment(
-                        &state, user_id, project_id, issue_id,
+                    Some(
+                        crate::socketio::project_chat_events::permits_comment(
+                            &state, user_id, project_id, issue_id,
+                        )
+                        .await,
                     )
-                    .await
                 };
                 decisions.insert(user_id, permitted);
                 permitted
             };
+            let Some(permitted) = permitted else { continue };
             if permitted {
                 recipients.push(socket);
             } else {

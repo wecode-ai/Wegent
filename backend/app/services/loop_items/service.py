@@ -674,9 +674,20 @@ class LoopItemService:
         # The provider index may have been restored even for an existing invitation.
         if commit:
             db.commit()
-            if created:
-                db.refresh(collaborator)
+            db.refresh(collaborator)
         return collaborator
+
+    @staticmethod
+    def _index_snapshot(item: LoopItem | None) -> tuple[object, ...] | None:
+        if item is None:
+            return None
+        return (
+            item.title,
+            item.status,
+            item.priority,
+            item.completed_at,
+            item.deleted_at,
+        )
 
     def _participant_issue(
         self,
@@ -698,17 +709,22 @@ class LoopItemService:
                 project_id is not None and str(project.id) != str(project_id)
             ):
                 raise HTTPException(404, "TODO not found")
+            # Avoid holding a row lock across the provider request.
+            item = db.get(LoopItem, item_id)
+            snapshot = self._index_snapshot(item)
             detail = external_loop_item_provider.participant_detail(
                 db, project, number, user_id
             )
             if edit and not detail["can_edit"]:
                 raise HTTPException(403, "Insufficient permission")
-            item = db.get(LoopItem, item_id)
             if edit:
                 if item is None:
                     # Serialize first invitations before taking a missing-row gap lock.
                     db.get(CloudProject, project.id, with_for_update=True)
-                item = db.get(LoopItem, item_id, with_for_update=True)
+                item = db.get(
+                    LoopItem, item_id, with_for_update=True, populate_existing=True
+                )
+            unchanged = snapshot == self._index_snapshot(item)
             if item is not None and item.cloud_project_id != project.id:
                 raise HTTPException(404, "TODO not found")
             if item is not None and not loop_datetime_value_is_unset(item.deleted_at):
@@ -716,12 +732,12 @@ class LoopItemService:
                     raise HTTPException(404, "TODO not found")
                 if not edit:
                     return None
-                if detail["invited_only"]:
+                if detail["invited_only"] or not unchanged:
                     raise HTTPException(404, "TODO not found")
                 item.deleted_at = None
                 external_loop_item_provider.clear_index_assignment(item)
                 item.assignee_user_id = detail["assignee_user_id"] or 0
-            if edit and item is not None:
+            if edit and item is not None and unchanged:
                 item.title = detail["title"]
                 item.status = detail["status"]
                 item.priority = detail["priority"]

@@ -26,7 +26,11 @@ from app.models.delivery import (
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
-from app.schemas.delivery import LoopItemUpdate, MyWorkItemResponse
+from app.schemas.delivery import (
+    LoopItemCollaboratorResponse,
+    LoopItemUpdate,
+    MyWorkItemResponse,
+)
 from app.services.auth.task_token import create_task_token
 from app.services.cloud_projects.access import IssueAction, require_cloud_project_role
 from app.services.delivery.service import delivery_service
@@ -1082,8 +1086,12 @@ def test_invited_viewer_can_find_indexed_provider_issue(
     test_db.commit()
     schedule = Mock()
     monkeypatch.setattr("app.core.async_utils.schedule_async_task", schedule)
+    monkeypatch.setattr(test_db, "expire_on_commit", True)
     for _ in range(2):
-        loop_item_service.add_collaborator(test_db, issue, outsider.id, test_user.id)
+        added = loop_item_service.add_collaborator(
+            test_db, issue, outsider.id, test_user.id
+        )
+        assert LoopItemCollaboratorResponse.model_validate(added).source == "manual"
         test_db.rollback()
         row = test_db.get(LoopItem, issue)
         assert row.deleted_at is None
@@ -1099,6 +1107,21 @@ def test_invited_viewer_can_find_indexed_provider_issue(
     assert [entry["id"] for entry in page] == [issue]
     assert page[0]["invited_only"] and page[0]["permissions"]["edit_content"]
     assert not page[0]["permissions"]["execute"]
+
+    # A provider update commits after the read but before the invitation locks the row.
+    detail = remote.participant_detail(test_db, delivery_project, 1, test_user.id)
+
+    def concurrent_update(*args: object) -> dict[str, object]:
+        test_db.query(LoopItem).filter_by(id=issue).update(
+            {"title": "New title", "status": "completed"}, synchronize_session=False
+        )
+        test_db.flush()
+        return detail
+
+    monkeypatch.setattr(remote, "participant_detail", concurrent_update)
+    loop_item_service.add_collaborator(test_db, issue, outsider.id, test_user.id)
+    row = test_db.get(LoopItem, issue)
+    assert (row.title, row.status) == ("New title", "completed")
 
 
 def test_external_provider_does_not_receive_native_issue_invitations(
