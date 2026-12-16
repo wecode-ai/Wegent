@@ -20,7 +20,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { MaintainedAgentForm } from './MaintainedAgentForm'
 import { agentAccessMessages } from './agentAccessMessages'
 import { marketPermissions } from './agentMarketModel'
-import type { CreationProject } from './ProjectAgentPages'
+import type { AgentProject } from './ProjectAgentPages'
 import { platformMessages, type PlatformMessages } from './platformMessages'
 import type { CollaborationPlatformHostAdapter } from './types'
 
@@ -64,7 +64,7 @@ interface Props {
   onSaved(): Promise<void>
   onRefresh(): Promise<void>
   onEdit(agent: CollaborationOwnedAgent): void
-  project?: CreationProject
+  project?: AgentProject
   onInvite?(agent: CollaborationOwnedAgent): void
   isCurrent(): boolean
 }
@@ -171,6 +171,7 @@ export function PlatformAgentForm(props: Props) {
   const [tab, select] = useState<StudioTab>(form.invitedProject ? 'access' : 'basics')
   const [dirtyAccess, setDirtyAccess] = useState(false)
   const [discard, setDiscard] = useState(false)
+  const [projectAgentId, setProjectAgentId] = useState(project?.editor?.id)
   const [adding, setAdding] = useState(false)
   const [savingAccess, setSavingAccess] = useState(false)
   const [pending, setPending] = useState<AgentGrantChange[]>([])
@@ -188,7 +189,7 @@ export function PlatformAgentForm(props: Props) {
     () => agentOwnerOptions(platformMessages[locale], host.workspaceOwnerOptions),
     [locale, host.workspaceOwnerOptions]
   )
-  const creating = form.mode === 'create'
+  const creating = form.mode === 'create' && !projectAgentId
   // A storage destination such as "Personal resource" is not an access principal.
   const ownerName = creating || local ? user?.name.trim() || messages[locale].me : form.ownerLabel
   const shared = permissions?.shared
@@ -196,6 +197,7 @@ export function PlatformAgentForm(props: Props) {
     Boolean(configuration) &&
     permissions?.manage !== false &&
     !shared &&
+    !project?.editor &&
     !local &&
     access &&
     user &&
@@ -223,7 +225,7 @@ export function PlatformAgentForm(props: Props) {
         ? ' +' + (maintainers.size - 1)
         : ''
   const summary = first ? (locale === 'zh-CN' ? '、' : ', ') + first.display_name : ''
-  if (!configuration || (permissions && !permissions.manage)) return null
+  if ((!configuration && !project?.editor) || (permissions && !permissions.manage)) return null
   const close = () => {
     if (savingAccess) return
     if (dirtyAccess) setDiscard(true)
@@ -251,7 +253,11 @@ export function PlatformAgentForm(props: Props) {
     }
     if (!isCurrent()) return
     // Complete access before binding. A failed binding replaces this page with the picker.
-    if (project && !accessFailed && !(await project.bind({ name, teamId }))) return
+    if (project?.bind && !accessFailed) {
+      const id = await project.bind({ name, teamId })
+      if (!id || !isCurrent()) return
+      setProjectAgentId(id)
+    }
     if (!isCurrent()) return
     if (nextTab === 'basics') return onSaved()
     setAdding(nextTab === 'team')
@@ -285,7 +291,7 @@ export function PlatformAgentForm(props: Props) {
       setSavingAccess(false)
     }
     if (
-      project &&
+      project?.bind &&
       agent &&
       isCurrent() &&
       (await project.bind({ name: agent.name, teamId })) &&
@@ -300,16 +306,17 @@ export function PlatformAgentForm(props: Props) {
     select,
     creating,
     projectName: project?.name,
+    backLabel: project?.editor?.backLabel,
     dirtyAccess,
     savingAccess,
     ownerType: agent?.owner_type,
-    maintainer: ownerName + summary + more,
+    maintainer: project?.editor ? project.name : ownerName + summary + more,
     delegate:
       permissions?.delegate && teamId && host.delegateIssue
         ? () => host.delegateIssue?.({ kind: 'agent', id: teamId })
         : undefined,
     team:
-      shared || (local && creating)
+      shared || (project && !creating && !projectAgentId)
         ? undefined
         : (name, save) => (
             <AgentTeamPanel
@@ -318,6 +325,9 @@ export function PlatformAgentForm(props: Props) {
               agent={agent}
               locale={locale}
               draftName={name}
+              project={
+                project && projectAgentId ? { ...project, agentId: projectAgentId } : undefined
+              }
               startAdding={adding}
               onCreateAgent={save}
               onInvite={
@@ -333,7 +343,7 @@ export function PlatformAgentForm(props: Props) {
     projects: shared || project ? undefined : <AgentProjects {...props} />,
     onNamespaceChange: () => setScopeRevision(value => value + 1),
     access:
-      local && !creating
+      local && !creating && !project
         ? () => <LocalAgentAccess {...props} />
         : canGrant
           ? (busy, namespace) =>
@@ -380,6 +390,7 @@ export function PlatformAgentForm(props: Props) {
     await onRefresh()
   }
   function renderForm() {
+    if (project?.editor) return project.editor.content
     if (shared || (!local && !creating && !configuration?.renderAgentEditor))
       return access && teamId ? (
         <MaintainedAgentForm
@@ -394,13 +405,22 @@ export function PlatformAgentForm(props: Props) {
     if (local && creating) {
       return configuration?.renderLocalAgentCreator?.({
         projectId: project?.id,
-        onCreated: onSaved,
+        onCreated: async id => {
+          if (!isCurrent()) return
+          if (!id || tab !== 'team') return onSaved()
+          await onRefresh()
+          if (!isCurrent()) return
+          setProjectAgentId(id)
+          setAdding(true)
+        },
         onClose: close,
       })
     }
-    if (agent && local) {
+    const resourceId = projectAgentId ?? agent?.id
+    if (local && resourceId) {
       return configuration?.renderProjectAgentEditor?.({
-        resourceId: agent.id,
+        projectId: project?.id,
+        resourceId,
         onClose: close,
         onSaved: saved,
       })

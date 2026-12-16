@@ -3,10 +3,8 @@ import {
   type ComposerMessageStep,
   type SequenceStepEditors,
 } from '@/components/chat/composer/ComposerMessageSequenceEditor'
-import { ListOrdered } from 'lucide-react'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import {
   reorderLocalQueuedMessages,
   type QueuedWorkbenchMessage,
@@ -515,34 +513,32 @@ function MessageSequencePreview() {
             onPauseGoal={() => setGoalPaused(true)}
             onResumeGoal={() => setGoalPaused(false)}
             onClearGoal={active ? () => remove(active.id) : undefined}
-            onSelectQuickPhraseGroup={group => {
-              const incoming = group.steps.map(step => ({ ...step, id: crypto.randomUUID() }))
-              setSteps(current => [...current.filter(step => step.content.trim()), ...incoming])
-              setOpen(true)
-            }}
-            toolbarLeadingContext={
-              <Button
-                type="button"
-                variant="unstyled"
-                className={`${composerIconActionDensity} inline-flex items-center justify-center rounded-full hover:bg-muted aria-expanded:bg-muted`}
-                aria-label="按顺序发送"
-                aria-expanded={open}
-                aria-controls={open ? 'sequence-draft-panel' : undefined}
-                data-testid="composer-message-sequence"
-                onClick={() => {
-                  if (!open) {
-                    const draft = input.current?.getValue() ?? value
-                    if (steps.length === 0) {
-                      setSteps([sequenceStep('normal', draft)])
-                    } else if (steps.length === 1 && !steps[0].content.trim() && draft.trim()) {
-                      setSteps([{ ...steps[0], content: draft }])
-                    }
+            sequenceMenu={
+              open
+                ? undefined
+                : {
+                    hasDraft: steps.length > 0,
+                    onSelectGroup: group => {
+                      const incoming = group.steps.map(step => ({
+                        ...step,
+                        id: crypto.randomUUID(),
+                      }))
+                      setSteps(current => [
+                        ...current.filter(step => step.content.trim()),
+                        ...incoming,
+                      ])
+                      setOpen(true)
+                    },
+                    onOpen: () => {
+                      const draft = input.current?.getValue() ?? value
+                      if (steps.length === 0) {
+                        setSteps([sequenceStep('normal', draft)])
+                      } else if (steps.length === 1 && !steps[0].content.trim() && draft.trim()) {
+                        setSteps([{ ...steps[0], content: draft }])
+                      }
+                      setOpen(true)
+                    },
                   }
-                  setOpen(!open)
-                }}
-              >
-                <ListOrdered className="size-4" aria-hidden="true" />
-              </Button>
             }
             inputLeadingContext={
               open && (

@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createContext, useState, type ReactNode } from 'react'
-import { AgentStudioContext } from '../agent-form/AgentManagementPage'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationLocale } from '../i18n'
-import type { CollaborationWorkspace } from '../types'
+import type { CollaborationAgent, CollaborationWorkspace } from '../types'
 import type { CollaborationPlatformHostAdapter } from './types'
 import { platformMessages } from './platformMessages'
 import {
@@ -39,14 +38,17 @@ export function ProjectAgentPages({ children, ...context }: PageHost & { childre
   )
 }
 
-export type CreationProject = {
+export type AgentProject = {
   id: string
   name: string
   local: boolean
-  bind(agent: { name: string; teamId: number }): Promise<boolean>
+  agents: CollaborationAgent[]
+  editor?: { id: string; content: ReactNode; backLabel: string }
+  bind?(agent: { name: string; teamId: number }): Promise<string | false>
+  refresh(): Promise<void>
 }
 
-export function ProjectAgentCreation({
+export function ProjectAgentPage({
   context,
   project,
   onClose,
@@ -54,7 +56,7 @@ export function ProjectAgentCreation({
   onRefresh,
 }: {
   context: PageHost
-  project: CreationProject
+  project: AgentProject
   onClose(): void
   onSaved(): Promise<void>
   onRefresh(): Promise<void>
@@ -71,37 +73,5 @@ export function ProjectAgentCreation({
       onEdit={agent => setForm(editRootAgent(agent, host))}
       onRefresh={onRefresh}
     />
-  )
-}
-
-// A project editor can only update its scoped definition. The host still owns its
-// load/save lifecycle, while layout and capability controls come from the studio.
-export function ProjectAgentEditor({
-  locale,
-  projectName,
-  backLabel,
-  children,
-}: {
-  locale: CollaborationLocale
-  projectName: string
-  backLabel: string
-  children: ReactNode
-}) {
-  return (
-    <AgentStudioContext.Provider
-      value={{
-        locale,
-        projectName,
-        backLabel,
-        creating: false,
-        maintainer: projectName,
-        tab: 'basics',
-        select: () => {},
-        dirtyAccess: false,
-        savingAccess: false,
-      }}
-    >
-      {children}
-    </AgentStudioContext.Provider>
   )
 }

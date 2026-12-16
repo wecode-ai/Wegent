@@ -66,6 +66,7 @@ export interface DeviceRunningTask {
 export interface DeviceListResponse {
   items: DeviceInfo[]
   total: number
+  deleted_device_ids?: string[]
 }
 
 export interface DeviceRuntimeSettingsResponse {

@@ -335,7 +335,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       createdDuringReads.set(agent.id, { version: ++createdVersion, agent })
       publish({ agents: [...state.agents, agent] })
       notify('agents')
-      return owned(owner)
+      return owned(owner) && agent.id
     } catch (cause) {
       if (!owned(owner)) return false
       reportAction(cause, 'todo.create_project_agent_failed', '创建项目智能体失败')
@@ -465,12 +465,11 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         owned() && state.composerOpen && expectedVersion === state.composerVersion
       if (!current() || state.busy || state.mode !== 'create') return false
       try {
-        return (
-          (await addAgent(
-            createSharedAgentBindingInput({ name: agent.name, team_id: agent.teamId }, scope),
-            true
-          )) && current()
+        const id = await addAgent(
+          createSharedAgentBindingInput({ name: agent.name, team_id: agent.teamId }, scope),
+          true
         )
+        return current() && id
       } catch (cause) {
         if (!current()) return false
         if (!input?.supportsExisting) throw cause
@@ -498,6 +497,8 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         notify('agents', rows)
       } catch (cause) {
         if (!owned(owner)) return
+        // The creation is committed. A failed roster read must not offer creation again.
+        if (state.mode === 'create') closeComposer(true, expectedVersion)
         reportAction(cause, 'todo.load_project_agents_failed', '加载项目智能体配置失败')
         throw cause
       }

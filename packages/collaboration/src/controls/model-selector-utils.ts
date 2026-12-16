@@ -340,6 +340,47 @@ export function isSelectedPowerSetting(
   );
 }
 
+export function isSingleModelReasoningPreset(
+  powerSettings: readonly ModelPowerSetting[],
+): boolean {
+  if (powerSettings.length === 0) return false;
+  const firstModel = powerSettings[0].model;
+  return powerSettings.every(
+    (setting) =>
+      setting.reasoningEffort !== undefined &&
+      isSameModelSelection(setting.model, firstModel),
+  );
+}
+
+export function findSelectedPowerSetting(
+  powerSettings: ModelPowerSetting[],
+  selectedModel: UnifiedModel | null,
+  selectedModelOptions: ModelOptions,
+): ModelPowerSetting | undefined {
+  const selectedReasoningValue =
+    (selectedModelOptions.reasoning === "persistent"
+      ? selectedModelOptions.reasoningBeforePersistent
+      : selectedModelOptions.reasoning) ??
+    getControlsForModel(selectedModel).find(
+      (control) => control.id === "reasoning",
+    )?.defaultValue;
+  return (
+    powerSettings.find(
+      (setting) =>
+        setting.reasoningEffort !== undefined &&
+        isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
+    ) ??
+    powerSettings.find((setting) =>
+      isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
+    ) ??
+    (selectedModelOptions.reasoning === "persistent"
+      ? powerSettings.find((setting) =>
+          isSameModelSelection(setting.model, selectedModel),
+        )
+      : undefined)
+  );
+}
+
 export function selectedControlOption(
   control: ModelControlConfig,
   options: ModelOptions,

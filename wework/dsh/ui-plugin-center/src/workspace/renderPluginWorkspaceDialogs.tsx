@@ -282,7 +282,7 @@ export function renderPluginWorkspaceDialogs({
             const pending = pendingLocalConnectorAuth
             operations.dismissLocalAuth(pendingLocalConnectorAuth)
             pending.reject(
-              new Error(t('workbench.plugins_local_auth_cancelled', '已取消授权，安装已终止'))
+              new DOMException(t('workbench.plugins_local_auth_cancelled'), 'AbortError')
             )
           }}
         />
