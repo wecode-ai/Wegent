@@ -109,7 +109,9 @@ export async function browserTrigger(
     options.accept === true &&
     (typeof options.dialogText !== 'string' ||
       !options.dialogText.trim() ||
-      options.dialogText.length > 1024)
+      options.dialogText.length > 1024 ||
+      (options.promptText !== undefined &&
+        (typeof options.promptText !== 'string' || options.promptText.length > 1024)))
   ) {
     return failure(
       'dialog_text_required',

@@ -219,7 +219,8 @@ export function createBrowserActions(model: BrowserSessionModel) {
     ) {
       return
     }
-    model.set('bookmarkDialogRequest', current => ({ id: (current?.id ?? 0) + 1, url }))
+    const nextId = (model.runtime.bookmarkDialogRequestSequence += 1)
+    model.set('bookmarkDialogRequest', { id: nextId, url })
   }
   const printCurrentPage = (): void => {
     if (!model.activePageUrl || model.internalExtensionPage || !model.embeddedBrowserAvailable) {

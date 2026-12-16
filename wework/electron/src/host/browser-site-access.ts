@@ -1,4 +1,8 @@
-import { siteOrigin, type SitePermission, type SiteDecision } from '../shared/browser-profile.js'
+import {
+  siteAccessOrigin,
+  type SitePermission,
+  type SiteDecision,
+} from '../shared/browser-profile.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { sameTargetPage } from './browser-approved-targets.js'
 import { workspaceExportTarget } from './browser-workspace-export.js'
@@ -58,6 +62,22 @@ export function siteDenied(message = 'This website or operation is blocked by br
   return { ok: false, error: { code: 'site_denied', message, recoverable: false } }
 }
 
+const MAX_APPROVAL_ARGS_CHARS = 4000
+
+function formatApprovalArguments(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  try {
+    const raw = JSON.stringify(value)
+    if (!raw) return undefined
+    const clean = raw.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    return clean.length > MAX_APPROVAL_ARGS_CHARS
+      ? `${clean.slice(0, MAX_APPROVAL_ARGS_CHARS)}… (${clean.length} chars)`
+      : clean
+  } catch {
+    return undefined
+  }
+}
+
 /** A read approval belongs only to its original site. Recheck redirects before returning any data. */
 export function canReadSite(
   browser: EmbeddedBrowserManager,
@@ -65,7 +85,9 @@ export function canReadSite(
   granted?: string | null
 ) {
   if (browser.handoff?.(label)) return false
-  const current = siteOrigin(browser.approvalPage(label)?.url ?? '')
+  const currentUrl = browser.approvalPage(label)?.url ?? ''
+  const current = siteAccessOrigin(currentUrl)
+  if (!current && /^view-source:/i.test(currentUrl)) return false
   if (!current || current === granted) return true
   try {
     return !['ask', 'block'].includes(browser.profile.rule(current, 'browse'))
@@ -87,8 +109,9 @@ export async function checkSiteAccess(
   const destination = ['newTab', 'open', 'navigate'].includes(request.action)
     ? request.url
     : page?.url
-  const origin = request.action === 'history' ? '*' : siteOrigin(destination ?? '')
+  const origin = request.action === 'history' ? '*' : siteAccessOrigin(destination ?? '')
   const permission = operation(request)
+  if (!origin && /^view-source:/i.test(destination ?? '')) return { failure: siteDenied() }
   if (!origin && fileActions.has(request.action)) return { failure: siteDenied() }
   if (!origin && !sensitive.has(permission)) return { forceApproval: false }
   const profile = browser.profile
@@ -144,7 +167,12 @@ export async function checkSiteAccess(
         ? { format: plan.format, ...('language' in plan ? { language: plan.language } : {}) }
         : {}),
       ...(request.action === 'callWebTool'
-        ? { name: String(request.options?.name ?? '').slice(0, 160) }
+        ? {
+            name: String(request.options?.name ?? '').slice(0, 160),
+            ...(formatApprovalArguments(request.options?.arguments)
+              ? { arguments: formatApprovalArguments(request.options?.arguments) }
+              : {}),
+          }
         : {}),
       ...(request.action === 'clipboard'
         ? { clipboardAction: String(request.options?.operation ?? '').slice(0, 32) }

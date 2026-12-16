@@ -31,6 +31,7 @@ import {
   type BrowserDataRange,
   type BrowserHistoryActor,
   type BrowserRule,
+  siteAccessOrigin,
   siteOrigin,
 } from '../shared/browser-profile.js'
 import { BrowserExtensions } from './browser-extensions.js'
@@ -46,7 +47,7 @@ import {
 } from './browser-agent-approvals.js'
 import type { DownloadTargetPolicy } from './download-target-policy.js'
 import { prepareDraftImage, takeDraftImage } from './browser-draft-image.js'
-import { openBrowserWindow } from './browser-window.js'
+import { openBrowserWindow, standaloneBrowserWindowContents } from './browser-window.js'
 import {
   isViewSourceWebUrl,
   printWebContents,
@@ -135,6 +136,7 @@ interface BrowserEntry extends BrowserTab {
   nextActor?: BrowserHistoryActor
   nextActorUntil?: number
   media?: BrowserPageState['media']
+  mediaFrames?: Map<number, { camera: boolean; microphone: boolean }>
   navigationRevision: number
   activeNavigationToken: number
   managedNavigationOwner: { token: number; sawStart: boolean } | null
@@ -277,6 +279,11 @@ export class EmbeddedBrowserManager {
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
   private readonly capturing = new Set<BrowserEntry>()
+  private readonly standaloneCaptures = new Map<
+    WebContents,
+    Map<number, { camera: boolean; microphone: boolean }>
+  >()
+  private readonly observedStandaloneContents = new WeakSet<WebContents>()
   private readonly expiredAgentOperations = new Map<
     string,
     { action: string; target: string | null; message: string | null; createdAtUnixMs: number }
@@ -341,7 +348,7 @@ export class EmbeddedBrowserManager {
       }
       if (entry && this.agentActive.has(entry.label)) {
         try {
-          const origin = siteOrigin(webContents.getURL())
+          const origin = siteAccessOrigin(webContents.getURL())
           const rule = this.profile.rule(origin ?? '*', 'download')
           if (
             rule === 'block' ||
@@ -830,6 +837,7 @@ export class EmbeddedBrowserManager {
       entry.navigationRevision++
       this.agentApprovals.cancelLabel(entry.label)
       this.capturing.delete(entry)
+      entry.mediaFrames?.clear()
       entry.media = undefined
       this.recordNavigationFailure(
         entry,
@@ -845,7 +853,10 @@ export class EmbeddedBrowserManager {
     contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame) {
         entry.navigationRevision += 1
-        if (entry.handoff?.status === 'waiting' && siteOrigin(_url) !== entry.handoff.origin) {
+        if (
+          entry.handoff?.status === 'waiting' &&
+          siteAccessOrigin(_url) !== entry.handoff.origin
+        ) {
           entry.handoff.status = 'site_changed'
           this.emitAgentState(entry.label, 'paused')
         }
@@ -855,7 +866,10 @@ export class EmbeddedBrowserManager {
             : 'unknown'
         entry.nextActor = undefined
         entry.nextActorUntil = undefined
-        if (!isInPlace) this.capturing.delete(entry)
+        if (!isInPlace) {
+          this.capturing.delete(entry)
+          entry.mediaFrames?.clear()
+        }
         if (!isInPlace && entry.media)
           entry.media = { ...entry.media, microphone: false, camera: false, audible: false }
         this.agentApprovals.cancelLabel(entry.label)
@@ -1561,7 +1575,7 @@ export class EmbeddedBrowserManager {
 
   allowSiteSuggestions(label: string) {
     const page = this.approvalPage(label)
-    const origin = page && siteOrigin(page.url)
+    const origin = page && siteAccessOrigin(page.url)
     try {
       return !!origin && this.profile.rule(origin, 'annotations') === 'allow'
     } catch {
@@ -1598,20 +1612,61 @@ export class EmbeddedBrowserManager {
     this.emitPageState(entry)
   }
 
-  setMediaActivity(id: number, camera: boolean, microphone: boolean) {
+  setMediaActivity(id: number, camera: boolean, microphone: boolean, frameId = 0) {
     const label = this.labelForContentsId(id)
-    if (!label) return
+    if (!label) {
+      const standalone = standaloneBrowserWindowContents(id)
+      if (!standalone || standalone.isDestroyed()) return
+      let frames = this.standaloneCaptures.get(standalone)
+      if (!frames) {
+        if (!camera && !microphone) return
+        frames = new Map()
+        this.standaloneCaptures.set(standalone, frames)
+        if (!this.observedStandaloneContents.has(standalone)) {
+          this.observedStandaloneContents.add(standalone)
+          standalone.once('destroyed', () => this.standaloneCaptures.delete(standalone))
+          standalone.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+            if (isMainFrame && !isInPlace) this.standaloneCaptures.delete(standalone)
+          })
+        }
+      }
+      if (camera || microphone) frames.set(frameId, { camera, microphone })
+      else frames.delete(frameId)
+      if (!frames.size) this.standaloneCaptures.delete(standalone)
+      return
+    }
     const entry = this.required(label)
-    if (entry.media?.camera === camera && entry.media.microphone === microphone) return
-    if (camera || microphone) this.capturing.add(entry)
+    const frames = (entry.mediaFrames ??= new Map())
+    if (camera || microphone) frames.set(frameId, { camera, microphone })
+    else frames.delete(frameId)
+    let activeCamera = false
+    let activeMicrophone = false
+    for (const state of frames.values()) {
+      if (state.camera) activeCamera = true
+      if (state.microphone) activeMicrophone = true
+    }
+    if (entry.media?.camera === activeCamera && entry.media.microphone === activeMicrophone) return
+    if (activeCamera || activeMicrophone) this.capturing.add(entry)
     else this.capturing.delete(entry)
     entry.media = {
       audible: entry.contents.isCurrentlyAudible(),
       muted: entry.contents.isAudioMuted(),
-      camera,
-      microphone,
+      camera: activeCamera,
+      microphone: activeMicrophone,
     }
     this.emitPageState(entry)
+  }
+
+  private revokeDeviceInContents(contents: WebContents, permission: 'camera' | 'microphone') {
+    if (contents.isDestroyed()) return
+    const frames = contents.mainFrame?.framesInSubtree
+    if (frames?.length) {
+      for (const frame of frames) {
+        if (!frame.isDestroyed()) frame.send('wework:browser-revoke-device', permission)
+      }
+      return
+    }
+    contents.send('wework:browser-revoke-device', permission)
   }
 
   async setSiteRule(rule: BrowserRule) {
@@ -1641,8 +1696,31 @@ export class EmbeddedBrowserManager {
           yield {
             origin,
             permission,
-            revoke: () => entry.contents.send('wework:browser-revoke-device', permission),
+            revoke: () => this.revokeDeviceInContents(entry.contents, permission),
           }
+      }
+    }
+    for (const [standalone, frames] of this.standaloneCaptures) {
+      if (standalone.isDestroyed()) {
+        this.standaloneCaptures.delete(standalone)
+        continue
+      }
+      const origin = siteOrigin(standalone.getURL())
+      if (!origin) continue
+      let camera = false
+      let microphone = false
+      for (const state of frames.values()) {
+        if (state.camera) camera = true
+        if (state.microphone) microphone = true
+      }
+      for (const permission of ['camera', 'microphone'] as const) {
+        if ((permission === 'camera' && camera) || (permission === 'microphone' && microphone)) {
+          yield {
+            origin,
+            permission,
+            revoke: () => this.revokeDeviceInContents(standalone, permission),
+          }
+        }
       }
     }
   }
@@ -1741,7 +1819,7 @@ export class EmbeddedBrowserManager {
     const entry = this.required(label)
     const record = this.tabs.byGuest(entry.contents.id)
     entry.handoff = {
-      origin: siteOrigin(entry.contents.getURL()),
+      origin: siteAccessOrigin(entry.contents.getURL()),
       status: 'waiting',
       previous: record?.purpose ?? 'user',
     }

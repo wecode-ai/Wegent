@@ -1288,6 +1288,14 @@
           name: targetSummary.name,
           index: targetSummary.index,
           ref: targetSummary.ref,
+          ...(input.options?.expect === 'dialog' && input.options.accept === true
+            ? {
+                dialogText: String(input.options.dialogText ?? '').slice(0, 1024),
+                ...(typeof input.options.promptText === 'string'
+                  ? { promptText: input.options.promptText.slice(0, 1024) }
+                  : {}),
+              }
+            : {}),
         },
       },
       ...(input.captureDomApproval
@@ -1304,7 +1312,7 @@
         risk: 'high',
         reason:
           'Accept the matching page dialog after clicking? ' +
-          String(input.options.dialogText ?? '').slice(0, 256),
+          String(input.options.dialogText ?? '').slice(0, 1024),
       }
     }
     if (input.options?.requireApproval)

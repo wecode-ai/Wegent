@@ -59,8 +59,14 @@ function siteApprovalReason(t: TFunction, target: Record<string, unknown>) {
   if (operation === 'history')
     return t('workbench.browser_approval_history', { limit: target.limit })
   if (operation === 'webTools') return t('workbench.browser_approval_tools', { origin: site })
-  if (operation === 'callWebTool')
-    return t('workbench.browser_approval_tool_call', { origin: site, name: target.name })
+  if (operation === 'callWebTool') {
+    const base = t('workbench.browser_approval_tool_call', { origin: site, name: target.name })
+    const args =
+      typeof target.arguments === 'string' && target.arguments.trim() ? target.arguments : null
+    return args
+      ? `${base}\n${t('workbench.browser_approval_tool_args', { arguments: args })}`
+      : base
+  }
   if (
     operation === 'clipboard' &&
     ['read', 'write', 'clear', 'copy', 'paste'].includes(String(clipboardAction))
@@ -146,8 +152,18 @@ export function formatBrowserAgentApprovalReason(
     return t('workbench.browser_approval_write')
   if (raw === 'Close this browser tab?') return t('workbench.browser_approval_close')
   const dialogPrefix = 'Accept the matching page dialog after clicking? '
-  if (raw.startsWith(dialogPrefix))
-    return t('workbench.browser_approval_dialog', { message: raw.slice(dialogPrefix.length) })
+  if (raw.startsWith(dialogPrefix)) {
+    const target =
+      approval.target && typeof approval.target === 'object'
+        ? (approval.target as Record<string, unknown>)
+        : null
+    const message =
+      typeof target?.dialogText === 'string' ? target.dialogText : raw.slice(dialogPrefix.length)
+    const base = t('workbench.browser_approval_dialog', { message })
+    return typeof target?.promptText === 'string'
+      ? `${base}\n${t('workbench.browser_approval_dialog_prompt', { text: target.promptText })}`
+      : base
+  }
   if (raw === 'AI is about to enter sensitive credentials or verification text.') {
     return t('workbench.browser_agent_approval_reason_sensitive_input')
   }

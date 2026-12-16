@@ -167,7 +167,7 @@ function BrowserAgentApprovalNoticeCard({
           ) : null}
           <p
             id="browser-agent-approval-desc"
-            className="mt-2 whitespace-pre-line break-words text-sm text-text-primary"
+            className="mt-2 max-h-48 overflow-y-auto whitespace-pre-line break-words text-sm text-text-primary"
           >
             {reason}
           </p>

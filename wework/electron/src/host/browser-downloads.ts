@@ -1,5 +1,5 @@
 import { writeBrowserStore, pendingBrowserWrites } from './browser-storage-task.js'
-import { libraryRows } from './browser-library-search.js'
+import { libraryRows, syncLibraryShortTerms } from './browser-library-search.js'
 import { shell, type DownloadItem } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
@@ -221,8 +221,12 @@ export class BrowserDownloads {
       let db: DatabaseSync
       try {
         db = this.database()
+        db.exec('BEGIN')
         insertDownload(db.prepare(insertSql), record)
+        syncLibraryShortTerms(db, 'downloads', record.id, record.startedAtMs, [record.fileName])
+        db.exec('COMMIT')
       } catch (error) {
+        if (this.db?.isTransaction) this.db.exec('ROLLBACK')
         this.unsaved.set(record.id, record)
         console.warn('[downloads] Failed to save completed download to history', error)
         this.publishHistoryStatus()
@@ -238,7 +242,10 @@ export class BrowserDownloads {
     try {
       const insert = db.prepare(insertSql)
       db.exec('BEGIN')
-      for (const pending of this.unsaved.values()) insertDownload(insert, pending)
+      for (const pending of this.unsaved.values()) {
+        insertDownload(insert, pending)
+        syncLibraryShortTerms(db, 'downloads', pending.id, pending.startedAtMs, [pending.fileName])
+      }
       db.exec('COMMIT')
       this.unsaved.clear()
     } catch (error) {

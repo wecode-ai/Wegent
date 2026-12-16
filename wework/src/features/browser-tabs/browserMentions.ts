@@ -1,26 +1,74 @@
 import type { ComposerExternalMentionCandidate } from '@/components/chat/composer/composerTextareaTypes'
 import type { RightWorkspacePanelProps } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 
-/** Build the list only on the first query. Reuse normalized labels as the query narrows. */
+/** Build an inverted gram index lazily on first query for sublinear tab lookup. */
 export function tabSearch<T>(load: () => Array<{ item: T; terms: string[] }>, limit = Infinity) {
-  let index: Array<{ item: T; search: string }> | undefined
-  let previous: { query: string; hits: Array<{ item: T; search: string }> } | undefined
-  return (query: string) => {
-    index ??= load().map(({ item, terms }) => ({
+  let entries: Array<{ item: T; search: string }> | undefined
+  let byGram: Map<string, number[]> | undefined
+  const ensureIndex = () => {
+    if (entries && byGram) return { entries, byGram }
+    entries = load().map(({ item, terms }) => ({
       item,
       search: terms.join('\u0000').toLocaleLowerCase(),
     }))
-    const needle = query.trim().toLocaleLowerCase()
-    const narrow = previous && needle.startsWith(previous.query) && previous.hits.length < limit
-    const pool = narrow && previous ? previous.hits : index
-    const hits = []
-    for (const candidate of pool) {
-      if (!candidate.search.includes(needle)) continue
-      hits.push(candidate)
-      if (hits.length === limit) break
+    byGram = new Map<string, number[]>()
+    for (let idx = 0; idx < entries.length; idx++) {
+      const seen = new Set<string>()
+      const chars = [...entries[idx].search]
+      for (let i = 0; i < chars.length; i++) {
+        const uni = chars[i]
+        if (!seen.has(uni)) {
+          seen.add(uni)
+          let list = byGram.get(uni)
+          if (!list) {
+            list = []
+            byGram.set(uni, list)
+          }
+          list.push(idx)
+        }
+        if (i + 1 < chars.length) {
+          const bi = uni + chars[i + 1]
+          if (!seen.has(bi)) {
+            seen.add(bi)
+            let list = byGram.get(bi)
+            if (!list) {
+              list = []
+              byGram.set(bi, list)
+            }
+            list.push(idx)
+          }
+        }
+      }
     }
-    previous = { query: needle, hits }
-    return hits.map(hit => hit.item)
+    return { entries, byGram }
+  }
+  return (query: string) => {
+    const { entries: indexed, byGram: grams } = ensureIndex()
+    const needle = query.trim().toLocaleLowerCase()
+    if (!needle) return indexed.slice(0, limit).map(entry => entry.item)
+    const chars = [...needle]
+    if (chars.length <= 2) {
+      const ids = grams.get(needle)
+      if (!ids) return []
+      const hits: T[] = []
+      for (let i = 0; i < ids.length && hits.length < limit; i++) {
+        hits.push(indexed[ids[i]].item)
+      }
+      return hits
+    }
+    let best: number[] | undefined
+    for (let i = 0; i + 1 < chars.length; i++) {
+      const list = grams.get(chars[i] + chars[i + 1])
+      if (!list) return []
+      if (!best || list.length < best.length) best = list
+    }
+    if (!best) return []
+    const hits: T[] = []
+    for (let i = 0; i < best.length && hits.length < limit; i++) {
+      const entry = indexed[best[i]]
+      if (entry.search.includes(needle)) hits.push(entry.item)
+    }
+    return hits
   }
 }
 

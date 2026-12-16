@@ -1,6 +1,7 @@
 import { File } from 'node:buffer'
 import { expect, test } from 'vitest'
 import { parseImports } from './browserImportParser'
+import { tabSearch } from './browserMentions'
 
 test('parses inert bookmark exports and separates visits while ignoring unsafe links and malformed files', async () => {
   const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -41,4 +42,22 @@ test('parses inert bookmark exports and separates visits while ignoring unsafe l
   expect(history.rows).toEqual([
     { title: 'Visit', url: 'https://docs.test/', visitTimeMs: 1710000000123 },
   ])
+})
+
+test('tabSearch indexes short and multi-character queries without full scans', () => {
+  const search = tabSearch(
+    () => [
+      { item: 'a', terms: ['团队文档', 'docs.example'] },
+      { item: 'b', terms: ['AI Roadmap', 'ai.example'] },
+      { item: 'c', terms: ['Billing Console', 'billing.example'] },
+    ],
+    2
+  )
+  expect(search('')).toEqual(['a', 'b'])
+  expect(search('文档')).toEqual(['a'])
+  expect(search('ai')).toEqual(['b'])
+  expect(search('road')).toEqual(['b'])
+  expect(search('example')).toEqual(['a', 'b'])
+  expect(search('missing')).toEqual([])
+  expect(search('bill')).toEqual(['c'])
 })

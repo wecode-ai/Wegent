@@ -1002,17 +1002,18 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
 }
 
 ipcMain.on('wework:browser-form-edited', event => {
-  if (event.senderFrame !== event.sender.mainFrame) return
+  if (!event.senderFrame) return
   const record = embeddedBrowser?.tabs.byGuest(event.sender.id)
   if (record) record.tab.dirty = true
 })
 
 ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
-  if (event.senderFrame !== event.sender.mainFrame || !state || typeof state !== 'object') return
+  if (!event.senderFrame || !state || typeof state !== 'object') return
   embeddedBrowser?.setMediaActivity(
     event.sender.id,
     'camera' in state && state.camera === true,
-    'microphone' in state && state.microphone === true
+    'microphone' in state && state.microphone === true,
+    event.senderFrame.routingId
   )
 })
 

@@ -16,6 +16,7 @@ import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
+import { verifyBrowserBoundariesAndBookmarks } from './browser-profile-boundaries.mjs'
 import {
   handleBrowserHistoryModelRequest,
   verifyBrowserHistoryResume,
@@ -1240,7 +1241,14 @@ async function withBrowserMcp(identity, label, callback) {
   }
 }
 
-async function verifyScopedBrowserTab(callTool, fixtureUrl, control, downloadsPath, timeoutMs) {
+async function verifyScopedBrowserTab(
+  callTool,
+  fixtureUrl,
+  control,
+  downloadsPath,
+  electronUserDataDirectory,
+  timeoutMs
+) {
   const run = async (name, args, error = false) => parseToolJson(await callTool(name, args, error))
   const initial = await run('browser_tabs')
   const foreground = initial.tabs.find(tab => tab.active)
@@ -1304,6 +1312,14 @@ async function verifyScopedBrowserTab(callTool, fixtureUrl, control, downloadsPa
     false
   )
   assert.equal(remaining.tabs.find(tab => tab.active)?.documentId, foreground.documentId)
+  return verifyBrowserBoundariesAndBookmarks({
+    control,
+    run,
+    foreground,
+    fixtureUrl,
+    electronUserDataDirectory,
+    timeoutMs,
+  })
 }
 
 function findNode(inspect, predicate, description) {
@@ -2697,7 +2713,14 @@ export function createDesktopScenario({
         const p2Json = parseToolJson(p2Text)
         assert.equal(p2Json.kind, 'browser.nativeInputProbe')
         assert.equal(p2Json.error?.code, 'requires_trusted_input')
-        await verifyScopedBrowserTab(callTool, fixtureUrl, control, downloadsPath, uiTimeoutMs)
+        const profileEvidence = await verifyScopedBrowserTab(
+          callTool,
+          fixtureUrl,
+          control,
+          downloadsPath,
+          electronUserDataDirectory,
+          uiTimeoutMs
+        )
 
         return {
           openText,
@@ -2709,6 +2732,7 @@ export function createDesktopScenario({
           checkedText,
           hoverText,
           p2Text,
+          profileEvidence,
         }
       })
 
@@ -3259,6 +3283,7 @@ export function createDesktopScenario({
         electronUserDataDirectory,
         resultDir,
         uiTimeoutMs,
+        extensionKey: mcpResult.profileEvidence?.extensionKey,
       })
 
       await writeFile(

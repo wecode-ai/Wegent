@@ -5,6 +5,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
   SITE_PERMISSIONS,
   DEFAULT_BROWSER_DISPLAY,
+  siteAccessOrigin,
   siteOrigin,
   type SitePermission,
   type SiteDecision,
@@ -14,7 +15,7 @@ import {
   type BrowserDisplayOptions,
   type BrowserRule,
 } from '../shared/browser-profile.js'
-import { libraryRows } from './browser-library-search.js'
+import { libraryRows, syncLibraryShortTerms } from './browser-library-search.js'
 import { writeBrowserStore, runBrowserStorageTask } from './browser-storage-task.js'
 import { isHistoryRecordableUrl } from './browser-history-store.js'
 
@@ -139,12 +140,13 @@ export class BrowserProfileStore {
 
   readable<T>(items: T[], url: (item: T) => string, includeLocal = false) {
     if (!items.length) return []
-    const origins = items.map(item => siteOrigin(url(item)))
+    const urls = items.map(item => url(item))
+    const origins = urls.map(value => siteAccessOrigin(value))
     const rules = this.rulesFor(['*', ...origins.filter((origin): origin is string => !!origin)])
     const fallback = rules.get('*')?.get('browse')
     return items.filter((_item, index) => {
       const origin = origins[index]
-      if (!origin) return includeLocal
+      if (!origin) return !/^view-source:/i.test(urls[index]) && includeLocal
       const decision = rules.get(origin)?.get('browse') ?? fallback
       return decision !== 'ask' && decision !== 'block'
     })
@@ -287,18 +289,32 @@ export class BrowserProfileStore {
       const title = (bookmark.title?.trim() || url.hostname).slice(0, 512)
       const folder = (bookmark.folder?.trim() ?? '').slice(0, 256)
       const db = this.db()
-      if (bookmark.id) {
-        const result = db
-          .prepare('UPDATE bookmarks SET title=?,url=?,folder=?,updated=? WHERE id=?')
-          .run(title, url.href, folder, Date.now(), bookmark.id)
-        if (!result.changes) throw new Error('The bookmark no longer exists.')
-      } else {
-        db.prepare(
-          `INSERT INTO bookmarks VALUES(?,?,?,?,?) ON CONFLICT(url)
+      const updated = Date.now()
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (bookmark.id) {
+          const result = db
+            .prepare('UPDATE bookmarks SET title=?,url=?,folder=?,updated=? WHERE id=?')
+            .run(title, url.href, folder, updated, bookmark.id)
+          if (!result.changes) throw new Error('The bookmark no longer exists.')
+        } else {
+          db.prepare(
+            `INSERT INTO bookmarks VALUES(?,?,?,?,?) ON CONFLICT(url)
         DO UPDATE SET title=excluded.title,folder=excluded.folder,updated=excluded.updated`
-        ).run(randomUUID(), title, url.href, folder, Date.now())
+          ).run(randomUUID(), title, url.href, folder, updated)
+        }
+        const saved = this.bookmark(url.href)!
+        syncLibraryShortTerms(db, 'bookmarks', saved.id, updated, [
+          saved.title,
+          saved.url,
+          saved.folder,
+        ])
+        db.exec('COMMIT')
+        return saved
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        throw error
       }
-      return this.bookmark(url.href)!
     })
   }
 

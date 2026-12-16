@@ -1,7 +1,8 @@
 const { ipcRenderer, contextBridge } = require('electron') as typeof import('electron')
 
-if (process.isMainFrame) {
-  // Only an activity bit crosses the bridge, never field values.
+// Only an activity bit crosses the bridge, never field values.
+// Track both the main frame and subframes so AI tab cleanup never drops iframe form edits.
+{
   const edited = (event: Event) => {
     if (!event.isTrusted) return
     // A closed shadow root retargets annotation editor input to its host.
@@ -20,13 +21,16 @@ if (process.isMainFrame) {
 }
 
 // The page supplies activity hints only. Device grants are decided by the session.
-if (process.isMainFrame && navigator.mediaDevices) {
+if (navigator.mediaDevices) {
   window.addEventListener('wework-media-state', event => {
     const detail = (event as CustomEvent).detail
     ipcRenderer.send('wework:browser-media-state', {
       camera: detail?.camera === true,
       microphone: detail?.microphone === true,
     })
+  })
+  window.addEventListener('pagehide', () => {
+    ipcRenderer.send('wework:browser-media-state', { camera: false, microphone: false })
   })
   ipcRenderer.on('wework:browser-revoke-device', (_event, kind: string) => {
     window.dispatchEvent(new CustomEvent('wework-revoke-device', { detail: kind }))

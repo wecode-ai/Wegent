@@ -69,3 +69,10 @@ export function siteOrigin(url: string) {
     return null
   }
 }
+
+export function siteAccessOrigin(url: string) {
+  const direct = siteOrigin(url)
+  if (direct) return direct
+  if (!/^view-source:/i.test(url)) return null
+  return siteOrigin(url.slice('view-source:'.length))
+}

@@ -7,6 +7,7 @@ import {
   persistHistory,
   type BrowserHistoryEntry,
 } from './browser-history-store.js'
+import { buildLibrarySearchIndexes, extractShortTerms } from './browser-library-search.js'
 import type { BrowserImportItem } from '../shared/browser-profile.js'
 import type { StorageTask } from './browser-storage-task.js'
 
@@ -21,12 +22,28 @@ function importBookmarks({ path, rows }: Extract<StorageTask, { kind: 'bookmarks
     )
     let count = 0
     db.exec('BEGIN IMMEDIATE')
+    const hasShortTerms = Boolean(
+      db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get('bookmarks_short_terms')
+    )
+    const insertShort = hasShortTerms
+      ? db.prepare(
+          'INSERT OR IGNORE INTO bookmarks_short_terms(term,sort_time,item_id) VALUES(?,?,?)'
+        )
+      : null
     for (const item of rows) {
       if (!permitted(item)) continue
       const url = new URL(item.url)
       const title = normalizedTitle(item.title ?? null) ?? url.hostname
       const folder = normalizedTitle(item.folder ?? null) ?? ''
-      count += Number(insert.run(randomUUID(), url.href, title, folder, Date.now()).changes)
+      const id = randomUUID()
+      const updated = Date.now()
+      const changes = Number(insert.run(id, url.href, title, folder, updated).changes)
+      count += changes
+      if (changes && insertShort) {
+        for (const term of extractShortTerms([title, url.href, folder])) {
+          insertShort.run(term, updated, id)
+        }
+      }
     }
     db.exec('COMMIT')
     return count
@@ -74,25 +91,14 @@ async function importHistory({
   return next
 }
 
-// The index only stores searchable trigrams. Keep the original tables as the
-// source of truth and create the index on the first search, off the UI thread.
+// The indexes only store searchable grams. Keep the original tables as the
+// source of truth and create both trigram FTS5 and short-term B-tree indexes on first search, off the UI thread.
 function createIndex({ path, table }: Extract<StorageTask, { kind: 'index' }>) {
-  const fields = table === 'bookmarks' ? ['title', 'url', 'folder'] : ['fileName']
-  const index = table + '_search'
-  const columns = fields.join(',')
-  const old = fields.map(field => 'old.' + field).join(',')
-  const fresh = fields.map(field => 'new.' + field).join(',')
   const db = new DatabaseSync(path, { timeout: 5000 })
   try {
     db.exec('BEGIN IMMEDIATE')
-    if (db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(index)) return
-    const insert = `INSERT INTO ${index}(rowid,${columns}) VALUES(new.rowid,${fresh});`
-    const remove = `INSERT INTO ${index}(${index},rowid,${columns}) VALUES('delete',old.rowid,${old});`
-    db.exec(`CREATE VIRTUAL TABLE ${index} USING fts5(${columns},content='${table}',tokenize='trigram');
-      CREATE TRIGGER ${index}_insert AFTER INSERT ON ${table} BEGIN ${insert} END;
-      CREATE TRIGGER ${index}_delete AFTER DELETE ON ${table} BEGIN ${remove} END;
-      CREATE TRIGGER ${index}_update AFTER UPDATE OF ${columns} ON ${table} BEGIN ${remove} ${insert} END;
-      INSERT INTO ${index}(${index}) VALUES('rebuild'); COMMIT;`)
+    buildLibrarySearchIndexes(db, table)
+    db.exec('COMMIT')
   } finally {
     if (db.isTransaction) db.exec('ROLLBACK')
     db.close()

@@ -8,6 +8,23 @@ import {
 import { createNativeContextMenuActions, installContextMenu } from './image-context-actions.js'
 
 const windows = new Set<BrowserWindow>()
+const windowsByContentsId = new Map<number, WebContents>()
+
+export function standaloneBrowserWindowContents(id: number): WebContents | undefined {
+  const contents = windowsByContentsId.get(id)
+  if (contents && !contents.isDestroyed()) return contents
+  windowsByContentsId.delete(id)
+  return undefined
+}
+
+export function trackStandaloneBrowserContents(contents: WebContents): () => void {
+  windowsByContentsId.set(contents.id, contents)
+  const cleanup = () => {
+    if (windowsByContentsId.get(contents.id) === contents) windowsByContentsId.delete(contents.id)
+  }
+  contents.once('destroyed', cleanup)
+  return cleanup
+}
 
 function isWebPage(url: string) {
   if (isViewSourceWebUrl(url)) return true
@@ -44,8 +61,14 @@ export async function openBrowserWindow(from: WebContents, url: string) {
     },
   })
   windows.add(window)
-  window.once('closed', () => windows.delete(window))
   const page = window.webContents
+  windowsByContentsId.set(page.id, page)
+  const cleanup = () => {
+    windows.delete(window)
+    windowsByContentsId.delete(page.id)
+  }
+  window.once('closed', cleanup)
+  page.once('destroyed', cleanup)
   page.setWindowOpenHandler(() => ({ action: 'deny' }))
   page.on('will-navigate', (event, location) => {
     if (!isWebPage(location)) event.preventDefault()

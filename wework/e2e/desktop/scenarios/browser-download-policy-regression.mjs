@@ -11,6 +11,7 @@ import {
   triggerEmbeddedBrowserContextMenuItem,
   withNativeSaveDialog,
 } from '../modules/native-download-dialogs.mjs'
+import { verifyPersistedBookmarksAndExtensions } from './browser-profile-boundaries.mjs'
 
 const DOWNLOAD_FIXTURE_PATH = '/embedded-browser-download-fixture/orders/return'
 const DOWNLOAD_OAUTH_CALLBACK_PATH = '/embedded-browser-download-fixture/oauth2callback'
@@ -576,7 +577,15 @@ async function verifyDownloadList(
   }
 }
 
-async function verifyClearBrowserData(control, db, historyPath, fixtureUrl, downloadsPath) {
+async function verifyClearBrowserData(
+  control,
+  db,
+  historyPath,
+  fixtureUrl,
+  downloadsPath,
+  extensionKey,
+  uiTimeoutMs
+) {
   const visible = { visible: true, timeoutMs: 5_000 }
   const status = '[data-testid="browser-settings-status"]'
   const confirm = '[data-testid="browser-clear-data-confirm"]'
@@ -616,6 +625,11 @@ async function verifyClearBrowserData(control, db, historyPath, fixtureUrl, down
   assert.deepEqual(await history(), [])
   assert.equal(downloadCount(), 0)
   assert.equal(await readFile(join(downloadsPath, CLEAR_HISTORY_FILE), 'utf8'), 'KEEP_THIS_FILE')
+  await verifyPersistedBookmarksAndExtensions({
+    control,
+    extensionKey,
+    timeoutMs: uiTimeoutMs ?? 5_000,
+  })
   await control.command('click', '[data-testid="settings-back-button"]')
   await control.command('waitFor', DOWNLOAD_BUTTON, visible)
   return { failedMessage, successMessage, fileRetained: true }
@@ -628,6 +642,7 @@ export async function verifyBrowserDownloadHistory({
   downloadsPath,
   electronUserDataDirectory,
   uiTimeoutMs,
+  extensionKey,
 }) {
   await mkdir(downloadsPath, { recursive: true })
   const fixtureUrl = `${control.url}${DOWNLOAD_FIXTURE_PATH}?ticket=1234&code=404&state=open&filter=name%26signature%3Ddraft`
@@ -737,7 +752,9 @@ export async function verifyBrowserDownloadHistory({
       db,
       join(electronUserDataDirectory, 'browser-history.json'),
       fixtureUrl,
-      downloadsPath
+      downloadsPath,
+      extensionKey,
+      uiTimeoutMs
     )
     return { emptyList, history, download, sessionDownload, clearing }
   } finally {
@@ -757,6 +774,7 @@ export async function verifyBrowserDownloadPolicy({
   electronUserDataDirectory,
   resultDir,
   uiTimeoutMs,
+  extensionKey,
 }) {
   const chosenDir = join(resultDir, 'user-chosen-downloads')
   const customDownloadsDir = join(resultDir, 'custom-downloads')
@@ -772,6 +790,7 @@ export async function verifyBrowserDownloadPolicy({
       downloadsPath,
       electronUserDataDirectory,
       uiTimeoutMs,
+      extensionKey,
     })
     await assertNoNativeSaveDialog(control)
 

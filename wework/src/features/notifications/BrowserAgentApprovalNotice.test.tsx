@@ -39,6 +39,7 @@ vi.mock('@/lib/navigation', () => ({
 
 import { BrowserAgentApprovalNotice } from './BrowserAgentApprovalNotice'
 import { browserAgentApprovalSource } from './browserAgentApprovalSource'
+import { formatBrowserAgentApprovalReason } from '@/lib/browser-agent-approval'
 
 function makeApprovalEvent(
   overrides: Partial<EmbeddedBrowserAgentStateEvent> = {}
@@ -348,5 +349,68 @@ describe('BrowserAgentApprovalNotice', () => {
       mocks.emitAgentState(makeApprovalEvent({ status: 'idle', approval: null, errorCode: null }))
     })
     expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+  })
+
+  test('renders submitted callWebTool arguments and dialog prompt text in approval notices', () => {
+    const interpolatingT = ((key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key) as unknown as Parameters<
+      typeof formatBrowserAgentApprovalReason
+    >[0]
+    const toolApproval = {
+      approvalId: 'tool-approval-1',
+      actionKind: 'callWebTool',
+      risk: 'high' as const,
+      reason: 'Site access',
+      target: {
+        operation: 'callWebTool',
+        permission: 'webTools',
+        origin: 'https://shop.example',
+        name: 'submit_order',
+        arguments: '{"amount":99,"currency":"USD"}',
+      },
+      pageUrl: 'https://shop.example',
+      pageTitle: 'Shop',
+      createdAtUnixMs: Date.now(),
+      expiresAtUnixMs: Date.now() + 60_000,
+    }
+    expect(formatBrowserAgentApprovalReason(interpolatingT, toolApproval)).toContain(
+      '{\\"amount\\":99,\\"currency\\":\\"USD\\"}'
+    )
+
+    render(<BrowserAgentApprovalNotice />)
+    act(() => {
+      mocks.emitAgentState(makeApprovalEvent({ action: 'callWebTool', approval: toolApproval }))
+    })
+    expect(screen.getByTestId('browser-agent-approval-notice')).toHaveTextContent(
+      'workbench.browser_approval_tool_args'
+    )
+
+    const longDialogText = 'Confirm deletion of project archive: ' + 'x'.repeat(300)
+    const dialogApproval = {
+      approvalId: 'dialog-approval-1',
+      actionKind: 'click',
+      risk: 'high' as const,
+      reason: 'Accept the matching page dialog after clicking? ' + longDialogText,
+      target: {
+        role: 'button',
+        name: 'Delete',
+        dialogText: longDialogText,
+        promptText: 'DELETE-PROJECT',
+      },
+      pageUrl: 'https://shop.example/settings',
+      pageTitle: 'Settings',
+      createdAtUnixMs: Date.now(),
+      expiresAtUnixMs: Date.now() + 60_000,
+    }
+    const dialogReason = formatBrowserAgentApprovalReason(interpolatingT, dialogApproval)
+    expect(dialogReason).toContain(longDialogText)
+    expect(dialogReason).toContain('DELETE-PROJECT')
+
+    act(() => {
+      mocks.emitAgentState(makeApprovalEvent({ action: 'click', approval: dialogApproval }))
+    })
+    expect(screen.getByTestId('browser-agent-approval-notice')).toHaveTextContent(
+      'workbench.browser_approval_dialog_prompt'
+    )
   })
 })

@@ -342,6 +342,7 @@ export interface BrowserSessionRuntime {
   viewportObserver: BrowserViewportObserver | null
   findRequestSequence: number
   findPageUrl: string | null
+  bookmarkDialogRequestSequence: number
   deviceResizeState: {
     pointerId: number
     edge: BrowserDeviceResizeEdge
@@ -471,6 +472,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     viewportObserver: null,
     findRequestSequence: 0,
     findPageUrl: null,
+    bookmarkDialogRequestSequence: 0,
     deviceResizeState: null,
   }
   return { state, runtime }
