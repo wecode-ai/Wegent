@@ -9,7 +9,12 @@ import { apiData, test } from '../../utils/project-mention-test-support'
 // HTTP protocol fixture and real Wegent accounts, storage, authorization and chat.
 for (const provider of ['local', 'gitlab', 'github'] as const) {
   test.describe(`${provider} Issue invitations (CP07, CP14)`, () => {
-    test.use({ taskProvider: provider, localIssueIndex: true, issueSecurity: 'related' })
+    test.use({
+      taskProvider: provider,
+      providerIssueCount: 2,
+      localIssueIndex: true,
+      issueSecurity: 'related',
+    })
 
     if (provider !== 'local') {
       test('a Viewer can comment on a related-only Issue during an explicit invitation', async ({
