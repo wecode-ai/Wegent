@@ -1,3 +1,4 @@
+import { compareNativePositions } from "./runtime-conversation";
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 import {
   processingBlocks,
@@ -258,11 +259,11 @@ export function orderRuntimeConversationTurns(
   sources: RuntimeConversationTurn[][] = [turns],
 ): RuntimeConversationTurn[] {
   // Native pages already in position order need no timestamp or gap reconstruction.
-  let previous = -Infinity
-  const ordered = turns.every(({ id, position }) => {
-    if (id === null || position === undefined || !Number.isSafeInteger(position) || position <= previous)
-      return false
-    previous = position
+  let previous: RuntimeConversationTurn | undefined
+  const ordered = turns.every(turn => {
+    if (turn.id === null || !Number.isSafeInteger(turn.position)) return false
+    if (previous && compareNativePositions(previous, turn) >= 0) return false
+    previous = turn
     return true
   })
   if (ordered) return turns.slice()
@@ -430,18 +431,19 @@ export function orderRuntimeConversationItems(
 }
 
 function orderNativePositionEntries<
-  T extends { id: string | null; position?: number },
+  T extends { id: string | null; position?: number; sessionOffset?: number },
 >(entries: T[], anchors: ReadonlyMap<string, number>): T[] {
   let nextPosition = Infinity;
   const ordered = entries.map((entry, index) => ({
     entry,
     index,
-    anchor: Infinity,
+    sessionOffset: entry.sessionOffset,
+    position: Infinity,
   }));
   for (let index = ordered.length - 1; index >= 0; index -= 1) {
     const item = ordered[index];
     if (item.entry.position !== undefined) nextPosition = item.entry.position;
-    item.anchor =
+    item.position =
       item.entry.position ??
       (item.entry.id === null ? undefined : anchors.get(item.entry.id)) ??
       nextPosition;
@@ -449,7 +451,7 @@ function orderNativePositionEntries<
   return ordered
     .sort(
       (left, right) =>
-        left.anchor - right.anchor ||
+        compareNativePositions(left, right) ||
         Number(left.entry.position !== undefined) -
           Number(right.entry.position !== undefined) ||
         left.index - right.index,

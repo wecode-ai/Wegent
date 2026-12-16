@@ -102,7 +102,22 @@ export type RuntimeAssistantDisplayItem =
       type: "block";
     };
 
+type NativePosition = Pick<RuntimeConversationTurn, "sessionOffset" | "position">
+
+export function compareNativePositions(
+  left: NativePosition,
+  right: NativePosition,
+): number {
+  return (
+    (left.sessionOffset ?? 0) - (right.sessionOffset ?? 0) ||
+    (left.position ?? Infinity) - (right.position ?? Infinity) ||
+    0
+  );
+}
+
 export interface RuntimeConversationTurn {
+  /** Zero for the active session, negative for preceding sessions. */
+  sessionOffset?: number;
   /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
   orderOnly?: boolean;
   id: string | null;
