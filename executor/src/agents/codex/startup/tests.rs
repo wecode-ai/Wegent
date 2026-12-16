@@ -55,6 +55,7 @@ async fn process_fixture() -> (
         999,
         PendingCodexResponse {
             method: "test/pending".to_owned(),
+            _config_edit: None,
             sender: release_tx,
             native_request: None,
         },
@@ -98,6 +99,112 @@ async fn preparing_client() -> (CodexAppServerClient, SharedTurnPreparation, u32
     let preparation = state.preparing_turns.begin();
     drop(state);
     (client, preparation, process_id)
+}
+
+#[tokio::test]
+async fn cancelled_marketplace_request_waiting_for_stdin_releases_configuration() {
+    let (client, _, mut release) = process_fixture().await;
+    let handle = client.state.lock().await.process.as_ref().unwrap().handle();
+    let writer = handle.stdin.lock().await;
+    let mut queued = Box::pin(client.start_existing_request("marketplace/add", json!({})));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    let mut snapshot = Box::pin(client.state.config_snapshot());
+    assert!(futures_util::poll!(&mut snapshot).is_pending());
+    drop(queued);
+    assert!(matches!(
+        futures_util::poll!(&mut snapshot),
+        std::task::Poll::Ready(Ok(_))
+    ));
+    assert_eq!(
+        handle.pending.lock().await.len(),
+        1,
+        "only the fixture request may remain"
+    );
+    drop(writer);
+    assert_process_retained_and_stop(&client, &mut release).await;
+}
+
+#[test]
+fn routing_waits_for_the_native_marketplace_reply_even_if_the_caller_left() {
+    crate::test_env::run_with_executor_home(async {
+        let home = tempfile::tempdir().unwrap();
+        let _home =
+            crate::test_env::ScalarEnv::set(WEGENT_CODEX_HOME_ENV, home.path().to_str().unwrap());
+        let _enabled =
+            crate::test_env::ScalarEnv::set(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
+        let config = home.path().join("config.toml");
+        let prepared = PreparedCodexExecutionRequest {
+            request: ExecutionRequest {
+                model_config: json!({
+                    "model_provider":"openai", "model_id":"gpt-test",
+                    "wework_model_kind":"codex-official"
+                }),
+                ..Default::default()
+            },
+            generated_files: Vec::new(),
+        };
+        let (client, _, mut release) = process_fixture().await;
+        let handle = client.state.lock().await.process.as_ref().unwrap().handle();
+        for method in ["marketplace/add", "marketplace/remove"] {
+            // The server still owns the edit after the caller drops the response.
+            let id = client.state.lock().await.next_id;
+            let reply = client
+                .start_existing_request(method, json!({}))
+                .await
+                .unwrap();
+            drop(reply);
+            fs::write(&config, "").unwrap();
+            let mut launch = Box::pin(build_codex_launch_config_for_prepared_request(
+                &client, &prepared, None, None,
+            ));
+            assert!(
+                futures_util::poll!(&mut launch).is_pending(),
+                "routed during {method}"
+            );
+            assert_queued_launch_can_be_cancelled(&client, &prepared).await;
+            fs::write(&config, r#"openai_base_url="http://127.0.0.1:4567/v1""#).unwrap();
+            handle.remove_pending(id).await;
+            let launch = launch.await.unwrap();
+            let profile = native_provider::profile_for_test(&launch.config_overrides);
+            assert_eq!(profile["base_url"], "http://127.0.0.1:4567/v1");
+        }
+        assert_process_retained_and_stop(&client, &mut release).await;
+    });
+}
+
+async fn assert_queued_launch_can_be_cancelled(
+    client: &CodexAppServerClient,
+    prepared: &PreparedCodexExecutionRequest,
+) {
+    let (cancel, mut cancelled) = oneshot::channel();
+    let mut launch = Box::pin(build_codex_launch_config_for_prepared_request(
+        client,
+        prepared,
+        None,
+        Some(&mut cancelled),
+    ));
+    assert!(futures_util::poll!(&mut launch).is_pending());
+    cancel.send(()).unwrap();
+    assert!(matches!(
+        futures_util::poll!(&mut launch),
+        std::task::Poll::Ready(Err(error)) if error == CODEX_APP_SERVER_TURN_CANCELLED
+    ));
+}
+
+#[tokio::test]
+async fn cancelled_prediction_does_not_wait_for_marketplace_or_start_the_process() {
+    let client = shared_client();
+    let _editing = client.state.begin_marketplace_edit().await.unwrap();
+    let (cancel, cancelled) = oneshot::channel();
+    let request = ExecutionRequest::default();
+    let mut prediction = Box::pin(client.predict_reply("source", None, &request, cancelled));
+    assert!(futures_util::poll!(&mut prediction).is_pending());
+    cancel.send(()).unwrap();
+    assert_eq!(
+        futures_util::poll!(&mut prediction),
+        std::task::Poll::Ready(Ok(json!({"suggestion":null})))
+    );
+    assert!(client.state.lock().await.process.is_none());
 }
 
 #[tokio::test]

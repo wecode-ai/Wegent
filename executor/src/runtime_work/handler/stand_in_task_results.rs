@@ -15,6 +15,18 @@ struct IdentityConversationTarget<'a> {
     task: Option<&'a str>,
 }
 
+/// The automatic path only observes the outbox. An older completed task
+/// without a terminal timestamp has no identifiable result to deliver.
+pub(super) fn role_result_ready_for_continuation(link: &RuntimeTaskLink) -> bool {
+    match stand_in_result_completion(link) {
+        Some((status, completed)) => {
+            link.runtime_handle["standInResultReceipt"]
+                == stand_in_result_command(link, completed, status)
+        }
+        None => link.runtime_handle["standInResult"].is_null() && link.completed_at.is_none(),
+    }
+}
+
 pub(super) fn automatic_result_target(user: i64, origin: &Value) -> (String, Option<&str>) {
     use crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER;
 
@@ -215,12 +227,23 @@ impl RuntimeWorkRpcHandler {
             (completion.issue_recipient, completion.role_receipt)
         {
             if let Ok(store) = self.issue_store_pool.open(&self.task_store_path) {
+                let attempt = child_task_id.as_deref().and_then(|id| {
+                    self.store
+                        .read_task(id, |child| {
+                            stand_in_result_completion(child).and_then(|(status, completed)| {
+                                (stand_in_result_command(child, completed, status) == receipt)
+                                    .then(|| super::stand_in_role_delegation::role_attempt(child))
+                            })
+                        })
+                        .flatten()
+                });
                 let _ = store.mark_stand_in_role_result_consumed(
                     user,
                     &self.device_id,
                     &link.local_task_id,
                     child_task_id.as_deref(),
                     &receipt,
+                    attempt,
                 );
             }
         }
@@ -521,6 +544,8 @@ impl RuntimeWorkRpcHandler {
         let message = if role_task {
             request["standInRoleResultRoot"] = role_branch["root"].clone();
             request["standInRoleResultTaskId"] = json!(child.local_task_id);
+            request["standInRoleResultAttempt"] =
+                json!(super::stand_in_role_delegation::role_attempt(child));
             format!(
                 "{message}\nCheck list_role_tasks once if needed for related specialist branches. For revisions to this completed branch, pass its taskId and roleId={} to delegate_role_task. Use this same pair when the owner later asks in this conversation to continue this work. If any required branch is still pending, do not poll list_role_tasks or sleep — end this turn and wait for the runtime to deliver the remaining branch results asynchronously before presenting the final result. Describe work using task titles and role names. Keep internal identifiers out of the user response. A cancelled branch needs a new owner request before restarting.",
                 origin["standInId"]
@@ -565,17 +590,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
         let pending = || AppIpcError::new("conflict", "The previous specialist result is pending");
-        let Some((status, completed)) = stand_in_result_completion(link) else {
-            // Old tasks without a terminal timestamp have no identifiable result to deliver.
-            return if link.runtime_handle["standInResult"].is_null() && link.completed_at.is_none()
-            {
-                Ok(())
-            } else {
-                Err(pending())
-            };
-        };
-        let command = stand_in_result_command(link, completed, status);
-        if link.runtime_handle["standInResultReceipt"] == command {
+        if role_result_ready_for_continuation(link) {
             return Ok(());
         }
         let payload = self.stand_in_result_delivery(link).ok_or_else(pending)?;
@@ -964,6 +979,8 @@ mod tests {
                 json!("child-b-remote");
         });
         handler.record_stand_in_completion_outbox(parent_b, "done");
+        // Before the relay confirms this receipt, do not settle an unknown attempt.
+        assert!(handler.issue_task_has_unprocessed_children(&parent_b_link, 7));
         store
             .record_remote_stand_in_role_result(
                 "child-b-remote",
@@ -1098,6 +1115,12 @@ mod tests {
         let completed = handler.local_task_link("child").unwrap();
         assert!(completed.runtime_handle["standInResult"].is_null());
         let command = handler.stand_in_result_delivery(&completed).unwrap()["commandId"].clone();
+        assert!(!role_result_ready_for_continuation(&completed));
+        let mut legacy = completed.clone();
+        legacy.completed_at = None;
+        assert!(role_result_ready_for_continuation(&legacy));
+        legacy.runtime_handle["standInResult"] = json!({"status":"done","generation":"different"});
+        assert!(!role_result_ready_for_continuation(&legacy));
         let (cancel, _cancelled) = oneshot::channel();
         let (_stopped, stopped) = oneshot::channel();
         let execution = handler.start_local_task_execution(parent.into(), cancel, stopped);
@@ -1107,6 +1130,7 @@ mod tests {
             .unwrap();
         let delivered = handler.local_task_link("child").unwrap();
         assert_eq!(delivered.runtime_handle["standInResultReceipt"], command);
+        assert!(role_result_ready_for_continuation(&delivered));
         handler
             .ensure_role_result_delivered_before_continuation(&delivered)
             .await

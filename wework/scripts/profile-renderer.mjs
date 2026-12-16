@@ -2353,6 +2353,8 @@ export function createDesktopScenario({
           if (enforceBudgets && verificationFailed && !reportWritten) {
             await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
               incomplete: true,
+              // Preserve completed CPU counters when a later workload fails.
+              idleCpuWindow,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               concurrentTrace: concurrentTrace?.result,

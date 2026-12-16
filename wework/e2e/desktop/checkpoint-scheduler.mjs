@@ -18,6 +18,10 @@ export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
   // Three Backend starts competed with parallel Electron sessions in run 49239542849.
   // Recovery passed with only 2.5s left for teardown before the 900s watchdog.
   'cloud-model-recovery',
+  // Multiple Electron reloads, remote/cold executors, and 35 model turns ran on a
+  // saturated four-vCPU runner (CPU >= 90% in 42 of 61 samples, load1 18.35) in run
+  // 49577841078, hitting the 900s watchdog right after writing final evidence.
+  'stand-in-cloud-device',
   // Run 49729215734 hit the watchdog during teardown after 58 of 59 CPU samples
   // reached 90% utilization on the four-worker Cloud runner.
   'stand-in-assignment-notifications',
