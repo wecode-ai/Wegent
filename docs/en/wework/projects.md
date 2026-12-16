@@ -45,7 +45,7 @@ Open **Collaboration** on the desktop. Selecting **My work** or one of its issue
 
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
-Under **Collaboration groups**, select **Personal group → … → New project**. Projects default to local storage when disconnected and cloud storage when connected. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.
+Under **Collaboration groups**, select **Personal group → … → New project**. New collaboration projects are stored in the cloud. If prompted, sign in and select **New project** again. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.
 
 Select the arrow beside a group to expand or collapse its projects. The project list scrolls independently. The project picker on the home page fits the window and scrolls internally. People who only have project access can open that project directly. Seeing the parent group name does not grant access to the group.
 
@@ -200,7 +200,7 @@ In a wide desktop window, drag the edge between the left Collaboration navigatio
 
 In a narrow window, select **Collaboration navigation** above the page to reveal **My work**, **Projects**, **Agents** and your collaboration groups. Selecting a destination closes it. Select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus. Enter or Space activates it.
 
-If you have no projects yet, select **Start work** in the header to see the first-use guide. You can also select **New issue** in the sidebar to create an independent issue without a project. To create a project, go to **Collaboration groups → Personal group → … → New project**. To import a local project, select **New project → Import existing project** in a local group’s project list.
+If you have no projects yet, select **Start work** in the header to see the first-use guide. You can also select **New issue** in the sidebar to create an independent issue without a project. To create a project, go to **Collaboration groups → Personal group → … → New project**.
 
 **Collaboration project** selects where the Issue is saved; **Code workspace (optional)** in **Create task** selects the code directory used for execution. These selections are independent. Work that does not need a repository can run without a code directory. The recording area stays compact; mode switches retain drafts and attachments.
 
@@ -374,12 +374,9 @@ If the current branch has no PR or MR, the environment panel continues to show t
 
 After enabling **Settings → General → Experimental features**, open **Edit project** for a local project and configure **Automatically join project space**. A local project is the code and execution workspace, while a project space is the task-tracking and collaboration board. Linking them does not move or copy project files, and neither resource replaces the other.
 
-### Create a local or cloud project space
+### Create a cloud project space
 
-The sidebar places projects without another group under **Personal group**. Select **… → New project** beside the group. New projects default to the current device while disconnected and to the cloud while connected. You can choose the storage location in the creation dialog.
-
-- A **local project** is stored on the current device and is available only on that device.
-- A **cloud project** is stored in Wegent Cloud and supports collaboration across devices signed in to the same account. Selecting it while signed out starts the sign-in flow. If the account has no cloud space after sign-in, Wework creates one before continuing project creation.
+The sidebar places projects without another group under **Personal group**. Select **… → New project** beside the group. New projects are stored in the cloud under **Personal group** by default. You can add members in project settings even if you created the project alone. Existing local projects stay on their original device.
 
 While creating a cloud space, the button shows **Creating…** and prevents duplicate
 submissions. If creation fails, the dialog displays the error and keeps your input
@@ -400,9 +397,9 @@ Choose **Discover templates** when creating a project. In **Configure collaborat
 
 When importing into an existing project, choose **Apply template** directly or expand **Runtime (optional)** to choose an authorized device and a model. Unspecified options are selected when work runs. Starting an Agent still checks device authorization and model availability. Missing configuration prompts for setup while preserving the Issue and draft.
 
-### Configure local project collaborators
+### Configure project agents
 
-Wework automatically maintains a **Current device agent** in the local space, so users do not need to create an agent first. A new local project includes **Me** and the **Current device agent** by default. You can remove the agent before creation or add it again through **Add collaborators**. Agents work independently by default.
+Choose agents under **Add collaborators**. The **Current device agent** remains available in existing local projects.
 
 When you select two or more agents, choose **Keep direct collaboration** or **Assign a lead**. Choose a model and optionally add instructions to generate a lead, member responsibilities, assignment guidelines and a suggested workflow. Review and edit the suggestions, then select **Save responsibilities**. You can adjust them later under **Agents → All projects → Choose a project → Project agents → Edit roles**.
 
@@ -479,25 +476,11 @@ Issue visibility is set separately during project creation, in project settings,
 
 DingTalk controls access to AI Table records. Wework project roles control entry and editing in its table view.
 
-### Import more projects into the local space
+### Linking local code projects to project spaces
 
-Wework automatically adds local Task projects to the local space during initial
-setup. To add more projects, use the **New project** dropdown in a local group’s project list. Import options appear when local import is supported and are not repeated in the creation dialog:
+Opening a local code directory no longer creates a collaboration project. Existing local collaboration projects remain accessible and archived ones stay archived.
 
-- **Import existing project** lists projects that already exist on the Tasks
-  page but are not yet in the local space. Wework deduplicates them by runtime
-  project identity and normalized workspace roots, so projects already shown in
-  the local space are excluded.
-- **Create from local folder** selects a new local directory, registers its Task project, and
-  adds it to the local space immediately.
-
-Background synchronization does not automatically restore an archived local
-collaboration project, preventing a project the user removed from reappearing.
-Explicitly choosing its Task project from **Import existing project** restores
-the corresponding local collaboration project. The sidebar refreshes after the
-import, and restarting Wework does not create a duplicate.
-
-New conversations started in that local project inherit the selected project space. Before the first message is sent, the composer shows **Add to board · Project space name**. Sending creates a task in the selected local or cloud project space and links the conversation. Repeated synchronization of the same conversation does not create duplicate board tasks.
+New conversations started in a local project inherit the selected project space. Before the first message is sent, the composer shows **Add to board · Project space name**. Sending creates a task in the selected local or cloud project space and links the conversation. Repeated synchronization of the same conversation does not create duplicate board tasks.
 
 The default project space belongs to the local project's settings and is stored with that project's device-local state; the project space does not keep a reverse link. Use the composer's **+** menu to select, replace, or remove the project space for an individual conversation before sending.
 

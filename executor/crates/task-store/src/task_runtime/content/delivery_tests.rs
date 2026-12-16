@@ -225,6 +225,36 @@ fn finalize_from_issue(
 }
 
 #[test]
+fn delivery_finalization_reserves_the_writer_before_reading_the_draft() {
+    thread_local! {
+        static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static WRITER: std::cell::Cell<Option<rusqlite::Connection>> = const { std::cell::Cell::new(None) };
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tasks.sqlite");
+    let store = LocalTaskStore::open(&path).unwrap();
+    let issue = task(&store, None);
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+    WRITER.set(Some(writer));
+    // Attempt a competing commit between reading the draft and publishing it.
+    store.connection().unwrap().trace(Some(|sql| {
+        if sql.starts_with("UPDATE loop_items SET status = 'delivered'") {
+            if let Some(writer) = WRITER.take() {
+                let result = writer.execute_batch("PRAGMA user_version = 1");
+                BUSY.set(
+                    result.err().and_then(|err| err.sqlite_error_code())
+                        == Some(rusqlite::ErrorCode::DatabaseBusy),
+                );
+            }
+        }
+    }));
+    let published = finalize_from_issue(&store, &issue, false, None, None);
+    assert_eq!(published.status, "delivered");
+    assert!(BUSY.replace(false), "the competing writer must wait");
+}
+
+#[test]
 fn unrelated_deliveries_do_not_complete_the_open_human_assignment() {
     for (bound, payload) in [
         (false, None),

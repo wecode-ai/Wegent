@@ -101,6 +101,16 @@ function CollaborationPlatformAppContent({
     delegationOpen,
     refreshKey,
   })
+  const defaultProjectWorkspace = useMemo(
+    () =>
+      state.workspaces.find(
+        workspace =>
+          workspace.location === 'cloud' &&
+          workspace.is_system_default &&
+          workspace.access_role === 'Owner'
+      ),
+    [state.workspaces]
+  )
   const {
     creation,
     workspaceDialogOpen,
@@ -108,7 +118,6 @@ function CollaborationPlatformAppContent({
     projectDialogOpener,
     standaloneProjectLocation,
     projectTemplate,
-    projectImporter,
     projectWorkspaceId,
     projectWorkspaceMembers,
     projectWorkspaceAgents,
@@ -118,6 +127,7 @@ function CollaborationPlatformAppContent({
     projectEnvironmentError,
     workspacePickerOpen,
   } = usePlatformCreationState(api, {
+    defaultProjectWorkspaceId: defaultProjectWorkspace?.id,
     state,
     commands,
     host,
@@ -147,11 +157,6 @@ function CollaborationPlatformAppContent({
       ? null
       : (state.workspaces.find(workspace => workspace.id === projectWorkspaceId) ??
         (state.workspace?.id === projectWorkspaceId ? state.workspace : null))
-  const projectImporterWorkspace =
-    projectImporter == null
-      ? null
-      : (state.workspaces.find(workspace => workspace.id === projectImporter.workspaceId) ??
-        (state.workspace?.id === projectImporter.workspaceId ? state.workspace : null))
   const projectWorkspaceOwnerLabel =
     projectWorkspace == null
       ? null
@@ -160,12 +165,6 @@ function CollaborationPlatformAppContent({
         (projectWorkspace.namespace === 'default'
           ? messages.personalOwner
           : projectWorkspace.namespace))
-  const defaultProjectWorkspace = state.workspaces.find(
-    workspace =>
-      workspace.location === 'cloud' &&
-      workspace.is_system_default &&
-      workspace.access_role === 'Owner'
-  )
   const projectCreateLocation =
     projectWorkspace?.location ??
     (host.capabilities.projectNavigation === 'projects'
@@ -497,10 +496,6 @@ function CollaborationPlatformAppContent({
           projects={state.navigationProjects}
           messages={messages}
           locale={locale}
-          supportsLocalImport={Boolean(
-            host.renderProjectImporter &&
-            state.workspaces.some(workspace => workspace.location === 'local')
-          )}
           navigationIncomplete={state.navigationIncomplete}
           projectsLoading={projectsLoading(state.projectLists)}
           onCreateProject={startProjectCreation}
@@ -684,10 +679,6 @@ function CollaborationPlatformAppContent({
             <FirstWorkStarter
               onCreateIssue={host.createIndependentIssue}
               messages={messages}
-              supportsLocalImport={Boolean(
-                host.renderProjectImporter &&
-                domainWorkspaces.some(workspace => workspace.location === 'local')
-              )}
               onCreate={startProjectCreation}
             />
           ) : (
@@ -899,22 +890,6 @@ function CollaborationPlatformAppContent({
           onSelect={creation.selectPickerWorkspace}
         />
       ) : null}
-      {projectImporterWorkspace && host.renderProjectImporter
-        ? host.renderProjectImporter({
-            workspace: projectImporterWorkspace,
-            mode: projectImporter?.mode ?? 'folder',
-            projects: state.navigationProjects.filter(
-              project => project.workspace_id === projectImporterWorkspace.id
-            ),
-            onClose: () => creation.closeImporter(),
-            onImported: async project => {
-              if (!creation.isAccountCurrent()) return
-              creation.closeImporter()
-              commands.registerProject(project)
-              openProject(project)
-            },
-          })
-        : null}
       {renderPlatformProjectCreateDialog({
         api,
         creation,

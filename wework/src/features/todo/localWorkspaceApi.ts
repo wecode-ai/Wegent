@@ -1,8 +1,4 @@
-import {
-  requiresCloudModelCatalog,
-  resolveRunnerSelection,
-  runnerModelKey,
-} from '@wegent/collaboration'
+import { resolveRunnerSelection, runnerModelKey } from '@wegent/collaboration'
 import { createAssignmentCatalogLoader } from '@/api/local/assignmentRouting'
 import { isKnownRuntimeProviderId } from '@/providers'
 import { requestRunnerSelection } from '@/lib/runner-selection'
@@ -440,16 +436,6 @@ export function createLocalWorkspaceApi(
         if (!agent) throw new Error(`Automation agent '${id}' is unavailable`)
         return agent
       })
-      if (
-        !catalog &&
-        members.some(
-          agent =>
-            agent.executionPolicy &&
-            requiresCloudModelCatalog(agent.modelPolicy, rule.runnerSelection)
-        )
-      ) {
-        catalog = await loadCatalog()
-      }
       for (const agent of members) {
         if (!agent.executionPolicy || !agent.modelPolicy) continue
         const selection = () => ({
@@ -460,6 +446,8 @@ export function createLocalWorkspaceApi(
             ? { model: rule.runnerSelection?.model }
             : {}),
         })
+        const model = agent.modelPolicy.model ?? rule.runnerSelection?.model
+        if (model?.source === 'cloud') catalog ??= await loadCatalog()
         const input = {
           environments,
           cloudModels: catalog?.byKey,
@@ -486,7 +474,7 @@ export function createLocalWorkspaceApi(
           )
             throw error
           const cloudModels =
-            staleModel && !catalog
+            agent.modelPolicy.mode === 'user_select' && !catalog
               ? async () => {
                   catalog ??= await loadCatalog()
                   return catalog.models

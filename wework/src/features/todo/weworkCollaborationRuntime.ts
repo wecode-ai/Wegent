@@ -1,7 +1,6 @@
 import {
   toSharedIssueDetailTaskBinding,
   type CollaborationPlatformLocation,
-  type CollaborationProject,
   type WorkspaceTaskBinding,
 } from '@wegent/collaboration'
 
@@ -147,20 +146,4 @@ export function workspaceExecutionAddress(
     projectStore === 'backend' ? issueExecution : undefined,
     issueExecution
   )
-}
-export function normalizeWorkspaceRoot(root: string): string {
-  const trimmed = root.trim()
-  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(trimmed) || /^\\\\/.test(trimmed)
-  const normalized = isWindowsPath ? trimmed.replaceAll('\\', '/').toLowerCase() : trimmed
-  if (normalized === '/' || /^[a-z]:\/$/i.test(normalized)) return normalized
-  return normalized.replace(isWindowsPath ? /\/+$/ : /[\\/]+$/, '')
-}
-export function projectWorkspaceRoots(project: CollaborationProject): string[] {
-  const roots = project.metadata?.workspace_roots
-  return Array.isArray(roots)
-    ? roots
-        .filter((root): root is string => typeof root === 'string')
-        .map(normalizeWorkspaceRoot)
-        .filter(Boolean)
-    : []
 }

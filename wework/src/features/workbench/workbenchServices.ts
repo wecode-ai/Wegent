@@ -120,11 +120,6 @@ export type LocalProjectSpaceApi = DeliveryApi & {
     fingerprint: string,
     target: string
   ): Promise<void>
-  importLocalCodeProject?(input: {
-    runtimeProjectKey: string
-    name: string
-    roots: string[]
-  }): Promise<import('@/api/deliveries').CloudProject>
 }
 export type ExternalIssueApi = ReturnType<typeof createExternalIssueApi>
 

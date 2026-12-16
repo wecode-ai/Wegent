@@ -32,7 +32,7 @@ import { LOCAL_USER } from '@/api/local/localSession'
 import { WorkspaceRunnerRegistrationDialog } from '@/features/collaboration/WorkspaceRunnerRegistrationDialog'
 
 import { navigateTo } from '@/lib/navigation'
-import { createLocalWorkspaceApi, LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
+import { createLocalWorkspaceApi } from './localWorkspaceApi'
 import { createWeworkPlatformApi, adaptWeworkWorkspaceApi } from './weworkPlatformApi'
 import {
   CollaborationTemplateStore,
@@ -80,17 +80,12 @@ import {
   supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
-import { runtimeProjectUiId } from '@/lib/runtime-project'
 
 import { WeworkCollaborationEmbeddedBrowserHost } from './WeworkCollaborationEmbeddedBrowserHost'
 
 import { WeworkIssueHomeComposer } from './WeworkIssueHomeComposer'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
-import {
-  routeProjectLocation,
-  normalizeWorkspaceRoot,
-  projectWorkspaceRoots,
-} from './weworkCollaborationRuntime'
+import { routeProjectLocation } from './weworkCollaborationRuntime'
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { useCollaborationProjectPins } from './useCollaborationProjectPins'
@@ -718,7 +713,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
               name: collaborationUserName,
             },
             cloudAccess: {
-              authenticated: cloudConnection.isConnected,
+              authenticated: cloudConnection.isConnected && Boolean(api?.workspaces),
               requestLogin: () => setCloudLoginIntent('general'),
             },
             renderExecutionEnvironmentPreferences: () => <DefaultRunnerSetting />,
@@ -751,7 +746,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             capabilities: {
               automation: true,
               dingtalkAitable: true,
-              projectLocation: cloudConnection.isConnected ? 'cloud' : 'local',
+              projectLocation: 'cloud',
               workspaceLocations: ['local', 'cloud'],
               sidebarPresentation: 'full',
               projectNavigation: 'projects',
@@ -829,87 +824,6 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                   </DialogSurface>
                 </div>
               ),
-            renderProjectImporter: props.renderLocalProjectImporter
-              ? ({ mode, projects: collaborationProjects, onClose, onImported }) => {
-                  const importedRuntimeProjectKeys = new Set(
-                    collaborationProjects.flatMap(project => {
-                      const key = project.metadata?.code_project_key
-                      return typeof key === 'string' ? [key] : []
-                    })
-                  )
-                  const importedWorkspaceRoots = new Set(
-                    collaborationProjects.flatMap(projectWorkspaceRoots)
-                  )
-                  const runtimeProjectIdentitiesById = new Map(
-                    (props.runtimeWork?.projects ?? []).map(projectWork => [
-                      runtimeProjectUiId(projectWork.project),
-                      {
-                        key: projectWork.project.key,
-                        roots: Array.from(
-                          new Set([
-                            ...(projectWork.project.roots ?? []).map(root => root.path),
-                            ...projectWork.deviceWorkspaces
-                              .filter(workspace => workspace.workspaceKind !== 'chat')
-                              .map(workspace => workspace.workspacePath),
-                          ])
-                        )
-                          .map(normalizeWorkspaceRoot)
-                          .filter(Boolean),
-                      },
-                    ])
-                  )
-                  const availableProjects = props.localProjects.filter(project => {
-                    const runtimeProject = runtimeProjectIdentitiesById.get(project.id)
-                    if (runtimeProject && importedRuntimeProjectKeys.has(runtimeProject.key)) {
-                      return false
-                    }
-                    const workspacePath =
-                      project.config?.workspace?.source === 'local_path' &&
-                      typeof project.config.workspace.localPath === 'string'
-                        ? normalizeWorkspaceRoot(project.config.workspace.localPath)
-                        : null
-                    const workspaceRoots = new Set([
-                      ...(runtimeProject?.roots ?? []),
-                      ...(workspacePath ? [workspacePath] : []),
-                    ])
-                    return ![...workspaceRoots].some(root => importedWorkspaceRoots.has(root))
-                  })
-                  return props.renderLocalProjectImporter!({
-                    mode,
-                    projects: availableProjects,
-                    onClose,
-                    onCreated: async (runtimeProjectKey, projectName, workspaceRoots) => {
-                      const localDeliveryApi = props.services.projectSpaceApis?.local
-                      if (!localDeliveryApi?.importLocalCodeProject) {
-                        throw new Error(
-                          locale === 'zh-CN'
-                            ? '本地协作服务当前不可用'
-                            : 'The local collaboration service is unavailable'
-                        )
-                      }
-                      const importedProject = await localDeliveryApi.importLocalCodeProject({
-                        runtimeProjectKey,
-                        name: projectName,
-                        roots: workspaceRoots,
-                      })
-                      if (!localProjectApi) {
-                        throw new Error(
-                          locale === 'zh-CN'
-                            ? '本地协作服务当前不可用'
-                            : 'The local collaboration service is unavailable'
-                        )
-                      }
-                      const currentProject = await localProjectApi.projects.get(
-                        String(importedProject.id)
-                      )
-                      await onImported({
-                        ...currentProject,
-                        workspace_id: LOCAL_WORKSPACE_ID,
-                      })
-                    },
-                  })
-                }
-              : undefined,
             sidebarHeaderActions: (
               <Tooltip label={t('todo.search_issues', '搜索事项')}>
                 <ControlButton

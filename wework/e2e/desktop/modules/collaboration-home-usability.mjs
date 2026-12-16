@@ -370,7 +370,6 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
     '[data-testid="collaboration-workspace-home-wework-local-workspace"]'
   )
   await control.command('click', trigger)
-  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
   await control.command('waitFor', dialog, { visible: true })
   await resizeHome(control, dialog, 390, 900, timeoutMs)
   for (const testId of [

@@ -53,9 +53,10 @@ export function ProjectIssueContextPanel({
     (item: { id: string }) => openWeworkScheme(weworkIssueScheme(projectId, item.id, store)),
     [projectId, store]
   )
+  // Revalidate access before mounting any project-wide reads on tab reactivation.
   const resource = useMemo(
     () =>
-      api
+      active && api
         ? createAsyncResource(
             JSON.stringify([store, userId, projectId, issueId]),
             async signal => {
@@ -79,11 +80,11 @@ export function ProjectIssueContextPanel({
             { refreshOnSubscribe: true }
           )
         : null,
-    [api, projectId, issueId, store, userId]
+    [active, api, projectId, issueId, store, userId]
   )
   const snapshot = useSyncExternalStore(
-    active && resource ? resource.subscribe : subscribeIdleResource,
-    active ? (resource?.getSnapshot ?? getIdleResourceSnapshot) : getIdleResourceSnapshot,
+    resource?.subscribe ?? subscribeIdleResource,
+    resource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
   const result = snapshot.status === 'ready' ? snapshot.data : undefined
