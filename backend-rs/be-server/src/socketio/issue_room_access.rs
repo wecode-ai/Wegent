@@ -7,7 +7,44 @@
 use brz_socket_io::extract::SocketRef;
 use wegent_socket_adapter::IssueRoomAccess;
 
+use crate::board_snapshot::repository::{ProjectRow, has_permission};
+use crate::loop_item_pages::{PageIssue, projection::issue_response};
+use crate::loop_tasks::assignments;
 use crate::state::AppState;
+
+/// After revocation an independent project grant can still permit delivery.
+/// Share only the provider document for this emission, never a user's decision.
+async fn member_can_read(
+    state: &AppState,
+    project: &ProjectRow,
+    issue_id: &str,
+    user_id: i32,
+    document: &tokio::sync::OnceCell<Option<PageIssue>>,
+) -> bool {
+    let Ok(access) =
+        assignments::require_cloud_project_role(&state.mysql, &project.id, user_id).await
+    else {
+        return false;
+    };
+    if !has_permission(&access.role, "Viewer") {
+        return false;
+    }
+    let Some(issue) = document
+        .get_or_init(|| async {
+            let number = assignments::item_number(issue_id)?;
+            assignments::get_issue(state, project, number)
+                .await
+                .ok()
+                .filter(|issue| issue.number() == number)
+        })
+        .await
+    else {
+        return false;
+    };
+    issue_response(&state.mysql, project, &access.role, user_id, issue)
+        .await
+        .is_ok_and(|view| view.can_view_detail())
+}
 
 pub(super) struct ProjectIssueRoomAccess(pub(super) std::sync::Weak<AppState>);
 
@@ -78,6 +115,7 @@ impl IssueRoomAccess for ProjectIssueRoomAccess {
         let Ok(invited) = invited else {
             return recipients;
         };
+        let document = tokio::sync::OnceCell::new();
         let mut decisions = std::collections::HashMap::new();
         for (socket, user_id) in pending {
             let permitted = if invited.contains(&user_id) {
@@ -85,10 +123,14 @@ impl IssueRoomAccess for ProjectIssueRoomAccess {
             } else if let Some(permitted) = decisions.get(&user_id) {
                 *permitted
             } else {
-                let permitted = crate::socketio::project_chat_events::permits_comment(
-                    &state, user_id, project_id, issue_id,
-                )
-                .await;
+                let permitted = if let Some(project) = &external {
+                    member_can_read(&state, project, issue_id, user_id as i32, &document).await
+                } else {
+                    crate::socketio::project_chat_events::permits_comment(
+                        &state, user_id, project_id, issue_id,
+                    )
+                    .await
+                };
                 decisions.insert(user_id, permitted);
                 permitted
             };

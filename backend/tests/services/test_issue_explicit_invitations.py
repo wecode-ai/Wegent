@@ -1024,7 +1024,12 @@ def test_cp14_provider_invitation_is_scoped_and_revocable(
     assert denied.value.status_code == 404
 
 
-def test_invited_viewer_can_find_previously_unassigned_provider_issue(
+@pytest.mark.parametrize(
+    ("archived", "source"), [(True, "delivery"), (True, "manual"), (False, "delivery")]
+)
+def test_invited_viewer_can_find_indexed_provider_issue(
+    archived: bool,
+    source: str,
     test_db: Session,
     test_user: User,
     delivery_project: CloudProject,
@@ -1062,14 +1067,15 @@ def test_invited_viewer_can_find_previously_unassigned_provider_issue(
         user_id=test_user.id,
     )
     test_db.commit()
-    remote._unassign_index_row(test_db, issue)
-    test_db.commit()
-    assert test_db.get(LoopItem, issue).deleted_at is not None
+    if archived:
+        remote._unassign_index_row(test_db, issue)
+        test_db.commit()
+        assert test_db.get(LoopItem, issue).deleted_at is not None
     test_db.add(
         LoopItemCollaborator(
             loop_item_id=issue,
             user_id=outsider.id,
-            source="delivery",
+            source=source,
             added_by_user_id=test_user.id,
         )
     )
@@ -1078,9 +1084,18 @@ def test_invited_viewer_can_find_previously_unassigned_provider_issue(
     monkeypatch.setattr("app.core.async_utils.schedule_async_task", schedule)
     for _ in range(2):
         loop_item_service.add_collaborator(test_db, issue, outsider.id, test_user.id)
-    schedule.assert_called_once()
-    assert schedule.call_args.args[1]["kind"] == "issue_participation"
+        test_db.rollback()
+        row = test_db.get(LoopItem, issue)
+        assert row.deleted_at is None
+        if not archived:
+            assert row.assignee_user_id == test_user.id
+    if source == "manual":
+        schedule.assert_not_called()
+    else:
+        schedule.assert_called_once()
+        assert schedule.call_args.args[1]["kind"] == "issue_participation"
     page, _ = loop_item_service.list_my_work_page(test_db, outsider.id)
+    assert page[0]["title"] == "External task 1"
     assert [entry["id"] for entry in page] == [issue]
     assert page[0]["invited_only"] and page[0]["permissions"]["edit_content"]
     assert not page[0]["permissions"]["execute"]

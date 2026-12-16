@@ -257,8 +257,9 @@ pub(crate) async fn subscribe(
             && provider_issue.is_none()
             && matches!(access.project.task_provider().as_str(), "github" | "gitlab")
     };
-    let invited = invitation_only(&access, &provider_issue);
-    if invited && let Some(room) = &room {
+    if invitation_only(&access, &provider_issue)
+        && let Some(room) = &room
+    {
         runtime
             .emitters()
             .join_issue_chat(socket_id, &super::issue_room_access::invitation_room(room));
@@ -325,7 +326,6 @@ pub(crate) async fn subscribe(
         Some(room) if invitation_only(&final_access, &final_issue) => {
             reply.join(super::issue_room_access::invitation_room(&room))
         }
-        Some(room) if invited => reply.leave(super::issue_room_access::invitation_room(&room)),
         _ => reply,
     })
 }

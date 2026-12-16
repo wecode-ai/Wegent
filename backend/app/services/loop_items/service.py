@@ -671,9 +671,11 @@ class LoopItemService:
                     else PersonalIssueInvitationTarget(item.id, item.title)
                 ),
             )
-        if (created or promoted) and commit:
+        # The provider index may have been restored even for an existing invitation.
+        if commit:
             db.commit()
-            db.refresh(collaborator)
+            if created:
+                db.refresh(collaborator)
         return collaborator
 
     def _participant_issue(
@@ -719,6 +721,7 @@ class LoopItemService:
                 item.deleted_at = None
                 external_loop_item_provider.clear_index_assignment(item)
                 item.assignee_user_id = detail["assignee_user_id"] or 0
+            if edit and item is not None:
                 item.title = detail["title"]
                 item.status = detail["status"]
                 item.priority = detail["priority"]
