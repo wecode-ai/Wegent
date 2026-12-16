@@ -125,12 +125,14 @@ test("workflow reallocates Linux desktop slots and keeps sharding tests in CI", 
   assert.equal(matrices.cloud.include.length, 14);
   assert.deepEqual(checkpoints(matrices.core), checkpoints(original));
   assert.deepEqual(checkpoints(matrices.cloud), checkpoints(cloud));
-  assert.equal(
-    matrices.cloud.include.find((entry) =>
-      entry.segments.split(",").includes("conversation-state"),
-    ).segments,
-    "conversation-state",
-  );
+  for (const checkpoint of ["conversation-state", "stand-in-assignment-notifications"]) {
+    assert.equal(
+      matrices.cloud.include.find((entry) =>
+        entry.segments.split(",").includes(checkpoint),
+      ).segments,
+      checkpoint,
+    );
+  }
   assert.deepEqual(matrices, balanceLinuxMatrices(original, cloud));
   for (const matrix of Object.values(matrices)) {
     assert(matrix.include.every((entry) => entry.segments.length > 0));

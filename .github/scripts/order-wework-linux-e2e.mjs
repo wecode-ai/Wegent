@@ -20,6 +20,8 @@ const measurements = JSON.parse(
   ),
 )
 
+const fullCloudRunnerScale = 1.75
+
 // These checkpoints timed out when four cold Electron starts unpacked Core plugins
 // on the same four-vCPU Cloud runner.
 const cloudColdStartPeers = new Set([
@@ -72,18 +74,28 @@ export function balanceLinuxCoreMatrix(
   const receivers = include.filter((entry) => !pinnedCheckpoint(entry) || reuseCore9(entry))
   if (!receivers.length)
     return { ...matrix, include }
-  if (new Set(before).size !== before.length)
+  const selectedCheckpoints = new Set(before)
+  if (selectedCheckpoints.size !== before.length)
     throw new Error('Overlapping Linux Core checkpoints')
+  // This serial flow shares its source shard with plugin-write-coordination.
+  // Run 49729419397 hit 15 minutes with CPU >=95% in 55/60 samples.
+  // Use one of the slots transferred from Core only in the full matrix.
+  const assignment = 'stand-in-assignment-notifications'
+  const isolateAssignment = scope === 'cloud' && runnerScale === fullCloudRunnerScale &&
+    receivers.length > 1 && selectedCheckpoints.has(assignment)
   const pending = include
     .filter((entry) => entry.segments.length)
     .flatMap((entry) => {
       const selected = checkpoints(entry)
       const pinned = pinnedCheckpoint(entry)
-      if (!pinned) return selected
-      entry.segments = pinned
-      return selected.filter((checkpoint) => checkpoint !== pinned)
+      if (pinned) entry.segments = pinned
+      if (!pinned && !isolateAssignment) return selected
+      return selected.filter((checkpoint) =>
+        checkpoint !== pinned && !(isolateAssignment && checkpoint === assignment),
+      )
     })
     .sort((a, b) => a.localeCompare(b))
+  if (isolateAssignment) receivers.pop().segments = assignment
   const exclusiveFor = (checkpoint) => isResourceExclusiveCheckpoint(checkpoint, scope === 'core')
   // Place isolated prefixes before allocating any work to the parallel workers.
   const ordered = orderLinuxCheckpoints(pending, scope, seconds).sort(
@@ -178,7 +190,7 @@ export function balanceLinuxMatrices(core, cloud) {
 
   const balanced = {
     core: balanceLinuxCoreMatrix(core, measurements.scopes.core, 1.3, 'core'),
-    cloud: balanceLinuxCoreMatrix(cloud, measurements.scopes.cloud, 1.75, 'cloud'),
+    cloud: balanceLinuxCoreMatrix(cloud, measurements.scopes.cloud, fullCloudRunnerScale, 'cloud'),
   }
   return balanced.core.include.length === 13 && balanced.cloud.include.length === 14
     ? balanced
