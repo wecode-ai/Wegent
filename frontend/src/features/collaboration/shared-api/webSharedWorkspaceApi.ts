@@ -522,11 +522,19 @@ function withRunnerSelection(transport: WebWorkspaceHttpClient): WebWorkspaceHtt
   const mutation =
     (method: 'post' | 'patch') =>
     async <T>(path: string, body?: unknown): Promise<T> => {
+      const scope = transport.getCacheScope?.()
       try {
         return await transport[method]<T>(path, body)
       } catch (error) {
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw error
+        const requireSameAccount = () => {
+          if (scope !== transport.getCacheScope?.()) {
+            throw new DOMException('Account changed during runner selection', 'AbortError')
+          }
+        }
+        requireSameAccount()
         const next = await resolveRunnerSelectionBody(error, body as Record<string, unknown>)
+        requireSameAccount()
         return transport[method]<T>(path, next)
       }
     }

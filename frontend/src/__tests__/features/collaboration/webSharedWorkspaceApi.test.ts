@@ -42,6 +42,30 @@ describe('createWebSharedWorkspaceApi', () => {
     }
   })
 
+  it.each(['challenge', 'confirmation'])('aborts on account change during %s', async phase => {
+    let account = 'first'
+    const client = { ...createClient(), getCacheScope: () => account }
+    const select = jest.fn(async () => {
+      account = 'second'
+      return {}
+    })
+    const unregister = registerRunnerSelectionHandler(select)
+    try {
+      client.patch.mockImplementationOnce(async () => {
+        if (phase === 'challenge') account = 'second'
+        throw { detail: { runner_selection_request: { runtime: 'codex' } } }
+      })
+      const api = createWebSharedWorkspaceApi(client)
+      await expect(
+        api.issues.update('issue-1', { version: 3, assigneeAgentId: 'reviewer' })
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(select).toHaveBeenCalledTimes(phase === 'challenge' ? 0 : 1)
+      expect(client.patch).toHaveBeenCalledTimes(1)
+    } finally {
+      unregister()
+    }
+  })
+
   it('exposes milestone capability and preserves versioned CRUD at the web boundary', async () => {
     const client = createClient()
     const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
