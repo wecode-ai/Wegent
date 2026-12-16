@@ -60,8 +60,7 @@ pub(in crate::runtime_work::handler) fn search_page(
     provider: Option<&str>,
     cursor: Option<&str>,
 ) -> Result<ModelPage, AppIpcError> {
-    let path = provider_db_path();
-    if !path.try_exists().map_err(store_error)? {
+    if !provider_db_path().try_exists().map_err(store_error)? {
         return if cursor.is_some() {
             Err(invalid_cursor())
         } else {
@@ -69,9 +68,6 @@ pub(in crate::runtime_work::handler) fn search_page(
         };
     }
     let mut db = provider_db()?;
-    if cursor.is_none() && stale_models::should_check_provider(provider) {
-        stale_models::prune_antigravity_cache(&mut db, &path)?;
-    }
     let snapshot = db.transaction().map_err(store_error)?;
     page_from(&snapshot, name, provider, cursor)
 }

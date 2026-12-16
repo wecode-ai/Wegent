@@ -181,6 +181,10 @@ impl Choices {
     pub(crate) fn set_current(&mut self, model: &str) {
         if let Some(previous) = self.current.as_ref().and_then(|id| self.by_id.get(id)) {
             self.entries[*previous].is_default = false;
+        } else {
+            for entry in &mut self.entries {
+                entry.is_default = false;
+            }
         }
         self.current = Some(model.to_owned());
         if let Some(current) = self.by_id.get(model) {
@@ -203,9 +207,12 @@ impl Choices {
             .as_ref()
             .is_some_and(|id| !self.by_id.contains_key(id))
         {
+            // Clear the observed server current model (marking it unknown) instead
+            // of synthesizing a server switch, so selecting the catalog fallback
+            // still emits a model-change RPC and selecting the removed ID is rejected.
             self.current = None;
-            if let Some(first) = self.entries.first().map(|entry| entry.id.clone()) {
-                self.set_current(&first);
+            if let Some(first) = self.entries.first_mut() {
+                first.is_default = true;
             }
         }
     }
@@ -375,6 +382,20 @@ mod tests {
         assert!(ids.contains(&"gemini-pro-orchestrator-neon"));
         assert!(ids.contains(&"gemini-pro-orchestrator"));
         assert!(consumer_models.entries()[0].is_default);
+        assert_eq!(
+            consumer_models.select("gemini-4-neon-high").unwrap(),
+            Some((
+                "session/set_model",
+                json!({"modelId": "gemini-4-neon-high"})
+            ))
+        );
+        assert_eq!(
+            consumer_models.select("gemini-4-neon").unwrap(),
+            Some((
+                "session/set_config_option",
+                json!({"configId": "model", "value": "gemini-4-neon"})
+            ))
+        );
         assert!(!consumer_models
             .compatible_model_ids()
             .any(|id| id == "gemini-pro-orchestrator-argon"));

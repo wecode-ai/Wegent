@@ -105,7 +105,12 @@ pub fn retain_available_antigravity_models<T>(
 }
 
 pub(super) fn project_families(legacy: &mut Choices, families: &Choices, thoughts: &Choices) {
-    if let Some((family, effort)) = families.current.as_ref().zip(thoughts.current.as_ref()) {
+    if let Some((family, effort)) = families
+        .current
+        .as_ref()
+        .filter(|id| families.by_id.contains_key(*id))
+        .zip(thoughts.current.as_ref())
+    {
         let active = format!("{family}-{effort}");
         if legacy.by_id.contains_key(&active) {
             legacy.set_current(&active);

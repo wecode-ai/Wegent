@@ -294,9 +294,21 @@ async function openAntigravityModelMenu(control, projectRow, uiTimeoutMs) {
   return { trigger, menu }
 }
 
+function isNativeAntigravityOptionId(testIdValue) {
+  if (!testIdValue.startsWith(ANTIGRAVITY_OPTION_PREFIX)) return false
+  try {
+    const [, nativeModelId] = JSON.parse(testIdValue.slice('model-option-acp:'.length))
+    // Managed local/cloud catalog models delegated to Antigravity encode a JSON tuple
+    // key starting with `[` (see antigravityCatalogModels.ts).
+    return typeof nativeModelId === 'string' && !nativeModelId.startsWith('[')
+  } catch {
+    return false
+  }
+}
+
 async function readVisibleAntigravityModelOptions(control, menu, expectedCount) {
   const { testIds } = JSON.parse(await control.command('snapshot', menu))
-  const optionIds = testIds.filter(id => id.startsWith(ANTIGRAVITY_OPTION_PREFIX))
+  const optionIds = testIds.filter(isNativeAntigravityOptionId)
   if (optionIds.length !== expectedCount) {
     return { optionIds, labels: [] }
   }

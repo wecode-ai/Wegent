@@ -1,42 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-};
+use std::collections::HashSet;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use wegent_acp_harness::retain_available_antigravity_models;
 
 use super::*;
-
-const MAX_CLEANED_CACHE_ENTRIES: usize = 32;
-
-static CLEANED_ANTIGRAVITY_CACHE: LazyLock<Mutex<HashMap<PathBuf, (String, String)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub(super) fn should_check_provider(provider: Option<&str>) -> bool {
-    provider.is_none_or(|id| id == ANTIGRAVITY_ID)
-}
-
-pub(super) fn read_revision(conn: &Connection) -> Option<String> {
-    conn.query_row(
-        "SELECT revision FROM provider_model_revision WHERE id = 1",
-        [],
-        |row| row.get(0),
-    )
-    .ok()
-}
-
-pub(super) fn record_cleaned(path: &Path, generation: String, revision: String) {
-    if let Ok(mut cache) = CLEANED_ANTIGRAVITY_CACHE.lock() {
-        if cache.len() >= MAX_CLEANED_CACHE_ENTRIES && !cache.contains_key(path) {
-            cache.clear();
-        }
-        cache.insert(path.to_path_buf(), (generation, revision));
-    }
-}
 
 fn prune_discovery(discovery: &mut Discovery) -> bool {
     let removed = retain_available_antigravity_models(
@@ -57,58 +26,20 @@ fn prune_discovery(discovery: &mut Discovery) -> bool {
     true
 }
 
-pub(super) fn prune_antigravity_cache(db: &mut Connection, path: &Path) -> Result<(), AppIpcError> {
-    let Some((generation, revision)): Option<(String, String)> = db
-        .query_row(
-            "SELECT p.generation, r.revision
-             FROM providers p
-             JOIN provider_model_revision r ON r.id = 1
-             WHERE p.id = ?1",
-            [ANTIGRAVITY_ID],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(store_error)?
-    else {
-        return Ok(());
-    };
-    if let Ok(cache) = CLEANED_ANTIGRAVITY_CACHE.lock() {
-        if cache.get(path).is_some_and(|(cached_gen, cached_rev)| {
-            *cached_gen == generation && *cached_rev == revision
-        }) {
-            return Ok(());
-        }
-    }
-
-    let Some((config, snapshot)): Option<(String, String)> = db
-        .query_row(
-            "SELECT config, snapshot FROM providers WHERE id = ?1 AND generation = ?2",
-            params![ANTIGRAVITY_ID, &generation],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(store_error)?
-    else {
-        return Ok(());
-    };
-    let Ok(provider) = serde_json::from_str::<AcpProvider>(&config) else {
-        record_cleaned(path, generation, revision);
-        return Ok(());
-    };
-    if provider.kind != ANTIGRAVITY_ID {
-        record_cleaned(path, generation, revision);
+/// Prunes unavailable legacy Antigravity orchestrator models from an already
+/// deserialized catalog snapshot and persists the cleaned snapshot + index in
+/// one CAS transaction without affecting indexed lookup paths.
+pub(super) fn heal_antigravity_snapshot(
+    db: &mut Connection,
+    provider: &AcpProvider,
+    generation: &str,
+    raw_snapshot: &str,
+    discovery: &mut Discovery,
+) -> Result<(), AppIpcError> {
+    if provider.kind != ANTIGRAVITY_ID || !prune_discovery(discovery) {
         return Ok(());
     }
-    let Ok(mut discovery) = serde_json::from_str::<Discovery>(&snapshot) else {
-        record_cleaned(path, generation, revision);
-        return Ok(());
-    };
-    if !prune_discovery(&mut discovery) {
-        record_cleaned(path, generation, revision);
-        return Ok(());
-    }
-
-    let updated_snapshot = serde_json::to_string(&discovery).map_err(store_error)?;
+    let updated_snapshot = serde_json::to_string(discovery).map_err(store_error)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
@@ -116,20 +47,13 @@ pub(super) fn prune_antigravity_cache(db: &mut Connection, path: &Path) -> Resul
         .execute(
             "UPDATE providers SET snapshot = ?2
              WHERE id = ?1 AND generation = ?3 AND snapshot = ?4",
-            params![ANTIGRAVITY_ID, updated_snapshot, &generation, &snapshot],
+            params![provider.id, updated_snapshot, generation, raw_snapshot],
         )
         .map_err(store_error)?;
-    let new_revision = if written > 0 {
-        model_index::replace(&tx, &provider, &discovery)?;
-        read_revision(&tx)
-    } else {
-        None
-    };
-    tx.commit().map_err(store_error)?;
-    if let Some(new_revision) = new_revision {
-        record_cleaned(path, generation, new_revision);
+    if written > 0 {
+        model_index::replace(&tx, provider, discovery)?;
     }
-    Ok(())
+    tx.commit().map_err(store_error)
 }
 
 #[cfg(test)]
@@ -148,7 +72,7 @@ mod tests {
         .unwrap();
         model_index::initialize(&mut db).unwrap();
         let provider = AcpProvider::antigravity();
-        let stale = Discovery {
+        let mut stale = Discovery {
             models: vec![
                 ProviderModel {
                     id: "gemini-pro-orchestrator-argon".into(),
@@ -175,13 +99,14 @@ mod tests {
             ],
             ..Discovery::default()
         };
+        let raw_snapshot = serde_json::to_string(&stale).unwrap();
         let tx = db.transaction().unwrap();
         tx.execute(
             "INSERT INTO providers (id, config, snapshot, generation) VALUES (?1, ?2, ?3, ?4)",
             params![
                 ANTIGRAVITY_ID,
                 serde_json::to_string(&provider).unwrap(),
-                serde_json::to_string(&stale).unwrap(),
+                &raw_snapshot,
                 "gen-stale"
             ],
         )
@@ -189,7 +114,8 @@ mod tests {
         model_index::replace(&tx, &provider, &stale).unwrap();
         tx.commit().unwrap();
 
-        prune_antigravity_cache(&mut db, &path).unwrap();
+        heal_antigravity_snapshot(&mut db, &provider, "gen-stale", &raw_snapshot, &mut stale)
+            .unwrap();
 
         let stored_snapshot: String = db
             .query_row(

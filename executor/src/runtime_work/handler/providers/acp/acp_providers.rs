@@ -430,19 +430,10 @@ impl RuntimeWorkRpcHandler {
             ),
             Ok(1)
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
+            && tx.commit().is_ok()
         {
-            let new_revision = stale_models::read_revision(&tx);
-            if tx.commit().is_ok() {
-                if let Some(new_revision) = new_revision {
-                    stale_models::record_cleaned(
-                        &provider_db_path(),
-                        expected_generation.to_owned(),
-                        new_revision,
-                    );
-                }
-                self.live_acp_sessions
-                    .clear_idle(ANTIGRAVITY_ID, expected_revision);
-            }
+            self.live_acp_sessions
+                .clear_idle(ANTIGRAVITY_ID, expected_revision);
         }
     }
 
@@ -526,28 +517,32 @@ pub(super) fn read_catalog(
             true,
         ));
     }
-    let path = provider_db_path();
-    if !path.try_exists().map_err(store_error)? {
+    if !provider_db_path().try_exists().map_err(store_error)? {
         return Ok((descriptors, Vec::new()));
     }
     let mut db = provider_db()?;
-    if include_models {
-        stale_models::prune_antigravity_cache(&mut db, &path)?;
-    }
-    let mut query = db
-        .prepare("SELECT config, snapshot FROM providers ORDER BY id")
-        .map_err(store_error)?;
-    let rows = query
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(store_error)?;
+    let rows: Vec<(String, String, String)> = {
+        let mut query = db
+            .prepare("SELECT config, snapshot, generation FROM providers ORDER BY id")
+            .map_err(store_error)?;
+        let mapped = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(store_error)?;
+        mapped.collect::<Result<Vec<_>, _>>().map_err(store_error)?
+    };
     let mut models = Vec::new();
-    for row in rows {
-        let (config, snapshot) = row.map_err(store_error)?;
+    for (config, snapshot, generation) in rows {
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery = if include_models {
-            serde_json::from_str(&snapshot).map_err(store_error)?
+            let mut parsed: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
+            stale_models::heal_antigravity_snapshot(
+                &mut db,
+                &provider,
+                &generation,
+                &snapshot,
+                &mut parsed,
+            )?;
+            parsed
         } else {
             let status: DiscoveryStatus = serde_json::from_str(&snapshot).map_err(store_error)?;
             Discovery {
@@ -710,13 +705,7 @@ fn persist_provider(
         ));
     }
     model_index::replace(&tx, provider, discovery)?;
-    let new_revision = (provider.id == ANTIGRAVITY_ID)
-        .then(|| stale_models::read_revision(&tx))
-        .flatten();
     tx.commit().map_err(store_error)?;
-    if let Some(new_revision) = new_revision {
-        stale_models::record_cleaned(&provider_db_path(), generation, new_revision);
-    }
     Ok(previous)
 }
 
