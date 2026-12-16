@@ -1,3 +1,4 @@
+import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
@@ -87,6 +88,7 @@ import { WeworkIssueHomeComposer } from './WeworkIssueHomeComposer'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { routeProjectLocation } from './weworkCollaborationRuntime'
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
+import { DesktopProjectWorkbench } from './DesktopProjectWorkbench'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { useCollaborationProjectPins } from './useCollaborationProjectPins'
 const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
@@ -413,7 +415,13 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     navigation.updateLocation(
       typeof next === 'function' ? next(navigation.getSnapshot().location) : next
     )
-  const navigatePlatform = navigation.navigate
+  const navigatePlatform = useCallback<typeof navigation.navigate>(
+    (...args) => {
+      const current = navigation.getSnapshot().location
+      leaveWorkbench(current.projectId ?? undefined, () => navigation.navigate(...args))
+    },
+    [navigation]
+  )
   const openIndependentIssueProject = (projectId: string, issueId: string) => {
     const next = routeProjectLocation({ projectStore: 'backend', projectId }, issueId)
     if (next) navigatePlatform(next)
@@ -855,7 +863,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             if (!projectApi) return null
             const runtimePort = issueRuntimePort(project.project_store, props.services)
             return (
-              <WeworkSharedProject
+              <DesktopProjectWorkbench
+                projectContentRoute={props.projectContentRoute}
+                key={JSON.stringify([templateScope, project.project_store, project.id])}
                 workspaceActive={props.workspaceActive}
                 api={projectApi}
                 projectCatalogApi={platformApi?.projects}

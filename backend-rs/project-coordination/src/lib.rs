@@ -109,6 +109,7 @@ pub trait RunnerCloudModels: Send + Sync {
 }
 
 pub struct ProjectState {
+    pub workbench_events: Arc<dyn cloud_projects::WorkbenchPublisher>,
     pub execution_cancellations: Arc<dyn loop_item_executions::ExecutionCancellations>,
     pub mysql: MysqlService,
     /// The shared Redis service, used for the `kind:v2` capability cache.

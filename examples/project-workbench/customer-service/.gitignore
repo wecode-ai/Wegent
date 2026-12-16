@@ -1,0 +1,7 @@
+# The project entry and assets are hand-authored source files.
+!dist/
+dist/*
+!dist/index.html
+!dist/service.css
+!dist/service.js
+!dist/triage.js

@@ -70,18 +70,24 @@ pub async fn downgrade(mysql: &MysqlService, target: &str) -> Result<()> {
     migrate(mysql, &graph, target, true).await
 }
 
+#[derive(serde::Deserialize)]
+struct Table {
+    table: String,
+    statements: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Schema {
+    revision: String,
+    tables: Vec<Table>,
+}
+
+fn schema() -> Result<Schema> {
+    Ok(serde_json::from_str(include_str!("../schema.json"))?)
+}
+
 async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct Table {
-        table: String,
-        statements: Vec<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Schema {
-        revision: String,
-        tables: Vec<Table>,
-    }
-    let schema: Schema = serde_json::from_str(include_str!("../schema.json"))?;
+    let schema = schema()?;
     ensure!(
         schema.revision == graph.head,
         "latest schema must be updated together with migration head"
@@ -253,6 +259,12 @@ pub mod test_support {
     pub use super::schema_changes::{bigint_ids, members};
 
     pub const VERSION_TABLE: &str = super::VERSION_TABLE;
+
+    pub fn expected_tables() -> anyhow::Result<std::collections::BTreeSet<String>> {
+        let mut tables = std::collections::BTreeSet::from(["alembic_version".to_owned()]);
+        tables.extend(super::schema()?.tables.into_iter().map(|table| table.table));
+        Ok(tables)
+    }
 
     pub async fn migrate(
         mysql: &brz_mysql::MysqlService,

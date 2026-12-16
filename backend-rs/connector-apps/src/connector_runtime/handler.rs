@@ -60,28 +60,33 @@ async fn connector_tools(
     app_scope: Option<&str>,
     loading: Option<&str>,
 ) -> Result<ConnectorToolListResponse, FastApiError> {
-    let rows = db::list_connector_app_kinds(&state.mysql)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "connector app catalog read failed");
-            FastApiError::internal()
-        })?;
-    let catalog: Vec<apps::ConnectorApp> = rows
-        .iter()
-        .map(apps::row_to_app)
-        .filter(|app| app_scope.is_none_or(|slug| app.slug == slug))
-        .collect();
-    if let Some(slug) = app_scope {
-        let app = apps::list_visible_apps(&catalog, user)
-            .into_iter()
-            .find(|app| app.slug == slug)
+    let catalog_error = |error| {
+        tracing::error!(%error, "connector app catalog read failed");
+        FastApiError::internal()
+    };
+    let catalog: Vec<apps::ConnectorApp> = if let Some(slug) = app_scope {
+        let app = db::find_connector_app_by_slug(&state.mysql, slug)
+            .await
+            .map_err(catalog_error)?
+            .as_ref()
+            .map(apps::row_to_app)
+            // MySQL collation can match a different spelling of the slug.
+            .filter(|app| app.slug == slug && apps::is_visible(app, user))
             .ok_or_else(|| FastApiError::not_found("Connector app not found"))?;
         // An on-demand discovery is an operation, not a best-effort inventory
         // read. Keep a missing grant distinguishable from an empty directory.
-        apps::session_headers(&state.mysql, app, user)
+        apps::session_headers(&state.mysql, &app, user)
             .await
             .map_err(|error| scoped_session_error(slug, error))?;
-    }
+        vec![app]
+    } else {
+        db::list_connector_app_kinds(&state.mysql)
+            .await
+            .map_err(catalog_error)?
+            .iter()
+            .map(apps::row_to_app)
+            .collect()
+    };
     let compact = loading == Some("compact");
     let connected = apps::connected_apps(&state.mysql, &catalog, user)
         .await

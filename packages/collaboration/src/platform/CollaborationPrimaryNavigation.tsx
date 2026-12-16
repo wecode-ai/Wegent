@@ -57,16 +57,18 @@ export function ProjectWorkbench({
   host: { capabilities, navigate },
   domain,
   projectsLabel,
+  projectSurface = false,
   children,
 }: {
   host: Pick<CollaborationPlatformHostAdapter, 'capabilities' | 'navigate'>
   domain: CollaborationDomain
   projectsLabel: string
+  projectSurface?: boolean
   children: React.ReactNode
 }) {
   const enabled =
     capabilities.projectNavigation === 'projects' &&
-    capabilities.workspaceLocations?.includes('local')
+    (projectSurface || capabilities.workspaceLocations?.includes('local'))
   const navigation = useMemo(
     () =>
       enabled
