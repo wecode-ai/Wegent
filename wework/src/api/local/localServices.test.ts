@@ -1,3 +1,4 @@
+import { cloudRunnerModels, type RunnerSelection } from '@wegent/collaboration'
 import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
@@ -254,6 +255,7 @@ describe('createLocalAppServices', () => {
       provider: 'openai',
       model_id: 'removed',
     } as const
+    let previousRuntime: 'codex' | 'claude_code' = removed.runtime
     const assignmentModelName = pendingModel ? 'local-model:assignment-pending' : 'gpt-5.6-sol'
     if (pendingModel) {
       saveLocalModelConfig({
@@ -400,7 +402,9 @@ describe('createLocalAppServices', () => {
       if (method === 'runtime.codex.app_server.restart') return { restarted: true }
       if (method === 'projects.get') return project
       if (method === 'todos.get')
-        return params?.comment_agent_id ? { ...task, comment_model: removed } : task
+        return params?.comment_agent_id
+          ? { ...task, comment_model: { ...removed, runtime: previousRuntime } }
+          : task
       if (method === 'todos.comment.list')
         return params?.after_sequence === 0
           ? [
@@ -465,6 +469,10 @@ describe('createLocalAppServices', () => {
       subscribe: vi.fn().mockResolvedValue(vi.fn()),
       user: AUTHENTICATED_CLOUD_USER,
       listCloudModels,
+      cloudModelGateway: {
+        baseUrl: 'https://cloud.example/api/runtime-work/llm-responses-proxy',
+        apiKey: 'test-token',
+      },
     })
 
     await services.deliveryApi!.assignLoopItem('project-1', 'LOCAL-1', {
@@ -615,7 +623,11 @@ describe('createLocalAppServices', () => {
       },
     })
     if (source === 'native') {
-      const choose = vi.fn(async () => ({ model: { ...removed, model_id: assignmentModelName } }))
+      const choose = vi.fn(
+        async (): Promise<RunnerSelection> => ({
+          model: { ...removed, model_id: assignmentModelName },
+        })
+      )
       const unregister = registerRunnerSelectionHandler(choose)
       try {
         const input = {
@@ -637,6 +649,39 @@ describe('createLocalAppServices', () => {
             payload: expect.objectContaining({
               executionRequest: expect.objectContaining({
                 model_config: expect.objectContaining({ model_id: assignmentModelName }),
+              }),
+            }),
+          })
+        )
+        expect(listCloudModels).toHaveBeenCalledOnce()
+        const cloud = {
+          name: 'replacement',
+          type: 'public',
+          namespace: 'default',
+          resourceUserId: 0,
+          config: { protocol: 'openai', apiFormat: 'chat/completions' },
+        } as const
+        const [replacement] = cloudRunnerModels([cloud])
+        previousRuntime = 'claude_code'
+        const mismatch = { ...removed, runtime: 'claude_code' } as const
+        await expect(execute({ ...input, runnerSelection: { model: mismatch } })).rejects.toThrow(
+          'RUNNER_RUNTIME_MISMATCH'
+        )
+        expect(choose).toHaveBeenCalledOnce()
+        listCloudModels.mockResolvedValueOnce([cloud])
+        choose.mockResolvedValueOnce({ model: replacement })
+        await execute(input)
+        expect(choose).toHaveBeenCalledTimes(2)
+        expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ cloud_models: [cloud] }))
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({
+                  wework_model_kind: 'cloud',
+                  model_id: cloud.name,
+                }),
               }),
             }),
           })

@@ -1,9 +1,9 @@
 import {
-  cloudRunnerModels,
   requiresCloudModelCatalog,
   resolveRunnerSelection,
   runnerModelKey,
 } from '@wegent/collaboration'
+import { assignmentCatalog } from '@/api/local/assignmentRouting'
 import { isKnownRuntimeProviderId } from '@/providers'
 import { requestRunnerSelection } from '@/lib/runner-selection'
 import {
@@ -423,12 +423,8 @@ export function createLocalWorkspaceApi(
       ])
     )
     const groups = new Map((project.collaboration_groups ?? []).map(group => [group.id, group]))
-    let catalog:
-      | {
-          models: Awaited<ReturnType<typeof projectAgentApi.listModels>>
-          runners: ReturnType<typeof cloudRunnerModels>
-        }
-      | undefined
+    let catalog: ReturnType<typeof assignmentCatalog> | undefined
+    const loadCatalog = async () => assignmentCatalog(await projectAgentApi.listModels())
     const environments = await projectAgentApi.listRunnerEnvironments(projectId)
     for (const rule of rules) {
       if (!rule.enabled || rule.targetKind === 'human') continue
@@ -452,8 +448,7 @@ export function createLocalWorkspaceApi(
             requiresCloudModelCatalog(agent.modelPolicy, rule.runnerSelection)
         )
       ) {
-        const models = await projectAgentApi.listModels()
-        catalog = { models, runners: cloudRunnerModels(models) }
+        catalog = await loadCatalog()
       }
       for (const agent of members) {
         if (!agent.executionPolicy || !agent.modelPolicy) continue
@@ -467,7 +462,7 @@ export function createLocalWorkspaceApi(
         })
         const input = {
           environments,
-          cloudModels: catalog?.runners ?? [],
+          cloudModels: catalog?.byKey,
           executionPolicy: agent.executionPolicy,
           modelPolicy: agent.modelPolicy,
           runtime: agent.runtime,
@@ -490,6 +485,13 @@ export function createLocalWorkspaceApi(
             !/^(AUTOMATION_RUNNER_REQUIRED|RUNNER_MODEL_REQUIRED):/.test(error.message)
           )
             throw error
+          if (staleModel && !catalog) {
+            catalog = await loadCatalog().catch(() => {
+              console.warn('[Wework] Cloud models unavailable during local rule recovery')
+              return undefined
+            })
+            input.cloudModels = catalog?.byKey
+          }
           rule.runnerSelection = {
             ...rule.runnerSelection,
             ...(await requestRunnerSelection({
@@ -511,7 +513,7 @@ export function createLocalWorkspaceApi(
         if (!agent.executionPolicy || !agent.modelPolicy) continue
         resolveRunnerSelection({
           environments,
-          cloudModels: catalog?.runners ?? [],
+          cloudModels: catalog?.byKey,
           executionPolicy: agent.executionPolicy,
           modelPolicy: agent.modelPolicy,
           runtime: agent.runtime,

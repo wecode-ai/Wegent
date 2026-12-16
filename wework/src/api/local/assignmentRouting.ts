@@ -8,16 +8,14 @@ import {
 import type { UnifiedModel } from '@/types/api'
 
 export function assignmentCatalog(models: UnifiedModel[]) {
-  const runners: ReturnType<typeof cloudRunnerModels> = []
   const byKey = new Map<string, UnifiedModel>()
   for (const model of models) {
     for (const runner of cloudRunnerModels([model])) {
-      runners.push(runner)
       const key = runnerModelKey(runner)
       if (!byKey.has(key)) byKey.set(key, model)
     }
   }
-  return { models, runners, byKey }
+  return { models, byKey }
 }
 
 /** One assignment shares catalog reads and compatible choices, never another Issue's answers. */

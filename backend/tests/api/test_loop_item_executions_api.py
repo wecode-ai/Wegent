@@ -723,6 +723,7 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     )
     from app.schemas.project_chat import LoopItemAssign
     from app.schemas.runner_routing import RunnerSelection
+    from app.services.loop_item_unread import content_revision
     from app.services.loop_items.service import loop_item_service
 
     def ordinary_assignment(
@@ -752,7 +753,15 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         assert selected.model.model_id == model["model_id"]
         assert selected.execution_policy.environment_id == str(device.id)
         assert scenario.execution.status == "running"
+
+        previous_revision = content_revision(scenario.parent.metadata_json)
         ordinary_assignment(selected, handoff)
+        test_db.refresh(scenario.parent)
+        persisted = scenario.parent.metadata_json
+        assert persisted["assignment_history"][-1]["to_id"] == worker.id
+        # Both assignment and manager completion advance the revision.
+        assert content_revision(persisted) == previous_revision + 2
+        assert persisted["ai_state"]["status"] == "completed"
         completed = handoff.completed
         assert completed is scenario.execution
         assert completed.status == "completed"

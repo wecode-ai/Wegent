@@ -2254,7 +2254,7 @@ class LoopItemService:
                         updates=updates,
                         automation_context=automation_context,
                     )
-                cancelled_runs = self._sync_execution_for_assignment(
+                cancelled_runs, _ = self._sync_execution_for_assignment(
                     db,
                     item=item,
                     user_id=user_id,
@@ -2824,6 +2824,7 @@ class LoopItemService:
         automation_run_requested = bool((automation_context or {}).get("run_id"))
         metadata = dict(item.metadata_json or {})
         assignment_created = False
+        agent_enqueued = False
         if values.assignee_type == "agent":
             agent = db.get(ProjectChatAgent, values.assignee_id)
             if (
@@ -2903,7 +2904,7 @@ class LoopItemService:
                         exclude_none=True
                     ),
                 }
-            cancelled_runs = (
+            cancelled_runs, agent_enqueued = (
                 self._sync_execution_for_assignment(
                     db,
                     item=item,
@@ -2916,10 +2917,9 @@ class LoopItemService:
                     automation_context=effective_automation_context,
                     instruction=instruction,
                     cancel_existing=False,
-                    on_agent_enqueued=on_agent_enqueued,
                 )
                 if assignment_created or automation_run_requested
-                else []
+                else ([], False)
             )
         elif values.assignee_type == "user":
             try:
@@ -2963,7 +2963,7 @@ class LoopItemService:
                 automation_context=automation_context,
                 redeliver=values.redeliver,
             )
-            cancelled_runs = (
+            cancelled_runs, _ = (
                 self._sync_execution_for_assignment(
                     db,
                     item=item,
@@ -2978,7 +2978,7 @@ class LoopItemService:
                     cancel_existing=False,
                 )
                 if assignment_created
-                else []
+                else ([], False)
             )
         elif values.assignee_type == "team":
             try:
@@ -3027,7 +3027,7 @@ class LoopItemService:
                 updates=assignee_updates,
                 automation_context=automation_context,
             )
-            cancelled_runs = (
+            cancelled_runs, _ = (
                 self._sync_execution_for_assignment(
                     db,
                     item=item,
@@ -3042,7 +3042,7 @@ class LoopItemService:
                     cancel_existing=False,
                 )
                 if assignment_created or automation_run_requested
-                else []
+                else ([], False)
             )
         elif values.assignee_type == "group":
             return self.update(
@@ -3119,6 +3119,7 @@ class LoopItemService:
             metadata,
             commit=commit and position_order is None,
             automation_run_id=(automation_context or {}).get("run_id"),
+            after_update=on_agent_enqueued if agent_enqueued else None,
             **assignee_updates,
         )
         if position_order is not None:
@@ -4450,9 +4451,8 @@ class LoopItemService:
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
         cancel_existing: bool = True,
-        on_agent_enqueued: Callable[[Session], None] | None = None,
-    ) -> list:
-        """Synchronize execution records for one assignment.
+    ) -> tuple[list, bool]:
+        """Return cancelled runs and whether a project agent was enqueued.
 
         Assignment creation passes ``cancel_existing=False`` because active
         assignments and their Runs are non-exclusive. Configuration refreshes
@@ -4484,7 +4484,7 @@ class LoopItemService:
             item.status == "completed"
             and status_automation_target(automation_context) != "completed"
         ):
-            return cancelled_runs
+            return cancelled_runs, False
         if target_type == "agent" and agent is not None:
             config = bot_config(agent)
             loop_item_execution_service.create_for_assignment(
@@ -4503,9 +4503,8 @@ class LoopItemService:
                 automation_context=automation_context,
                 instruction=instruction,
             )
-            if on_agent_enqueued:
-                on_agent_enqueued(db)
-        elif target_type == "team" and team is not None:
+            return cancelled_runs, True
+        if target_type == "team" and team is not None:
             loop_item_execution_service.create_for_team_assignment(
                 db,
                 loop_item_id=item.id,
@@ -4515,7 +4514,7 @@ class LoopItemService:
                 priority=priority,
                 automation_context=automation_context,
             )
-        return cancelled_runs
+        return cancelled_runs, False
 
     def refresh_agent_execution_configuration(
         self,
@@ -4600,6 +4599,7 @@ class LoopItemService:
         *,
         commit: bool = True,
         automation_run_id: str | None = None,
+        after_update: Callable[[Session], None] | None = None,
         **updates: object,
     ) -> LoopItem:
         previous_status = item.status
@@ -4628,6 +4628,9 @@ class LoopItemService:
                 previous_status=previous_status,
                 automation_run_id=automation_run_id,
             )
+        # Terminal projection reloads the Issue, so persist assignment metadata first.
+        if after_update:
+            after_update(db)
         db.flush()
         if commit:
             db.commit()

@@ -3956,7 +3956,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       !runnerSelection && agent.modelPolicy?.mode === 'user_select' ? comment?.model : undefined
     if (inheritedModel) runnerSelection = { model: inheritedModel }
     const environments = agent.executionPolicy ? await assignment.environments() : []
-    const catalog =
+    let catalog =
       agent.executionPolicy && requiresCloudModelCatalog(agent.modelPolicy, runnerSelection)
         ? await assignment.models()
         : undefined
@@ -3964,7 +3964,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     if (agent.executionPolicy && agent.modelPolicy) {
       const input = {
         environments,
-        cloudModels: catalog?.runners ?? [],
+        cloudModels: catalog?.byKey,
         executionPolicy: agent.executionPolicy,
         modelPolicy: agent.modelPolicy,
         runtime: agent.runtime,
@@ -3978,7 +3978,9 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         routing = resolveRunnerSelection(input)
       } catch (error) {
         if (!(error instanceof Error)) throw error
-        const staleModel = inheritedModel && error.message.startsWith('RUNNER_MODEL_UNAVAILABLE:')
+        const staleModel =
+          inheritedModel &&
+          /^(RUNNER_MODEL_UNAVAILABLE|RUNNER_RUNTIME_MISMATCH):/.test(error.message)
         if (
           !staleModel &&
           (runnerSelection ||
@@ -3988,6 +3990,14 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         )
           throw error
         const recovery = error.message.startsWith('ISSUE_RUNNER_CONFLICT:')
+        if (staleModel && !catalog) {
+          // The cloud catalog is optional when replacing an inherited native model offline.
+          catalog = await assignment.models().catch(() => {
+            console.warn('[Wework] Cloud models unavailable during local comment recovery')
+            return undefined
+          })
+          input.cloudModels = catalog?.byKey
+        }
         const selection = await assignment
           .select({
             environments,

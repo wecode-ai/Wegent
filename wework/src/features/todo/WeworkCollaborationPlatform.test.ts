@@ -22,6 +22,7 @@ import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import {
+  cloudRunnerModels,
   createSharedWorkspaceHttpApi,
   mapCollaborationOwnedAgentDto,
   type CollaborationApp,
@@ -2300,13 +2301,22 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
-  it('reselects a removed local model only when updating the saved automation choice', async () => {
+  it.each(['native', 'cloud'])('recovers stale automation with %s', async source => {
     const model = {
       source: 'native',
       runtime: 'codex',
       provider: 'openai',
       model_id: 'available',
     } as const
+    const cloud = {
+      name: 'replacement',
+      type: 'public',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai', apiFormat: 'chat/completions' },
+    } as const
+    const replacement = source === 'cloud' ? cloudRunnerModels([cloud])[0] : model
+    const listModels = vi.fn(async () => [cloud])
     const rule = {
       id: 'rule',
       version: 1,
@@ -2329,6 +2339,7 @@ describe('Wework collaboration workspace API', () => {
     } as unknown as DeliveryApi
     const details = {
       localProjectChatAgentApi: {
+        listModels,
         list: async () => [
           {
             id: 'agent',
@@ -2343,7 +2354,7 @@ describe('Wework collaboration workspace API', () => {
       },
     } as unknown as ProjectSpaceDetailServices
     const api = createLocalWorkspaceApi(delivery, 1, 'admin', null, details)!.automations!
-    const choose = vi.fn(async () => ({ model }))
+    const choose = vi.fn(async () => ({ model: replacement }))
     const unregister = registerRunnerSelectionHandler(choose)
     try {
       await expect(
@@ -2357,8 +2368,11 @@ describe('Wework collaboration workspace API', () => {
       expect(updateCloudProject).not.toHaveBeenCalled()
       await expect(
         api.update(project.id, rule.id, { version: 1, enabled: true })
-      ).resolves.toMatchObject({ enabled: true, runnerSelection: { model } })
-      expect(choose).toHaveBeenCalledOnce()
+      ).resolves.toMatchObject({ enabled: true, runnerSelection: { model: replacement } })
+      expect(choose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cloud_models: [cloud] })
+      )
+      expect(listModels).toHaveBeenCalledOnce()
       expect(updateCloudProject).toHaveBeenCalledOnce()
     } finally {
       unregister()
