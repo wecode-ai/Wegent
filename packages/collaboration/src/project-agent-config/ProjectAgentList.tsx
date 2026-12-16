@@ -408,9 +408,12 @@ export function ProjectAgentList(props: Props) {
             offeredModel={offer?.hasFixedModel}
             cancel={() => setEditingBinding(undefined)}
             save={async value => {
-              await props.api.agents.update(projectId, id, { version: agent.version, ...value })
+              await props.api.agents.update(projectId, id, {
+                version: agent.version,
+                ...value,
+              })
               await props.resource.finishAgentChange()
-              setEditingBinding(undefined)
+              setEditingBinding(current => (current === id ? undefined : current))
             }}
           />
         </div>

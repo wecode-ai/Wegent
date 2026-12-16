@@ -140,7 +140,9 @@ async fn write(
             {
                 return Err(unprocessable("Invalid project Agent authorization scope"));
             }
-            if team_backed && input.status.as_deref() != Some("archived") {
+            if team_backed
+                && (input.status.as_deref() != Some("archived") || input.changes_policy())
+            {
                 team::authorize(&query, &scope, user.id, &meta, &input, None).await?;
                 // A workspace grant must not silently undo an owner's explicit departure.
                 if let Some(team_id) = meta["wegent_team_id"].as_i64() {

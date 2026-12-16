@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { IssueRunSettings } from './IssueRunSettings'
-import { createIssueRunSession, type IssueRunDraft } from './issueRunDraft'
+import { createIssueRunSession, selectedIssueRun, type IssueRunDraft } from './issueRunDraft'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import {
   IndependentIssueDialog as SharedIndependentIssueDialog,
@@ -58,7 +58,9 @@ export function IndependentIssueDialog(
       <SharedIndependentIssueDialog
         {...props}
         bindings={bindings}
+        clearBindings={resetRun}
         onSaved={issue => {
+          clear()
           if (!props.issueId && run && issue) setChoice({ issueId: issue.id, draft: run })
           props.onSaved(issue)
         }}
@@ -82,7 +84,7 @@ export function IndependentIssueDialog(
             disabled={!context.editable}
           />
         )}
-        renderExecutionSettings={(projectId, busy, resource, fixedRouting) =>
+        renderExecutionSettings={(projectId, busy, resource, fixedRouting, bindingIssueId) =>
           projectId && collaborationApi ? (
             <IssueProjectEnvironmentPicker
               key={projectId}
@@ -93,13 +95,16 @@ export function IndependentIssueDialog(
           ) : resource ? (
             <IssueRunSettings
               key={resource.kind + resource.id}
-              issueId={props.issueId ?? undefined}
+              issueId={bindingIssueId}
               session={session}
               busy={busy}
               resource={resource}
               fixedRouting={fixedRouting}
               draft={
-                resource.kind === 'agent' && resource.team_id && bindings?.has(resource.team_id)
+                !selectedIssueRun(run, resource) &&
+                resource.kind === 'agent' &&
+                resource.team_id &&
+                bindings?.has(resource.team_id)
                   ? {
                       resource,
                       settings: {

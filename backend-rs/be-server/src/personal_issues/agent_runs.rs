@@ -111,7 +111,7 @@ impl Scope {
         &self,
         tx: &mut impl MysqlTransaction,
     ) -> brz_mysql::MysqlResult<Option<AgentOffer>> {
-        if !binding::participates(tx, self.actor, &self.issue, &[self.team]).await? {
+        if !binding::participates(tx, self.actor, &self.issue, &[self.team], true).await? {
             return Ok(None);
         }
         personal_offer(tx, self.team, self.actor).await

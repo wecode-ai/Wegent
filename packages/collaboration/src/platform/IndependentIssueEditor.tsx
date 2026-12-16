@@ -406,6 +406,13 @@ export function IndependentIssueEditor({
   )
   const [selectedAgent, selectAgent] = useState<number>()
   const issueAgents = useMemo(() => people.filter(person => person.kind === 'agent'), [people])
+  const savedAgents = useMemo(
+    () =>
+      new Set(
+        issue?.metadata.resource_participants?.filter(r => r.kind === 'agent').map(r => r.id)
+      ),
+    [issue?.metadata.resource_participants]
+  )
   const currentAgent =
     issueAgents.find(agent => agent.id === selectedAgent) ??
     issueAgents.find(agent => agent.id === draft.assignee_resource?.id) ??
@@ -446,11 +453,17 @@ export function IndependentIssueEditor({
                       ))}
                     </SelectContent>
                   </SelectRoot>
-                  {renderExecutionSettings('', busy, {
-                    ...currentAgent,
-                    kind: 'agent',
-                    team_id: currentAgent.id,
-                  })}
+                  {renderExecutionSettings(
+                    '',
+                    busy,
+                    {
+                      ...currentAgent,
+                      kind: 'agent',
+                      team_id: currentAgent.id,
+                    },
+                    undefined,
+                    savedAgents.has(currentAgent.id) ? issue?.id : undefined
+                  )}
                 </>
               ) : (
                 <>

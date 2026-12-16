@@ -112,6 +112,7 @@ export function createIndependentIssueDialogState(
   }
   let loadId = issueId
   let savedIssueToOpen: string | null = null
+  let pendingBindings: ((id: string) => Promise<void>) | undefined
   let started = false
   let lifetime = 0
   let issueReadVersion = 0
@@ -155,6 +156,11 @@ export function createIndependentIssueDialogState(
   async function readIssue(id: string, current: () => boolean) {
     if (!current()) return
     try {
+      if (savedIssueToOpen === id && pendingBindings) {
+        await pendingBindings(id)
+        if (!current()) return
+        pendingBindings = undefined
+      }
       const detail = await api.issueDetail(id)
       if (!current()) return
       const projectId = detailProjectId(detail)
@@ -344,10 +350,10 @@ export function createIndependentIssueDialogState(
             )
             return
           }
+          pendingBindings = bindings?.size ? saveBinding : undefined
           loadId = savedIssueToOpen = target.id
           publish({ loading: true, editing: false })
           await readIssue(target.id, current)
-          if (current()) await saveBinding(target.id)
           return
         }
         const existing = snapshot.issue

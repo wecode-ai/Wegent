@@ -48,7 +48,7 @@ async fn read_binding(
 ) -> Result<Value, FastApiError> {
     let actor = user.id;
     state.mysql.with_transaction(async |tx| {
-        if !participates(tx,actor,issue_id,&[team_id]).await? {return Ok(None);}
+        if !participates(tx,actor,issue_id,&[team_id],false).await? {return Ok(None);}
         let Some(mut data)=crate::collaboration_agent_access::routing::issue_offers(tx,team_id,actor).await? else {return Ok(None)};
         let path=format!(r#"$."{team_id}""#);
         let row: Option<(Option<Json<Value>>,)> = tx.fetch_optional(
@@ -71,6 +71,7 @@ pub(super) async fn participates(
     actor: i32,
     issue: &str,
     teams: &[i64],
+    for_execution: bool,
 ) -> brz_mysql::MysqlResult<bool> {
     let invited = collaborator_exists("loop_items.id", "?");
     let agents: Vec<_> = teams
@@ -82,9 +83,9 @@ pub(super) async fn participates(
         .collect();
     let row:Option<(i32,)> = tx.fetch_optional(format!(
         "SELECT 1 FROM loop_items WHERE id=? AND {LIVE}
-         AND status<>'completed' AND COALESCE(JSON_EXTRACT(metadata,'$.archived'),false)=false
+         AND (? = 0 OR status<>'completed') AND COALESCE(JSON_EXTRACT(metadata,'$.archived'),false)=false
          AND (created_by_user_id=? OR {invited}) AND JSON_CONTAINS(metadata,?,'$.resource_participants') FOR SHARE"
-    ),(issue,actor,actor,Json(&agents))).await?;
+    ),(issue,for_execution,actor,actor,Json(&agents))).await?;
     Ok(row.is_some())
 }
 
@@ -111,7 +112,7 @@ async fn save_bindings(
     let sql = format!("UPDATE loop_items SET metadata=JSON_SET(metadata,{paths})
          WHERE id=? AND resource_type='issue_agent_bindings' AND created_by_user_id=? AND loop_item_id=?");
     let saved = state.mysql.with_transaction(async |tx| {
-        if !participates(tx,actor,issue_id,&teams).await?
+        if !participates(tx,actor,issue_id,&teams,false).await?
             || !participants::agents_allowed(tx,actor,teams.iter().copied()).await? {
             return Ok(false);
         }

@@ -807,19 +807,24 @@ const issueBindingHost: IssueBindingHost = {
 }
 
 function WebIndependentIssueDialog(props: IndependentIssueDialogProps) {
-  const { bindings, bind } = useIssueBindings(props.issueId)
+  const { bindings, bind, clear } = useIssueBindings(props.issueId)
   return (
     <IndependentIssueDialog
       {...props}
       bindings={bindings}
-      renderExecutionSettings={(projectId, busy, resource) => {
+      clearBindings={clear}
+      onSaved={issue => {
+        clear()
+        props.onSaved(issue)
+      }}
+      renderExecutionSettings={(projectId, busy, resource, _fixed, bindingIssueId) => {
         if (projectId || resource?.kind !== 'agent' || !resource.team_id) return null
         const team = resource.team_id
         return (
           <IssueBindingFields
             key={team}
             team={team}
-            issueId={props.issueId}
+            issueId={bindingIssueId ?? null}
             api={props.api}
             host={issueBindingHost}
             locale={props.locale ?? 'en'}

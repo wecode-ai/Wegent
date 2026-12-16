@@ -4218,18 +4218,28 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           if (!agent || agent.status !== 'active') {
             throw new Error(`Collaboration member '${memberId}' is unavailable`)
           }
-          if (model && !agent.executionPolicy) throw new Error('RUNNER_CONFIGURATION_REQUIRED')
-          const routedPayload = agent.executionPolicy
+          const member: LocalProjectChatAgent = model
+            ? {
+                ...agent,
+                executionPolicy: agent.executionPolicy ?? {
+                  mode: 'fixed',
+                  environment_id:
+                    agent.executionDeviceId || (await assignment.environments())[0].id,
+                },
+                modelPolicy: { mode: 'fixed', model },
+              }
+            : agent
+          const routedPayload = member.executionPolicy
             ? await assignmentRuntimePayload(
                 projectId,
                 itemId,
-                model ? { ...agent, modelPolicy: { mode: 'user_select' } } : agent,
+                member,
                 'member',
                 project,
                 task,
                 group,
                 undefined,
-                model ? { ...runnerSelection, model } : runnerSelection,
+                model && runnerSelection ? { ...runnerSelection, model } : runnerSelection,
                 assignment
               )
             : null
