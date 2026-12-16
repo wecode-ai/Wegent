@@ -80,6 +80,16 @@ function smartAppSlug(value: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
+    .replace(/-+$/g, '')
+}
+
+function smartAppSlugDraft(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]+/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, 64)
 }
 
 export function SmartAppDevelopmentDialog({
@@ -101,11 +111,12 @@ export function SmartAppDevelopmentDialog({
   const [error, setError] = useState<string | null>(null)
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const [showChooseLocation, setShowChooseLocation] = useState(false)
+  const normalizedName = useMemo(() => smartAppSlug(name), [name])
   const valid = useMemo(
     () =>
       Boolean(displayName.trim()) &&
-      (mode === 'create' || Boolean(name.trim() && parentPath.trim())),
-    [displayName, mode, name, parentPath]
+      (mode === 'create' || Boolean(normalizedName && parentPath.trim())),
+    [displayName, mode, normalizedName, parentPath]
   )
 
   async function chooseDirectory() {
@@ -140,7 +151,9 @@ export function SmartAppDevelopmentDialog({
     const input = {
       parentPath: parentPath.trim(),
       name:
-        mode === 'create' ? name.trim() || smartAppSlug(displayName) || generatedName : name.trim(),
+        mode === 'create'
+          ? normalizedName || smartAppSlug(displayName) || generatedName
+          : normalizedName,
       displayName: displayName.trim(),
       description: description.trim(),
       template,
@@ -187,8 +200,11 @@ export function SmartAppDevelopmentDialog({
         disabled={submitting}
         onChange={event => {
           setNameEdited(true)
-          setName(smartAppSlug(event.target.value))
+          setName(smartAppSlugDraft(event.target.value))
           setError(null)
+        }}
+        onBlur={() => {
+          if (normalizedName !== name) setName(normalizedName)
         }}
         className="h-9 font-mono"
       />
