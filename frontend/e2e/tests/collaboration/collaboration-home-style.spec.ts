@@ -205,3 +205,21 @@ test('renders the shared personal home and a continuous collaboration sidebar', 
     await archiveResource(page, `/api/v1/workspaces/${encodeURIComponent(workspace.id)}`)
   }
 })
+
+test('uses the shared project sidebar and expands personal issues in place', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 830 })
+  await page.goto('/collaboration/projects')
+  const sidebar = page.getByTestId('collaboration-platform-sidebar')
+  const home = sidebar.getByTestId('collaboration-primary-home')
+  const projects = sidebar.getByTestId('collaboration-primary-projects')
+  const create = sidebar.getByTestId('collaboration-primary-create-issue')
+  await expect(projects).toHaveAttribute('aria-current', 'page', { timeout: 10_000 })
+  await expect(projects).toHaveCSS('font-weight', '600')
+  await expect(create).toHaveCSS('justify-content', 'center')
+  await expect(sidebar.getByTestId('collaboration-primary-agents')).toBeVisible()
+  await expect(home).toHaveAttribute('aria-expanded', 'false')
+  await sidebar.getByTestId('collaboration-my-work-toggle').click()
+  await expect(home).toHaveAttribute('aria-expanded', 'true')
+  await expect(sidebar.getByTestId('collaboration-primary-issues-assigned')).toBeVisible()
+  await expect(projects).toHaveAttribute('aria-current', 'page')
+})
