@@ -91,6 +91,10 @@ export function ModelSelectorSimplePanel({
     return map
   }, [powerSettings])
   const usePowerSlider = presetSelected && powerSettings.length >= 2
+  const singleModelReasoningPreset = useMemo(
+    () => (usePowerSlider ? isSingleModelReasoningPreset(powerSettings) : false),
+    [powerSettings, usePowerSlider]
+  )
   const [dragPreview, setDragPreview] = useState<ModelPowerSetting>()
   const dragPreviewRef = useRef<ModelPowerSetting | undefined>(undefined)
   function updateDragPreview(next: ModelPowerSetting | undefined) {
@@ -130,10 +134,7 @@ export function ModelSelectorSimplePanel({
     else if (selectedModelOptions.reasoning === 'persistent') onSelectModelOption('reasoning', '')
   }
   function commitSetting(target: ModelPowerSetting) {
-    if (
-      isSameModelSelection(target.model, selectedModel) &&
-      target.reasoningEffort !== undefined
-    ) {
+    if (isSameModelSelection(target.model, selectedModel) && target.reasoningEffort !== undefined) {
       const targetEffort = normalizeModelOptionValue('reasoning', target.reasoningEffort)
       if (targetEffort === currentEffort) return
       onSelectModelOption('reasoning', target.reasoningEffort)
@@ -199,9 +200,7 @@ export function ModelSelectorSimplePanel({
   const persistentActive = Boolean(active || ready)
   const sliderShowsReasoningTicks =
     !persistentActive &&
-    (usePowerSlider
-      ? isSingleModelReasoningPreset(powerSettings)
-      : Boolean(control && control.options.length > 0))
+    (usePowerSlider ? singleModelReasoningPreset : Boolean(control && control.options.length > 0))
   const effectiveReasoningLabel = ready
     ? t('workbench.intelligence_persistent', '持续')
     : (previewLabel ?? reasoningLabel)
@@ -260,7 +259,9 @@ export function ModelSelectorSimplePanel({
           {(effectivePersistentMode?.active || pull.hasOrbit) && (
             <div
               className={
-                effectivePersistentMode?.active ? undefined : 'pointer-events-none absolute inset-0 z-20'
+                effectivePersistentMode?.active
+                  ? undefined
+                  : 'pointer-events-none absolute inset-0 z-20'
               }
             >
               <PersistentModeTrack steps={steps} fast={fastModeState.enabled} />
@@ -284,6 +285,7 @@ export function ModelSelectorSimplePanel({
                   describedBy={selectedModel ? descriptionId : undefined}
                   translate={t}
                   powerSettings={powerSettings}
+                  singleModelReasoningPreset={singleModelReasoningPreset}
                   selectedModel={preview?.model ?? selectedModel}
                   selectedModelOptions={sliderOptions}
                   onSelectModel={onSelectModel}

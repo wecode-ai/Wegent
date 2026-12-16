@@ -18,6 +18,7 @@ import {
 interface ModelPowerSliderProps {
   translate: CollaborationTranslate;
   powerSettings: ModelPowerSetting[];
+  singleModelReasoningPreset?: boolean;
   selectedModel: UnifiedModel | null;
   selectedModelOptions: ModelOptions;
   onSelectModel: (model: UnifiedModel | null) => boolean | void;
@@ -36,6 +37,7 @@ interface ModelPowerSliderProps {
 export function ModelPowerSlider({
   translate: t,
   powerSettings,
+  singleModelReasoningPreset: providedSingleModelReasoningPreset,
   selectedModel,
   selectedModelOptions,
   onSelectModel,
@@ -57,8 +59,10 @@ export function ModelPowerSlider({
     selectedModelOptions,
   );
   const singleModelReasoningPreset = useMemo(
-    () => isSingleModelReasoningPreset(powerSettings),
-    [powerSettings],
+    () =>
+      providedSingleModelReasoningPreset ??
+      isSingleModelReasoningPreset(powerSettings),
+    [powerSettings, providedSingleModelReasoningPreset],
   );
   const steps = useMemo(
     () =>

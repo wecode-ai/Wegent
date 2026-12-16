@@ -155,6 +155,7 @@ export function ModelSelectorSummary({
           >
             <span
               ref={observeViewport}
+              data-testid="model-simple-name-viewport"
               data-marquee={overflows ? 'true' : undefined}
               title={overflows ? modelName : undefined}
               style={marqueeStyle}
@@ -184,7 +185,10 @@ export function ModelSelectorSummary({
             </span>
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1 text-sm text-text-secondary">
+        <span
+          data-testid="model-simple-list-action"
+          className="flex shrink-0 items-center gap-1 text-sm text-text-secondary"
+        >
           <span className={persistent ? 'sr-only' : undefined}>
             {t('workbench.model_list', 'Model list')}
           </span>
