@@ -76,6 +76,64 @@ export function createPluginConnectorHealthState(key: string) {
     snapshot = { ...snapshot, ...patch }
     observers.forEach(listener => listener())
   }
+  const readConnector = async (
+    slug: string,
+    target: LocalConnectorAuthTarget,
+    t: HealthInput['t'],
+    bypassCache: boolean
+  ) => {
+    let binding = target.purpose === 'managed_recovery' ? snapshot.bindings[slug] : undefined
+    try {
+      const health = await localConnectorAuthHealth(target, { bypassCache })
+      if (target.purpose === 'managed_recovery') {
+        const unavailable =
+          health.managedState === 'unavailable' && health.probeOutcome === 'retryable_failure'
+        if (health.reasonCode === 'plugin_auth_account_selection_required') binding = 'ambiguous'
+        else if (health.accountId || health.connectionId)
+          binding = { accountId: health.accountId, connectionId: health.connectionId }
+        else if (health.probeOutcome !== 'retryable_failure') binding = undefined
+        if (
+          !binding &&
+          target.localAuth?.managedRecovery &&
+          !health.localSyncPending &&
+          health.localAvailable === true &&
+          health.reasonCode === 'plugin_auth_disconnected'
+        )
+          return [slug, 'local_only', null, binding] as const
+        // A healthy CLI alone does not override an explicit disconnect or opt into sync.
+        const previous = snapshot.states[slug]
+        const localFirst =
+          health.localSyncPending ||
+          (unavailable && previous !== 'disabled' && previous !== 'local_only')
+        if (localFirst && !binding && canSyncLocalLogin(target) && health.localAvailable !== false)
+          return [slug, health.localAvailable === true ? 'connected' : null, null, binding] as const
+        if (unavailable)
+          return [
+            slug,
+            health.localAvailable === false ? 'disconnected' : null,
+            null,
+            binding,
+          ] as const
+      }
+      const state = localConnectorAuthDisplayState(health)
+      if (state === null)
+        throw new Error(
+          isGithubCliTarget(target)
+            ? t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
+                defaultValue: t('workbench.gh_health_failed'),
+              })
+            : t('workbench.plugins_local_auth_health_failed')
+        )
+      return [slug, state, null, binding] as const
+    } catch (error) {
+      return [
+        slug,
+        null,
+        getErrorMessage(error, t('workbench.plugins_local_auth_health_failed')),
+        binding,
+      ] as const
+    }
+  }
   const refresh = (bypassCache = false): Promise<HealthReadReceipt | null> => {
     const latest = input
     if (!latest || !observers.size) return Promise.resolve(null)
@@ -106,71 +164,9 @@ export function createPluginConnectorHealthState(key: string) {
     const version = generation
     const action = operation
     const pending: Promise<HealthReadReceipt | null> = Promise.all(
-      connectors.map(async ({ connector, target }) => {
-        const slug = connector.slug
-        let binding = target.purpose === 'managed_recovery' ? snapshot.bindings[slug] : undefined
-        try {
-          const health = await localConnectorAuthHealth(target, { bypassCache })
-          if (target.purpose === 'managed_recovery') {
-            const unavailable =
-              health.managedState === 'unavailable' && health.probeOutcome === 'retryable_failure'
-            if (health.reasonCode === 'plugin_auth_account_selection_required')
-              binding = 'ambiguous'
-            else if (health.accountId || health.connectionId)
-              binding = { accountId: health.accountId, connectionId: health.connectionId }
-            else if (health.probeOutcome !== 'retryable_failure') binding = undefined
-            if (
-              !binding &&
-              target.localAuth?.managedRecovery &&
-              !health.localSyncPending &&
-              health.localAvailable === true &&
-              health.reasonCode === 'plugin_auth_disconnected'
-            )
-              return [slug, 'local_only', null, binding] as const
-            // A healthy CLI alone does not override an explicit disconnect or opt into sync.
-            const previous = snapshot.states[slug]
-            const localFirst =
-              health.localSyncPending ||
-              (unavailable && previous !== 'disabled' && previous !== 'local_only')
-            if (
-              localFirst &&
-              !binding &&
-              canSyncLocalLogin(target) &&
-              health.localAvailable !== false
-            )
-              return [
-                slug,
-                health.localAvailable === true ? 'connected' : null,
-                null,
-                binding,
-              ] as const
-            if (unavailable)
-              return [
-                slug,
-                health.localAvailable === false ? 'disconnected' : null,
-                null,
-                binding,
-              ] as const
-          }
-          const state = localConnectorAuthDisplayState(health)
-          if (state === null)
-            throw new Error(
-              isGithubCliTarget(target)
-                ? latest.t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
-                    defaultValue: latest.t('workbench.gh_health_failed'),
-                  })
-                : latest.t('workbench.plugins_local_auth_health_failed')
-            )
-          return [slug, state, null, binding] as const
-        } catch (error) {
-          return [
-            slug,
-            null,
-            getErrorMessage(error, latest.t('workbench.plugins_local_auth_health_failed')),
-            binding,
-          ] as const
-        }
-      })
+      connectors.map(({ connector, target }) =>
+        readConnector(connector.slug, target, latest.t, bypassCache)
+      )
     ).then(entries => {
       if (!observers.size || generation !== version || operation !== action) return null
       if (read !== request) return followRead(read, version, action)
@@ -235,6 +231,7 @@ export function createPluginConnectorHealthState(key: string) {
       }
     },
     refresh,
+    readConnector,
     clearError() {
       invalidateOperation()
       if (snapshot.error !== null) publish({ error: null })
@@ -243,14 +240,14 @@ export function createPluginConnectorHealthState(key: string) {
       invalidateOperation()
       publish({ states: {}, bindings: {}, error: null })
     },
-    remember(slug: string, connected: PluginConnectorAuthState) {
+    remember(slug: string, connected: PluginConnectorAuthState, binding = snapshot.bindings[slug]) {
       if (!observers.size || !input?.usableOnThisDevice) return
       invalidateOperation()
       publish({
         states: { ...snapshot.states, [slug]: connected },
         bindings: {
           ...snapshot.bindings,
-          [slug]: connected === 'disconnected' ? undefined : snapshot.bindings[slug],
+          [slug]: connected === 'disconnected' ? undefined : binding,
         },
         error: null,
       })

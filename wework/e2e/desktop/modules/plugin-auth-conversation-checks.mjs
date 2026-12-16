@@ -5,7 +5,7 @@ import { managedRoot } from './managed-plugin-root.mjs'
 import { verifyPluginAuthDetailRefresh } from './plugin-auth-detail-refresh.mjs'
 import { verifyConversationQrAuthorization } from './plugin-conversation-auth.mjs'
 import { verifyLocalPluginLogin } from './plugin-auth-local-install.mjs'
-import { expectPluginLog } from './plugin-regression-fixture.mjs'
+import { expectPluginLog, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 
 export async function assertLocalLoginComplete(control) {
@@ -193,4 +193,39 @@ async function verifyScopedQrLogin({
   assert.equal(await readFile(join(homePath, 'scoped-qr-exported'), 'utf8'), 'exported')
   await call('logout', 'managed')
   assert.equal((await call('health', 'managed')).managedState, 'disabled')
+  await verifyLogoutDuringQrPoll(control, target, homePath, call)
+}
+
+async function verifyLogoutDuringQrPoll(control, target, homePath, call) {
+  const sync = { ...target, purpose: 'local_with_sync', actionScope: 'managed' }
+  const start = await requestPluginExecutor(control, 'runtime.local_connector_auth.start', sync)
+  assert.equal(start.payload.result?.status, 'waiting_scan')
+  const gate = join(homePath, 'scoped-qr-approved.hold')
+  await writeFile(gate, 'hold')
+  const logout = async () => {
+    try {
+      await until(
+        () => readFile(gate, 'utf8'),
+        state => state === 'ready',
+        'QR poll did not reach verified success before logout',
+        5_000
+      )
+      await call('logout', 'managed')
+    } finally {
+      await rm(gate, { force: true })
+    }
+  }
+  // Native Runtime requests leave the renderer free to issue the concurrent logout.
+  const [poll, disconnect] = await Promise.allSettled([
+    requestPluginExecutor(control, 'runtime.local_connector_auth.poll', sync),
+    logout(),
+  ])
+  if (disconnect.status === 'rejected') throw disconnect.reason
+  if (poll.status === 'rejected') throw poll.reason
+  assert.equal(poll.value.payload.result?.status, 'ok', 'Expected a late successful QR response')
+  const health = await call('health', 'managed')
+  assert.equal(health.localAvailable, false, 'Logout did not clear the local QR credential')
+  assert.notEqual(health.localSyncPending, true, 'Late QR response queued another registration')
+  // Read the policy again after checking the queue. A disconnected account can also be disabled.
+  assert.equal((await call('health', 'managed')).reasonCode, 'plugin_auth_sync_disabled')
 }

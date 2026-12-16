@@ -278,14 +278,13 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     if payload["reuseLocalAuth"] == true {
         // Probe only. The UI owns the decision to open a new authorization session.
         let (root, spec) = resolve_request(&payload).await?;
-        let scope = login_sync_scope(&payload, &spec).ok_or_else(|| {
+        let _operation = QrAuthOperation::begin(&root)?;
+        let sync = prepare_login_sync(&root, &payload, &spec).ok_or_else(|| {
             AppIpcError::new(
                 "plugin_auth_invalid_request",
                 "Expected a local sync target",
             )
         })?;
-        let _operation = QrAuthOperation::begin(&root)?;
-        let reuse = local_lifecycle::prepare_reuse(&root, &spec.connector_slug, scope);
         let mut probe = payload;
         probe["prepareRuntime"] = json!(true);
         let local = if spec.managed_recovery_environment.is_some() {
@@ -294,9 +293,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
             health::probe_local_health(&root, &spec, &probe).await?
         };
         if local["status"] == "ok" && can_register_local_login(&spec, &local) {
-            if let Some(enqueue) = reuse {
-                enqueue();
-            }
+            local_lifecycle::queue_login(sync);
         }
         return Ok(local);
     }
@@ -311,7 +308,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
         return start_browser_auth(payload, plugin_root, spec).await;
     }
     let _operation = QrAuthOperation::begin(&plugin_root)?;
-    let sync = login_sync_scope(&payload, &spec);
+    let sync = prepare_login_sync(&plugin_root, &payload, &spec);
     let tool = resolve_auth_tool(spec.tool.as_ref(), true).await?;
     let result = run_plugin_command(
         &plugin_root,
@@ -331,10 +328,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
 }
 
 pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
-    if gitlab_cli::is_target(&payload) {
-        return poll_browser_auth(&payload).await;
-    }
-    if github_cli::is_target(&payload) {
+    if gitlab_cli::is_target(&payload) || github_cli::is_target(&payload) {
         return poll_browser_auth(&payload).await;
     }
     let (plugin_root, spec) = resolve_request(&payload).await?;
@@ -342,7 +336,7 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
         return poll_browser_auth(&payload).await;
     }
     let _operation = QrAuthOperation::begin(&plugin_root)?;
-    let sync = login_sync_scope(&payload, &spec);
+    let sync = prepare_login_sync(&plugin_root, &payload, &spec);
     // Force non-blocking poll regardless of manifest args.
     let mut command = spec.poll.clone();
     ensure_wait_seconds_zero(&mut command);
@@ -640,7 +634,7 @@ async fn start_browser_auth_prepared(
     let task_state = Arc::clone(&state);
     let task_session_id = session_id.clone();
     let reservation = BrowserAuthReservation(Arc::new(AtomicBool::new(true)));
-    let sync = login_sync_scope(&payload, &spec);
+    let sync = prepare_login_sync(&plugin_root, &payload, &spec);
     let task = tokio::spawn(async move {
         let _reservation = reservation;
         let authorization_context =
@@ -821,9 +815,14 @@ async fn start_browser_auth_prepared(
     ))
 }
 
-fn login_sync_scope(target: &Value, spec: &LocalAuthSpec) -> Option<AuthorizationScope> {
+fn prepare_login_sync(
+    root: &Path,
+    target: &Value,
+    spec: &LocalAuthSpec,
+) -> Option<local_lifecycle::PreparedLogin> {
+    let reuse = target["reuseLocalAuth"] == true;
     (spec.account_auth && AuthIntent::from_request(target) == AuthIntent::LocalWithSync)
-        .then(AuthorizationScope::capture)
+        .then(|| local_lifecycle::prepare_login(root, &spec.connector_slug, reuse))
 }
 
 // The renderer selects the login flow. Only the plugin's verified ordinary
@@ -839,13 +838,13 @@ async fn complete_registration(
     proof: Option<&crate::plugin_account_auth::authorization::AuthorizedAttempt>,
     fallback: Value,
     session_id: &str,
-    sync: Option<AuthorizationScope>,
+    sync: Option<local_lifecycle::PreparedLogin>,
 ) -> Value {
-    if let Some(scope) = sync {
+    if let Some(login) = sync {
         if !can_register_local_login(spec, &fallback) {
             return browser_session_state("error", "plugin_auth_invalid_request", session_id);
         }
-        local_lifecycle::queue_login(root, &spec.connector_slug, scope);
+        local_lifecycle::queue_login(login);
         return fallback;
     }
     // QR responses complete synchronously; browser sessions report progress separately.

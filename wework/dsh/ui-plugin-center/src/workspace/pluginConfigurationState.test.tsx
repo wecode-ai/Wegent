@@ -177,9 +177,35 @@ test.each([
     { purpose: 'managed_recovery', accountId: 'A' },
     isolated,
   ],
+  [
+    'pending account check',
+    { ...needLogin, accountId: 'A' },
+    needLogin,
+    { purpose: 'managed_recovery', accountId: 'A' },
+    isolated,
+    true,
+  ],
+  ['pending ambiguous account', ambiguous, needLogin, null, {}, true],
+  ['closed detail during the initial check', needLogin, needLogin, 'closed', {}, true],
+  [
+    'pending connected account',
+    { status: 'ok', managedState: 'ready', accountId: 'A' },
+    needLogin,
+    'already connected',
+    {},
+    true,
+  ],
+  [
+    'pending unavailable cloud with a missing CLI login',
+    { ...unavailable, localAvailable: false },
+    needLogin,
+    { purpose: 'local_with_sync' },
+    {},
+    true,
+  ],
 ] as const)(
   'preserves the login intent across a second probe with %s',
-  async (_, initial, next, expected, profile = {}) => {
+  async (_, initial, next, expected, profile = {}, pending = false) => {
     const plugin = installedItem('fixture', 'wework', 'fixture')
     plugin.raw.spec.pluginId = 1
     plugin.raw.spec.components.connectors = [
@@ -193,12 +219,21 @@ test.each([
     const t = ((key: string) => key) as Parameters<typeof usePluginConnectorHealth>[0]['t']
     const connectorHealth = createPluginConnectorHealthState('scope')
     const initialRead = Promise.withResolvers<void>()
-    request.mockResolvedValueOnce(initial)
+    const probe = Promise.withResolvers<LocalConnectorAuthResult>()
+    const started = Promise.withResolvers<void>()
+    request.mockImplementationOnce(() => {
+      started.resolve()
+      return probe.promise
+    })
     const leave = connectorHealth.subscribe(
       { detail: plugin, usableOnThisDevice: true, busy: false, t, revision: 0 },
       initialRead.resolve
     )
-    await initialRead.promise
+    await started.promise
+    if (!pending) {
+      probe.resolve(initial)
+      await initialRead.promise
+    }
     const operations = createPluginWorkspaceOperations('scope')
     const prompt = vi.spyOn(operations, 'promptLocalAuth').mockResolvedValue()
     const requestConfirmation = vi.fn().mockResolvedValue(false)
@@ -221,9 +256,20 @@ test.each([
         expect(connectorHealth.getSnapshot().states.health).toBe('local_only')
         prompt.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'))
       }
-      await view.result.current.managePluginConnector('health', plugin)
+      const manage = view.result.current.managePluginConnector('health', plugin)
+      if (expected === 'closed') leave()
+      if (pending) probe.resolve(initial)
+      await manage
       expect(requestConfirmation).not.toHaveBeenCalled()
-      if (expected === 'connected') {
+      if (expected === 'closed' || expected === 'already connected') {
+        expect(request).not.toHaveBeenCalled()
+        expect(prompt).not.toHaveBeenCalled()
+        expect(setPluginDetailActionError).not.toHaveBeenCalled()
+        if (expected === 'already connected') {
+          expect(connectorHealth.getSnapshot().states.health).toBe('connected')
+          expect(connectorHealth.getSnapshot().bindings.health).toMatchObject({ accountId: 'A' })
+        }
+      } else if (expected === 'connected') {
         expect(connectorHealth.getSnapshot().states.health).toBe('connected')
         expect(prompt).not.toHaveBeenCalled()
         expect(request).toHaveBeenCalledExactlyOnceWith(

@@ -31,7 +31,7 @@ pub(crate) struct AuthorizationAttempt {
 pub(crate) struct AuthorizationScope {
     pub(super) home: Option<PathBuf>,
     pub(super) account: Option<Value>,
-    epoch: Option<(std::sync::Arc<super::automation::PendingLogins>, u64)>,
+    pub(super) epoch: Option<(std::sync::Arc<super::automation::PendingLogins>, u64)>,
 }
 
 impl AuthorizationScope {

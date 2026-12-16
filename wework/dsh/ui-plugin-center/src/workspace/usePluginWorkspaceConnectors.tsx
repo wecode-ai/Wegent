@@ -281,10 +281,31 @@ export function usePluginWorkspaceConnectors({
         )
       : null
     if (localConnector && target) {
-      const binding =
+      let state = localConnectorAuthBySlug[slug]
+      let binding =
         target.purpose === 'managed_recovery'
           ? connectorHealth.getSnapshot().bindings[slug]
           : undefined
+      // Join the initial probe for this connector before choosing an untargeted login.
+      if (!requestedAction && !state && !binding && canSyncLocalLogin(target)) {
+        const [, initialState, error, initialBinding] = await connectorHealth.readConnector(
+          slug,
+          target,
+          t,
+          true
+        )
+        if (!detailIsCurrent()) return
+        if (error) {
+          reportDetailError(error, 'auth-health')
+          return
+        }
+        if (initialState === 'connected') {
+          connectorHealth.remember(slug, initialState, initialBinding)
+          return
+        }
+        binding = initialBinding
+        if (initialState) state = initialState
+      }
       if (binding === 'ambiguous') {
         reportDetailError(t('workbench.plugins_local_auth_health_failed'), 'auth-health')
         return
@@ -301,13 +322,12 @@ export function usePluginWorkspaceConnectors({
         ? `${pluginDisplayName} · ${localConnector.displayName}`
         : pluginDisplayName
       let action: 'logout' | 'login' =
-        requestedAction ?? (localConnectorAuthBySlug[slug] === 'connected' ? 'logout' : 'login')
+        requestedAction ?? (state === 'connected' ? 'logout' : 'login')
       connectorHealth.clearError()
       setPluginDetailActionError(null)
       // A displayed logout action must not depend on a remote health probe.
       if (action !== 'logout') {
         try {
-          const state = localConnectorAuthBySlug[slug]
           const login = !state || state === 'disconnected' || state === 'disabled'
           const localLogin =
             canSyncLocalLogin(operationTarget) &&
@@ -346,7 +366,7 @@ export function usePluginWorkspaceConnectors({
           }
           if (nextAction === 'wait' || (localLogin && nextAction === 'logout')) {
             const state = localConnectorAuthDisplayState(health)
-            if (state) connectorHealth.remember(slug, state)
+            if (state) connectorHealth.remember(slug, state, binding)
             return
           }
           action = nextAction === 'disabled' ? 'login' : nextAction
@@ -445,7 +465,7 @@ export function usePluginWorkspaceConnectors({
                 }),
         })
         if (!detailIsCurrent()) return
-        connectorHealth.remember(slug, 'connected')
+        connectorHealth.remember(slug, 'connected', binding)
         if (githubCli) notifyLocalPluginSkillsChanged()
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return

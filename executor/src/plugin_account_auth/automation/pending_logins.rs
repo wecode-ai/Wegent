@@ -157,7 +157,7 @@ struct PendingLoginState {
 
 pub(in crate::plugin_account_auth) struct LocalProbe {
     owner: Arc<PendingLogins>,
-    key: LocalTarget,
+    pub(in crate::plugin_account_auth) key: LocalTarget,
     ticket: watch::Receiver<()>,
 }
 
@@ -437,15 +437,16 @@ impl PendingLogins {
             .is_some_and(|until| until > Instant::now())
     }
 
-    // Reuse must not replace a verified login that is still being delivered.
+    // Reuse must not displace an interactive login or a verified delivery.
     pub(in crate::plugin_account_auth) fn probe_local(
         self: &Arc<Self>,
         revision: u64,
         key: LocalTarget,
+        reuse: bool,
     ) -> Option<LocalProbe> {
         let mut state = self.state.lock().expect("pending plugin logins");
         if state.revision != revision
-            || state.local.contains_key(&key)
+            || (reuse && (state.local.contains_key(&key) || state.probes.contains_key(&key)))
             || (state.probes.len() >= LOCAL_TARGET_LIMIT && !state.probes.contains_key(&key))
         {
             return None;
@@ -462,19 +463,18 @@ impl PendingLogins {
     pub(in crate::plugin_account_auth) fn begin_local(
         &self,
         revision: u64,
-        key: LocalTarget,
-        probe: Option<&LocalProbe>,
+        probe: &LocalProbe,
     ) -> Option<watch::Receiver<()>> {
         let mut state = self.state.lock().expect("pending plugin logins");
         if state.revision != revision
-            || probe.is_some_and(|probe| probe.ticket.has_changed().is_err())
-            || (state.local.len() >= LOCAL_TARGET_LIMIT && !state.local.contains_key(&key))
+            || probe.ticket.has_changed().is_err()
+            || (state.local.len() >= LOCAL_TARGET_LIMIT && !state.local.contains_key(&probe.key))
         {
             return None;
         }
         let (cancel, ticket) = watch::channel(());
-        state.probes.remove(&key);
-        state.local.insert(key, cancel);
+        state.probes.remove(&probe.key);
+        state.local.insert(probe.key.clone(), cancel);
         Some(ticket)
     }
 
@@ -733,19 +733,35 @@ mod tests {
         let logins = Arc::new(PendingLogins::default());
         let key = (PathBuf::from("plugin"), "mail".into());
         let other = (key.0.clone(), "calendar".into());
-        let stale = logins.probe_local(0, key.clone()).unwrap();
-        let current = logins.probe_local(0, other.clone()).unwrap();
+        let stale = logins.probe_local(0, key.clone(), true).unwrap();
+        let current = logins.probe_local(0, other, true).unwrap();
         assert!(!logins.local_pending(&key));
         logins.finish_local(&key, None);
-        let fresh = logins.probe_local(0, key.clone()).unwrap();
-        assert!(logins.begin_local(0, key.clone(), Some(&stale)).is_none());
+        let fresh = logins.probe_local(0, key.clone(), true).unwrap();
+        assert!(logins.begin_local(0, &stale).is_none());
         drop(stale);
-        assert!(logins.begin_local(0, other, Some(&current)).is_some());
-        let active = logins.begin_local(0, key.clone(), Some(&fresh)).unwrap();
-        assert!(logins.probe_local(0, key.clone()).is_none());
+        assert!(logins.begin_local(0, &current).is_some());
+        let active = logins.begin_local(0, &fresh).unwrap();
+        assert!(logins.probe_local(0, key.clone(), true).is_none());
         assert!(active.has_changed().is_ok());
         logins.finish_local(&key, None);
         assert!(active.has_changed().is_err());
+    }
+
+    #[test]
+    fn only_verified_interactive_login_can_replace_an_active_delivery() {
+        let logins = Arc::new(PendingLogins::default());
+        let key = (PathBuf::from("plugin"), "mail".into());
+        let first = logins.probe_local(0, key.clone(), false).unwrap();
+        assert!(logins.probe_local(0, key.clone(), true).is_none());
+        let active = logins.begin_local(0, &first).unwrap();
+        drop(logins.probe_local(0, key.clone(), false).unwrap());
+        let next = logins.probe_local(0, key.clone(), false).unwrap();
+        assert!(active.has_changed().is_ok());
+        let replacement = logins.begin_local(0, &next).unwrap();
+        assert!(active.has_changed().is_err());
+        logins.finish_local(&key, Some(&active));
+        assert!(replacement.has_changed().is_ok());
     }
 
     #[tokio::test(start_paused = true)]

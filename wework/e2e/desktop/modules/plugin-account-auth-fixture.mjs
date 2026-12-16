@@ -568,14 +568,26 @@ raise SystemExit(adapter.main(sys.argv[1:]))
 async function createQrScopeFixture(root, home, secret) {
   await writeFile(
     join(root, 'scripts/scoped-qr.mjs'),
-    `import { existsSync, writeFileSync, rmSync } from 'node:fs'
+    `import { existsSync, writeFileSync, rmSync, watchFile, unwatchFile } from 'node:fs'
 const approved = ${JSON.stringify(join(home, 'scoped-qr-approved'))}
 const action = process.argv[2]
 if (action === 'start') console.log(JSON.stringify({ status: 'waiting_scan' }))
 else {
   if (action === 'poll') writeFileSync(approved, process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? 'local')
   if (action === 'logout') rmSync(approved, { force: true })
-  console.log(JSON.stringify({ status: existsSync(approved) || action === 'logout' ? 'ok' : 'need_login' }))
+  const status = existsSync(approved) || action === 'logout' ? 'ok' : 'need_login'
+  const gate = approved + '.hold'
+  if (action === 'poll' && existsSync(gate)) {
+    await new Promise(resolve => {
+      watchFile(gate, { interval: 25 }, stats => {
+        if (stats.nlink) return
+        unwatchFile(gate)
+        resolve()
+      })
+      writeFileSync(gate, 'ready', { flag: 'r+' })
+    })
+  }
+  console.log(JSON.stringify({ status }))
 }
 `
   )

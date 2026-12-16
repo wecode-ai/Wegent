@@ -2,6 +2,9 @@ use super::*;
 use crate::local::backend::{EventHandler, LocalBackendConfig};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex};
 
+#[cfg(unix)]
+mod background_login;
+
 type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
 #[test]
@@ -565,6 +568,10 @@ impl LocalBackendTransport for Transport {
         payload: Value,
         _: Duration,
     ) -> TransportFuture<'a, Value> {
+        if event == "plugin.auth.recovery" {
+            assert_eq!(payload["action"], "pending");
+            return Box::pin(async { Ok(json!({"success":true,"requests":[]})) });
+        }
         assert_eq!(event, "plugin.auth.local_lifecycle");
         self.0.lock().unwrap().push(payload);
         if self.2.load(Ordering::Acquire) {
@@ -661,7 +668,7 @@ async fn registration_deadline_includes_target_admission_and_leaves_other_packag
     let _running = super::super::broker::start(transport, temp.path().to_owned(), connected, false)
         .await
         .unwrap();
-    queue_login(&root, "mail", AuthorizationScope::capture());
+    queue_login(prepare_login(&root, "mail", false));
     assert!(login_pending(&root, "mail"));
     let other_plugin = ResolvedConnector {
         id: 43,

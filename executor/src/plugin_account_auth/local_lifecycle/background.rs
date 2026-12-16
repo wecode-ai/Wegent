@@ -13,42 +13,36 @@ pub(super) fn cancel(root: &Path, slug: &str) {
     }
 }
 
-pub(crate) fn prepare_reuse(
-    root: &Path,
-    slug: &str,
+pub(crate) struct PreparedLogin {
     scope: AuthorizationScope,
-) -> Option<impl FnOnce()> {
-    let (logins, revision) = broker::authorization_epoch()?;
-    scope.ensure_current().ok()?;
-    let key = (root.to_owned(), slug.to_owned());
-    let probe = logins.probe_local(revision, key.clone())?;
-    Some(move || enqueue(key, scope, Some(&probe)))
+    probe: Option<automation::LocalProbe>,
 }
 
-pub(crate) fn queue_login(root: &Path, slug: &str, scope: AuthorizationScope) {
-    enqueue((root.to_owned(), slug.to_owned()), scope, None);
+// Reserve before running plugin code so logout can fence a late success.
+// A missing broker only disables delivery, never the local login.
+pub(crate) fn prepare_login(root: &Path, slug: &str, reuse: bool) -> PreparedLogin {
+    let scope = AuthorizationScope::capture();
+    let probe = scope.epoch.as_ref().and_then(|(logins, revision)| {
+        logins.probe_local(*revision, (root.to_owned(), slug.to_owned()), reuse)
+    });
+    PreparedLogin { scope, probe }
 }
 
-fn enqueue(
-    key: (PathBuf, String),
-    scope: AuthorizationScope,
-    probe: Option<&automation::LocalProbe>,
-) {
-    let Ok(sender) = broker::lifecycle_sender() else {
+pub(crate) fn queue_login(login: PreparedLogin) {
+    let PreparedLogin { scope, probe } = login;
+    let (Some(probe), Some((logins, revision))) = (probe, scope.epoch.clone()) else {
         return;
     };
-    let Some((logins, revision)) = broker::authorization_epoch() else {
+    let Ok(sender) = broker::lifecycle_sender() else {
         return;
     };
     if scope.ensure_current().is_err() || scope.account.is_none() {
         return;
     }
-    let Some(mut ticket) = logins.begin_local(revision, key.clone(), probe) else {
-        if probe.is_none() {
-            log_failure(AuthError("plugin_auth_broker_unavailable"));
-        }
+    let Some(mut ticket) = logins.begin_local(revision, &probe) else {
         return;
     };
+    let key = probe.key.clone();
     let mut retry = logins.retry_local.subscribe();
     tokio::spawn(async move {
         let mut installation = None;
