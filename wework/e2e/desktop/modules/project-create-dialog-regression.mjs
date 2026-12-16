@@ -385,7 +385,6 @@ async function verifyGroupConfigurationDraft(control, scoped, workspace, agents)
   await revealCollaborationSidebarElement(control, actions)
   await control.command('click', actions)
   await control.command('click', testId('collaboration-workspace-nav-create-project'))
-  await control.command('click', testId('collaboration-workspace-nav-create-blank-project'))
   await control.command('waitFor', DIALOG, { visible: true })
   const nameInput = scoped(testId('collaboration-project-name-input'))
   const draftName = `Group configuration draft ${process.pid}`

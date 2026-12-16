@@ -311,7 +311,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 50 AND max(name = 'ix_stand_in_role_remote_due') = 0 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 52 AND max(name = 'ix_stand_in_role_remote_due') = 0 FROM sqlite_master
          WHERE (type = 'table' AND name IN (
                     'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
                     'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
@@ -325,6 +325,7 @@ pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 
                     'ix_stand_in_role_outstanding', 'ix_stand_in_role_cancel_due',
                     'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
                     'ix_loop_items_board_projection', 'ix_loop_items_runner_history', 'ix_exec_runner_device_history',
+                    'ix_exec_runtime_latest', 'ix_open_human_assignment',
                     'ix_exec_coordination_review', 'ix_exec_local_queue', 'ix_loop_items_git_uncertain_operation',
                     'ix_loop_items_binding_task_device', 'ix_local_binding_reconciliation_due_external',
                     'ix_local_binding_reconciliation_due_native', 'ix_assignment_receipts_due', 'ix_assignment_receipts_expiry',
@@ -347,6 +348,14 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS ix_exec_item_latest
             ON loop_item_executions(loop_item_id, id DESC);
+         CREATE INDEX IF NOT EXISTS ix_exec_runtime_latest
+            ON loop_item_executions(runtime_device_id, runtime_task_id, id DESC)
+            WHERE runtime_device_id IS NOT NULL AND runtime_task_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS ix_open_human_assignment
+            ON loop_items(parent_id, sequence_number DESC, id DESC)
+            WHERE parent_id IS NOT NULL AND resource_type='task' AND deleted_at IS NULL AND current_delivery_id IS NULL
+              AND COALESCE(status, '') != 'completed' AND json_valid(metadata)
+              AND json_extract(metadata, '$.collaboration_assignment.assignee_type') = 'human';
          CREATE INDEX IF NOT EXISTS ix_exec_local_queue
             ON loop_item_executions(id) WHERE execution_environment='local' AND status='queued';
          CREATE INDEX IF NOT EXISTS ix_exec_coordination_review

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn background_account_usage_waits_for_initial_runtime_proxy_configuration() {
@@ -18,7 +17,9 @@ fn background_account_usage_waits_for_initial_runtime_proxy_configuration() {
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
     let binary = home.path().join("codex-fixture");
-    fs::write(&binary, crate::test_env::with_codex_bundled_catalog(r#"#!/bin/sh
+    crate::test_env::write_codex_fixture(
+        &binary,
+        r#"#!/bin/sh
 touch "$(dirname "$0")/native-started"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -29,8 +30,8 @@ while IFS= read -r line; do
     *) printf '{"id":%s,"result":{}}\n' "$id" ;;
   esac
 done
-"#)).unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,10 +105,9 @@ fn built_in_catalog_restart_waits_for_native_model_discovery() {
     .map(|key| ScalarEnv::set(key, home.path().to_str().unwrap()))
     .collect();
     let binary = home.path().join("codex-catalog-fixture");
-    fs::write(
+    crate::test_env::write_codex_fixture(
         &binary,
-        crate::test_env::with_codex_bundled_catalog(
-            r#"#!/bin/sh
+        r#"#!/bin/sh
 while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
     [ -n "$id" ] || continue
@@ -119,10 +119,7 @@ while IFS= read -r line; do
     esac
 done
 "#,
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

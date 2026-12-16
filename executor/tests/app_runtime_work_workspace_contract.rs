@@ -9,9 +9,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
@@ -2096,17 +2093,7 @@ done
         log_path.display(),
         threads
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::write_codex_fixture(&path, &content);
     path
 }
 

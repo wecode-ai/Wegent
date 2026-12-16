@@ -1,6 +1,6 @@
 import { type PersonalHomeIssueDetailContext } from './WeworkPersonalHome'
 
-import { type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { type Dispatch, type SetStateAction } from 'react'
 import {
   type CollaborationPlatformLocation,
   type CollaborationProjectRendererWorkspaceContext,
@@ -61,16 +61,6 @@ export interface WeworkCollaborationPlatformProps {
   sendRuntimePaneMessage?: WorkbenchContextValue['sendRuntimePaneMessage']
   onOpenSettings?: (options?: DesktopSidebarAccountSettingsOptions) => void
   onLogout?: () => void
-  renderLocalProjectImporter?: (input: {
-    mode: 'folder' | 'existing'
-    projects: ProjectWithTasks[]
-    onClose: () => void
-    onCreated: (
-      runtimeProjectKey: string,
-      projectName: string,
-      workspaceRoots: string[]
-    ) => Promise<void>
-  }) => ReactNode
 }
 export interface WeworkSharedProjectProps {
   workspaceActive?: boolean
