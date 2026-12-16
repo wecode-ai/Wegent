@@ -461,15 +461,18 @@ export async function createDesktopScenario({
       assert.ok(started?.messageId, 'wework:project_chat:agent:start returned no messageId')
       const bindLatencyMs = Date.now() - unboundObservedAt
       bindingCase.bindGate.resolve()
-      // shared_message_payload intentionally blanks content on agent_chunk
-      // broadcasts; verify the live chunk event arrived and then confirm the
-      // mid-turn delta is persisted in MySQL before completion fires.
+      // shared_message_payload intentionally blanks content and strips
+      // contentMode on agent_chunk broadcasts; verify the live chunk event
+      // arrived and then confirm the mid-turn delta is persisted in MySQL
+      // before completion fires.
       await until(
         async () => chunkEvents,
         events =>
           events.some(
             event =>
-              event?.messageId === started.messageId && event?.metadata?.contentMode === 'delta'
+              event?.messageId === started.messageId &&
+              event?.type === 'agent_chunk' &&
+              event?.status === 'streaming'
           ),
         'Mid-turn delta after immediate binding was skipped instead of emitting project_chat:agent:chunk',
         modelResponseTimeoutMs
