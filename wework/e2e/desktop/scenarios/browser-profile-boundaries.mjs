@@ -238,7 +238,11 @@ export async function verifyBrowserBoundariesAndBookmarks({
   })
   await waitForValue(
     () => run('browser_tab', { tabId: bmTab.tabId }),
-    tab => tab?.url === bookmarkUrlA && !tab.loading,
+    tab =>
+      Boolean(tab?.documentId) &&
+      tab.documentId !== secondTabState.documentId &&
+      tab.canGoForward === true &&
+      !tab.loading,
     'Temporary bookmark tab did not navigate back to first page',
     timeoutMs
   )
