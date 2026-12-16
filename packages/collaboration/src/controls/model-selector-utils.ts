@@ -340,6 +340,18 @@ export function isSelectedPowerSetting(
   );
 }
 
+export function isSingleModelReasoningPreset(
+  powerSettings: readonly ModelPowerSetting[],
+): boolean {
+  if (powerSettings.length === 0) return false;
+  const firstModel = powerSettings[0].model;
+  return powerSettings.every(
+    (setting) =>
+      setting.reasoningEffort !== undefined &&
+      isSameModelSelection(setting.model, firstModel),
+  );
+}
+
 export function findSelectedPowerSetting(
   powerSettings: ModelPowerSetting[],
   selectedModel: UnifiedModel | null,

@@ -798,6 +798,21 @@ describe("Catalog reasoning and independent recommended presets", () => {
     ).toBeNull();
   });
 
+  it("keeps the leading endpoint label visible on a 6-stop zh-CN slider when selecting medium", () => {
+    renderSelector(
+      model(["low", "medium", "high", "xhigh", "max", "ultra"]),
+      "zh-CN",
+      {
+        reasoning: "medium",
+        modelSelection: "model",
+      },
+    );
+    expect(element("model-control-reasoning-low").textContent).toBe("轻度");
+    expect(element("model-control-reasoning-medium").textContent).toBe("中");
+    expect(element("model-control-reasoning-ultra").textContent).toBe("Ultra");
+    expect(element("model-control-reasoning-high").textContent).toBe("");
+  });
+
   it("shows the names of all four levels before choosing an effort", () => {
     renderSelector(model(["low", "medium", "high", "xhigh"]), "en", {
       reasoning: "high",
@@ -947,8 +962,9 @@ describe("Catalog reasoning and independent recommended presets", () => {
         ),
       );
       act(() => element("model-selector-button").click());
-      expect(element("model-control-reasoning-slider").textContent).toContain(
-        "Ultra",
+      expect(element("model-simple-reasoning").textContent).toBe("Ultra");
+      expect(element("model-control-reasoning-slider").textContent).toBe(
+        "FasterSmarter",
       );
       act(() => element("model-advanced-toggle").click());
       act(() => element(`model-option-${targetModel.name}`).click());

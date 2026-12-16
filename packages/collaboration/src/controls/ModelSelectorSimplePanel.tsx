@@ -10,7 +10,7 @@ import {
   type ModelControlConfig,
 } from './model-ui'
 import {
-  findSelectedPowerSetting,
+  isSingleModelReasoningPreset,
   modelPowerOptions,
   type ModelPowerPreset,
   type ModelPowerSetting,
@@ -197,13 +197,10 @@ export function ModelSelectorSimplePanel({
     ? t(previewReasoning.labelKey, previewReasoning.label)
     : previewReasoning?.label
   const persistentActive = Boolean(active || ready)
-  const selectedPowerSetting = usePowerSlider
-    ? findSelectedPowerSetting(powerSettings, preview?.model ?? selectedModel, sliderOptions)
-    : undefined
   const sliderShowsReasoningTicks =
     !persistentActive &&
     (usePowerSlider
-      ? Boolean(selectedPowerSetting?.reasoningEffort)
+      ? isSingleModelReasoningPreset(powerSettings)
       : Boolean(control && control.options.length > 0))
   const effectiveReasoningLabel = ready
     ? t('workbench.intelligence_persistent', '持续')

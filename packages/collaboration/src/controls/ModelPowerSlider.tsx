@@ -11,6 +11,7 @@ import { ReasoningSlider } from "./ReasoningSlider";
 import {
   type ModelPowerSetting,
   findSelectedPowerSetting,
+  isSingleModelReasoningPreset,
   modelPowerOptions,
 } from "./model-selector-utils";
 
@@ -55,9 +56,13 @@ export function ModelPowerSlider({
     selectedModel,
     selectedModelOptions,
   );
+  const singleModelReasoningPreset = useMemo(
+    () => isSingleModelReasoningPreset(powerSettings),
+    [powerSettings],
+  );
   const steps = useMemo(
     () =>
-      powerSettings.map((setting) => {
+      powerSettings.map((setting, index) => {
         const targetReasoningControl = getControlsForModel(setting.model).find(
           (candidate) => candidate.id === "reasoning",
         );
@@ -76,6 +81,13 @@ export function ModelPowerSlider({
               )
             : targetReasoningOption.label
           : setting.reasoningEffort;
+        const tickLabel = singleModelReasoningPreset
+          ? reasoningLabel
+          : index === 0
+            ? resolveLabel("workbench.reasoning_faster", "更快")
+            : index === powerSettings.length - 1
+              ? resolveLabel("workbench.reasoning_smarter", "更智能")
+              : undefined;
         return {
           value: setting.id,
           label: [
@@ -84,12 +96,12 @@ export function ModelPowerSlider({
           ]
             .filter(Boolean)
             .join(" "),
-          tickLabel: reasoningLabel,
+          tickLabel,
           dataTestId: `model-power-setting-${setting.id.replace(/[^a-z0-9]+/giu, "-")}`,
           ultra: setting.reasoningEffort === "ultra",
         };
       }),
-    [powerSettings, resolveLabel],
+    [powerSettings, resolveLabel, singleModelReasoningPreset],
   );
   const selectPowerSetting = useCallback(
     (settingId: string) => {

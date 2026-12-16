@@ -126,12 +126,28 @@ export function ModelSelectorSummary({
         className={`${styles.summaryButton} my-1 flex w-full min-w-0 items-center rounded-lg px-2 py-1 text-start hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring ${persistent ? 'justify-center gap-1' : 'justify-between gap-2'}`}
       >
         <span className={`flex min-w-0 flex-col items-start gap-1 ${persistent ? '' : 'flex-1'}`}>
-          {!persistent && (presetLabel || showFixedModelLabel) && (
-            <span
-              data-testid="model-selection-mode"
-              className="max-w-full text-xs font-medium text-text-secondary [overflow-wrap:anywhere]"
-            >
-              {presetLabel ?? t('workbench.model_fixed', '固定模型')}
+          {!persistent && (presetLabel || showFixedModelLabel || reasoningLabel) && (
+            <span className="flex max-w-full items-center gap-1.5 text-xs text-text-secondary">
+              {(presetLabel || showFixedModelLabel) && (
+                <span
+                  data-testid="model-selection-mode"
+                  className="min-w-0 font-medium [overflow-wrap:anywhere]"
+                >
+                  {presetLabel ?? t('workbench.model_fixed', '固定模型')}
+                </span>
+              )}
+              {reasoningLabel && (
+                <>
+                  {(presetLabel || showFixedModelLabel) && (
+                    <span aria-hidden="true" className="shrink-0 text-text-muted">
+                      ·
+                    </span>
+                  )}
+                  <span data-testid="model-simple-reasoning" className="shrink-0 whitespace-nowrap">
+                    {reasoningLabel}
+                  </span>
+                </>
+              )}
             </span>
           )}
           <span
@@ -142,7 +158,7 @@ export function ModelSelectorSummary({
               data-marquee={overflows ? 'true' : undefined}
               title={overflows ? modelName : undefined}
               style={marqueeStyle}
-              className={`${styles.modelNameViewport} ${persistent || reasoningLabel ? 'flex-[0_1_auto]' : 'flex-1'}`}
+              className={`${styles.modelNameViewport} ${persistent ? 'flex-[0_1_auto]' : 'flex-1'}`}
             >
               <span key={modelName} className={styles.modelNameTrack}>
                 <span
@@ -166,11 +182,6 @@ export function ModelSelectorSummary({
                 />
               )}
             </span>
-            {!persistent && reasoningLabel && (
-              <span className="shrink-0 whitespace-nowrap text-text-secondary">
-                {reasoningLabel}
-              </span>
-            )}
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-1 text-sm text-text-secondary">

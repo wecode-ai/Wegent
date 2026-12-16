@@ -31,11 +31,40 @@ export interface ReasoningSliderStep {
   ultra?: boolean
 }
 
-function shouldShowStepTickLabel(position: number, count: number, selectedIndex: number) {
+const SLIDER_ESTIMATED_TRACK_WIDTH_PX = 264
+const TICK_MIN_GAP_PX = 6
+
+function estimateTickLabelWidthPx(label: string) {
+  let width = 0
+  for (const char of label) {
+    width += (char.codePointAt(0) ?? 0) > 0xff ? 12 : 6.5
+  }
+  return Math.min(width, 72)
+}
+
+function shouldShowStepTickLabel(
+  position: number,
+  steps: readonly ReasoningSliderStep[],
+  selectedIndex: number
+) {
+  const count = steps.length
   if (count <= 4) return true
   if (position === selectedIndex) return true
-  if (position === 0 && selectedIndex > 1) return true
-  if (position === count - 1 && selectedIndex < count - 2) return true
+  const stepGap = SLIDER_ESTIMATED_TRACK_WIDTH_PX / (count - 1)
+  if (position === 0) {
+    const adjTick = steps[1]?.tickLabel
+    if (selectedIndex > 1 || !adjTick) return true
+    const edgeWidth = estimateTickLabelWidthPx(steps[0]?.tickLabel ?? '')
+    const adjWidth = estimateTickLabelWidthPx(adjTick)
+    return edgeWidth + adjWidth / 2 + TICK_MIN_GAP_PX <= stepGap
+  }
+  if (position === count - 1) {
+    const adjTick = steps[count - 2]?.tickLabel
+    if (selectedIndex < count - 2 || !adjTick) return true
+    const edgeWidth = estimateTickLabelWidthPx(steps[count - 1]?.tickLabel ?? '')
+    const adjWidth = estimateTickLabelWidthPx(adjTick)
+    return edgeWidth + adjWidth / 2 + TICK_MIN_GAP_PX <= stepGap
+  }
   return false
 }
 
@@ -146,7 +175,7 @@ export function ReasoningSlider({
           const tickVisible =
             showStepLabels &&
             Boolean(step.tickLabel) &&
-            shouldShowStepTickLabel(position, steps.length, index)
+            shouldShowStepTickLabel(position, steps, index)
           return (
             <Button
               key={step.value}
