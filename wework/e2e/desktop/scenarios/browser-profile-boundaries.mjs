@@ -115,7 +115,7 @@ export async function verifyBrowserBoundariesAndBookmarks({
         return null
       }
     },
-    restored => restored?.ok === true,
+    restored => Boolean(restored?.inspectId),
     'Site access did not recover after restoring browse rule to inherit',
     timeoutMs
   )
@@ -129,7 +129,7 @@ export async function verifyBrowserBoundariesAndBookmarks({
   await control.command('clickWhenEnabled', RESUME_BUTTON, visible)
   await control.command('waitFor', RESUME_BUTTON, { visible: false, timeoutMs })
   const resumedInspect = await run('browser_inspect', { tabId: foreground.tabId })
-  assert.equal(resumedInspect.ok, true)
+  assert.ok(resumedInspect.inspectId)
 
   // 3. Bookmark save + first Cmd/Ctrl+D shortcut after same-tab navigation (on a temporary tab).
   const bookmarkUrlA = `${fixtureUrl}?bookmark-a`
