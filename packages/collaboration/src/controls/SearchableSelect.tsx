@@ -2,6 +2,7 @@ import { createFocusRecovery } from '@ui-sdk/core'
 import {
   Combobox,
   ComboboxContent,
+  type ComboboxContentProps,
   ComboboxInput,
   ComboboxItem,
   ComboboxList,
@@ -68,6 +69,7 @@ interface SearchableSelectCommonProps<T extends string> {
   tooltip?: string
   footer?: ReactNode
   contentClassName?: string
+  side?: ComboboxContentProps['side']
   modal?: boolean
   groupLimit?: number
   open?: boolean
@@ -221,6 +223,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     tooltip,
     footer,
     contentClassName,
+    side,
     modal = false,
     groupLimit,
     showAllLabel,
@@ -394,6 +397,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         data-testid={menuTestId ?? `${testId}-menu`}
         data-embedded-browser-occlusion
         aria-label={accessibleLabel}
+        side={side}
         sideOffset={4}
         collisionPadding={8}
         className={cn(

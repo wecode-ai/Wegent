@@ -323,7 +323,7 @@ function DesktopWorkbenchConversationSurface({
 
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
-  const newChatToolSelector = experimentalFeaturesEnabled && (
+  const newChatToolSelector = !hasTask && (
     <WorkbenchHarnessSelector
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
@@ -681,27 +681,6 @@ function DesktopWorkbenchConversationSurface({
                                   projectChat={projectChatWithModelSelectorSignal}
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
-                                  renderConversationToolSelector={
-                                    experimentalFeaturesEnabled
-                                      ? selectModel => (
-                                          <WorkbenchHarnessSelector
-                                            conversationToolLabel={conversationToolLabel}
-                                            conversationTools={conversationTools}
-                                            selectedToolId={selectedToolId}
-                                            disallowEmptySelection
-                                            onOpenChange={setToolMenuOpen}
-                                            onConversationToolChange={tool => {
-                                              if (
-                                                tool.id !== selectedToolId &&
-                                                tool.preferredModel
-                                              ) {
-                                                selectModel(tool.preferredModel)
-                                              }
-                                            }}
-                                          />
-                                        )
-                                      : undefined
-                                  }
                                   queuedMessages={paneQueuedMessages}
                                   guidanceMessages={paneGuidanceMessages}
                                   codeComments={paneSession.codeCommentContexts}

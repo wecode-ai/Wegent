@@ -534,19 +534,6 @@ export function useDesktopPanePanelActions({
     },
     browserStatesRef
   )
-  const selectBrowserView = useCallback(
-    (after?: RightWorkspaceBrowserTab, url?: string) => {
-      openBrowserTab(
-        url
-          ? { id: crypto.randomUUID(), url, source: 'user', disposition: 'new-tab', baseLabel: '' }
-          : null,
-        undefined,
-        {},
-        typeof after === 'string' ? after : undefined
-      )
-    },
-    [openBrowserTab]
-  )
   const reopenClosedBrowserTab = useStableEvent(() => {
     const entry = popClosedBrowserTab?.()
     if (!entry) return
@@ -673,7 +660,6 @@ export function useDesktopPanePanelActions({
     focusComposerFromConversationClick,
     openAssistantPlan,
     closeRightPanelTab,
-    selectBrowserView,
     reopenClosedBrowserTab,
     togglePinBrowserTab,
     closeOtherBrowserTabs,

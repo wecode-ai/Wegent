@@ -54,32 +54,32 @@ async fn create(
     create_board(state, &http, project_id, Creator::Deferred(principal), body).await
 }
 
+#[derive(Clone)]
 pub(crate) enum Creator {
-    User(UserRow),
+    User(Arc<UserRow>),
     Deferred(DeferredFlexibleUser),
 }
 
 enum Created {
     Local(Saved),
-    External(Value, external::Notices, UserRow),
+    External(Value, external::Notices, Arc<UserRow>),
 }
 
-pub(crate) async fn create_board(
+async fn create_once(
     state: &Arc<AppState>,
     http: &brz_http::RequestHttp<'_>,
     project_id: i64,
     principal: Creator,
-    body: Value,
-) -> Result<Response, FastApiError> {
-    let input = Input::decode(body)?;
-    let (created, event) = transaction_outcome::run(
+    input: &Input,
+) -> Result<brz_mysql::MysqlResult<(Created, Option<String>)>, FastApiError> {
+    transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let user = match principal {
                 Creator::User(user) => user,
                 Creator::Deferred(principal) => {
                     match deferred_user_in_transaction(&mut *tx, principal).await {
-                        Ok(user) => user,
+                        Ok(user) => Arc::new(user),
                         Err(DeferredUserError::Unauthorized) => {
                             return Err(FastApiError::unauthorized(
                                 "Could not validate credentials",
@@ -113,7 +113,7 @@ pub(crate) async fn create_board(
                 .map(brz_json::OpaqueJson::to_value);
             let bound = input.workflow.as_ref().is_some_and(bound_workflow)
                 || workflow.as_ref().is_some_and(bound_workflow);
-            let selected = automation::select(tx, project_id, provider, &input, bound)
+            let selected = automation::select(tx, project_id, provider, input, bound)
                 .await
                 .map_err(HttpError::internal)??;
             if !role_at_least(priority, "Developer") {
@@ -121,7 +121,7 @@ pub(crate) async fn create_board(
             }
             let created = if matches!(provider, "github" | "gitlab") {
                 let (value, notices) =
-                    external::create(state, http, tx, project_id, &user, &input).await?;
+                    external::create(state, http, tx, project_id, &user, input).await?;
                 Created::External(value, notices, user)
             } else {
                 if provider != "local" {
@@ -139,26 +139,28 @@ pub(crate) async fn create_board(
                 } else {
                     "open"
                 };
-                Created::Local(
-                    write_issue(
-                        state,
-                        tx,
-                        project_id,
-                        user,
-                        &input,
-                        security,
-                        workflow.as_ref(),
-                    )
-                    .await
-                    .map_err(HttpError::internal)??,
+                let result = write_issue(
+                    state,
+                    tx,
+                    project_id,
+                    user,
+                    input,
+                    security,
+                    workflow.as_ref(),
                 )
+                .await;
+                // Only local writes are safe to replay. External creates stay outside this path.
+                match result {
+                    Ok(saved) => Created::Local(saved?),
+                    Err(error) => return Ok(Completion::Rollback(Err(error))),
+                }
             };
             // Commit the selected rule and its immutable inputs with the Issue.
             // The pending-event worker can recover even if we never build the response.
             let event = if let Some(rule) = selected {
                 let (id, payload) = match &created {
                     Created::Local(saved) if saved.creation == Creation::Existing => {
-                        return Ok(Completion::Commit((created, None)));
+                        return Ok(Completion::Commit(Ok((created, None))));
                     }
                     Created::Local(saved) => {
                         let item = crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.id)
@@ -170,11 +172,33 @@ pub(crate) async fn create_board(
                 automation::enqueue(tx, &project_id.to_string(), actor, id, payload, &rule)
                     .await.map_err(HttpError::internal)?
             } else { None };
-            Ok(Completion::Commit((created, event)))
+            Ok(Completion::Commit(Ok((created, event))))
         },
         FastApiError::internal,
     )
-    .await?;
+    .await
+}
+
+pub(crate) async fn create_board(
+    state: &Arc<AppState>,
+    http: &brz_http::RequestHttp<'_>,
+    project_id: i64,
+    principal: Creator,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    let input = Input::decode(body)?;
+    let first = create_once(state, http, project_id, principal.clone(), &input).await?;
+    let (created, event) = match first {
+        Err(error) if error.database_code() == Some(1213) => {
+            tracing::warn!(
+                project_id,
+                "Restarting local Issue creation after MySQL deadlock"
+            );
+            create_once(state, http, project_id, principal, &input).await?
+        }
+        result => result,
+    }
+    .map_err(HttpError::internal)?;
     let mut saved = match created {
         Created::External(mut value, notices, user) => {
             notices.deliver(state).await;
@@ -227,7 +251,7 @@ struct Saved {
     creation: Creation,
     effects: Option<crate::issue_assignment::InitialEffects>,
     id: String,
-    user: UserRow,
+    user: Arc<UserRow>,
     issued: Option<Issued>,
     assignment_notice: Option<crate::issue_notification::Notification>,
 }
@@ -244,7 +268,7 @@ async fn write_issue(
     state: &AppState,
     tx: &mut brz_mysql::MysqlTransactionService,
     project_id: i64,
-    user: UserRow,
+    user: Arc<UserRow>,
     input: &Input,
     default_security: &str,
     definition: Option<&Value>,

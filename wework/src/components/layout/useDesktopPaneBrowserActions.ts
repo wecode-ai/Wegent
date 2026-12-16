@@ -8,6 +8,7 @@ import { type LocalHarnessModelOption } from '@/features/local-harness/localHarn
 import {
   DEFAULT_EMBEDDED_BROWSER_LABEL,
   closeEmbeddedBrowser,
+  createUserBrowserOpenRequest,
   setEmbeddedBrowserActiveTab,
   type EmbeddedBrowserOpenRequest,
 } from '@/lib/embedded-browser'
@@ -467,10 +468,23 @@ export function useDesktopPaneBrowserActions({
       setRightPanelOpen,
     ]
   )
+  const selectBrowserView = useCallback(
+    (after?: RightWorkspaceBrowserTab, url?: string) => {
+      openBrowserTab(
+        url ? createUserBrowserOpenRequest(url, defaultEmbeddedBrowserLabel) : null,
+        undefined,
+        {},
+        typeof after === 'string' ? after : undefined
+      )
+    },
+    [defaultEmbeddedBrowserLabel, openBrowserTab]
+  )
+
   return {
     updateBrowserState,
     syncActiveEmbeddedBrowserLabel,
     openBrowserTab,
+    selectBrowserView,
     closeSmartAppDevelopmentPreviewBrowser,
     loadSmartAppDevelopmentPreview,
     reloadSmartAppDevelopmentPreview,

@@ -486,7 +486,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             extensionTabs={availableExtensionTabs}
             onSelectReview={onSelectReview}
             onSelectTerminal={onSelectTerminal}
-            onSelectBrowser={onSelectBrowser}
+            onSelectBrowser={url => onSelectBrowser(undefined, url)}
             onSelectFiles={onSelectFiles}
             onSelectChat={onSelectChat}
             showWorkbenchBackground={showWorkbenchBackground}

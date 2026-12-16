@@ -103,6 +103,12 @@ pub struct DispatchInput<'a> {
     /// The current owned device connection route, resolved before session setup.
     pub device_id: Option<String>,
     pub previous_response_id: Option<String>,
+    /// `pipeline:confirm` on a next stage with a different bot starts a new
+    /// session (`new_session`); every other create keeps the reused session.
+    pub new_session: bool,
+    /// The request is a `wegent_options.action = "pipeline:confirm"` turn, so
+    /// the new-session fallback stays off (as in the Socket.IO confirmation).
+    pub pipeline_confirm: bool,
     /// The caller's model string (echoed in the response).
     pub model_string: &'a str,
     /// The Task row's `project_id` (`_merge_project_workspace`).
@@ -206,8 +212,9 @@ pub async fn dispatch_create(
             executor_name: input.executor_name,
             executor_namespace: input.executor_namespace,
             executor_deleted: input.setup.assistant_executor_deleted,
-            new_session: false,
-            allow_new_session_fallback: input.previous_response_id.is_some(),
+            new_session: input.new_session,
+            allow_new_session_fallback: input.previous_response_id.is_some()
+                && !input.pipeline_confirm,
         },
         input.preload_skills,
         input.generation,

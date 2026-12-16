@@ -34,10 +34,11 @@ interface BrowserAddressBarProps {
   historyAvailable: boolean
   fullUrl?: boolean
   suggestTabs?: WorkspaceBrowserPanelProps['suggestTabs']
-  inputRef: Ref<HTMLInputElement>
+  inputTestId?: string
+  inputRef?: Ref<HTMLInputElement>
   onChange: (address: string) => void
-  onFocus: () => void
-  onBlur: () => void
+  onFocus?: () => void
+  onBlur?: () => void
   onNavigate: (address: string) => void
 }
 
@@ -47,6 +48,7 @@ export function BrowserAddressBar({
   historyAvailable,
   fullUrl = true,
   suggestTabs,
+  inputTestId = 'workspace-browser-url-input',
   inputRef,
   onChange,
   onFocus,
@@ -94,7 +96,7 @@ export function BrowserAddressBar({
     selectedTab.current = undefined
     if (switchTab) {
       setOpen(false)
-      onBlur()
+      onBlur?.()
       switchTab()
       return
     }
@@ -156,7 +158,7 @@ export function BrowserAddressBar({
       >
         <AutocompleteInput
           ref={inputRef}
-          data-testid="workspace-browser-url-input"
+          data-testid={inputTestId}
           aria-label={t('workbench.browser_url_placeholder')}
           placeholder={t('workbench.browser_url_placeholder')}
           autoCapitalize="none"
@@ -165,7 +167,7 @@ export function BrowserAddressBar({
           spellCheck={false}
           onFocus={() => {
             setEditing(true)
-            onFocus()
+            onFocus?.()
           }}
           onKeyDown={event => {
             if (event.key !== 'Delete' || !event.shiftKey) return
@@ -182,7 +184,7 @@ export function BrowserAddressBar({
             // Window deactivation can emit blur while this field retains DOM focus.
             if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
               setEditing(false)
-              onBlur()
+              onBlur?.()
             }
           }}
           className={cn(
