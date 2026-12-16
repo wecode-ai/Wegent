@@ -31,14 +31,13 @@ const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND_DONE'
 const CHUNK_COUNT = 48
 const CHUNK_INTERVAL_MS = 30
 
-// A rendered measurement, for example "~48 tok/s · 缓存命中 0%". The compact
-// summary prefixes the estimate with "~", the popover uses the localized
-// "约"/"About" wording, so the check accepts both and still requires a number.
-const MEASURED_SPEED = /(?:~|约\s*|About\s*)\d+(?:\.\d+)? tok\/s/
+// A rendered measurement, for example "48 tok/s · 缓存 0%". The compact
+// summary and the popover use the same plain format; only a number is required.
+const MEASURED_SPEED = /\d+(?:\.\d+)? tok\/s/
 // The fixture reports 4,096 input tokens with no cached tokens, so the cache
-// rate must be exactly 0%. The label precedes the value in Chinese and in the
-// English popover, and follows it in the English compact summary.
-const COLD_CACHE = /(?:缓存命中\s*0%|0%\s*cache hit|cache hit\s*0%)/i
+// rate must be exactly 0%. The label precedes the value in Chinese and
+// follows it in the English compact summary.
+const COLD_CACHE = /(?:缓存\s*0%|0%\s*cache)/i
 
 const TRIGGER = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-token-metrics-trigger"]`
 const SUMMARY = `${TRIGGER} [data-testid^="runtime-token-summary"]`

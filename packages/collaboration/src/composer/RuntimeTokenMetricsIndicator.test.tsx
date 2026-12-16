@@ -66,7 +66,7 @@ it("keeps only output speed and cache hit in the summary", async () => {
   await render(baseSnapshot);
 
   expect(query("runtime-token-summary")?.textContent).toBe(
-    "~32 tok/s · 缓存命中 99%",
+    "32 tok/s · 缓存 99%",
   );
   expect(document.body.textContent).not.toContain("TTFT");
   expect(document.body.textContent).not.toContain("本轮平均");
@@ -75,7 +75,7 @@ it("keeps only output speed and cache hit in the summary", async () => {
 it("keeps an explicit zero cache hit visible", async () => {
   await render({ ...baseSnapshot, cacheHitPercent: 0, cachedInputTokens: 0 });
 
-  expect(query("runtime-token-summary")?.textContent).toContain("缓存命中 0%");
+  expect(query("runtime-token-summary")?.textContent).toContain("缓存 0%");
 });
 
 it("shows a waiting state before the first model output", async () => {
@@ -84,7 +84,7 @@ it("shows a waiting state before the first model output", async () => {
     outputStarted: false,
   });
 
-  expect(query("runtime-token-summary")?.textContent).toBe("— · 缓存命中 99%");
+  expect(query("runtime-token-summary")?.textContent).toBe("— · 缓存 99%");
   await act(async () => query("runtime-token-metrics-trigger")!.click());
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
     "等待模型首个输出",
@@ -95,7 +95,7 @@ it("shows a measuring state during the first 250ms of output", async () => {
   await render({ ...baseSnapshot, tokensPerSecond: null });
 
   expect(query("runtime-token-summary")?.textContent).toBe(
-    "测速中 · 缓存命中 99%",
+    "测速中 · 缓存 99%",
   );
   await act(async () => query("runtime-token-metrics-trigger")!.click());
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
@@ -107,7 +107,7 @@ it("shows an explicit zero speed while the turn is still running", async () => {
   await render({ ...baseSnapshot, tokensPerSecond: 0 });
 
   expect(query("runtime-token-summary")?.textContent).toBe(
-    "0 tok/s · 缓存命中 99%",
+    "0 tok/s · 缓存 99%",
   );
 });
 
@@ -124,7 +124,7 @@ it.each([
     await render({ ...baseSnapshot, cacheHitPercent: value });
 
     expect(query("runtime-token-summary")?.textContent).toContain(
-      `缓存命中 ${label}`,
+      `缓存 ${label}`,
     );
   },
 );
@@ -155,7 +155,7 @@ it("keeps the English summary and popover copy concise", async () => {
   await renderEnglish(baseSnapshot);
 
   expect(query("runtime-token-summary")?.textContent).toBe(
-    "~32 tok/s · 99% cache hit",
+    "32 tok/s · 99% cache",
   );
   await act(async () => query("runtime-token-metrics-trigger")!.click());
 
@@ -163,7 +163,7 @@ it("keeps the English summary and popover copy concise", async () => {
     "Latest call",
   );
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "About 32 tok/s",
+    "32 tok/s",
   );
   expect(query("runtime-token-metrics-note")?.textContent).toBe(
     "Estimated over the last second.",

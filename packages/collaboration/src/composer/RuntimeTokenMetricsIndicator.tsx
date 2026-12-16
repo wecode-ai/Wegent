@@ -31,7 +31,7 @@ export function RuntimeTokenMetricsIndicator({
     snapshot.tokensPerSecond === 0 && !speedWaiting
       ? t("workbench.runtime_token_metrics_speed_zero_short", "0 tok/s")
       : shownSpeed
-        ? t("workbench.runtime_token_metrics_speed_short", "~{{speed}} tok/s", {
+        ? t("workbench.runtime_token_metrics_speed_short", "{{speed}} tok/s", {
             speed: shownSpeed,
           })
         : speedWaiting
@@ -102,7 +102,7 @@ export function RuntimeTokenMetricsIndicator({
               : shownSpeed
                 ? t(
                     "workbench.runtime_token_metrics_speed_value",
-                    "About {{speed}} tok/s",
+                    "{{speed}} tok/s",
                     { speed: shownSpeed },
                   )
                 : speedWaiting
