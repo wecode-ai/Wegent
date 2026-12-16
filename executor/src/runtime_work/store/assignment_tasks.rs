@@ -142,33 +142,27 @@ impl RuntimeWorkIndex {
 }
 
 impl RuntimeWorkStore {
-    pub(in crate::runtime_work) fn matching_role_accepted_assignment(
+    pub(in crate::runtime_work) fn accepted_matching_role<'a>(
         &self,
-        matching: &[&Value],
+        matching: &[&'a Value],
         issue: &Value,
         binding: &Value,
-    ) -> bool {
+    ) -> Option<&'a Value> {
         let (Some(user), Some(first)) = (issue["assignee_user_id"].as_i64(), matching.first())
         else {
-            return false;
+            return None;
         };
-        let Some(key) = AssignmentTaskKey::new(
+        let key = AssignmentTaskKey::new(
             user,
             &first["projectId"],
             &issue["id"],
             &binding["humanAssignmentId"],
-        ) else {
-            return false;
-        };
+        )?;
         self.refresh_index_from_disk_if_changed();
-        let Ok(index) = self.index.lock() else {
-            return false;
-        };
-        let Some(tasks) = index.assignment_tasks.get(&key) else {
-            return false;
-        };
+        let index = self.index.lock().ok()?;
+        let tasks = index.assignment_tasks.get(&key)?;
         let now = current_time_ms();
-        matching.iter().any(|role| {
+        matching.iter().copied().find(|role| {
             let Some(id) = role["id"].as_str() else {
                 return false;
             };
@@ -193,6 +187,17 @@ impl RuntimeWorkStore {
                         .is_some_and(|task| !index.assignment_task_deleted(task, now))
                 })
         })
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work) fn matching_role_accepted_assignment(
+        &self,
+        matching: &[&Value],
+        issue: &Value,
+        binding: &Value,
+    ) -> bool {
+        self.accepted_matching_role(matching, issue, binding)
+            .is_some()
     }
 
     pub(in crate::runtime_work) fn stand_in_assignment_task_summaries(

@@ -449,6 +449,13 @@ export async function verifyProposalDeviceSwitchRecovery({
     `${testId('stand-in-conversation')} [data-testid="stand-in-proposal-accept"]`,
     { timeoutMs: uiTimeoutMs }
   )
+  // Staging on the target precedes source redirection and cloud publication.
+  await until(
+    () => readProfile(remoteHome, userId)?.roles?.find(row => row.id === compRole.id),
+    role => role?.executionDeviceId === cloudDeviceId,
+    'Compensated retry must stage the role on the cloud Executor',
+    uiTimeoutMs
+  )
   await until(
     async () => {
       const account = (await readCloudAssistant()).assistant

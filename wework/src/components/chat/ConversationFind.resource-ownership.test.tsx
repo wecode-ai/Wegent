@@ -39,6 +39,35 @@ async function search(result: { current: Find }) {
   await act(() => vi.advanceTimersByTimeAsync(150))
 }
 
+test('closed find ignores streaming updates and reopening searches the latest transcript', async () => {
+  const listeners = new Set<() => void>()
+  let snapshot = { messages: [] as WorkbenchMessage[], turns: [] }
+  const transcript = {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+  function publish(messages: WorkbenchMessage[]) {
+    snapshot = { messages, turns: [] }
+    act(() => listeners.forEach(listener => listener()))
+  }
+  const { result } = renderHook(() => useConversationFind({ transcript, messages: [] }, true))
+  const closed = result.current
+  publish([visible])
+  expect(result.current).toBe(closed)
+  await search(result)
+  expect(result.current.searchTarget?.messageId).toBe('visible')
+  publish([])
+  expect(result.current.result.matches).toBe(0)
+  act(() => result.current.close())
+  expect(listeners.size).toBe(0)
+  publish([{ ...visible, id: 'later' }])
+  await search(result)
+  expect(result.current.searchTarget?.messageId).toBe('later')
+})
+
 test('replacing a search provider aborts its old read and ignores its late result', async () => {
   const old = held<RuntimeTranscriptSearchResponse>()
   let signal!: AbortSignal

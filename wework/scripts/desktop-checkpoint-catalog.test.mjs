@@ -403,9 +403,21 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
-        { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
+        {
+          digest: 'a',
+          statementPattern: 'EXECUTE SELECT ?',
+          statements: 0,
+          rowsExamined: 0,
+          firstTableFullScans: 0,
+        },
         { digest: 'a', statements: 3, rowsExamined: 14, firstTableFullScans: 2 },
-        { digest: 'b', statements: 2, rowsExamined: 7, firstTableFullScans: 0 },
+        {
+          digest: 'b',
+          statementPattern: 'SELECT ?',
+          statements: 2,
+          rowsExamined: 7,
+          firstTableFullScans: 0,
+        },
       ],
     },
     redis: parseRedisUsage(
@@ -425,6 +437,12 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   )
   assert.equal(actual.redisCommands, 4)
   assert.deepEqual(actual.commands, { get: 4 })
+  assert.deepEqual(actual.mysqlPreparedStatementDigests, {
+    prepare: 0,
+    execute: 1,
+    deallocate: 0,
+    rowsExamined: 4,
+  })
   const budget = {
     mode: 'enforce',
     reason: 'Two reads over fixed fixture rows and four cache operations',

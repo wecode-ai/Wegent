@@ -44,7 +44,10 @@ pub(crate) async fn create_response(
     // `openapi_responses.py:498-500`: a Wework request never reaches the
     // Wegent `namespace#team_name` model parse.
     if super::wework::is_wework_request(&body) {
-        return super::wework::create_response(state, principal, body, limit, &limit_key).await;
+        return super::wework::create_response(
+            state, principal, body, limit, &limit_key, request_id,
+        )
+        .await;
     }
     let mut observation = wegent_execution_completion::chat_metrics::RequestObservation::new("api");
     let input: ResponseCreateInput = serde_json::from_value(body).map_err(invalid_body)?;

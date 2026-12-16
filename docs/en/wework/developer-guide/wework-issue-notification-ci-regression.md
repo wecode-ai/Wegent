@@ -84,13 +84,9 @@ failure cleanup. Real Electron continues to run the existing
 
 ### Local push-gate resource isolation
 
-Memory-constrained hosts can set
-`WEWORK_PRE_PUSH_RENDERER_SHARD_CONCURRENCY=1` to run the original complete
-`1/2` and `2/2` renderer shards serially. The default still runs both concurrently;
-`WEWORK_PRE_PUSH_TEST_WORKERS` continues to control workers per shard.
-All files, timeouts, and failure propagation remain intact, and a failed first
-shard still runs the second. Invalid concurrency values explicitly block the push.
-Gate regressions cover non-overlap, complete coverage, and failure propagation.
+After static checks, pre-push selects renderer tests for the changed files.
+Configuration changes do not trigger the full suite. `WEWORK_PRE_PUSH_TEST_WORKERS`
+controls concurrency. CI continues to run the full suite.
 
 The visible activity cursor unit test waits for loaded comments and drives the
 real scrolling hook with controlled animation frames. It no longer depends on

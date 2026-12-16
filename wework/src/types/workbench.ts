@@ -121,6 +121,7 @@ export interface CloudRuntimeState {
   inFlightRevision: number | null
   lastTrigger: CloudSyncTrigger | null
   nextRevision: number
+  devicesAuthoritative?: boolean
 }
 
 export interface CloudWorkStatus {

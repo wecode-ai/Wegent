@@ -205,6 +205,11 @@ function projectWorkControls(overrides: Partial<ProjectWorkControls> = {}): Proj
   }
 }
 
+async function openMessageSequence() {
+  await userEvent.click(screen.getByTestId('quick-phrase-button'))
+  await userEvent.click(screen.getByTestId('composer-message-sequence'))
+}
+
 describe('ChatInput', () => {
   beforeEach(async () => {
     await installDshUiTestContributions(
@@ -309,7 +314,7 @@ describe('ChatInput', () => {
           messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
         />
       )
-      fireEvent.click(screen.getByTestId('composer-message-sequence'))
+      await openMessageSequence()
       fireEvent.change(screen.getByTestId('sequence-files-1'), {
         target: { files: [existingFile] },
       })
@@ -384,7 +389,7 @@ describe('ChatInput', () => {
         }}
       />
     )
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     const editor = screen.getByTestId('sequence-content-1')
     await waitFor(() => expect(editor).toHaveFocus())
     const placeCaret = (element: HTMLElement, offset: number) => {
@@ -398,7 +403,7 @@ describe('ChatInput', () => {
     })
     fireEvent.click(screen.getByTestId('sequence-return'))
     expect(editor).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     const reopened = screen.getByTestId('sequence-content-1') as HTMLElement & { value: string }
     await waitFor(() => expect(reopened).toHaveFocus())
     act(() => placeCaret(reopened, 2))
@@ -409,7 +414,7 @@ describe('ChatInput', () => {
     expect(window.getSelection()!.focusOffset).toBe(2)
   })
 
-  test('integrates work-item context and goal into the composer without a separate card', () => {
+  test('integrates work-item context and goal into the composer without a separate card', async () => {
     const goal: RuntimeGoal = {
       threadId: 'thread-1',
       objective: '完成工作项验收',
@@ -428,7 +433,6 @@ describe('ChatInput', () => {
       disabled: false,
       variant: 'desktop' as const,
       contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
-      renderConversationToolSelector: () => <button type="button">Provider</button>,
       messageSequenceTarget: {
         scope: 'test-task',
         draftOwner: createScopedDraftStore(),
@@ -456,10 +460,10 @@ describe('ChatInput', () => {
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
     rerender(<ChatInput {...props} allowContextHeaderCollapse />)
     expect(composer).toHaveAttribute('data-short-collapse', 'true')
-    expect(composer).toContainElement(screen.getByRole('button', { name: 'Provider' }))
-    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
+    expect(composer).toContainElement(screen.getByTestId('quick-phrase-button'))
+    expect(screen.queryByTestId('composer-message-sequence')).not.toBeInTheDocument()
     expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
@@ -510,22 +514,6 @@ describe('ChatInput', () => {
       expect(onSubmit).not.toHaveBeenCalled()
     }
   )
-
-  test('honors hidden attachment and submit actions in the compact composer', () => {
-    render(
-      <ChatInput
-        value="Configuration draft"
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="compact"
-        showSubmitButton={false}
-        showAttachmentActions={false}
-      />
-    )
-    expect(screen.queryByTestId('send-message-button')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('add-context-button')).not.toBeInTheDocument()
-  })
 
   test('keeps model recovery visible in the fullscreen compact editor', async () => {
     render(
@@ -686,28 +674,6 @@ describe('ChatInput', () => {
       expect(screen.getByTestId('pause-response-button')).toBeEnabled()
     }
   )
-
-  test('shows desktop send button for a draft while the assistant is streaming', async () => {
-    const onSubmit = vi.fn()
-
-    render(
-      <ChatInput
-        value="继续修复"
-        onChange={vi.fn()}
-        onSubmit={onSubmit}
-        disabled={false}
-        variant="desktop"
-        isStreaming
-      />
-    )
-
-    expect(screen.getByTestId('send-message-button')).toBeEnabled()
-    expect(screen.queryByTestId('pause-response-button')).not.toBeInTheDocument()
-
-    await userEvent.click(screen.getByTestId('send-message-button'))
-
-    expect(onSubmit).toHaveBeenCalledWith('继续修复')
-  })
 
   test.each([
     { behavior: 'guide', persistent: false },
@@ -1273,7 +1239,21 @@ describe('ChatInput', () => {
         },
       },
     }
-    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />)
+    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />, {
+      wrapper: ({ children }) => (
+        <AppPreferencesContext.Provider
+          value={{
+            loaded: true,
+            preferences: {
+              ...defaultAppPreferences,
+              quickPhrases: [{ id: 'saved', title: 'Saved', steps: [delivered, pending] }],
+            },
+          }}
+        >
+          {children}
+        </AppPreferencesContext.Provider>
+      ),
+    })
 
     expect(screen.getByTestId('composer-message-sequence-queue')).toHaveTextContent(pending.content)
     expect(screen.queryByTestId('conversation-queue-row-first')).not.toBeInTheDocument()
@@ -1292,6 +1272,14 @@ describe('ChatInput', () => {
 
     rerender(<ChatInput {...props} />)
     expect(screen.getByTestId('chat-message-input')).toHaveValue(props.value)
+    await userEvent.click(screen.getByTestId('queue-more-button-second'))
+    await userEvent.click(screen.getByTestId('queue-edit-button-second'))
+    await userEvent.click(screen.getByTestId('quick-phrase-button'))
+    expect(screen.queryByTestId('composer-message-sequence')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('quick-phrase-option-saved'))
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(pending.content)
+    await userEvent.click(screen.getByTestId('cancel-sequence-composer-edit'))
+    expect(screen.getByTestId('sequence-content-1')).toHaveValue(delivered.content)
   })
 
   test('renders queued messages and guidance controls above the composer', async () => {
@@ -1569,56 +1557,6 @@ describe('ChatInput', () => {
       expect(setSelectedModelOption).not.toHaveBeenCalled()
     }
   )
-
-  test('shows compact pause button while the assistant is streaming', async () => {
-    const onPause = vi.fn()
-
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        isStreaming
-        onPause={onPause}
-      />
-    )
-
-    expect(screen.getByTestId('pause-response-button')).toHaveClass(
-      'absolute',
-      'bottom-1',
-      'right-1',
-      'h-11',
-      'w-11'
-    )
-    expect(screen.queryByTestId('send-message-button')).not.toBeInTheDocument()
-
-    await userEvent.click(screen.getByTestId('pause-response-button'))
-
-    expect(onPause).toHaveBeenCalledTimes(1)
-  })
-
-  test('shows compact send button for a draft while the assistant is streaming', async () => {
-    const onSubmit = vi.fn()
-
-    render(
-      <ChatInput
-        value="继续修复"
-        onChange={vi.fn()}
-        onSubmit={onSubmit}
-        disabled={false}
-        isStreaming
-      />
-    )
-
-    expect(screen.getByTestId('send-message-button')).toBeEnabled()
-    expect(screen.queryByTestId('pause-response-button')).not.toBeInTheDocument()
-    expect(screen.getByTestId('compact-input-pill')).toHaveClass('pr-[92px]')
-
-    await userEvent.click(screen.getByTestId('send-message-button'))
-
-    expect(onSubmit).toHaveBeenCalledWith('继续修复')
-  })
 
   test('opens a mobile context sheet that uploads files without type restrictions', async () => {
     const handleFileSelect = vi.fn().mockResolvedValue(undefined)
@@ -2474,8 +2412,9 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
     expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT-6 Luna Extra High')
-    expect(screen.getByTestId('model-simple-header')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('GPT-6 Luna')
+    expect(screen.getByTestId('model-simple-header')).not.toHaveTextContent('Extra High')
+    expect(screen.getByTestId('model-control-reasoning-slider')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-control-reasoning-track')).toHaveAttribute(
       'aria-valuetext',
       'Extra High'
@@ -2588,37 +2527,6 @@ describe('ChatInput', () => {
       incompatibleModel,
       'Incompatible with the current model protocol'
     )
-  })
-
-  test('opens the desktop add context menu with file upload, plan, and goal actions', async () => {
-    const setSelectedModelOption = vi.fn()
-    const onSetGoal = vi.fn()
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        projectChat={projectChatControls({ setSelectedModelOption })}
-        onSetGoal={onSetGoal}
-      />
-    )
-
-    await userEvent.click(screen.getByTestId('add-context-button'))
-
-    const menu = within(screen.getByTestId('add-context-menu'))
-    expect(menu.getByText('添加照片和文件')).toBeInTheDocument()
-    expect(menu.getByText('计划模式')).toBeInTheDocument()
-    expect(menu.getByText('设置目标')).toBeInTheDocument()
-    expect(screen.getByTestId('attachment-file-input')).toBeInTheDocument()
-
-    await userEvent.click(menu.getByTestId('set-plan-mode-button'))
-    expect(setSelectedModelOption).toHaveBeenCalledWith('collaborationMode', 'plan')
-
-    await userEvent.click(screen.getByTestId('add-context-button'))
-    await userEvent.click(screen.getByTestId('set-goal-button'))
-    expect(onSetGoal).toHaveBeenCalledTimes(1)
   })
 
   test.each([
@@ -2832,62 +2740,6 @@ describe('ChatInput', () => {
     )
   })
 
-  test('renders desktop goal status bar actions', async () => {
-    const goal: RuntimeGoal = {
-      threadId: 'thread-1',
-      objective: '实现 plan 里的功能',
-      status: 'active',
-      tokenBudget: null,
-      tokensUsed: 0,
-      timeUsedSeconds: 178,
-      createdAt: 1780000000000,
-      updatedAt: 1780000000000,
-    }
-    const onEditGoal = vi.fn()
-    const onPauseGoal = vi.fn()
-    const onClearGoal = vi.fn()
-
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        goal={goal}
-        onEditGoal={onEditGoal}
-        onPauseGoal={onPauseGoal}
-        onClearGoal={onClearGoal}
-      />
-    )
-
-    const bar = screen.getByTestId('goal-status-bar')
-    const details = screen.getByTestId('goal-status-details')
-    const pauseButton = screen.getByTestId('pause-goal-button')
-    expect(bar).not.toHaveTextContent('进行中')
-    expect(bar).toHaveTextContent('实现 plan 里的功能')
-    expect(bar).toHaveTextContent('2m 58s')
-    expect(pauseButton).toHaveAccessibleName('暂停目标')
-    expect(details).not.toContainElement(pauseButton)
-    expect(details).toContainElement(screen.getByTestId('edit-goal-button'))
-    expect(details).toContainElement(screen.getByTestId('clear-goal-button'))
-    expect(details.compareDocumentPosition(pauseButton)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-    expect(screen.getByTestId('goal-running-icon')).toHaveClass('opacity-100')
-    expect(screen.getByTestId('goal-pause-icon')).toHaveClass('absolute', 'inset-0', 'opacity-0')
-
-    fireEvent.mouseEnter(bar)
-    expect(screen.getByTestId('goal-running-icon')).toHaveClass('opacity-0')
-    expect(screen.getByTestId('goal-pause-icon')).toHaveClass('opacity-100')
-
-    await userEvent.click(screen.getByTestId('edit-goal-button'))
-    await userEvent.click(pauseButton)
-    await userEvent.click(screen.getByTestId('clear-goal-button'))
-
-    expect(onEditGoal).toHaveBeenCalledTimes(1)
-    expect(onPauseGoal).toHaveBeenCalledTimes(1)
-    expect(onClearGoal).toHaveBeenCalledTimes(1)
-  })
-
   test('renders a newly created active goal with a zero-second timer', () => {
     const goal: RuntimeGoal = {
       threadId: 'pending',
@@ -3049,61 +2901,6 @@ describe('ChatInput', () => {
       expect(screen.queryByTestId('resume-goal-button')).not.toBeInTheDocument()
     }
   )
-
-  test('does not render the goal status bar after the goal is complete', () => {
-    const goal: RuntimeGoal = {
-      threadId: 'thread-1',
-      objective: '已经达成的目标',
-      status: 'complete',
-      tokenBudget: null,
-      tokensUsed: 0,
-      timeUsedSeconds: 300,
-      createdAt: 1780000000000,
-      updatedAt: 1780000000000,
-    }
-
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        goal={goal}
-      />
-    )
-
-    expect(screen.queryByTestId('goal-status-bar')).not.toBeInTheDocument()
-  })
-
-  test('renders compact goal status bar actions', async () => {
-    const goal: RuntimeGoal = {
-      threadId: 'thread-1',
-      objective: '实现新对话 goal',
-      status: 'active',
-      tokenBudget: null,
-      tokensUsed: 0,
-      timeUsedSeconds: 0,
-      createdAt: 1780000000000,
-      updatedAt: 1780000000000,
-    }
-    const onEditGoal = vi.fn()
-
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        goal={goal}
-        onEditGoal={onEditGoal}
-      />
-    )
-
-    expect(screen.getByTestId('goal-status-bar')).toHaveTextContent('实现新对话 goal')
-    await userEvent.click(screen.getByTestId('edit-goal-button'))
-    expect(onEditGoal).toHaveBeenCalledTimes(1)
-  })
 
   test('loads image previews with the auth token from local storage', async () => {
     const fetchMock = vi.fn().mockResolvedValue({

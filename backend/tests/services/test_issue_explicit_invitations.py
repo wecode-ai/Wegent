@@ -885,7 +885,15 @@ def test_cp14_invitee_can_manage_people_but_not_project_execution(
 
     item = make_issue(test_db, delivery_project, test_user)
     sibling = make_issue(test_db, delivery_project, test_user)
-    loop_item_service.add_collaborator(test_db, item.id, outsider.id, test_user.id)
+    with pytest.raises(HTTPException) as mismatch:
+        loop_item_service.add_collaborator(
+            test_db, item.id, outsider.id, test_user.id, project_id="wrong-project"
+        )
+    assert mismatch.value.status_code == 404
+    assert loop_item_service.list_collaborators(test_db, item.id, test_user.id) == []
+    loop_item_service.add_collaborator(
+        test_db, item.id, outsider.id, test_user.id, project_id=str(delivery_project.id)
+    )
     updated = loop_item_service.update(
         test_db,
         item.id,

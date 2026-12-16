@@ -807,19 +807,11 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
-        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        });
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_admitted_message(message, admission).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
+        let _read =
+            auth_mode::request_is_read_only(method).then(|| handle.pending_request(request_id));
+        handle
+            .dispatch_request(request_id, method, params, admission)
+            .await?;
 
         with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
             response_rx.await.map_err(|_| {
@@ -941,15 +933,9 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, method, &params)
             .await?;
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_message(message).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
+        handle
+            .dispatch_request(request_id, method, params, None)
+            .await?;
         Ok(response_rx)
     }
 
@@ -1153,6 +1139,11 @@ impl CodexAppServerClient {
         String,
     > {
         ensure_codex_mcp_endpoints().await?;
+        let config_edit = if edits_native_marketplace(method) {
+            Some(self.state.begin_marketplace_edit().await?)
+        } else {
+            None
+        };
         let mut state = self
             .state_for_auth_mode(launch_config.and_then(|config| config.auth_mode))
             .await?;
@@ -1209,6 +1200,7 @@ impl CodexAppServerClient {
             PendingCodexResponse {
                 method: method.to_owned(),
                 sender: tx,
+                _config_edit: config_edit,
                 native_request: handle
                     .notifications
                     .native_activity
@@ -1228,7 +1220,7 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
     ) -> Result<Value, String> {
         let request = request.clone();
-        let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
+        let launch_config = prepare_codex_fork_launch_config(self, &request, thread_id).await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
         params["lastTurnId"] = Value::String(last_turn_id.to_owned());
         let response = self
@@ -1958,6 +1950,9 @@ impl Default for CodexAppServerSharedState {
 }
 
 struct PendingCodexResponse {
+    // A caller timing out or dropping its receiver cannot stop a native edit.
+    // Keep the writer until dispatch fails, the reply arrives or the process exits.
+    _config_edit: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
     method: String,
     sender: oneshot::Sender<Result<Value, String>>,
     native_request: Option<CodexNativeRequest>,
@@ -2188,17 +2183,29 @@ impl Drop for CodexAppServerProcess {
     }
 }
 
+fn edits_native_marketplace(method: &str) -> bool {
+    matches!(method, "marketplace/add" | "marketplace/remove")
+}
+
 struct PendingCodexRequest {
-    request_id: u64,
+    request_id: Option<u64>,
     handle: CodexAppServerHandle,
+}
+
+impl PendingCodexRequest {
+    fn dispatched(mut self) {
+        self.request_id = None;
+    }
 }
 
 impl Drop for PendingCodexRequest {
     fn drop(&mut self) {
-        // A cancelled read or configuration reload has no receiver. Its pending entry
-        // would indefinitely defer recovery of the invalidated process.
+        // An abandoned read or unsent edit must not indefinitely defer recovery.
+        let Some(request_id) = self.request_id else {
+            return;
+        };
         if let Ok(mut pending) = self.handle.pending.try_lock() {
-            if pending.remove(&self.request_id).is_some() {
+            if pending.remove(&request_id).is_some() {
                 self.handle
                     .notifications
                     .thread_activity_changed
@@ -2206,7 +2213,6 @@ impl Drop for PendingCodexRequest {
             }
         } else {
             let handle = self.handle.clone();
-            let request_id = self.request_id;
             tokio::spawn(async move { handle.remove_pending(request_id).await });
         }
     }
@@ -2220,6 +2226,42 @@ struct CodexAppServerHandle {
 }
 
 impl CodexAppServerHandle {
+    fn pending_request(&self, request_id: u64) -> PendingCodexRequest {
+        PendingCodexRequest {
+            request_id: Some(request_id),
+            handle: self.clone(),
+        }
+    }
+
+    async fn dispatch_request(
+        &self,
+        request_id: u64,
+        method: &str,
+        params: Value,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<(), String> {
+        let message = json!({"method": method, "id": request_id, "params": params});
+        if edits_native_marketplace(method) && admission.is_none() {
+            // A cancelled queue wait must release the config writer. Once admitted,
+            // finish the entire frame even if the IPC caller stops waiting.
+            let queued = self.pending_request(request_id);
+            let line = Self::encode_message(message)?;
+            let mut writer = Arc::clone(&self.stdin).lock_owned().await;
+            return tokio::spawn(async move {
+                queued.handle.write_line(&mut writer, &line).await?;
+                queued.dispatched();
+                Ok(())
+            })
+            .await
+            .map_err(|error| format!("Codex marketplace dispatch failed: {error}"))?;
+        }
+        let result = self.write_admitted_message(message, admission).await;
+        if result.is_err() {
+            self.remove_pending(request_id).await;
+        }
+        result
+    }
+
     async fn write_message(&self, message: Value) -> Result<(), String> {
         self.write_admitted_message(message, None).await
     }
@@ -3018,8 +3060,14 @@ async fn drive_codex_turn(
         defer_interactive_forms,
     } = options;
     let prepared = prepare_codex_execution_request(request, cancellation.as_mut()).await?;
-    let mut launch_config =
-        build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?;
+    // Isolated turns share the owner's config, but have their own process state.
+    let mut launch_config = build_codex_launch_config_for_prepared_request(
+        private_owner.unwrap_or(client),
+        &prepared,
+        gateway_credentials,
+        cancellation.as_mut(),
+    )
+    .await?;
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
     fields.push(("binary", client.binary.clone()));
     if let Some(cwd) = prepared.request.cwd() {
@@ -5193,11 +5241,14 @@ fn build_codex_launch_config_for_fork(
 }
 
 async fn prepare_codex_fork_launch_config(
+    client: &CodexAppServerClient,
     request: &ExecutionRequest,
     source_thread_id: &str,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
     let _launch = crate::services::capability_activation::begin_execution().await;
+    let owner = client.for_request(request)?;
+    let _snapshot = owner.state.config_snapshot().await?;
     build_codex_launch_config_for_fork(request, source_thread_id)
 }
 
@@ -5326,19 +5377,27 @@ fn build_codex_launch_config_with_route_scope(
     Ok(launch_config)
 }
 
-fn build_codex_launch_config_for_prepared_request(
+async fn build_codex_launch_config_for_prepared_request(
+    owner: &CodexAppServerClient,
     prepared: &PreparedCodexExecutionRequest,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
+    cancellation: Option<&mut oneshot::Receiver<()>>,
 ) -> Result<CodexLaunchConfig, String> {
-    let config =
-        crate::artifact_workspace::bind(&prepared.request, prepared.request.cwd().map(Path::new))
-            .and_then(|()| {
-                build_codex_launch_config_with_route_scope(
-                    &prepared.request,
-                    &prepared.request.task_id,
-                    gateway_credentials,
-                )
-            });
+    let snapshot = owner.state.config_snapshot();
+    let snapshot = if let Some(cancel) = cancellation {
+        tokio::select! {
+            biased;
+            _ = cancel => Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned()),
+            result = snapshot => result,
+        }
+    } else {
+        snapshot.await
+    };
+    let config = snapshot.and_then(|_snapshot| {
+        let request = &prepared.request;
+        crate::artifact_workspace::bind(request, request.cwd().map(Path::new))?;
+        build_codex_launch_config_with_route_scope(request, &request.task_id, gateway_credentials)
+    });
     cleanup_generated_files_on_error(&prepared.generated_files, config)
 }
 

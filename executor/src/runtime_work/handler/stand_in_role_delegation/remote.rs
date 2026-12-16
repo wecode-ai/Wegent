@@ -142,10 +142,15 @@ impl RuntimeWorkRpcHandler {
             ) else {
                 continue;
             };
-            if !self.local_task_link(source).is_some_and(|link| {
-                owned_role_task(&link, user, &self.device_id)
-                    && !matches!(link.status.as_str(), "archived" | "cancelled")
-            }) {
+            if !self
+                .store
+                .read_task(source, |link| {
+                    owned_role_task(link, user, &self.device_id)
+                        && !matches!(link.status.as_str(), "archived" | "cancelled")
+                        && coordination_is_current(link, &row)
+                })
+                .unwrap_or(false)
+            {
                 store
                     .record_stand_in_role_route_failure(
                         &id,
@@ -337,7 +342,14 @@ impl RuntimeWorkRpcHandler {
                 return record_reply(&store, &json!(true), &json!(link.status), true);
             }
         }
-        self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
+        self.validate_role_attempt_state_with_store(
+            Some(&store),
+            link.as_ref(),
+            intent,
+            user,
+            attempt,
+            retrying,
+        )?;
         if primary_task && link.is_none() {
             store
                 .materialize_implicit_primary(user, &self.device_id)
@@ -470,6 +482,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":true}));
         }
         if !settings["lifecycle"]["status"].is_null()
+            || !coordination_is_current(&actor, &request)
             || (intent["dependsOn"].is_array() && !request["dependencyEvidence"].is_array())
             || (intent["followupRequestId"].is_string() && payload["resumeExistingTask"] != true)
         {
@@ -486,7 +499,7 @@ impl RuntimeWorkRpcHandler {
         if issue_delegation {
             // Descendants verify the provenance of a historical route. For
             // same-device work, that ancestor route is not a new dispatch.
-            let (_, allowed) = self
+            let (issue, allowed) = self
                 .validate_issue_task_source(
                     &store,
                     &actor,
@@ -496,6 +509,12 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await
                 .map_err(|error| log_denial("issue_context", error))?;
+            if request["preparedCoordination"].is_object()
+                || request["coordinatedResult"].is_object()
+            {
+                validate_coordination_assignment(&actor, &issue)
+                    .map_err(|error| log_denial("issue_context", error))?;
+            }
             if require_cross_device && !allowed {
                 return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
             }
@@ -609,6 +628,7 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(|current| {
                         current["attempt"].as_u64().unwrap_or(0) == attempt
                             && current["cancelGroup"] != true
+                            && current["preparedCoordination"] == request["preparedCoordination"]
                             && (primary
                                 || current["dependencyEvidence"] == request["dependencyEvidence"])
                     })

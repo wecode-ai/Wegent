@@ -10,7 +10,6 @@ interface WorkbenchHarnessSelectorProps {
   conversationTools: ConversationExecutionTool[]
   selectedToolId?: string
   nativeFallbackRuntimes?: ReadonlySet<RuntimeProviderId>
-  disallowEmptySelection?: boolean
   onConversationToolChange(tool: ConversationExecutionTool): void
   onOpenChange?(open: boolean): void
 }
@@ -20,17 +19,14 @@ export function WorkbenchHarnessSelector({
   conversationTools,
   selectedToolId,
   nativeFallbackRuntimes,
-  disallowEmptySelection = false,
   onConversationToolChange,
   onOpenChange,
 }: WorkbenchHarnessSelectorProps) {
   const { t } = useTranslation('common')
   const selectionLabel = t('workbench.harness_selector', '选择执行工具')
-  const tools = disallowEmptySelection
-    ? conversationTools
-    : conversationTools.filter(
-        tool => tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
-      )
+  const tools = conversationTools.filter(
+    tool => tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
+  )
   const labels = new Map<string, number>()
   for (const tool of tools) labels.set(tool.label, (labels.get(tool.label) ?? 0) + 1)
 
@@ -54,13 +50,8 @@ export function WorkbenchHarnessSelector({
           ? tools.map(tool => ({
               label: tool.label,
               description:
-                (labels.get(tool.label) ?? 0) > 1
-                  ? unqualifiedExecutionToolId(tool.id)
-                  : disallowEmptySelection && !tool.preferredModel
-                    ? t('workbench.conversation_tool_no_models')
-                    : undefined,
+                (labels.get(tool.label) ?? 0) > 1 ? unqualifiedExecutionToolId(tool.id) : undefined,
               checked: selectedToolId === tool.id,
-              disabled: disallowEmptySelection && !tool.preferredModel,
               icon: Bot,
               testId: getRuntimeProvider(tool.runtime).modelPolicy.toolOptionTestId(tool.id),
               onSelect: () => onConversationToolChange(tool),
