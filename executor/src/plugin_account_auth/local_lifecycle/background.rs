@@ -13,7 +13,27 @@ pub(super) fn cancel(root: &Path, slug: &str) {
     }
 }
 
+pub(crate) fn prepare_reuse(
+    root: &Path,
+    slug: &str,
+    scope: AuthorizationScope,
+) -> Option<impl FnOnce()> {
+    let (logins, revision) = broker::authorization_epoch()?;
+    scope.ensure_current().ok()?;
+    let key = (root.to_owned(), slug.to_owned());
+    let probe = logins.probe_local(revision, key.clone())?;
+    Some(move || enqueue(key, scope, Some(&probe)))
+}
+
 pub(crate) fn queue_login(root: &Path, slug: &str, scope: AuthorizationScope) {
+    enqueue((root.to_owned(), slug.to_owned()), scope, None);
+}
+
+fn enqueue(
+    key: (PathBuf, String),
+    scope: AuthorizationScope,
+    probe: Option<&automation::LocalProbe>,
+) {
     let Ok(sender) = broker::lifecycle_sender() else {
         return;
     };
@@ -23,9 +43,10 @@ pub(crate) fn queue_login(root: &Path, slug: &str, scope: AuthorizationScope) {
     if scope.ensure_current().is_err() || scope.account.is_none() {
         return;
     }
-    let key = (root.to_owned(), slug.to_owned());
-    let Some(mut ticket) = logins.begin_local(revision, key.clone()) else {
-        log_failure(AuthError("plugin_auth_broker_unavailable"));
+    let Some(mut ticket) = logins.begin_local(revision, key.clone(), probe) else {
+        if probe.is_none() {
+            log_failure(AuthError("plugin_auth_broker_unavailable"));
+        }
         return;
     };
     let mut retry = logins.retry_local.subscribe();

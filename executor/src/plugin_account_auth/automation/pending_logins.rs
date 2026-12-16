@@ -14,6 +14,7 @@ use tokio::{
 };
 
 pub(super) type Target = (u64, String);
+type LocalTarget = (PathBuf, String);
 const LOCAL_TARGET_LIMIT: usize = 256;
 
 pub(in crate::plugin_account_auth) struct PendingLogins {
@@ -140,7 +141,8 @@ impl Drop for ActionGate {
 struct PendingLoginState {
     revision: u64,
     entries: HashMap<Target, PendingLogin>,
-    local: HashMap<(PathBuf, String), watch::Sender<()>>,
+    local: HashMap<LocalTarget, watch::Sender<()>>,
+    probes: HashMap<LocalTarget, watch::Sender<()>>,
     unbound: BTreeMap<Target, Instant>,
     processing: HashSet<Target>,
     actions: HashMap<u64, Weak<ActionState>>,
@@ -151,6 +153,21 @@ struct PendingLoginState {
     occupied: HashMap<u64, usize>,
     // The owner revision scopes this index; waiters remove their last weak entry.
     completed: HashMap<Target, Weak<Notify>>,
+}
+
+pub(in crate::plugin_account_auth) struct LocalProbe {
+    owner: Arc<PendingLogins>,
+    key: LocalTarget,
+    ticket: watch::Receiver<()>,
+}
+
+impl Drop for LocalProbe {
+    fn drop(&mut self) {
+        let mut state = self.owner.state.lock().expect("pending plugin logins");
+        if self.ticket.has_changed().is_ok() {
+            state.probes.remove(&self.key);
+        }
+    }
 }
 
 struct RegistrationWait<'a> {
@@ -285,6 +302,7 @@ impl PendingLoginState {
     fn clear(&mut self) {
         self.entries.clear();
         self.local.clear();
+        self.probes.clear();
         self.unbound.clear();
         self.processing.clear();
         self.actions.clear();
@@ -419,34 +437,62 @@ impl PendingLogins {
             .is_some_and(|until| until > Instant::now())
     }
 
+    // Reuse must not replace a verified login that is still being delivered.
+    pub(in crate::plugin_account_auth) fn probe_local(
+        self: &Arc<Self>,
+        revision: u64,
+        key: LocalTarget,
+    ) -> Option<LocalProbe> {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision
+            || state.local.contains_key(&key)
+            || (state.probes.len() >= LOCAL_TARGET_LIMIT && !state.probes.contains_key(&key))
+        {
+            return None;
+        }
+        let (cancel, ticket) = watch::channel(());
+        state.probes.insert(key.clone(), cancel);
+        Some(LocalProbe {
+            owner: self.clone(),
+            key,
+            ticket,
+        })
+    }
+
     pub(in crate::plugin_account_auth) fn begin_local(
         &self,
         revision: u64,
-        key: (PathBuf, String),
+        key: LocalTarget,
+        probe: Option<&LocalProbe>,
     ) -> Option<watch::Receiver<()>> {
         let mut state = self.state.lock().expect("pending plugin logins");
         if state.revision != revision
+            || probe.is_some_and(|probe| probe.ticket.has_changed().is_err())
             || (state.local.len() >= LOCAL_TARGET_LIMIT && !state.local.contains_key(&key))
         {
             return None;
         }
         let (cancel, ticket) = watch::channel(());
+        state.probes.remove(&key);
         state.local.insert(key, cancel);
         Some(ticket)
     }
 
     pub(in crate::plugin_account_auth) fn finish_local(
         &self,
-        key: &(PathBuf, String),
+        key: &LocalTarget,
         ticket: Option<&watch::Receiver<()>>,
     ) {
         let mut state = self.state.lock().expect("pending plugin logins");
+        if ticket.is_none() {
+            state.probes.remove(key);
+        }
         if ticket.is_none_or(|ticket| ticket.has_changed().is_ok()) {
             state.local.remove(key);
         }
     }
 
-    pub(in crate::plugin_account_auth) fn local_pending(&self, key: &(PathBuf, String)) -> bool {
+    pub(in crate::plugin_account_auth) fn local_pending(&self, key: &LocalTarget) -> bool {
         self.state
             .lock()
             .expect("pending plugin logins")
@@ -681,6 +727,26 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         task::{Context, Poll, Wake, Waker},
     };
+
+    #[test]
+    fn disconnect_invalidates_an_inflight_reuse_only_for_its_connector() {
+        let logins = Arc::new(PendingLogins::default());
+        let key = (PathBuf::from("plugin"), "mail".into());
+        let other = (key.0.clone(), "calendar".into());
+        let stale = logins.probe_local(0, key.clone()).unwrap();
+        let current = logins.probe_local(0, other.clone()).unwrap();
+        assert!(!logins.local_pending(&key));
+        logins.finish_local(&key, None);
+        let fresh = logins.probe_local(0, key.clone()).unwrap();
+        assert!(logins.begin_local(0, key.clone(), Some(&stale)).is_none());
+        drop(stale);
+        assert!(logins.begin_local(0, other, Some(&current)).is_some());
+        let active = logins.begin_local(0, key.clone(), Some(&fresh)).unwrap();
+        assert!(logins.probe_local(0, key.clone()).is_none());
+        assert!(active.has_changed().is_ok());
+        logins.finish_local(&key, None);
+        assert!(active.has_changed().is_err());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn empty_status_is_single_use_and_scoped_to_owner_installation_and_connector() {

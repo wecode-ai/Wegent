@@ -23,7 +23,7 @@ use tokio::{
 };
 
 mod background;
-pub(crate) use background::{login_pending, queue_login};
+pub(crate) use background::{login_pending, prepare_reuse, queue_login};
 
 pub(super) struct Request {
     payload: Value,
