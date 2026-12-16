@@ -36,7 +36,7 @@ export function TemplateSaveDialog({
   return (
     <TemplateDialog
       title={saved ? (publishing ? m.publishTitle : m.saved) : m.saveTitle}
-      description={publishing ? m.publishHint : (sourceDescription ?? m.saveHint)}
+      description={saved ? saved.document.spec.displayName : (sourceDescription ?? m.saveHint)}
       closeLabel={m.close}
       busy={busy}
       onClose={onClose}
@@ -147,7 +147,7 @@ export function TemplateSaveDialog({
           {published
             ? m.published
             : publishing
-              ? m.publishScope
+              ? m.publishScope + ' ' + m.publishHint
               : saved.pendingSync
                 ? m.saveOffline
                 : m.saveOnline}
@@ -159,7 +159,11 @@ export function TemplateSaveDialog({
           {error}
         </p>
       )}
-      <TemplatePreview document={saved?.document ?? document} locale={locale} />
+      <TemplatePreview
+        document={saved?.document ?? document}
+        locale={locale}
+        showDescription={!!saved}
+      />
     </TemplateDialog>
   )
 }

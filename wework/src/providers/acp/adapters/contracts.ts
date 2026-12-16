@@ -3,6 +3,7 @@ import type {
   ManagedProviderCapabilities,
   ProviderAccountSession,
   RuntimeProviderHarnessLaunchPolicy,
+  RuntimeProviderUsageService,
 } from '../../contracts'
 
 export interface AcpSubAdapter {
@@ -10,6 +11,7 @@ export interface AcpSubAdapter {
   readonly label: string
   readonly managedCapabilities: ManagedProviderCapabilities
   readonly harnessLaunch?: RuntimeProviderHarnessLaunchPolicy
+  readonly usage?: RuntimeProviderUsageService
   createAccountSession?(): ProviderAccountSession
   usesReadOnlyModelBinding?(role: Pick<StandInRole, 'model' | 'taskPermissions'>): boolean
 }

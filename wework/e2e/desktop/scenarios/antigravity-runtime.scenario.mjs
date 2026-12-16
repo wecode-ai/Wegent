@@ -2,7 +2,7 @@ import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   submitAcpMessageSequence,
@@ -531,6 +531,11 @@ export function createDesktopScenario({
         provider.available,
         true,
         'The gateway profile must open a native ACP session without Google login'
+      )
+      assert.equal(
+        provider.quota_available,
+        false,
+        'Gateway-only Antigravity profiles without Google sign-in must not advertise account quota'
       )
       const nativeModels = modelsFrom(await rpc('runtime.runner.catalog'))
       const ids = models => [...new Set(models.map(model => model.model_id))].sort()
@@ -1109,6 +1114,91 @@ export function createDesktopScenario({
         modelFixture.receivedModel(recoveryReply, model.model_id),
         'Post-recovery Antigravity turn must reach the upstream with the restored native model'
       )
+
+      // Verify real Antigravity binary quota isolation and account-menu behavior:
+      // 1) Gateway-only profile hides account quota in UI and rejects usage RPC with quota_unavailable.
+      assert.deepEqual(await rpc('runtime.runner.acp_provider.usage', { checkOnly: true }), {
+        available: false,
+        scope: null,
+      })
+      await assert.rejects(
+        () => rpc('runtime.runner.acp_provider.usage', {}, 25_000),
+        error => error?.rpcCode === 'quota_unavailable',
+        'Gateway-only Antigravity profile must reject account quota lookup'
+      )
+      const settingsButton = testId('settings-button')
+      const settingsMenuItem = testId('settings-menu-button')
+      const settingsMenu = testId('settings-menu')
+      const quotaButton = testId('antigravity-usage-menu-button')
+      await control.command('clickWhenEnabled', settingsButton)
+      await control.command('waitFor', settingsMenuItem, { visible: true, timeoutMs: uiTimeoutMs })
+      await until(
+        () =>
+          control.command('getAttribute', settingsMenu, {
+            value: 'data-antigravity-quota-state',
+          }),
+        state => state === 'ready',
+        'Antigravity quota availability check did not settle for gateway profile',
+        uiTimeoutMs
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', quotaButton)),
+        0,
+        'Antigravity quota must stay hidden for gateway-only profiles'
+      )
+
+      // 2) An oversized credential file that cannot be staged safely must return
+      // antigravity_usage_unavailable without clearing the healthy account or its model catalog.
+      await writeFile(join(directory, 'config.json'), '{}', { mode: 0o600 })
+      const defaultAppDir = join(profilesRoot, 'default', 'antigravity-acp')
+      const oversizedAuthPath = join(defaultAppDir, 'authstore.enc')
+      await mkdir(defaultAppDir, { recursive: true })
+      await writeFile(oversizedAuthPath, Buffer.alloc(1024 * 1024 + 16, 0x61), { mode: 0o600 })
+      try {
+        await assert.rejects(
+          () => rpc('runtime.runner.acp_provider.usage', {}, 25_000),
+          error => error?.rpcCode === 'antigravity_usage_unavailable',
+          'Oversized Antigravity credential file must fail as antigravity_usage_unavailable'
+        )
+        assert.deepEqual(
+          ids(modelsFrom(await rpc('runtime.runner.catalog'))),
+          before,
+          'Oversized credential staging failure must preserve the healthy account model index'
+        )
+      } finally {
+        await rm(oversizedAuthPath, { force: true })
+      }
+
+      // 3) Switching off gateway on an unauthenticated isolated profile invokes the real
+      // `antigravity usage --json` binary under isolated HOME/XDG/file-token-storage, confirms
+      // it cannot read host credentials, persists authentication_required, and hides the row.
+      const realAvailability = await rpc('runtime.runner.acp_provider.usage', { checkOnly: true })
+      assert.equal(realAvailability.available, true)
+      assert.ok(
+        typeof realAvailability.scope === 'string' && realAvailability.scope.length > 0,
+        'Signed-in availability check must return an account scope token'
+      )
+      await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+      await control.command('waitFor', quotaButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', quotaButton)
+      await until(
+        async () => {
+          const { provider_instances: instances } = await rpc('runtime.runner.acp_provider.list')
+          return instances.find(item => item.id === PROVIDER)
+        },
+        item => item?.available === false && item?.error === 'authentication_required',
+        'Real Antigravity usage command on an unauthenticated isolated profile must persist authentication_required',
+        25_000
+      )
+      await control.command('waitFor', quotaButton, { visible: false, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(await control.command('getElementCount', quotaButton)),
+        0,
+        'Antigravity quota row must hide once the real binary reports authentication_required'
+      )
+      await control.command('press', settingsMenuItem, { key: 'Escape' })
+      await control.command('waitFor', settingsMenuItem, { visible: false, timeoutMs: uiTimeoutMs })
+      await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
     },
   }
 }

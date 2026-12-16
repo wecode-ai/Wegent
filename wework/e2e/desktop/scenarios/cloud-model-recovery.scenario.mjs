@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { readFile, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { verifyCloudModelRecovery } from '../modules/cloud-model-recovery.mjs'
@@ -8,7 +8,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { managedRoot } from '../modules/managed-plugin-root.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { readCapabilityManifest } from '../modules/plugin-runtime-path-fixture.mjs'
-import { CLOUD_PUBLIC_MODEL_NAME, fetchJson } from '../modules/shared.mjs'
+import { CLOUD_PUBLIC_MODEL_NAME, fetchJson, waitForLogPattern } from '../modules/shared.mjs'
 
 async function deleteFixture(cloud, path) {
   const response = await fetch(`${cloud.backendUrl}${path}`, {
@@ -89,7 +89,13 @@ async function assertConnectorCallable(mcp, name) {
 }
 
 function connectorRuntime(control, cloud, request, resultDir, timeoutMs) {
-  const rpc = (method, params) => requestExecutor(control, method, params, timeoutMs)
+  let codexRequestId
+  const rpc = (method, params) => {
+    if (method !== 'runtime.codex.app_server.request')
+      return requestExecutor(control, method, params, timeoutMs)
+    codexRequestId = `desktop-e2e-codex-${randomUUID()}`
+    return requestExecutor(control, method, params, timeoutMs, { requestId: codexRequestId })
+  }
   const configure = async (connectorToken, expiresAtMs, syncRevision) => {
     const configured = JSON.parse(
       await control.command('configureLocalExecutorConnectors', 'body', {
@@ -112,7 +118,12 @@ function connectorRuntime(control, cloud, request, resultDir, timeoutMs) {
       params: { includeLayers: false },
     })
   const processStarts = async () => {
-    const log = await readFile(join(resultDir, 'executor.log'), 'utf8')
+    // The supervisor writes executor output asynchronously, even after the RPC returns.
+    assert.ok(codexRequestId, 'Read Codex configuration or skills before counting starts')
+    const log = await waitForLogPattern(
+      join(resultDir, 'executor.log'),
+      new RegExp(`app IPC request finished request_id=${codexRequestId} `)
+    )
     return [...log.matchAll(/codex shared app-server process starting process_id=(\d+)/g)].map(
       match => match[1]
     )

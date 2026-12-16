@@ -1,27 +1,37 @@
 import type { LucideIcon } from 'lucide-react'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
-import type { TargetKind } from './automaticProcessing'
+import { useMemo } from 'react'
+import { processingTargetKey, type ProcessingTarget } from './automaticProcessing'
 
 export function AutomaticProcessingTargetPicker({
-  kind,
   kindLabel,
   icon: Icon,
   options,
   selectedId,
+  selectedName,
   onSelect,
   translate,
 }: {
-  kind: TargetKind
   kindLabel: string
   icon: LucideIcon
-  options: { id: string; name: string }[]
+  options: ProcessingTarget[]
   selectedId: string
+  selectedName: string
   onSelect(id: string): void
   translate: CollaborationTranslate
 }) {
-  const selectedName =
-    options.find(option => option.id === selectedId)?.name ?? translate('common.select', '请选择')
+  const choices = useMemo(
+    () =>
+      options.map(option => ({
+        value: processingTargetKey(option),
+        label: option.name,
+        description: option.description,
+        testId: `automatic-processing-target-option-${option.targetKind}-${option.targetId}`,
+        icon: <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />,
+      })),
+    [options, Icon]
+  )
   return (
     <SearchableSelect
       value={selectedId}
@@ -42,12 +52,7 @@ export function AutomaticProcessingTargetPicker({
           </span>
         </>
       }
-      options={options.map(option => ({
-        value: option.id,
-        label: option.name,
-        testId: `automatic-processing-target-option-${kind}-${option.id}`,
-        icon: <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />,
-      }))}
+      options={choices}
     />
   )
 }

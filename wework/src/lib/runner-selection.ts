@@ -12,7 +12,7 @@ export interface RunnerSelectionRequest {
   execution_policy: AgentExecutionPolicy
   model_policy: AgentModelPolicy
   environments: RunnerEnvironment[]
-  cloud_models: UnifiedModel[]
+  cloud_models: UnifiedModel[] | (() => Promise<UnifiedModel[]>)
   cloud_only: boolean
   automatic?: boolean
   recovery_from_environment_id?: string

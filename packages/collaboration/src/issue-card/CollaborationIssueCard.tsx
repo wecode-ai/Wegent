@@ -297,7 +297,7 @@ function IssueCardHeading({
           </span>
         </span>
       ) : null}
-      <span className="flex min-w-0 items-start gap-2 pr-5 text-base font-medium leading-5 text-text-primary">
+      <span className="collaboration-issue-card-title flex min-w-0 items-start gap-2 pr-5 text-base font-medium leading-5 text-text-primary">
         {(unread ?? model.unread) ? (
           <span
             data-testid={`cloud-todo-card-unread-${itemId}`}
@@ -350,7 +350,9 @@ function IssueCardMetadata({
       data-testid={`cloud-todo-card-metadata-${itemId}`}
       className={classNames(
         'min-w-0 items-center gap-3 text-xs text-text-secondary',
-        variant === 'list' ? 'flex flex-wrap' : 'mt-3 grid grid-cols-[minmax(0,1fr)_auto]'
+        variant === 'list'
+          ? 'flex flex-wrap'
+          : 'collaboration-issue-card-meta mt-3 grid grid-cols-[minmax(0,1fr)_auto]'
       )}
     >
       {showAssignee ? (

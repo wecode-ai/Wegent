@@ -313,6 +313,7 @@ import {
   pathToFileURL,
   randomUUID,
   readNonNegativeNumber,
+  resultDir,
   withTimeout,
 } from './shared.mjs'
 
@@ -1331,8 +1332,44 @@ class DesktopE2EServer {
     }
   }
 
+  visualStep = 0
+
+  // The previous full-window capture is the baseline for the next step.
+  async captureStep(step, phase) {
+    const data = await this.commandForClient(this.activeControlClientId, 'capture', 'body')
+    const prefix = 'data:image/png;base64,'
+    assert.ok(data.startsWith(prefix), 'Expected a complete desktop screenshot')
+    writeFileSync(
+      join(resultDir, step + '-' + phase + '.png'),
+      Buffer.from(data.slice(prefix.length), 'base64')
+    )
+  }
+
   async command(action, selector, options = {}) {
     assert.ok(this.activeControlClientId, 'No active desktop control client is registered')
+    if (
+      process.env.WEWORK_E2E_SCREENSHOTS === 'steps' &&
+      /^(click|doubleClick|activateSystemNotification|hover|choose|fill|type|select|pointer|drag|drop|press|nativePress|navigate|scroll|setMainWindowSize|setExpanded|openWeworkScheme|focus|reload)/.test(
+        action
+      )
+    ) {
+      const step = 'ui-' + String(++this.visualStep).padStart(4, '0') + '-' + action
+      if (this.visualStep === 1) await this.captureStep(step, '1-before')
+      const readyBefore = this.readyCount
+      const value = await this.commandForClient(
+        this.activeControlClientId,
+        action,
+        selector,
+        options
+      )
+      // A reload replaces the renderer. Capture from its successor once it registers.
+      if (action === 'reloadMainWindow' || options.expectClientReplacement) {
+        await this.awaitReadyAfter(readyBefore)
+      }
+      await this.captureStep(step, '2-after')
+      console.log('[desktop-e2e] captured', step)
+      return value
+    }
     return this.commandForClient(this.activeControlClientId, action, selector, options)
   }
 

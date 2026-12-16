@@ -36,6 +36,37 @@ function modelStore(models: UnifiedModel[]) {
 }
 
 describe('bound remote task model selection', () => {
+  it('labels a local runner snapshot without replacing its provider or granting readiness', () => {
+    const modelSelection: ModelSelectionConfig = {
+      modelName: 'local-model:work',
+      modelType: 'runtime',
+      options: { runnerModelProvider: 'local-work' },
+    }
+    const { result } = renderHook(() =>
+      useRuntimeTaskModelSelection({
+        userId: 7,
+        resolveTask: () => ({ modelSelection }) as RuntimeTaskSummary,
+        modelStore: modelStore([
+          {
+            name: modelSelection.modelName,
+            type: 'runtime',
+            provider: 'local',
+            displayName: 'DeepSeek',
+          },
+        ]),
+      })
+    )
+    expect(result.current.resolveRuntimeTaskModelSelection(address)).toMatchObject({
+      selectedModel: {
+        name: modelSelection.modelName,
+        displayName: 'DeepSeek',
+        runtime: { provider: 'local-work' },
+      },
+      selectionReady: false,
+      taskSelection: modelSelection,
+    })
+  })
+
   it('reads provider switch capability from the owning runtime task without inheriting another task', () => {
     const task = {
       modelSelection: selection,

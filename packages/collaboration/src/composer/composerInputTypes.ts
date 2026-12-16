@@ -3,7 +3,7 @@ export interface ComposerSubmitOptions {
   interruptWhenBusy?: boolean
 }
 
-export type ComposerFollowUpBehavior = 'queue' | 'guide'
+export type ComposerFollowUpBehavior = 'queue' | 'guide' | 'send-only'
 
 export interface ComposerPosition {
   offset: number
@@ -36,5 +36,7 @@ export function primaryComposerSubmitOptions(
   isStreaming: boolean,
   followUpBehavior: ComposerFollowUpBehavior
 ): ComposerSubmitOptions | undefined {
-  return isStreaming && followUpBehavior === 'guide' ? { guideWhenBusy: true } : undefined
+  return followUpBehavior === 'send-only' || (isStreaming && followUpBehavior === 'guide')
+    ? { guideWhenBusy: true }
+    : undefined
 }

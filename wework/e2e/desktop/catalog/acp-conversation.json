@@ -10,6 +10,8 @@
     "executor/src/runtime_work/handler/providers/antigravity/**",
     "wework/dsh/ui-core-settings/src/providers/**",
     "wework/src/providers/**",
+    "wework/src/components/layout/DesktopSettingsMenu.tsx",
+    "wework/e2e/desktop/modules/antigravity-quota-menu.mjs",
     "wework/dsh/ui-core-settings/src/ConversationProvidersSettings.tsx",
     "wework/e2e/desktop/modules/local-issue-dispatch.mjs",
     "wework/e2e/desktop/modules/acp-message-sequence.mjs",

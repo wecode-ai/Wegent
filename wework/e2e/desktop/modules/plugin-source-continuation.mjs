@@ -1,3 +1,4 @@
+import { projectAgentAction } from './collaboration-project-navigation.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -151,7 +152,7 @@ export async function verifyPluginSourceContinuation({
     assert.equal(agent.capability_mode, 'manual')
     assert.ok(agent.plugins.some(plugin => plugin.id === PLUGIN_ID))
     entry.persistedPluginBinding = true
-    await control.command('click', scoped(testId(`project-agent-edit-${entry.savedAgentId}`)))
+    await projectAgentAction(control, CONTENT, entry.savedAgentId, 'edit')
     await control.command('waitFor', testId(`${PREFIX}-display-name`))
     await waitForControlValueIncludes(
       control,
@@ -266,7 +267,7 @@ export async function verifyPluginSourceContinuation({
     assert.ok(projectId, 'The new local project is missing from the real project catalog')
     await configureFirstProjectExecutionEnvironment(control, CONTENT, workbenchReadyTimeoutMs)
     await selectCollaborationProjectView(control, CONTENT, 'manage')
-    await control.command('click', scoped(testId('collaboration-project-settings-agents')))
+    await control.command('click', scoped(testId('collaboration-project-settings-members')))
     const normal = await phase('healthy-before-fault')
     assert.ok(normal.passed, 'The healthy personal plugin selection/save precondition failed')
     report.preconditions.completed = true

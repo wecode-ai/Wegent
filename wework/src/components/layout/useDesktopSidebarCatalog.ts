@@ -48,8 +48,6 @@ type SidebarCatalogInput = Pick<
   showOfflineDeviceItems: boolean
   expandedProjectIds: Set<number>
   visibleUnreadRuntimeTaskKeys: ReadonlySet<string>
-  busyTaskKeys: ReadonlySet<string>
-  waitingTaskKeys: ReadonlySet<string>
   storageScope: string
 }
 export function useDesktopSidebarCatalog({
@@ -64,8 +62,6 @@ export function useDesktopSidebarCatalog({
   localHarnessSessions,
   visibleUnreadRuntimeTaskKeys,
   currentRuntimeTask,
-  busyTaskKeys,
-  waitingTaskKeys,
   storageScope,
 }: SidebarCatalogInput) {
   const sidebarStateDeviceId = getLocalRuntimeStateDeviceId(devices)
@@ -285,27 +281,14 @@ export function useDesktopSidebarCatalog({
     return { collapsibleTaskKeys, nativeWaitingTaskKeys }
   }, [allSidebarRuntimeProjects, chatTaskItems])
   const selectedTaskKey = currentRuntimeTask && getRuntimeTaskReminderKey(currentRuntimeTask)
-  const keepVisibleTaskKeys = useMemo(() => {
+  const staticKeepVisibleTaskKeys = useMemo(() => {
     const keys = new Set(visibleUnreadRuntimeTaskKeys)
     if (selectedTaskKey) keys.add(selectedTaskKey)
     for (const key of nativeWaitingTaskKeys) keys.add(key)
-    for (const key of busyTaskKeys) {
-      if (collapsibleTaskKeys.has(key)) keys.add(key)
-    }
-    for (const key of waitingTaskKeys) {
-      if (collapsibleTaskKeys.has(key)) keys.add(key)
-    }
     return keys
-  }, [
-    visibleUnreadRuntimeTaskKeys,
-    selectedTaskKey,
-    nativeWaitingTaskKeys,
-    busyTaskKeys,
-    waitingTaskKeys,
-    collapsibleTaskKeys,
-  ])
+  }, [visibleUnreadRuntimeTaskKeys, selectedTaskKey, nativeWaitingTaskKeys])
   const { collapsedReadTaskKeys, collapseReadConversations, expandReadConversations } =
-    useCollapsedReadConversations(storageScope, collapsibleTaskKeys, keepVisibleTaskKeys)
+    useCollapsedReadConversations(storageScope, collapsibleTaskKeys, staticKeepVisibleTaskKeys)
   const regularChatTaskItems = useMemo(
     () =>
       chatTaskItemsWithPinState.filter(

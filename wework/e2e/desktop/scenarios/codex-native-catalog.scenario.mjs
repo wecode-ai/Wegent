@@ -91,6 +91,23 @@ async function verifyNewSkillInOpenConversation(control, codexHome) {
   }
 }
 
+async function enablePersistentModePreference(control) {
+  const toggle = '[data-testid="general-persistent-mode-toggle"]'
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  await control.command('navigate', 'body', { value: '/settings/general' })
+  await control.command('waitFor', `${toggle}[aria-checked="false"]`, { enabled: true, timeoutMs })
+  await control.command('scrollIntoView', toggle)
+  await control.command('clickWhenEnabled', toggle, { timeoutMs })
+  await control.command('waitFor', `${toggle}[aria-checked="true"]`, { enabled: true, timeoutMs })
+  await waitForValue(
+    async () => JSON.parse(await control.command('getAppPreferences', 'body')),
+    preferences => preferences.persistentModeEnabled === true,
+    'Persistent mode was not saved in desktop preferences',
+    timeoutMs
+  )
+  await control.command('navigate', 'body', { value: '/' })
+}
+
 async function verifyProjectAstraFixedModel(control) {
   const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot'))
   const projectId = workbench?.currentProject?.id
@@ -128,22 +145,24 @@ async function verifyProjectAstraFixedModel(control) {
     visible: false,
     timeoutMs,
   })
-  await control.command('hover', row)
-  await control.command(
-    'clickWhenEnabled',
-    `${row} [data-testid="project-new-conversation-button"]`,
-    {
-      timeoutMs,
-    }
-  )
   const picker = '[data-testid="model-selector-button"]'
-  await control.command('waitFor', picker, { enabled: true, timeoutMs })
-  await waitForValue(
-    () => control.command('getText', picker),
-    label => /gpt[ -]6\.3[ -]astra/i.test(label),
-    'The new conversation did not restore the project Astra model',
-    timeoutMs
-  )
+  async function openAstraConversation() {
+    await control.command('waitFor', row, { timeoutMs })
+    await control.command('hover', row)
+    await control.command(
+      'clickWhenEnabled',
+      `${row} [data-testid="project-new-conversation-button"]`,
+      { timeoutMs }
+    )
+    await control.command('waitFor', picker, { enabled: true, timeoutMs })
+    await waitForValue(
+      () => control.command('getText', picker),
+      label => /gpt[ -]6\.3[ -]astra/i.test(label),
+      'The new conversation did not restore the project Astra model',
+      timeoutMs
+    )
+  }
+  await openAstraConversation()
   await control.command('clickWhenEnabled', picker, { timeoutMs })
   await control.command('waitFor', '[data-testid="model-reset-default-button"]', { timeoutMs })
   await control.command('waitFor', '[data-testid="model-selection-mode"]', {
@@ -155,6 +174,43 @@ async function verifyProjectAstraFixedModel(control) {
       value: 'aria-valuetext',
     }),
     '高'
+  )
+  await control.command('waitFor', '[data-testid="model-persistent-mode-toggle"]', {
+    visible: false,
+    timeoutMs,
+  })
+  await control.command('press', 'body', { key: 'Escape' })
+
+  const selectGoal = async () => {
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/goal' })
+    await control.command('clickWhenEnabled', '[data-testid="slash-command-option-goal"]', {
+      timeoutMs,
+    })
+  }
+  const draft = '[data-testid="goal-draft-pill"]'
+  await selectGoal()
+  await control.command('waitFor', draft, { timeoutMs })
+  await control.command('hover', draft)
+  await control.command('clickWhenEnabled', '[data-testid="cancel-goal-draft-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', draft, { visible: false, timeoutMs })
+
+  await enablePersistentModePreference(control)
+  await openAstraConversation()
+  await selectGoal()
+  await control.command('waitFor', picker, { text: '持续', timeoutMs })
+  await control.command('waitFor', draft, { visible: false, timeoutMs })
+  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="model-persistent-mode-toggle"][aria-pressed="true"]',
+    { timeoutMs }
+  )
+  await control.command(
+    'waitFor',
+    '[data-testid="model-control-reasoning-track"][aria-valuetext="高"]',
+    { timeoutMs }
   )
   await control.command('press', 'body', { key: 'Escape' })
 }
@@ -322,6 +378,7 @@ export function createDesktopScenario(options) {
       await context.verifyActiveRestartProtection(control)
       await verifyNewSkillInOpenConversation(control, options.codexHome)
       await verifyProjectAstraFixedModel(control)
+      await context.verifyPersistentMode(control)
       const requests = (await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8'))
         .trim()
         .split('\n')

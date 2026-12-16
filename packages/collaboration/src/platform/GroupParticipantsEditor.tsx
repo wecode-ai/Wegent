@@ -27,12 +27,12 @@ const copy = {
   'zh-CN': {
     leader: '负责人',
     makeLeader: '设为负责人',
-    members: '协作小组成员',
+    members: '协作成员',
     add: '添加成员',
     memberHint: '负责人接收任务并协调推进，可在成员行切换。',
     empty: '尚未添加其他成员',
     responsibility: '职责（选填）',
-    responsibilityPlaceholder: '在小组中负责什么（可选）',
+    responsibilityPlaceholder: '负责什么工作（可选）',
     search: '搜索成员或智能体',
     noResults: '没有匹配的成员或智能体',
     remove: '移除',
@@ -43,7 +43,7 @@ const copy = {
   en: {
     leader: 'Leader',
     makeLeader: 'Make leader',
-    members: 'Team members',
+    members: 'Collaborators',
     add: 'Add members',
     memberHint: 'The leader receives work and coordinates progress. Change it from any member row.',
     empty: 'No additional members yet',
@@ -129,6 +129,8 @@ export function GroupParticipantsEditor({
   compact = false,
   inline = false,
   readOnly = false,
+  fixedLeader = false,
+  agentLeadOnly = false,
   onLeaderChange,
   onMemberChange,
   onResponsibilityChange,
@@ -141,6 +143,8 @@ export function GroupParticipantsEditor({
   compact?: boolean
   inline?: boolean
   readOnly?: boolean
+  fixedLeader?: boolean
+  agentLeadOnly?: boolean
   onLeaderChange(candidate: GroupCandidate): void
   onMemberChange(candidate: GroupCandidate, selected: boolean): void
   onResponsibilityChange(candidate: GroupCandidate, responsibility: string): void
@@ -187,7 +191,15 @@ export function GroupParticipantsEditor({
               {messages.members}
               {selectedParticipants.length > 0 && <small>{selectedParticipants.length}</small>}
             </h4>
-            <p>{messages.memberHint}</p>
+            {!fixedLeader && (
+              <p>
+                {agentLeadOnly
+                  ? locale === 'zh-CN'
+                    ? '智能体负责协调事项，人员和其他智能体可参与协助。'
+                    : 'An agent coordinates the issue with help from people and other agents.'
+                  : messages.memberHint}
+              </p>
+            )}
           </div>
           {!readOnly ? (
             <ParticipantPicker
@@ -213,18 +225,20 @@ export function GroupParticipantsEditor({
             renderActions={candidate =>
               candidate.leader || readOnly ? null : (
                 <span className="collaboration-group-person-actions">
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    className="collaboration-group-people-action collaboration-group-make-leader"
-                    aria-label={`${messages.makeLeader} ${messages[candidate.kind]} ${candidate.name}`}
-                    title={messages.makeLeader}
-                    data-testid={`collaboration-group-leader-${candidate.kind}-${candidate.id}`}
-                    onClick={() => onLeaderChange(candidate)}
-                  >
-                    <span className="collaboration-group-leader-indicator" aria-hidden="true" />
-                    {messages.leader}
-                  </ControlButton>
+                  {!fixedLeader && (!agentLeadOnly || candidate.kind === 'agent') && (
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      className="collaboration-group-people-action collaboration-group-make-leader"
+                      aria-label={`${messages.makeLeader} ${messages[candidate.kind]} ${candidate.name}`}
+                      title={messages.makeLeader}
+                      data-testid={`collaboration-group-leader-${candidate.kind}-${candidate.id}`}
+                      onClick={() => onLeaderChange(candidate)}
+                    >
+                      <span className="collaboration-group-leader-indicator" aria-hidden="true" />
+                      {messages.leader}
+                    </ControlButton>
+                  )}
                   <ControlButton
                     variant="unstyled"
                     type="button"

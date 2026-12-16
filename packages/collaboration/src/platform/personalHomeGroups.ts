@@ -43,6 +43,8 @@ export interface PersonalHomeGroupConfig {
   projects: readonly CollaborationProject[]
   userId: number
   localUserIds?: readonly (string | number)[]
+  unassignedUserId?: number
+  workbenchScope?: 'assigned' | 'participating' | 'completed'
   assignedOnly: boolean
   showCompleted: boolean
   showUnassignedEmpty?: boolean
@@ -57,25 +59,6 @@ interface GroupBucket {
   readonly visibleItemsById: Map<string, WorkspaceMyWorkItem>
   readonly ordered: OrderedItemList<WorkspaceMyWorkItem>
   urgentAttentionCount: number
-}
-
-function isProjectItemVisible(
-  item: WorkspaceMyWorkItem,
-  project: CollaborationProject,
-  userId: number,
-  localUserIds: readonly (string | number)[] | undefined,
-  assignedOnly: boolean,
-  showCompleted: boolean
-): boolean {
-  if (item.archived_at) return false
-  if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled')) return false
-  if (!assignedOnly) return true
-  if (item.assignee_user_id == null) return false
-  const viewerIds =
-    project.project_store === 'local'
-      ? (localUserIds ?? [userId])
-      : [project.current_user_id ?? userId]
-  return viewerIds.some(id => String(item.assignee_user_id) === String(id))
 }
 
 function createGroupView(
@@ -167,6 +150,7 @@ export interface PersonalHomeGroupSnapshot {
 /** Incrementally maintains project-grouped, sorted Personal Home issues in O(k log n) per page. */
 export class PersonalHomeGroupStore {
   private readonly config: PersonalHomeGroupConfig
+  private readonly localViewerIds: ReadonlySet<string>
   private readonly compare: (left: WorkspaceMyWorkItem, right: WorkspaceMyWorkItem) => number
   private readonly buckets = new Map<string, GroupBucket>()
   private readonly unassignedOrder = new Map<string, number>()
@@ -182,6 +166,7 @@ export class PersonalHomeGroupStore {
 
   constructor(config: PersonalHomeGroupConfig) {
     this.config = config
+    this.localViewerIds = new Set((config.localUserIds ?? [config.userId]).map(String))
     this.compare = (left, right) => comparePersonalHomeItems(left, right, config.order)
     const compareGroups = (left: GroupEntry, right: GroupEntry) =>
       left.bucket.key === right.bucket.key
@@ -244,6 +229,28 @@ export class PersonalHomeGroupStore {
     }
   }
 
+  private isVisible(
+    item: WorkspaceMyWorkItem,
+    project: CollaborationProject | null,
+    pinned = false
+  ): boolean {
+    const { workbenchScope, userId, unassignedUserId, assignedOnly, showCompleted } = this.config
+    if (!project && !workbenchScope) return true
+    if (item.archived_at) return false
+    // The paged APIs can include completed work, but also return open and cancelled rows.
+    if (workbenchScope === 'completed') return item.status === 'completed'
+    if (workbenchScope && item.status === 'archived') return false
+    if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled')) return false
+    if (!workbenchScope && (!assignedOnly || pinned)) return true
+    const viewer = project ? project.current_user_id : unassignedUserId
+    const mine =
+      item.assignee_user_id != null &&
+      (project?.project_store === 'local'
+        ? this.localViewerIds.has(String(item.assignee_user_id))
+        : String(item.assignee_user_id) === String(viewer ?? userId))
+    return workbenchScope === 'participating' ? !mine : mine
+  }
+
   private upsertItem(item: WorkspaceMyWorkItem): void {
     const projectKey = item.cloud_project_id ? String(item.cloud_project_id) : ''
     const bucket = projectKey ? this.buckets.get(projectKey) : this.unassignedBucket
@@ -263,17 +270,7 @@ export class PersonalHomeGroupStore {
       }
     }
 
-    const visible = bucket.project
-      ? isProjectItemVisible(
-          item,
-          bucket.project,
-          this.config.userId,
-          this.config.localUserIds,
-          this.config.assignedOnly,
-          this.config.showCompleted
-        )
-      : true
-    if (visible) {
+    if (this.isVisible(item, bucket.project)) {
       bucket.ordered.insert(item)
       bucket.visibleItemsById.set(item.id, item)
       if (item.attention_order?.[0] === 0) {
@@ -364,12 +361,7 @@ export class PersonalHomeGroupStore {
           ? (bucket.itemsById.get(recentIssue.id) ?? recentIssue)
           : undefined
       const pinnedItem =
-        candidate &&
-        (!bucket.project ||
-          (!candidate.archived_at &&
-            (this.config.showCompleted || !['completed', 'cancelled'].includes(candidate.status))))
-          ? candidate
-          : undefined
+        candidate && this.isVisible(candidate, bucket.project, true) ? candidate : undefined
       const view = createGroupView(
         bucket,
         pinnedItem,
@@ -461,6 +453,8 @@ export function usePersonalHomeGroups({
   projects,
   userId,
   localUserIds,
+  unassignedUserId,
+  workbenchScope,
   assignedOnly,
   showCompleted,
   showUnassignedEmpty,
@@ -475,23 +469,20 @@ export function usePersonalHomeGroups({
   defaultCollapsed?: boolean
   collapseOverrides?: PersonalHomeGroupOverrides
 }): PersonalHomeGroupSnapshot {
-  const [owner, setOwner] = useState(() => ({
+  const config: PersonalHomeGroupConfig = {
     projects,
     userId,
     localUserIds,
+    unassignedUserId,
+    workbenchScope,
     assignedOnly,
     showCompleted,
     showUnassignedEmpty,
     order,
-    store: new PersonalHomeGroupStore({
-      projects,
-      userId,
-      localUserIds,
-      assignedOnly,
-      showCompleted,
-      showUnassignedEmpty,
-      order,
-    }),
+  }
+  const [owner, setOwner] = useState(() => ({
+    ...config,
+    store: new PersonalHomeGroupStore(config),
   }))
 
   let store = owner.store
@@ -499,30 +490,15 @@ export function usePersonalHomeGroups({
     !sameProjects(owner.projects, projects) ||
     owner.userId !== userId ||
     !sameLocalUserIds(owner.localUserIds, localUserIds) ||
+    owner.unassignedUserId !== unassignedUserId ||
+    owner.workbenchScope !== workbenchScope ||
     owner.assignedOnly !== assignedOnly ||
     owner.showCompleted !== showCompleted ||
     owner.showUnassignedEmpty !== showUnassignedEmpty ||
     owner.order !== order
   ) {
-    store = new PersonalHomeGroupStore({
-      projects,
-      userId,
-      localUserIds,
-      assignedOnly,
-      showCompleted,
-      showUnassignedEmpty,
-      order,
-    })
-    setOwner({
-      projects,
-      userId,
-      localUserIds,
-      assignedOnly,
-      showCompleted,
-      showUnassignedEmpty,
-      order,
-      store,
-    })
+    store = new PersonalHomeGroupStore(config)
+    setOwner({ ...config, store })
   }
 
   return useMemo(

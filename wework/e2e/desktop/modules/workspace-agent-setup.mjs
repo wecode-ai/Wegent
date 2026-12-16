@@ -6,15 +6,120 @@ import {
   revealCollaborationSidebarElement,
   openDirectProjectCreation,
   openProjectAgentCreator,
-  selectCloudAgentModel,
+  selectWhenOptionAvailable,
+  setAgentRuntimeExpanded,
+  selectAgentEnvironment,
 } from './workspace-flows.mjs'
 import {
+  projectAgentAction,
   collaborationProjectViewSelector,
   selectCollaborationProjectView,
 } from './collaboration-project-navigation.mjs'
 import { waitForValue } from './wait.mjs'
 
 export { waitForValue }
+
+export async function checkCloudDefinition(control, timeoutMs, runtime = 'codex') {
+  const selector = '[data-testid="wework-agent-runtime"]'
+  await control.command('waitFor', selector, { visible: true, timeoutMs })
+  const shell = { codex: 'Codex', claude_code: 'ClaudeCode', acp: 'ACP' }[runtime]
+  assert.ok(shell, 'Unexpected test runtime ' + runtime)
+  if (runtime !== 'codex') await selectWhenOptionAvailable(control, selector, shell, timeoutMs)
+  assert.equal(await control.command('getValue', selector), shell)
+  for (const id of ['wework-agent-environment', 'wework-agent-model']) {
+    assert.equal(
+      Number(await control.command('getElementCount', '[data-testid="' + id + '"]')),
+      0,
+      'A new definition must not expose ' + id
+    )
+  }
+}
+
+export async function openSavedCloudDefinition(control, request, content, agent, timeoutMs) {
+  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+    visible: false,
+    timeoutMs,
+  })
+  const id = agent.wegentTeamId ?? agent.team_id
+  assert.ok(id, 'A saved definition must retain its Team identity')
+  const team = await request('/api/teams/' + id)
+  const bot = team.bots.find(entry => entry.role === 'leader')?.bot ?? team.bots[0]?.bot
+  assert.equal(bot?.execution_policy?.mode, 'user_select', 'Creation must not bind a device')
+  assert.equal(bot?.model_policy?.mode, 'user_select', 'Creation must not bind a model')
+  if (agent.wegentTeamId) await projectAgentAction(control, content, agent.id, 'edit', timeoutMs)
+  else
+    await control.command(
+      'clickWhenEnabled',
+      content + ' [data-testid="project-agent-edit-' + id + '"]',
+      { timeoutMs }
+    )
+  await control.command(
+    'waitFor',
+    '[data-testid="wework-agent-environment"][data-value="policy:user_select"]',
+    { timeoutMs }
+  )
+  await control.command(
+    'waitFor',
+    '[data-testid="wework-agent-resource-creator-tab-runtime"][aria-expanded="false"]',
+    { timeoutMs }
+  )
+}
+
+export async function saveCloudAgentEdit(control, timeoutMs) {
+  await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+    visible: false,
+    timeoutMs,
+  })
+}
+
+/** Explicit routing is available when editing an existing cloud Agent. */
+export async function selectCloudAgentModel(
+  control,
+  request,
+  modelName,
+  timeoutMs,
+  environmentId = null,
+  runtime = 'codex'
+) {
+  const dialog = 'wework-agent-resource-creator'
+  const selector = '[data-testid="wework-agent-model"]'
+  await control.command('waitFor', selector + '[data-value="user_select"]', { timeoutMs })
+  await setAgentRuntimeExpanded(control, dialog, true, timeoutMs)
+  assert.equal(
+    await control.command('getValue', '[data-testid="wework-agent-runtime"]'),
+    runtime === 'claude_code' ? 'ClaudeCode' : 'Codex'
+  )
+  await selectAgentEnvironment(
+    control,
+    'wework-agent-environment',
+    environmentId === null ? 'policy:project_pool' : String(environmentId),
+    timeoutMs,
+    true
+  )
+  const models = await request(
+    '/api/models/unified?include_config=false&scope=all&model_category_type=llm&client_origin=wework'
+  )
+  const model = models.data.find(item => item.name === modelName && item.type === 'public')
+  assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
+  const identity = JSON.stringify([
+    runtime,
+    'cloud',
+    model.type,
+    model.namespace,
+    model.resourceUserId,
+    model.name,
+  ])
+  await selectWhenOptionAvailable(control, selector, identity, timeoutMs)
+  await setAgentRuntimeExpanded(control, dialog, false, timeoutMs)
+  const summary = await control.command('getText', `[data-testid="${dialog}-runtime-summary"]`)
+  assert.ok(
+    summary.includes(model.displayName || model.name),
+    'The collapsed runtime summary must show the selected model'
+  )
+}
 
 export async function createWorkspaceAndProject(
   control,
@@ -119,8 +224,7 @@ export async function createSharedWorkspaceAgent(
     'wework-agent-resource-creator'
   )
   await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
-  if (selectModel) await selectModel(control, environmentId, timeoutMs)
-  else await selectCloudAgentModel(control, request, model, timeoutMs, environmentId, runtime)
+  await checkCloudDefinition(control, timeoutMs, runtime)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
     value: systemPrompt,
   })
@@ -137,6 +241,10 @@ export async function createSharedWorkspaceAgent(
     text: name,
     timeoutMs,
   })
+  await openSavedCloudDefinition(control, request, contentSelector, source, timeoutMs)
+  if (selectModel) await selectModel(control, environmentId, timeoutMs)
+  else await selectCloudAgentModel(control, request, model, timeoutMs, environmentId, runtime)
+  await saveCloudAgentEdit(control, timeoutMs)
   assert.equal(
     (await request(`/api/v1/cloud-projects/${project.id}/chat-agents`)).some(
       agent => agent.wegentTeamId === source.team_id
@@ -346,7 +454,7 @@ export async function verifyWorkspaceAgentDisplayNames(
   await control.command('fill', '[data-testid="wework-agent-display-name"]', {
     value: displayName,
   })
-  await selectCloudAgentModel(control, request, modelName, timeoutMs)
+  await checkCloudDefinition(control, timeoutMs)
   await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
     timeoutMs,
   })
@@ -440,32 +548,12 @@ export async function verifyWorkspaceAgentDisplayNames(
     timeoutMs,
   })
 
-  // Renaming through the real editor must follow the same read path.
-  await control.command(
-    'clickWhenEnabled',
-    scoped(`[data-testid="project-agent-edit-${agent.team_id}"]`),
-    { timeoutMs }
-  )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: true,
-    timeoutMs,
-  })
-  // The editor resolves its saved routing before a rename can be submitted.
-  await control.command(
-    'waitFor',
-    '[data-testid="wework-agent-model"][data-value]:not([data-value=""])',
-    { timeoutMs }
-  )
+  await openSavedCloudDefinition(control, request, contentSelector, agent, timeoutMs)
+  await selectCloudAgentModel(control, request, modelName, timeoutMs)
   await control.command('fill', '[data-testid="wework-agent-display-name"]', {
     value: renamedDisplayName,
   })
-  await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
-    timeoutMs,
-  })
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
-    timeoutMs,
-  })
+  await saveCloudAgentEdit(control, timeoutMs)
   const renamed = await waitForWorkspaceAgent(
     request,
     workspaceId,

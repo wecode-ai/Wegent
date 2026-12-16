@@ -641,7 +641,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {row?.statusIcon ? (
                           <span className="collaboration-issue-table-status-cell">
                             {row.statusIcon}
-                            <span className="min-w-0 truncate">{statusName(issue.status)}</span>
+                            <span className="min-w-0 break-words">{statusName(issue.status)}</span>
                           </span>
                         ) : (
                           statusName(issue.status)
@@ -654,7 +654,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                             <span className="collaboration-issue-table-assignee-cell">
                               {row.assigneeAvatar}
                               <span
-                                className="min-w-0 truncate"
+                                className="line-clamp-2 min-w-0 break-words"
                                 data-testid={`cloud-todo-card-assignee-${issue.id}`}
                               >
                                 {assignee}

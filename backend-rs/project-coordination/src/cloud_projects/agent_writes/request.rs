@@ -24,6 +24,7 @@ pub(super) struct Input {
     pub status: Option<String>,
     pub visibility: Option<String>,
     pub share_with_workspace: bool,
+    pub share_with_project: bool,
     pub execution_environment: Option<String>,
     pub execution_mode: Option<String>,
     pub execution_device_id: Option<String>,
@@ -75,6 +76,7 @@ const FIELDS: &[&str] = &[
     "status",
     "visibility",
     "share_with_workspace",
+    "share_with_project",
     "execution_environment",
     "execution_mode",
     "execution_device_id",
@@ -309,7 +311,12 @@ impl Input {
         self.fields.iter().any(|k| {
             !matches!(
                 k.as_str(),
-                "name" | "version" | "status" | "capability_description" | "share_with_workspace"
+                "name"
+                    | "version"
+                    | "status"
+                    | "capability_description"
+                    | "share_with_workspace"
+                    | "share_with_project"
             )
         })
     }
@@ -318,6 +325,7 @@ impl Input {
         let create = self.version.is_none();
         if create {
             meta = json!({
+                "authorization_version": if self.share_with_project { 3 } else { 2 },
                 "runtime": "codex",
                 "wegent_team_id": null,
                 "model": null,

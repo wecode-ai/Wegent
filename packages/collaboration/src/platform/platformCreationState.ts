@@ -15,7 +15,7 @@ import type { PlatformMessages } from './platformMessages'
 import type { useCollaborationPlatformController } from './useCollaborationPlatformController'
 
 type Mode = 'blank' | 'folder' | 'existing'
-type Controller = ReturnType<typeof useCollaborationPlatformController>
+type Controller = Pick<ReturnType<typeof useCollaborationPlatformController>, 'state' | 'commands'>
 export interface PlatformCreationInput extends Controller {
   host: CollaborationPlatformHostAdapter
   messages: PlatformMessages

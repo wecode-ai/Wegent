@@ -6,7 +6,7 @@ import { mkdir } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
-import { DEFAULT_MODEL_ID, fetchJson, repoDir } from './shared.mjs'
+import { DEFAULT_MODEL_ID, WORKBENCH_READY_TIMEOUT_MS, fetchJson, repoDir } from './shared.mjs'
 import { withTimeout } from './wait.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
@@ -44,11 +44,18 @@ function startQuestionFixture(backendEnv, userId, timeoutMs) {
   )
   const lines = createInterface({ input: child.stdout })
   let sequence = 0
+  const ready = Promise.withResolvers()
+  ready.promise.catch(() => {})
+  let readySettled = false
   let pending
   let failure
   let closing = false
   const fail = error => {
     failure ??= error
+    if (!readySettled) {
+      readySettled = true
+      ready.reject(error)
+    }
     pending?.reject(error)
   }
   child.once('error', fail)
@@ -61,6 +68,11 @@ function startQuestionFixture(backendEnv, userId, timeoutMs) {
     })
   )
   lines.on('line', line => {
+    if (!readySettled && line === 'im-reply:ready') {
+      readySettled = true
+      ready.resolve()
+      return
+    }
     if (pending && line.startsWith(pending.prefix))
       pending.resolve(line.slice(pending.prefix.length))
   })
@@ -68,6 +80,18 @@ function startQuestionFixture(backendEnv, userId, timeoutMs) {
     async request(payload) {
       if (failure) throw failure
       assert.ok(!closing && !pending, 'Overlapping IM fixture requests')
+      if (!readySettled) {
+        try {
+          await withTimeout(
+            ready.promise,
+            WORKBENCH_READY_TIMEOUT_MS,
+            'IM question fixture startup timed out'
+          )
+        } catch (error) {
+          failure ??= error
+          throw error
+        }
+      }
       const label = `IM question fixture ${payload.operation}`
       pending = { ...Promise.withResolvers(), prefix: `im-reply:${++sequence}:` }
       let response

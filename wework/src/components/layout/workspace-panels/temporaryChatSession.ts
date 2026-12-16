@@ -10,6 +10,7 @@ import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchCo
 import type { LoadedTranscriptRange } from '@wegent/chat-core/runtime-transcript-page'
 import type { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
 import type { RuntimeConversationQueuePort } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import {
@@ -23,6 +24,7 @@ import { createAppliedRuntimeGuidanceMessage } from '@/features/workbench/runtim
 import { deriveRuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import { selectPrivateHistory, type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
+import type { AssistantProgress } from './assistantProgress'
 import { isMainWindowFocused, subscribeMainWindowFocus } from '@/desktop/windowFocus'
 
 interface TemporaryChatDraftPort {
@@ -47,6 +49,7 @@ export interface TemporaryChatSessionOptions {
   sendEphemeral: boolean
   historySource?: PrivateHistorySource
   hideProcessing: boolean
+  assistantProgress?: AssistantProgress
   focusRequestKey?: string
   sourceMessageIds?: string[]
   onHistorySourceAvailabilityChange?(available: boolean): void
@@ -210,7 +213,7 @@ export function createTemporaryChatSession() {
     if (isMainWindowFocused() && lifecycleStore.getTask(address)?.unread)
       lifecycleStore.markRead(address)
   }
-  function syncCache() {
+  function syncCache(action?: RuntimePaneMessageAction, coalesced = false) {
     if (!options?.address || !observed()) return
     const messages = getRuntimeConversationMessages(options.address)
     const turns = getRuntimeConversationTurns(options.address)
@@ -221,6 +224,7 @@ export function createTemporaryChatSession() {
     )
     const acceptedMessages = messages.length ? messages : state.messages
     const transcriptChanged = acceptedMessages !== state.messages || turns !== state.turns
+    options.assistantProgress?.update(state.turns.at(-1), turns.at(-1), action, coalesced)
     if (
       transcriptChanged ||
       loadedTranscriptRanges !== state.loadedTranscriptRanges ||
@@ -339,8 +343,8 @@ export function createTemporaryChatSession() {
     syncCache()
     if (requested.address) {
       stops.push(
-        subscribeRuntimeConversation(requested.address, () => {
-          if (isCurrent()) syncCache()
+        subscribeRuntimeConversation(requested.address, (action, coalesced) => {
+          if (isCurrent()) syncCache(action, coalesced)
         })
       )
       stops.push(

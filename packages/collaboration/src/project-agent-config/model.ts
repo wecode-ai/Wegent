@@ -17,10 +17,14 @@ export interface ProjectAgentConfigurationRecord {
   executorType: "codex" | "claude_code" | "acp" | "external" | null;
   status: "active" | "archived";
   version: number;
+  projectOnly?: boolean;
   wegentTeamId: number | null;
+  teamRef?: string
   capabilityDescription: string;
   executionEnvironment: "local" | "cloud";
   executionDeviceId: string | null;
+  executionPolicy?: WorkspaceProjectAgent['executionPolicy']
+  modelPolicy?: WorkspaceProjectAgent['modelPolicy']
   model: string | null;
   runtimeProfileId: string | null;
   additionalSkills: unknown[];
@@ -53,6 +57,7 @@ export function normalizeProjectAgent(
     "execution_environment",
   );
   const rawTeamId = value(row, "wegentTeamId", "wegent_team_id");
+  const teamRef = value(row, 'teamRef', 'team_ref')
   const rawDeviceId = value(row, "executionDeviceId", "execution_device_id");
   const name = String(row.name ?? "");
   const configuredDisplayName = String(
@@ -61,6 +66,9 @@ export function normalizeProjectAgent(
   const displayName = configuredDisplayName || name;
   return {
     id: String(row.id),
+    ...(value(row, "authorizationVersion", "authorization_version") === 3
+      ? { projectOnly: true }
+      : {}),
     name,
     displayName,
     deletable: row.deletable !== false,
@@ -81,12 +89,19 @@ export function normalizeProjectAgent(
     status: status === "archived" ? "archived" : "active",
     version: Number(value(row, "version", "version") ?? 1),
     wegentTeamId: rawTeamId == null ? null : Number(rawTeamId),
+    teamRef: typeof teamRef === 'string' ? teamRef : undefined,
     capabilityDescription: String(
       value(row, "capabilityDescription", "capability_description") ?? "",
     ),
     executionEnvironment: executionEnvironment === "cloud" ? "cloud" : "local",
     executionDeviceId:
       rawDeviceId == null || rawDeviceId === "" ? null : String(rawDeviceId),
+    executionPolicy: value(
+      row,
+      'executionPolicy',
+      'execution_policy'
+    ) as WorkspaceProjectAgent['executionPolicy'],
+    modelPolicy: value(row, 'modelPolicy', 'model_policy') as WorkspaceProjectAgent['modelPolicy'],
     model: typeof row.model === "string" && row.model.trim() ? row.model : null,
     runtimeProfileId:
       String(
@@ -106,8 +121,11 @@ export function normalizeProjectAgent(
   };
 }
 
+type BindingScope = "project" | "workspace" | "existing";
+
 export function createSharedAgentBindingInput(
   team: Pick<CollaborationOwnedAgent, "name" | "team_id">,
+  scope: BindingScope = "project",
 ): Record<string, unknown> {
   if (!team.team_id) {
     throw new Error("Selected Wegent Agent is missing team_id");
@@ -116,14 +134,19 @@ export function createSharedAgentBindingInput(
     name: team.name,
     runtime: "wegent",
     wegentTeamId: team.team_id,
-    shareWithWorkspace: true,
+    shareWithWorkspace: scope === "workspace",
+    ...(scope === "project" ? { shareWithProject: true } : {}),
   };
 }
 
 export function createResourceAgentBindingInput(
   agent: CollaborationOwnedAgent,
+  scope: BindingScope = "project",
 ): Record<string, unknown> {
-  return agent.project_binding_input
-    ? { ...agent.project_binding_input }
-    : createSharedAgentBindingInput(agent);
+  if (agent.project_binding_input && !agent.team_id)
+    return { ...agent.project_binding_input };
+  // An existing workspace grant permits binding, not granting new access.
+  // The market declares ownership via shared. Older workspace rows only provide can_edit.
+  const existingOnly = scope === "project" && (agent.shared ?? agent.can_edit === false);
+  return createSharedAgentBindingInput(agent, existingOnly ? "existing" : scope);
 }

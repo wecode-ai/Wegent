@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 
 import type { WorkspaceProjectAgent } from "../ports/SharedWorkspaceApi";
 import type { CollaborationOwnedAgent } from "../types";
+import { mapCollaborationOwnedAgentDto } from "../dto-mappers/workspaceDtoMappers";
+import { projectAgentTree } from "./projectAgentTree";
 import {
   createResourceAgentBindingInput,
   createSharedAgentBindingInput,
@@ -73,7 +75,32 @@ describe("project agent configuration model", () => {
       name: "研发团队",
       runtime: "wegent",
       wegentTeamId: 12,
-      shareWithWorkspace: true,
+      shareWithWorkspace: false,
+      shareWithProject: true,
+    });
+  });
+
+  it("uses market ownership even when the response omits can_edit", () => {
+    const agent = mapCollaborationOwnedAgentDto({
+      team_id: 12,
+      owner_type: "user",
+      owner_id: "7",
+      shared: false,
+    });
+    expect(createResourceAgentBindingInput(agent)).toMatchObject({
+      shareWithProject: true,
+      shareWithWorkspace: false,
+    });
+    expect(createResourceAgentBindingInput({ ...agent, shared: undefined }))
+      .not.toHaveProperty("shareWithProject");
+  });
+
+  it("uses a shared Agent without granting access on another owner's behalf", () => {
+    expect(createResourceAgentBindingInput({ ...team, shared: true })).toEqual({
+      name: team.name,
+      runtime: "wegent",
+      wegentTeamId: team.team_id,
+      shareWithWorkspace: false,
     });
   });
 
@@ -168,3 +195,21 @@ describe("project agent configuration model", () => {
     });
   });
 });
+
+it('keeps a single project leader and all authorized bindings with stale cyclic roles', () => {
+  const agents = [1, 2, 3, 4].map(id =>
+    normalizeProjectAgent({ id: 'binding-' + id, wegentTeamId: id } as WorkspaceProjectAgent)
+  )
+  const role = (id: number) => ({kind: 'agent' as const, id: String(id), responsibility: ''})
+  const tree = projectAgentTree(agents, [
+    {leader: role(2), members: [role(1), role(3), role(99)]},
+    {leader: role(3), members: [role(2)]},
+    {leader: role(1), members: [role(4)]},
+  ], 'binding-1')
+  expect(tree.order.map(agent => [agent.id, tree.position.get(agent.id)?.parent?.id])).toEqual([
+    ['binding-1', undefined],
+    ['binding-4', 'binding-1'],
+    ['binding-2', 'binding-1'],
+    ['binding-3', 'binding-2'],
+  ])
+})

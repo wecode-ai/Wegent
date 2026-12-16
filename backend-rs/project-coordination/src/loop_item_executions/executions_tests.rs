@@ -392,6 +392,7 @@ impl crate::RunnerCloudModels for NoCloudModels {
         _user_id: i32,
         _model: &serde_json::Value,
         _viewer: Option<&wegent_identity::auth::UserRow>,
+        _project_model_id: Option<i64>,
     ) -> Result<(), crate::CloudModelDenial> {
         Ok(())
     }

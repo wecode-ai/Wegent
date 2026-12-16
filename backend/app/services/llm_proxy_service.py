@@ -368,14 +368,19 @@ def _validate_model_access(
     model_type: str,
     namespace: str,
     resource_user_id: int,
+    *,
+    model_binding: tuple[int, int] | None = None,
 ) -> None:
     if model_type == "user":
         allowed = namespace == "default" and resource_user_id == current_user.id
     elif model_type == "public":
         allowed = namespace == "default" and resource_user_id == 0
     elif model_type == "group":
-        allowed = namespace != "default" and namespace in get_user_groups(
-            db, current_user.id
+        # A checked project grant already verified the grantor's ownership.
+        # Both callers must match the exact active Kind before reading the spec.
+        allowed = namespace != "default" and (
+            model_binding is not None
+            or namespace in get_user_groups(db, current_user.id)
         )
     else:
         raise HTTPException(
@@ -400,6 +405,7 @@ def resolve_llm_proxy_model_config(
     namespace: str,
     resource_user_id: int,
     model_kind_id: int | None = None,
+    model_binding: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Resolve and validate an authorized Model CRD by its complete identity."""
     if model_type not in SUPPORTED_MODEL_TYPES:
@@ -413,6 +419,7 @@ def resolve_llm_proxy_model_config(
         model_type,
         namespace,
         resource_user_id,
+        model_binding=model_binding,
     )
 
     kind = (
@@ -431,7 +438,9 @@ def resolve_llm_proxy_model_config(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Cloud model not found",
         )
-    if model_kind_id is not None and kind.id != model_kind_id:
+    if (model_kind_id is not None and kind.id != model_kind_id) or (
+        model_binding is not None and kind.id != model_binding[0]
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Cloud model access denied"
         )

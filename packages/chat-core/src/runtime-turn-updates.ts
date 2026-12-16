@@ -3,6 +3,7 @@ import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
 } from "./runtime-turn-helpers";
 import {
+  assistantTextRepresentationContent,
   mergeRuntimeConversationItem,
   mergeRuntimeConversationTurn,
 } from "./runtime-turn-merge";
@@ -398,6 +399,20 @@ const assistantTextItemIndexes = new WeakMap<
   { id: string; index: number }
 >();
 
+// Only track text inspected by a progress indicator. A coalesced notification
+// may skip several intermediate items and carries no individual chunk.
+const assistantTextVisibility = new WeakMap<RuntimeConversationItem, boolean>()
+
+export function hasVisibleAssistantText(item: RuntimeConversationItem): boolean {
+  const cached = assistantTextVisibility.get(item)
+  if (cached !== undefined) return cached
+  const text = assistantTextRepresentationContent(item)
+  if (text === undefined) return false
+  const visible = /\S/.test(text)
+  if (!visible) assistantTextVisibility.set(item, false)
+  return visible
+}
+
 const withoutActiveReconnect = new WeakSet<RuntimeConversationItem[]>();
 
 function retainSettledReconnects(
@@ -461,6 +476,12 @@ export function upsertAssistantText(
     content: mergedContent,
     streamTextOffset,
   });
+  const visible = assistantTextVisibility.get(existing)
+  if (visible !== undefined && contentMode !== 'snapshot') {
+    // An overwrite can erase the only visible character. Recheck on demand.
+    if (!visible || offset === undefined || offset >= current.content.length)
+      assistantTextVisibility.set(next[index], visible || /\S/.test(content))
+  }
   assistantTextItemIndexes.set(next, cached?.id === itemId ? cached : { id: itemId, index });
   return retainSettledReconnects(items, next);
 }

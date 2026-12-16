@@ -353,7 +353,7 @@ export function ProjectCreateFormView({
             aria-label={labels.collaborators}
             disabled={collaboratorsLocked}
           >
-            <h3>{labels.collaborators}</h3>
+            <h3 className="mb-2">{labels.collaborators}</h3>
             {state.collaborationGroupDraft ? (
               <div
                 className="collaboration-project-create-group-summary"
@@ -362,7 +362,13 @@ export function ProjectCreateFormView({
                 <div className="collaboration-project-create-group-summary-header">
                   <span>
                     <UsersRound aria-hidden="true" />
-                    <strong>{state.collaborationGroupDraft.name}</strong>
+                    <strong>
+                      {participantName(
+                        state.collaborationGroupDraft.leader.kind,
+                        state.collaborationGroupDraft.leader.id
+                      )}{' '}
+                      · {state.collaborationGroupDraft.name}
+                    </strong>
                   </span>
                   <ControlButton
                     variant="unstyled"

@@ -2,6 +2,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   AtSign,
+  Bot,
   Check,
   ChevronDown,
   CircleCheck,
@@ -35,7 +36,7 @@ import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { IssueCommentComposer } from './IssueActivityPresentation'
 import { IssueCommentActionPicker } from './IssueCommentActionPicker'
-import { issueAssignmentOptions } from './issueAssignmentShortcuts'
+import { isAgentAssignee, issueAssignmentOptions } from './issueAssignmentShortcuts'
 import type { CommentIssueActions } from './issueCommentActions'
 import type { IssueMentionOption } from './issueCommentMentions'
 import { useCommentAssignment, type CommentAssignment } from './useCommentAssignment'
@@ -223,6 +224,10 @@ export function IssueMainCommentComposer({
       </SelectRoot>
     </span>
   ) : null
+  const assigneeTarget =
+    selectedShortcut?.target ||
+    transfer.target ||
+    (transfer.mode === 'current' ? assignment?.currentTarget : undefined)
   const pendingControls = (
     <>
       {assignment ? (
@@ -231,11 +236,19 @@ export function IssueMainCommentComposer({
           {issueActions ? (
             <IssueCommentActionPicker
               testId={`${testIds.form}-assignee`}
-              icon={assignment.createChild ? UserRound : GitBranch}
+              icon={isAgentAssignee(assigneeTarget) ? Bot : UserRound}
               label={translate('todo.comment_assign_action')}
-              valuePrefix={translate('todo.comment_assign_prefix')}
+              valuePrefix={
+                transfer.mode === 'child' && !transfer.target
+                  ? undefined
+                  : translate('todo.comment_assign_prefix')
+              }
               placeholder={translate('todo.comment_assign_placeholder')}
-              currentLabel={transfer.mode === 'current' ? assignment.currentAssignee : undefined}
+              currentLabel={
+                transfer.mode === 'current'
+                  ? assignment.currentAssignee
+                  : translate('todo.unassigned')
+              }
               unavailableLabel={transfer.invalidTarget ? reselectLabel : undefined}
               value={transfer.target}
               options={assigneeOptions}
@@ -404,7 +417,11 @@ export function IssueMainCommentComposer({
             onSubmit={nextValue => submit(nextValue ?? value)}
             canSend={canSend}
             disabled={blocked}
-            placeholder={labels.placeholder}
+            placeholder={
+              transfer.mode === 'child'
+                ? translate('todo.child_issue_title_placeholder')
+                : labels.placeholder
+            }
             testId={testIds.input}
             translate={translate}
             className="task-detail-comment-editor"

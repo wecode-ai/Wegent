@@ -658,6 +658,7 @@ describe('localExecutor', () => {
     describeDshExecutorMock.mockResolvedValueOnce({
       protocol_version: 1,
       device_id: 'electron-device',
+      device_name: '  Studio Mac  ',
       runtime_instance_id: 'replacement-runtime',
       capabilities: [],
       renderer_methods: [],
@@ -667,6 +668,15 @@ describe('localExecutor', () => {
       running: true,
       runtimeInstanceId: 'replacement-runtime',
     })
+    await expect(services.localProjectChatAgentApi!.listEnvironments()).resolves.toMatchObject([
+      {
+        id: 'electron-device',
+        device_key: 'electron-device',
+        name: 'Studio Mac',
+        owner_type: 'user',
+        status: 'online',
+      },
+    ])
   })
 
   test('revokes cached installation identity when the IPC protocol is invalid', async () => {

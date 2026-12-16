@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict'
 import { openIssueSection } from './issue-linked-tasks.mjs'
 
-export async function verifyIssueCreator(
-  control,
-  scope,
-  expectedName,
-  timeoutMs,
-  { expandedProperties = true } = {}
-) {
+export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
   const properties = scope('[data-testid="cloud-todo-more-properties"]')
-  if (expandedProperties) await openIssueSection(control, properties)
-  const creatorRow = '[data-testid="cloud-todo-detail-creator"]'
+  await openIssueSection(control, properties)
   const creator = scope(
-    expandedProperties ? `[data-testid="cloud-todo-current-assignment"] ${creatorRow}` : creatorRow
+    '[data-testid="cloud-todo-current-assignment"] [data-testid="cloud-todo-detail-creator"]'
   )
   await control.command('waitFor', creator, { visible: true, text: expectedName, timeoutMs })
   assert.equal(await control.command('getText', `${creator} .task-detail-rail-key`), '创建人')
@@ -20,7 +13,7 @@ export async function verifyIssueCreator(
     await control.command('getText', `${creator} .task-detail-rail-value-content`),
     expectedName
   )
-  if (expandedProperties) await control.command('clickWhenEnabled', properties, { timeoutMs })
+  await control.command('clickWhenEnabled', properties, { timeoutMs })
 }
 
 export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {

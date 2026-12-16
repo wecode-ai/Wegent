@@ -13,6 +13,7 @@ import {
 } from '@/features/workbench/changeRequestStatus'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
 import type {
   ModelSelectionConfig,
   RuntimeGoal,
@@ -129,6 +130,7 @@ export interface CloudTodoBoardTaskBinding {
 }
 
 interface CloudTodoBoardCardProps {
+  className?: string
   metadata?: ReactNode
   childrenAction?: ReactNode
   statusNames?: Record<string, string>
@@ -169,6 +171,7 @@ interface CloudTodoBoardCardProps {
 }
 
 export function CloudTodoBoardCard({
+  className,
   metadata,
   childrenAction,
   statusNames,
@@ -296,7 +299,7 @@ export function CloudTodoBoardCard({
           : null
       }
       dragEnabled={editable && !dragDisabled}
-      cardClassName="group/cloud-todo-card"
+      cardClassName={cn('group/cloud-todo-card', className)}
       onOpen={onClick}
       summary={
         item.can_view_detail !== false && item.badges?.length ? (
