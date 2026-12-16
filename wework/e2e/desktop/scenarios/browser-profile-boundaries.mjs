@@ -229,17 +229,18 @@ export async function verifyBrowserBoundariesAndBookmarks({
   })
 
   // Navigate Back: if Chromium restored the draft from BFCache, dirty-form protection must still hold.
+  // Verify via browser_tab rather than BROWSER_INPUT because closing the bookmark dialog returns focus to the address bar.
   const secondTabState = await run('browser_tab', { tabId: bmTab.tabId })
   await run('browser_back', {
     tabId: bmTab.tabId,
     documentId: secondTabState.documentId,
     timeoutMs: 8_000,
   })
-  await waitForInputValue(
-    control,
-    bookmarkUrlA,
-    timeoutMs,
-    'Temporary bookmark tab did not navigate back to first page'
+  await waitForValue(
+    () => run('browser_tab', { tabId: bmTab.tabId }),
+    tab => tab?.url === bookmarkUrlA && !tab.loading,
+    'Temporary bookmark tab did not navigate back to first page',
+    timeoutMs
   )
   const backInspect = await run('browser_inspect', { tabId: bmTab.tabId, interactiveOnly: true })
   const restoredField = backInspect.nodes.find(
