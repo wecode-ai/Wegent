@@ -102,7 +102,12 @@ async function startProviderDevice(environment, request, token) {
   )
 }
 
-async function choosePersonalModel(control, { click, wait, capture }, owner) {
+export async function choosePersonalModel(
+  control,
+  { click, wait, capture },
+  owner,
+  prefix = 'recipient'
+) {
   // The sharing story creates a personal and a group model with identical names.
   const name = 'review-model-' + process.pid
   const id = JSON.stringify(['codex', 'cloud', 'user', 'default', owner, name])
@@ -114,13 +119,14 @@ async function choosePersonalModel(control, { click, wait, capture }, owner) {
     await click(control, 'model-advanced-toggle')
   await wait(control, option, {})
   await control.command('scrollIntoView', option)
-  await capture('recipient-personal-model-options')
+  await capture(prefix + '-personal-model-options')
   await control.command('clickWhenEnabled', option, { visible: true })
   await wait(control, option + '[aria-checked="true"]', { visible: true })
   await control.command('press', 'body', { key: 'Escape' })
   await wait(control, menu, { visible: false })
   await wait(control, byId('issue-run-model'), { visible: true, text: name })
-  await capture('recipient-personal-model-selected')
+  await capture(prefix + '-personal-model-selected')
+  return name
 }
 
 // Repeat in one composer, then re-open the same Issue after each permission change.

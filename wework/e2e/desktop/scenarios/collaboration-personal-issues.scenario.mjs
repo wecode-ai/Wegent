@@ -800,6 +800,8 @@ export function createDesktopScenario({
         selectedProjectIssues.items.some(item => item.title === `Project selection ${process.pid}`)
       )
       await verifyAgentLedIssue(control, agent, project, appDevice, {
+        owner: owner.id,
+        capture: steps.capture,
         request,
         navigate,
         click,

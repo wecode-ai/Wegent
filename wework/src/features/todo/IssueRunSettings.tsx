@@ -51,12 +51,24 @@ function useIssueRun(
     policySource.getSnapshot
   )
   const environment = policy.data?.environment
-  const model = policy.data?.model
+  const defaults =
+    kind === 'agent' && projectDevice === undefined && !policy.data?.offers
+      ? policy.data
+      : undefined
+  const model = defaults ? undefined : policy.data?.model
   const routingPending = Boolean(team && (policy.status === 'idle' || policy.status === 'loading'))
   const fallback = state.user?.preferences?.default_execution_target || local
   const target = useMemo(
-    () => resolveIssueRunTarget(state.devices ?? [], environment, draft, projectDevice, fallback),
-    [state.devices, environment, draft, projectDevice, fallback]
+    () =>
+      resolveIssueRunTarget(
+        state.devices ?? [],
+        environment,
+        draft,
+        projectDevice,
+        fallback,
+        defaults
+      ),
+    [state.devices, environment, draft, projectDevice, fallback, defaults]
   )
   const routingProblem = routingPending
     ? undefined
@@ -72,6 +84,7 @@ function useIssueRun(
     enabled: true,
     version: 0,
     prompt: '',
+    model: target.defaultModel,
     ...target.draft,
     // Keep the device catalog subscribed while rechecking a known policy.
     executionDeviceId: (pending && !policy.data) || error ? '' : (target.deviceId ?? ''),
