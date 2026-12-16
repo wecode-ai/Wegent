@@ -35,10 +35,8 @@ use crate::background_jobs::project::notifications;
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
 use crate::loop_item_pages::PageIssue;
 use crate::loop_tasks::{assignment_repository, assignments, loop_repository::LoopItemRepository};
-use crate::socketio::device_lifecycle::publish_room_event;
-use crate::socketio::device_runtime_event::{
-    PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
-};
+use crate::socketio::device_lifecycle::publish_project_chat_created_event;
+use crate::socketio::device_runtime_event::project_chat_room;
 use crate::socketio::runtime::SocketRuntime;
 use crate::state::AppState;
 
@@ -937,14 +935,7 @@ async fn emit_created(state: &AppState, runtime: &Arc<SocketRuntime>, view: &Val
     {
         tracing::warn!(%error, room, "project chat local delivery failed");
     }
-    publish_room_event(
-        state,
-        PROJECT_CHAT_CREATED_EVENT,
-        &shared,
-        RUNTIME_NAMESPACE,
-        &room,
-    )
-    .await;
+    publish_project_chat_created_event(state, &shared, &room).await;
 }
 
 /// A required bounded identifier field.

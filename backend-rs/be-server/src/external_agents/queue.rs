@@ -17,7 +17,6 @@ use crate::background_jobs::project::{
     store::{self, DATABASE_NOW_SQL},
 };
 use crate::http_compat::FastApiError;
-use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::device_runtime_event::{
     PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
 };
@@ -295,14 +294,8 @@ async fn publish(state: &AppState, row_id: i64) {
             &view,
         )
         .await;
-        publish_room_event(
-            state,
-            PROJECT_CHAT_CREATED_EVENT,
-            &view,
-            RUNTIME_NAMESPACE,
-            &room,
-        )
-        .await;
+        crate::socketio::device_lifecycle::publish_project_chat_created_event(state, &view, &room)
+            .await;
     }
 }
 

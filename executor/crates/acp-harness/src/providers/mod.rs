@@ -4,6 +4,7 @@
 mod antigravity;
 
 use crate::models::Models;
+use crate::modes::SessionModes;
 use serde_json::Value;
 
 pub use antigravity::{
@@ -44,10 +45,10 @@ impl SessionProfile {
         matches!(self, Self::Antigravity)
     }
 
-    pub(crate) fn supports_auto_review(self, capabilities: &Value, metadata: &Value) -> bool {
+    pub(crate) fn supports_auto_review(self, capabilities: &Value, modes: &SessionModes) -> bool {
         match self {
             Self::Standard => false,
-            Self::Antigravity => antigravity::supports_auto_review(capabilities, metadata),
+            Self::Antigravity => antigravity::supports_auto_review(capabilities, modes),
         }
     }
 
@@ -55,14 +56,14 @@ impl SessionProfile {
         self,
         requested: ApprovalMode,
         capabilities: &Value,
-        metadata: &Value,
+        modes: &SessionModes,
     ) -> Option<&'static str> {
         match self {
             Self::Standard => None,
             Self::Antigravity => Some(antigravity::approval_mode_id(
                 requested,
                 capabilities,
-                metadata,
+                modes,
             )),
         }
     }

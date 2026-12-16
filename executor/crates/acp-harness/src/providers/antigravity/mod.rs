@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{ApprovalMetadata, ApprovalMode, SessionProfile};
 use crate::models::{select_config, Choices, Models};
+use crate::modes::SessionModes;
 use crate::Launch;
 
 pub use login::AntigravityLogin;
@@ -61,9 +62,9 @@ pub(super) fn models(metadata: &Value) -> Models {
     }
 }
 
-pub(super) fn supports_auto_review(capabilities: &Value, metadata: &Value) -> bool {
-    if has_advertised_modes(metadata) {
-        return has_mode(metadata, "auto");
+pub(super) fn supports_auto_review(capabilities: &Value, modes: &SessionModes) -> bool {
+    if modes.has_advertised_modes() {
+        return modes.has_mode("auto");
     }
     capabilities
         .pointer("/_meta/antigravity/autoReview")
@@ -74,13 +75,13 @@ pub(super) fn supports_auto_review(capabilities: &Value, metadata: &Value) -> bo
 pub(super) fn approval_mode_id(
     requested: ApprovalMode,
     capabilities: &Value,
-    metadata: &Value,
+    modes: &SessionModes,
 ) -> &'static str {
     match requested {
         ApprovalMode::Default => "default",
         ApprovalMode::WorkspaceEdits => "accept-edits",
         ApprovalMode::AutoReview => {
-            if supports_auto_review(capabilities, metadata) {
+            if supports_auto_review(capabilities, modes) {
                 "auto"
             } else {
                 "accept-edits"
@@ -112,32 +113,4 @@ pub(super) fn approval_metadata(params: &Value) -> Option<ApprovalMetadata> {
             .and_then(Value::as_str)
             .map(str::to_owned),
     })
-}
-
-fn has_advertised_modes(metadata: &Value) -> bool {
-    metadata["modes"]["availableModes"]
-        .as_array()
-        .is_some_and(|modes| !modes.is_empty())
-        || select_config(metadata, "mode")
-            .and_then(|option| option["options"].as_array())
-            .is_some_and(|options| !options.is_empty())
-}
-
-fn has_mode(metadata: &Value, mode_id: &str) -> bool {
-    if metadata["modes"]["availableModes"]
-        .as_array()
-        .is_some_and(|modes| modes.iter().any(|mode| mode["id"] == mode_id))
-    {
-        return true;
-    }
-    select_config(metadata, "mode")
-        .and_then(|option| option["options"].as_array())
-        .is_some_and(|options| {
-            options.iter().any(|option| {
-                option["value"] == mode_id
-                    || option["options"]
-                        .as_array()
-                        .is_some_and(|group| group.iter().any(|entry| entry["value"] == mode_id))
-            })
-        })
 }

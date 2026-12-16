@@ -20,10 +20,8 @@ use brz_mysql::MysqlTransaction as _;
 use brz_socket_io::ClientError;
 use serde_json::{Value, json};
 
-use crate::socketio::device_lifecycle::publish_room_event;
-use crate::socketio::device_runtime_event::{
-    PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
-};
+use crate::socketio::device_lifecycle::publish_project_chat_created_event;
+use crate::socketio::device_runtime_event::project_chat_room;
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_projection::{self, RuntimeIdentity};
 use crate::socketio::session::SessionSnapshot;
@@ -373,14 +371,7 @@ async fn emit_project_message(state: &AppState, runtime: &Arc<SocketRuntime>, me
     {
         tracing::warn!(%error, room, "project chat terminal local delivery failed");
     }
-    publish_room_event(
-        state,
-        PROJECT_CHAT_CREATED_EVENT,
-        message,
-        RUNTIME_NAMESPACE,
-        &room,
-    )
-    .await;
+    publish_project_chat_created_event(state, message, &room).await;
 }
 
 /// `_normalize_runtime_task_status`.

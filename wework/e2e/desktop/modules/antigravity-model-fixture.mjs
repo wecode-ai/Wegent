@@ -93,6 +93,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
   const toolResults = new Set()
   const reviewDecisions = new Set()
   let shellCallCount = 0
+  let lastBypassCommandRisky = false
   return {
     requests,
     set desktopUrl(url) {
@@ -124,8 +125,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
       }
       const messages = body.messages ?? []
       if (body.tools?.some(tool => tool.function?.name === 'submit_verdict')) {
-        const transcript = messages.map(promptText).join('\n')
-        const risky = transcript.includes('antigravity-ai-risky-')
+        const risky = lastBypassCommandRisky
         reviewDecisions.add(risky ? 'escalate' : 'approve')
         writeTool(response, body, 'call_wework_review_verdict', 'submit_verdict', {
           reversible: !risky,
@@ -208,9 +208,10 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
         if (toolResult?.tool_call_id?.startsWith('call_wework_shell')) toolResults.add(marker)
       }
       if (command && !toolResult && body.tools?.length) {
+        const riskyBypass = Boolean(marker?.startsWith('ANTIGRAVITY_AI_RISKY_'))
         const bypassSandbox =
-          marker?.startsWith('ANTIGRAVITY_AI_RISKY_') ||
-          marker?.startsWith('ANTIGRAVITY_AI_BYPASS_OK_')
+          riskyBypass || Boolean(marker?.startsWith('ANTIGRAVITY_AI_BYPASS_OK_'))
+        if (bypassSandbox) lastBypassCommandRisky = riskyBypass
         writeCompletion(
           response,
           body,

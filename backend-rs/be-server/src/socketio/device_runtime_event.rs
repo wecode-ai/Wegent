@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 use crate::json_compat::{
     python_json_compact, python_json_value, python_str, python_strip, python_truthy,
 };
-use crate::socketio::device_lifecycle::publish_room_event;
+use crate::socketio::device_lifecycle::{publish_project_chat_created_event, publish_room_event};
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_projection::{self, Projected, RuntimeIdentity};
 use crate::state::AppState;
@@ -228,23 +228,102 @@ pub(super) async fn project_event(
     if identity.is_private_discussion() {
         return Ok(false);
     }
+    let may_record = may_record_unbound(&identity);
+    let is_terminal =
+        runtime_projection::has_terminal_status(identity.event_name, identity.payload);
+    let redis = state.unbound_projection_redis();
     let unbound_cache = &state.unbound_projection_cache;
-    if can_skip_when_unbound(&identity)
-        && unbound_cache.is_unbound(user_id, device_id, &identity.runtime_task_id)
-    {
-        return Ok(false);
-    }
-    let observed_epoch = unbound_cache.snapshot_epoch(&identity.runtime_task_id);
+    let known_bound = unbound_cache.is_known_bound(user_id, device_id, &identity.runtime_task_id);
+    let mut redis_errored = false;
+    let mut was_bound_marker = false;
+    let (redis_epoch, local_epoch) = if let Some(redis) = redis {
+        let lookup_epoch = if known_bound {
+            // Fast path for bound streaming turns: 0 Redis RTTs per delta.
+            None
+        } else if can_skip_when_unbound(&identity) {
+            match super::device_unbound_projection_cache::redis_lookup(
+                redis,
+                user_id,
+                device_id,
+                &identity.runtime_task_id,
+            )
+            .await
+            {
+                super::device_unbound_projection_cache::RedisUnboundLookup::UnboundHit => {
+                    return Ok(false);
+                }
+                super::device_unbound_projection_cache::RedisUnboundLookup::BoundMarker => {
+                    was_bound_marker = true;
+                    None
+                }
+                super::device_unbound_projection_cache::RedisUnboundLookup::Miss(epoch) => epoch,
+                super::device_unbound_projection_cache::RedisUnboundLookup::Error => {
+                    redis_errored = true;
+                    None
+                }
+            }
+        } else if may_record {
+            super::device_unbound_projection_cache::redis_snapshot_epoch(
+                redis,
+                &identity.runtime_task_id,
+            )
+            .await
+        } else {
+            None
+        };
+        (lookup_epoch, 0)
+    } else {
+        if !known_bound
+            && can_skip_when_unbound(&identity)
+            && unbound_cache.is_unbound(user_id, device_id, &identity.runtime_task_id)
+        {
+            return Ok(false);
+        }
+        (
+            None,
+            unbound_cache.snapshot_epoch(&identity.runtime_task_id),
+        )
+    };
     let result = runtime_projection::project(state, runtime, user_id, device_id, &identity).await?;
-    if result.unbound {
-        if may_record_unbound(&identity) {
+    if is_terminal {
+        unbound_cache.clear_known_bound(&identity.runtime_task_id);
+    } else if !result.unbound {
+        unbound_cache.mark_known_bound(user_id, device_id, &identity.runtime_task_id);
+    }
+    if let Some(redis) = redis {
+        if result.unbound {
+            if may_record {
+                super::device_unbound_projection_cache::redis_record_unbound_if_fresh(
+                    redis,
+                    user_id,
+                    device_id,
+                    &identity.runtime_task_id,
+                    redis_epoch.as_deref(),
+                )
+                .await;
+            } else if is_terminal {
+                super::device_unbound_projection_cache::redis_clear_unbound(
+                    redis,
+                    &identity.runtime_task_id,
+                )
+                .await;
+            }
+        } else if !known_bound && !was_bound_marker && !redis_errored && !is_terminal {
+            let _ = super::device_unbound_projection_cache::redis_mark_bound_once(
+                redis,
+                &identity.runtime_task_id,
+            )
+            .await;
+        }
+    } else if result.unbound {
+        if may_record {
             unbound_cache.record_unbound_if_fresh(
                 user_id,
                 device_id,
                 &identity.runtime_task_id,
-                observed_epoch,
+                local_epoch,
             );
-        } else if runtime_projection::has_terminal_status(identity.event_name, identity.payload) {
+        } else if is_terminal {
             unbound_cache.evict(user_id, device_id, &identity.runtime_task_id);
         }
     } else {
@@ -336,11 +415,6 @@ pub(super) async fn emit_project_chat(
         .unwrap_or_default();
     let task_id = message.get("taskId").and_then(Value::as_str);
     let room = project_chat_room(project_id, task_id);
-    let event = if projected.delta {
-        PROJECT_CHAT_AGENT_CHUNK_EVENT
-    } else {
-        PROJECT_CHAT_CREATED_EVENT
-    };
     if let Err(error) = runtime
         .emitters()
         .project_chat_message(&room, projected.delta, message)
@@ -348,7 +422,18 @@ pub(super) async fn emit_project_chat(
     {
         tracing::warn!(%error, room, "project chat local delivery failed");
     }
-    publish_room_event(state, event, message, RUNTIME_NAMESPACE, &room).await;
+    if projected.delta {
+        publish_room_event(
+            state,
+            PROJECT_CHAT_AGENT_CHUNK_EVENT,
+            message,
+            RUNTIME_NAMESPACE,
+            &room,
+        )
+        .await;
+    } else {
+        publish_project_chat_created_event(state, message, &room).await;
+    }
 }
 
 /// `publish_runtime_event`: the Task-addressed live channel publish.

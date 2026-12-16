@@ -12,7 +12,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 use crate::socketio::project_chat_messages::{database_timestamp, shared_message_payload};
-use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
+use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message_with_unbound_cache_handled};
 
 pub(crate) use wegent_project_coordination::project_chat_message::Message;
 
@@ -273,6 +273,19 @@ pub(crate) async fn complete<M: Mysql, R: Redis>(
         Ok(Some(message))
     }).await?;
     if let Some(message) = message {
+        if !message.runtime_task_id.trim().is_empty()
+            && let Err(error) = crate::socketio::device_unbound_projection_cache::redis_mark_bound(
+                redis,
+                &message.runtime_task_id,
+            )
+            .await
+        {
+            tracing::warn!(
+                %error,
+                task_id = message.runtime_task_id,
+                "project activity start bound tombstone write failed"
+            );
+        }
         if let Err(error) = publish(redis, &message).await {
             tracing::error!(message_id=%message.message_id, %error, "project activity notification failed after commit");
         }
@@ -315,6 +328,19 @@ pub(crate) async fn started<M: Mysql, R: Redis>(
         Ok(Some(message))
     }).await?;
     if let Some(message) = message {
+        if !message.runtime_task_id.trim().is_empty()
+            && let Err(error) = crate::socketio::device_unbound_projection_cache::redis_mark_bound(
+                redis,
+                &message.runtime_task_id,
+            )
+            .await
+        {
+            tracing::warn!(
+                %error,
+                task_id = message.runtime_task_id,
+                "project activity start bound tombstone write failed"
+            );
+        }
         if let Err(error) = publish(redis, &message).await {
             tracing::error!(%error,"project activity start notification failed after commit");
         }
@@ -383,7 +409,7 @@ pub(crate) async fn publish<R: Redis>(redis: &R, message: &Message) -> Result<()
         )
     };
     let data = serde_json::to_string(&json!([shared_message_payload(&message.view())]))?;
-    let payload = emit_message(
+    let payload = emit_message_with_unbound_cache_handled(
         "wework:project_chat:message:created",
         &data,
         "/wework-runtime",

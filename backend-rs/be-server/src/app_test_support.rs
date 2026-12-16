@@ -27,6 +27,13 @@ pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTabl
 }
 
 pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
+    app_with_redis(mysql, None)
+}
+
+pub(crate) fn app_with_redis(
+    mysql: brz_mysql::MysqlService,
+    redis: Option<brz_redis::RedisService>,
+) -> Arc<AppState> {
     let auth = config::AuthConfig {
         jwt_key: "attachment-contract-test-key".into(),
         legacy_jwt_keys: vec![],
@@ -76,7 +83,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         },
         mysql,
         admin_password_setup_required_at_startup: None,
-        redis: None,
+        redis,
         socketio_redis: None,
         celery: crate::celery_broker::CeleryBroker::new(None, None),
         socketio_rpc: None,

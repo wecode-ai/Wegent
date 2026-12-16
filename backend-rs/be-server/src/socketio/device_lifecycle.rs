@@ -132,6 +132,34 @@ pub async fn publish_room_event(
         .await;
 }
 
+/// Publishes a Rust-originated `PROJECT_CHAT_CREATED_EVENT` tagged so peer
+/// replicas do not flush unrelated unbound-projection cache entries as if it
+/// were an untagged legacy Python binding broadcast.
+pub async fn publish_project_chat_created_event(state: &AppState, payload: &Value, room: &str) {
+    let Some(redis) = state.redis.as_ref() else {
+        return;
+    };
+    use brz_redis::Redis as _;
+    let data =
+        wegent_python_compat::json_compat::python_json_value(&Value::Array(vec![payload.clone()]));
+    let message = crate::socketio_emit::emit_message_with_unbound_cache_handled(
+        super::device_runtime_event::PROJECT_CHAT_CREATED_EVENT,
+        &data,
+        super::device_runtime_event::RUNTIME_NAMESPACE,
+        room,
+    );
+    if let Err(error) = redis
+        .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
+        .await
+    {
+        tracing::error!(
+            %error,
+            room,
+            "Socket.IO project chat created adapter publish failed"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

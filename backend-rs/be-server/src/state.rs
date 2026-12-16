@@ -175,29 +175,36 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn unbound_projection_redis(&self) -> Option<&brz_redis::RedisService> {
+        self.redis.as_ref().or(self.socketio_redis.as_ref())
+    }
+
     pub(crate) async fn invalidate_unbound_projection(&self, runtime_task_id: &str) {
         let task_id = runtime_task_id.trim();
         if task_id.is_empty() {
             return;
         }
         self.unbound_projection_cache.invalidate(task_id);
-        let Some(redis) = self.socketio_redis.as_ref().or(self.redis.as_ref()) else {
+        let Some(primary) = self.unbound_projection_redis() else {
             return;
         };
-        use brz_redis::Redis as _;
-        let message = serde_json::json!({
-            "method": crate::socketio::device_unbound_projection_cache::UNBOUND_PROJECTION_INVALIDATE_METHOD,
-            "host_id": crate::socketio_emit::host_id(),
-            "task_id": task_id,
-        });
-        if redis
-            .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message.to_string())
-            .await
-            .is_err()
+        if let Err(error) =
+            crate::socketio::device_unbound_projection_cache::redis_mark_bound(primary, task_id)
+                .await
         {
+            if let (Some(_), Some(secondary)) = (self.redis.as_ref(), self.socketio_redis.as_ref())
+                && crate::socketio::device_unbound_projection_cache::redis_mark_bound(
+                    secondary, task_id,
+                )
+                .await
+                .is_ok()
+            {
+                return;
+            }
             tracing::warn!(
+                %error,
                 task_id,
-                "Cross-replica unbound projection cache invalidation publish failed"
+                "Cross-replica unbound projection tombstone write failed"
             );
         }
     }

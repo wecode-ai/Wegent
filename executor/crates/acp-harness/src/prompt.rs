@@ -141,7 +141,7 @@ async fn handle_frame(
                 session.metadata["availableCommands"] = update["availableCommands"].clone();
             } else if update["sessionUpdate"] == "current_mode_update" {
                 if let Some(mode_id) = update["currentModeId"].as_str() {
-                    session.metadata["modes"]["currentModeId"] = json!(mode_id);
+                    session.set_current_mode(mode_id);
                 }
             }
             emit(Event::Update(update));

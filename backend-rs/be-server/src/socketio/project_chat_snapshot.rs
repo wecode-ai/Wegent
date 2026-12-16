@@ -974,14 +974,7 @@ pub(crate) async fn handle(
         {
             tracing::warn!(%error, room, "project chat snapshot local delivery failed");
         }
-        super::device_lifecycle::publish_room_event(
-            state,
-            super::device_runtime_event::PROJECT_CHAT_CREATED_EVENT,
-            message,
-            super::device_runtime_event::RUNTIME_NAMESPACE,
-            &room,
-        )
-        .await;
+        super::device_lifecycle::publish_project_chat_created_event(state, message, &room).await;
     }
     for item_id in &reconciled.changed_items {
         publish_item_change(state, runtime, item_id, 0).await;

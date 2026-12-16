@@ -32,6 +32,7 @@ pub fn host_id() -> &'static str {
 
 enum Origin<'a> {
     Server,
+    ServerUnboundCacheHandled,
     LocalDispatch,
     WriteOnly(&'a str),
 }
@@ -61,6 +62,26 @@ pub fn emit_from_writer(
 /// constructed). `data` is the JSON array of positional arguments.
 pub fn emit_message(event: &str, data: &str, namespace: &str, room: &str) -> String {
     emit_message_with_callback(event, data, namespace, room, None)
+}
+
+/// `AsyncPubSubManager.emit` for a Rust-originated `PROJECT_CHAT_CREATED_EVENT`
+/// whose unbound-projection cache invalidation has already been handled
+/// synchronously in Redis (or whose update did not change any binding).
+pub fn emit_message_with_unbound_cache_handled(
+    event: &str,
+    data: &str,
+    namespace: &str,
+    room: &str,
+) -> String {
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        "null",
+        "null",
+        Origin::ServerUnboundCacheHandled,
+    )
 }
 
 /// `AsyncPubSubManager.emit` with the optional RPC callback identity that
@@ -146,6 +167,7 @@ fn emit_message_envelope(
 ) -> String {
     let (sender, dispatch) = match origin {
         Origin::Server => (host_id(), ""),
+        Origin::ServerUnboundCacheHandled => (host_id(), ", \"unbound_cache_handled\": true"),
         Origin::LocalDispatch => (host_id(), ", \"local_dispatch\": true"),
         Origin::WriteOnly(writer_id) => (writer_id, ""),
     };
@@ -272,5 +294,20 @@ mod tests {
              \"data\": [{\"mode\": \"replace\"}], \"binary\": false, \
              \"namespace\": \"/local-executor\", "
         ));
+    }
+
+    #[test]
+    fn unbound_cache_handled_emit_marks_envelope_without_breaking_shape() {
+        let message = emit_message_with_unbound_cache_handled(
+            "wework:project_chat:message:created",
+            "[{\"id\": \"m1\"}]",
+            "/wework-runtime",
+            "project_chat:p1",
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&message).expect("valid JSON");
+        assert_eq!(parsed["method"], "emit");
+        assert_eq!(parsed["event"], "wework:project_chat:message:created");
+        assert_eq!(parsed["unbound_cache_handled"], true);
+        assert_eq!(parsed["host_id"], host_id());
     }
 }

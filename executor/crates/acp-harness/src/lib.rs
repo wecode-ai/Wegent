@@ -5,6 +5,7 @@
 //! ACP v1 client for Executor-owned Harness processes.
 
 mod models;
+mod modes;
 mod prompt;
 
 mod providers;
@@ -22,8 +23,9 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::{sync::mpsc, time::timeout};
 
-use models::{config_options, select_config, Models};
+use models::{config_options, Models};
 pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
+use modes::SessionModes;
 use providers::SessionProfile;
 use transport::Transport;
 
@@ -283,6 +285,7 @@ pub struct AcpSession {
     initialization: Value,
     metadata: Value,
     models: Models,
+    modes: SessionModes,
     profile: SessionProfile,
     session_id: String,
     live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
@@ -359,6 +362,7 @@ impl AcpSession {
             .to_owned();
         apply_setup_updates(&mut metadata, updates, &session_id);
         let models = launch.profile.models(&metadata);
+        let modes = SessionModes::from_metadata(&metadata);
         Ok(Self {
             live_mcp: resume_method(capabilities)
                 .is_none()
@@ -367,6 +371,7 @@ impl AcpSession {
             initialization,
             metadata,
             models,
+            modes,
             profile: launch.profile,
             session_id,
             next_permission_id: 0,
@@ -410,7 +415,7 @@ impl AcpSession {
 
     pub fn supports_auto_review(&self) -> bool {
         self.profile
-            .supports_auto_review(self.agent_capabilities(), &self.metadata)
+            .supports_auto_review(self.agent_capabilities(), &self.modes)
     }
 
     /// Translate a Wework approval mode into the provider's native ACP session mode.
@@ -420,21 +425,32 @@ impl AcpSession {
         }
         let Some(target) =
             self.profile
-                .approval_mode_id(mode, self.agent_capabilities(), &self.metadata)
+                .approval_mode_id(mode, self.agent_capabilities(), &self.modes)
         else {
             return Ok(());
         };
-        if current_mode_id(&self.metadata) == Some(target) {
+        if self.modes.current_mode_id() == Some(target) {
             return Ok(());
         }
-        let params = json!({"sessionId": self.session_id, "modeId": target});
-        if let Err(error) =
-            complete_request(&mut self.transport, "session/set_mode", params, |_| {}).await
-        {
-            self.close();
-            return Err(error);
+        let (method, mut params) = self.modes.select_request(target);
+        params["sessionId"] = json!(self.session_id);
+        let response = match complete_request(&mut self.transport, method, params, |_| {}).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.close();
+                return Err(error);
+            }
+        };
+        if method == "session/set_config_option" {
+            if let Some(options) = config_options(&response) {
+                self.refresh_config_options(options.clone());
+            } else {
+                self.modes.set_config_current_mode(target);
+            }
+        } else {
+            self.metadata["modes"]["currentModeId"] = json!(target);
+            self.modes.set_current_mode(target);
         }
-        self.metadata["modes"]["currentModeId"] = json!(target);
         Ok(())
     }
 
@@ -498,6 +514,12 @@ impl AcpSession {
         }
         self.metadata["configOptions"] = options;
         self.models = self.profile.models(&self.metadata);
+        self.modes.refresh_config(&self.metadata);
+    }
+
+    fn set_current_mode(&mut self, mode_id: &str) {
+        self.metadata["modes"]["currentModeId"] = json!(mode_id);
+        self.modes.set_current_mode(mode_id);
     }
 }
 
@@ -583,20 +605,6 @@ fn response(method: &'static str, mut frame: Value) -> Result<Value, AcpError> {
         .as_object_mut()
         .and_then(|frame| frame.remove("result"))
         .ok_or(AcpError::InvalidResponse("missing result"))
-}
-
-fn current_mode_id(metadata: &Value) -> Option<&str> {
-    metadata["modes"]["currentModeId"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            select_config(metadata, "mode").and_then(|option| {
-                option["currentValue"]
-                    .as_str()
-                    .or_else(|| option["current_value"].as_str())
-                    .filter(|value| !value.is_empty())
-            })
-        })
 }
 
 fn remember_setup_update(updates: &mut Value, mut params: Value) {

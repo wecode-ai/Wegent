@@ -733,7 +733,7 @@ fn dispatch(
             return;
         }
         Some("callback") => {}
-        Some("emit" | "unbound_projection_invalidate") => {
+        Some("emit") => {
             if let Ok(sink) = emit_sink.lock()
                 && let Some(sink) = sink.as_ref()
             {

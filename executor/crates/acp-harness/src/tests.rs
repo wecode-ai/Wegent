@@ -433,16 +433,20 @@ fn approval_adapter_resolves_modes_and_extracts_antigravity_auto_review_metadata
             }]
         }]
     });
+    let with_auto = SessionModes::from_metadata(&with_auto);
+    let without_auto = SessionModes::from_metadata(&without_auto);
+    let grouped_config = SessionModes::from_metadata(&grouped_config);
+    let empty_modes = SessionModes::from_metadata(&json!({}));
     let auto_cap = json!({"_meta": {"antigravity": {"autoReview": true}}});
 
     assert!(SessionProfile::Antigravity.supports_auto_review(&Value::Null, &with_auto));
     assert!(!SessionProfile::Antigravity.supports_auto_review(&auto_cap, &without_auto));
     assert!(SessionProfile::Antigravity.supports_auto_review(&Value::Null, &grouped_config));
     // Empty resume metadata falls back to advertised initialize capability.
-    assert!(SessionProfile::Antigravity.supports_auto_review(&auto_cap, &json!({})));
-    assert!(!SessionProfile::Antigravity.supports_auto_review(&Value::Null, &json!({})));
+    assert!(SessionProfile::Antigravity.supports_auto_review(&auto_cap, &empty_modes));
+    assert!(!SessionProfile::Antigravity.supports_auto_review(&Value::Null, &empty_modes));
     assert!(!SessionProfile::Standard.supports_auto_review(&auto_cap, &with_auto));
-    assert_eq!(current_mode_id(&grouped_config), Some("auto"));
+    assert_eq!(grouped_config.current_mode_id(), Some("auto"));
 
     assert_eq!(
         SessionProfile::Antigravity.approval_mode_id(
@@ -480,7 +484,7 @@ fn approval_adapter_resolves_modes_and_extracts_antigravity_auto_review_metadata
         SessionProfile::Antigravity.approval_mode_id(
             ApprovalMode::AutoReview,
             &auto_cap,
-            &json!({})
+            &empty_modes
         ),
         Some("auto")
     );
@@ -627,4 +631,70 @@ echo '{"jsonrpc":"2.0","id":2,"result":{}}'
         resumed.session_metadata()["modes"]["currentModeId"],
         "accept-edits"
     );
+
+    // 3. When "auto" is advertised only via configOptions (category: "mode"),
+    // configure_approval_mode must send session/set_config_option instead of session/set_mode.
+    let config_option_script = r#"
+expect() {
+    IFS= read -r line || exit 10
+    case "$line" in
+        *"$1"*) ;;
+        *) exit 11 ;;
+    esac
+}
+expect '"method":"initialize"'
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+expect '"method":"session/new"'
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"agy-cfg","configOptions":[{"id":"approval_mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
+expect '"method":"session/set_config_option"'
+echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"approval_mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'
+"#;
+    let mut cfg_launch = Launch::antigravity("/bin/sh".into(), std::env::current_dir().unwrap());
+    cfg_launch.args = vec!["-c".into(), config_option_script.into()];
+    let mut cfg_session = AcpSession::launch(&cfg_launch, None).await.unwrap();
+    assert!(cfg_session.supports_auto_review());
+    cfg_session
+        .configure_approval_mode(ApprovalMode::AutoReview)
+        .await
+        .unwrap();
+    // Repeated call with refreshed configOptions currentValue == "auto" sends no second RPC.
+    cfg_session
+        .configure_approval_mode(ApprovalMode::AutoReview)
+        .await
+        .unwrap();
+    assert_eq!(cfg_session.modes.current_mode_id(), Some("auto"));
+
+    // 4. When both modes and configOptions are present, upgrading to "auto" via
+    // session/set_config_option must update current_mode so reverting to Default
+    // is NOT skipped.
+    let hybrid_script = r#"
+expect() {
+    IFS= read -r line || exit 10
+    case "$line" in
+        *"$1"*) ;;
+        *) exit 11 ;;
+    esac
+}
+expect '"method":"initialize"'
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+expect '"method":"session/new"'
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"agy-hybrid","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"}]},"configOptions":[{"id":"approval_mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"accept-edits"},{"value":"auto"}]}]}}'
+expect '"method":"session/set_config_option"'
+echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"approval_mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"default"},{"value":"accept-edits"},{"value":"auto"}]}]}}'
+expect '"method":"session/set_mode"'
+echo '{"jsonrpc":"2.0","id":3,"result":{}}'
+"#;
+    let mut hybrid_launch = Launch::antigravity("/bin/sh".into(), std::env::current_dir().unwrap());
+    hybrid_launch.args = vec!["-c".into(), hybrid_script.into()];
+    let mut hybrid = AcpSession::launch(&hybrid_launch, None).await.unwrap();
+    hybrid
+        .configure_approval_mode(ApprovalMode::AutoReview)
+        .await
+        .unwrap();
+    assert_eq!(hybrid.modes.current_mode_id(), Some("auto"));
+    hybrid
+        .configure_approval_mode(ApprovalMode::Default)
+        .await
+        .unwrap();
+    assert_eq!(hybrid.modes.current_mode_id(), Some("default"));
 }
