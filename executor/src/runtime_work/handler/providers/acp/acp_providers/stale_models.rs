@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, Condvar, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -71,6 +71,7 @@ const FIRST_ALIASES_QUERY: &str = "
 /// (e.g. read-only SQLite store, persistent write lock, or cursor continuation).
 #[derive(Clone, Debug)]
 pub(super) struct StaleAntigravityOverlay {
+    generation: String,
     stale_ids: HashSet<String>,
     first_surviving_model_id: Option<String>,
     promote_first_to_default: bool,
@@ -78,6 +79,10 @@ pub(super) struct StaleAntigravityOverlay {
 }
 
 impl StaleAntigravityOverlay {
+    pub(super) fn generation(&self) -> &str {
+        &self.generation
+    }
+
     pub(super) fn is_stale(&self, model_id: &str) -> bool {
         self.stale_ids.contains(model_id)
     }
@@ -93,6 +98,14 @@ impl StaleAntigravityOverlay {
         self.promote_first_to_default && self.first_surviving_model_id.as_deref() == Some(model_id)
     }
 
+    pub(super) fn promotes_first_to_default(&self) -> bool {
+        self.promote_first_to_default
+    }
+
+    pub(super) fn cleaned_aliases(&self) -> &[String] {
+        &self.cleaned_aliases
+    }
+
     /// Reconciles `is_default` and `provider_model_aliases` on surviving
     /// Antigravity payloads so unhealed index reads match `prune_discovery` +
     /// `AcpProvider::public_models` identically.
@@ -100,13 +113,11 @@ impl StaleAntigravityOverlay {
         if value["provider_instance_id"].as_str() != Some(ANTIGRAVITY_ID) {
             return;
         }
-        let Some(model_id) = value["model_id"].as_str().map(str::to_owned) else {
-            return;
-        };
+        let is_first = self.first_surviving_model_id.as_deref() == value["model_id"].as_str();
         let Some(obj) = value.as_object_mut() else {
             return;
         };
-        if self.first_surviving_model_id.as_deref() == Some(model_id.as_str()) {
+        if is_first {
             if self.promote_first_to_default {
                 obj.insert("is_default".into(), Value::Bool(true));
             }
@@ -121,6 +132,108 @@ impl StaleAntigravityOverlay {
     }
 }
 
+#[derive(Clone)]
+enum FlightOutcome {
+    Clean,
+    Overlay(Arc<StaleAntigravityOverlay>),
+}
+
+struct InFlightCleanup {
+    result: Mutex<Option<FlightOutcome>>,
+    ready: Condvar,
+}
+
+impl InFlightCleanup {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        })
+    }
+
+    fn wait(&self) -> Option<Arc<StaleAntigravityOverlay>> {
+        #[cfg(test)]
+        FLIGHT_COALESCED_WAITERS.fetch_add(1, Ordering::SeqCst);
+
+        let mut guard = self
+            .result
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while guard.is_none() {
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        match guard.as_ref() {
+            Some(FlightOutcome::Overlay(overlay)) => Some(Arc::clone(overlay)),
+            _ => None,
+        }
+    }
+
+    fn publish(&self, outcome: FlightOutcome) {
+        let mut guard = self
+            .result
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(outcome);
+        self.ready.notify_all();
+    }
+}
+
+struct InFlightGuard {
+    path: PathBuf,
+    flight: Arc<InFlightCleanup>,
+    completed: bool,
+}
+
+impl InFlightGuard {
+    fn finish(
+        mut self,
+        outcome: FlightOutcome,
+        next_state: Option<CachedAntigravityState>,
+    ) -> Option<Arc<StaleAntigravityOverlay>> {
+        self.completed = true;
+        self.commit_state(outcome.clone(), next_state);
+        match outcome {
+            FlightOutcome::Clean => None,
+            FlightOutcome::Overlay(overlay) => Some(overlay),
+        }
+    }
+
+    fn commit_state(&self, outcome: FlightOutcome, next_state: Option<CachedAntigravityState>) {
+        {
+            let mut cache = ANTIGRAVITY_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let still_current = matches!(
+                cache.get(&self.path),
+                Some(CachedAntigravityState::InFlight { flight, .. })
+                    if Arc::ptr_eq(flight, &self.flight)
+            );
+            if still_current {
+                match next_state {
+                    Some(state) => {
+                        cache.insert(self.path.clone(), state);
+                    }
+                    None => {
+                        cache.remove(&self.path);
+                    }
+                }
+            }
+        }
+        self.flight.publish(outcome);
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.commit_state(FlightOutcome::Clean, None);
+        }
+    }
+}
+
 enum CachedAntigravityState {
     Clean {
         generation: String,
@@ -129,6 +242,11 @@ enum CachedAntigravityState {
         generation: String,
         overlay: Arc<StaleAntigravityOverlay>,
         retry_after: Instant,
+    },
+    InFlight {
+        generation: String,
+        existing_overlay: Option<Arc<StaleAntigravityOverlay>>,
+        flight: Arc<InFlightCleanup>,
     },
 }
 
@@ -139,38 +257,79 @@ static ANTIGRAVITY_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedAntigravityState
 static DETECTION_RUNS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
 static HEAL_WRITE_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static PRUNE_DISCOVERY_RUNS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static FLIGHT_COALESCED_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+struct TestFlightGate {
+    entered: Mutex<bool>,
+    entered_cv: Condvar,
+    released: Mutex<bool>,
+    released_cv: Condvar,
+}
+
+#[cfg(test)]
+static TEST_FLIGHT_GATE: LazyLock<Mutex<Option<Arc<TestFlightGate>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[cfg(test)]
+fn wait_on_test_flight_gate() {
+    let gate = TEST_FLIGHT_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    let Some(gate) = gate else {
+        return;
+    };
+    {
+        let mut entered = gate
+            .entered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *entered = true;
+        gate.entered_cv.notify_all();
+    }
+    let mut released = gate
+        .released
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while !*released {
+        let (next, timeout) = gate
+            .released_cv
+            .wait_timeout(released, Duration::from_secs(5))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        released = next;
+        if timeout.timed_out() {
+            break;
+        }
+    }
+}
 
 pub(super) fn should_check_provider(provider: Option<&str>) -> bool {
     provider.is_none() || provider == Some(ANTIGRAVITY_ID)
 }
 
-fn insert_cache(path: &Path, state: CachedAntigravityState) {
-    let mut cache = ANTIGRAVITY_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn insert_cache_locked(
+    cache: &mut HashMap<PathBuf, CachedAntigravityState>,
+    path: &Path,
+    state: CachedAntigravityState,
+) {
     if cache.len() >= CLEAN_CACHE_CAPACITY && !cache.contains_key(path) {
-        cache.clear();
+        cache.retain(|_, entry| matches!(entry, CachedAntigravityState::InFlight { .. }));
     }
     cache.insert(path.to_path_buf(), state);
 }
 
 pub(super) fn record_cleaned(path: &Path, generation: String) {
-    insert_cache(path, CachedAntigravityState::Clean { generation });
-}
-
-fn record_deferred_heal(
-    path: &Path,
-    generation: String,
-    overlay: Arc<StaleAntigravityOverlay>,
-    retry_after: Instant,
-) {
-    insert_cache(
+    let mut cache = ANTIGRAVITY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    insert_cache_locked(
+        &mut cache,
         path,
-        CachedAntigravityState::DeferredHeal {
-            generation,
-            overlay,
-            retry_after,
-        },
+        CachedAntigravityState::Clean { generation },
     );
 }
 
@@ -181,32 +340,84 @@ pub(super) fn invalidate_cleaned(path: &Path) {
     cache.remove(path);
 }
 
-enum CacheLookup {
+enum ClaimDecision {
     Clean,
-    Deferred {
-        overlay: Arc<StaleAntigravityOverlay>,
-        retry_due: bool,
+    Deferred(Arc<StaleAntigravityOverlay>),
+    Wait(Arc<InFlightCleanup>),
+    Lead {
+        guard: InFlightGuard,
+        existing_overlay: Option<Arc<StaleAntigravityOverlay>>,
     },
-    Miss,
 }
 
-fn lookup_cache(path: &Path, generation: &str, now: Instant) -> CacheLookup {
-    let cache = ANTIGRAVITY_CACHE
+fn claim_flight(path: &Path, generation: &str, allow_heal: bool, now: Instant) -> ClaimDecision {
+    let mut cache = ANTIGRAVITY_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match cache.get(path) {
         Some(CachedAntigravityState::Clean { generation: cached }) if cached == generation => {
-            CacheLookup::Clean
+            return ClaimDecision::Clean;
         }
         Some(CachedAntigravityState::DeferredHeal {
             generation: cached,
             overlay,
             retry_after,
-        }) if cached == generation => CacheLookup::Deferred {
-            overlay: Arc::clone(overlay),
-            retry_due: now >= *retry_after,
+        }) if cached == generation => {
+            if !allow_heal || now < *retry_after {
+                return ClaimDecision::Deferred(Arc::clone(overlay));
+            }
+            let existing = Arc::clone(overlay);
+            let flight = InFlightCleanup::new();
+            insert_cache_locked(
+                &mut cache,
+                path,
+                CachedAntigravityState::InFlight {
+                    generation: generation.to_owned(),
+                    existing_overlay: Some(Arc::clone(&existing)),
+                    flight: Arc::clone(&flight),
+                },
+            );
+            return ClaimDecision::Lead {
+                guard: InFlightGuard {
+                    path: path.to_path_buf(),
+                    flight,
+                    completed: false,
+                },
+                existing_overlay: Some(existing),
+            };
+        }
+        Some(CachedAntigravityState::InFlight {
+            generation: cached,
+            existing_overlay,
+            flight,
+        }) if cached == generation => {
+            if !allow_heal {
+                if let Some(overlay) = existing_overlay {
+                    return ClaimDecision::Deferred(Arc::clone(overlay));
+                }
+            }
+            return ClaimDecision::Wait(Arc::clone(flight));
+        }
+        _ => {}
+    }
+
+    let flight = InFlightCleanup::new();
+    insert_cache_locked(
+        &mut cache,
+        path,
+        CachedAntigravityState::InFlight {
+            generation: generation.to_owned(),
+            existing_overlay: None,
+            flight: Arc::clone(&flight),
         },
-        _ => CacheLookup::Miss,
+    );
+    ClaimDecision::Lead {
+        guard: InFlightGuard {
+            path: path.to_path_buf(),
+            flight,
+            completed: false,
+        },
+        existing_overlay: None,
     }
 }
 
@@ -227,6 +438,9 @@ pub(super) fn has_stale_models(discovery: &Discovery) -> bool {
 }
 
 pub(super) fn prune_discovery(discovery: &mut Discovery) -> bool {
+    #[cfg(test)]
+    PRUNE_DISCOVERY_RUNS.fetch_add(1, Ordering::SeqCst);
+
     let removed = retain_available_antigravity_models(
         &mut discovery.models,
         |model| &model.id,
@@ -246,71 +460,109 @@ pub(super) fn prune_discovery(discovery: &mut Discovery) -> bool {
 }
 
 /// Read-only O(log n) lookup of stale Antigravity overlay. Reuses the bounded
-/// per-(path, generation) cache so steady-state and deferred-heal reads perform
-/// only a single primary-key lookup without rescanning models.
+/// per-(path, generation) cache and coalesces concurrent cold detections so
+/// steady-state and deferred-heal reads perform only a single PK lookup.
 pub(super) fn detect_stale_antigravity_models(
     db: &Connection,
     path: &Path,
 ) -> Option<Arc<StaleAntigravityOverlay>> {
     let generation = read_antigravity_generation(db)?;
     let now = Instant::now();
-    match lookup_cache(path, &generation, now) {
-        CacheLookup::Clean => None,
-        CacheLookup::Deferred { overlay, .. } => Some(overlay),
-        CacheLookup::Miss => {
-            let overlay = detect_stale_overlay(db, path, &generation)?;
-            // Mark retry_after = now so a subsequent writable query can still attempt
-            // persistence once without re-running detection.
-            record_deferred_heal(path, generation, Arc::clone(&overlay), now);
-            Some(overlay)
+    match claim_flight(path, &generation, false, now) {
+        ClaimDecision::Clean => None,
+        ClaimDecision::Deferred(overlay) => Some(overlay),
+        ClaimDecision::Wait(flight) => flight.wait(),
+        ClaimDecision::Lead { guard, .. } => {
+            #[cfg(test)]
+            wait_on_test_flight_gate();
+
+            match detect_stale_overlay(db, &generation) {
+                DetectResult::Clean => guard.finish(
+                    FlightOutcome::Clean,
+                    Some(CachedAntigravityState::Clean { generation }),
+                ),
+                DetectResult::Uncertain => guard.finish(FlightOutcome::Clean, None),
+                DetectResult::Stale(overlay) => {
+                    // Mark retry_after = now so the next writable query can attempt
+                    // persistence once without re-running detection.
+                    guard.finish(
+                        FlightOutcome::Overlay(Arc::clone(&overlay)),
+                        Some(CachedAntigravityState::DeferredHeal {
+                            generation,
+                            overlay,
+                            retry_after: now,
+                        }),
+                    )
+                }
+            }
         }
     }
 }
 
 /// Ensures stale legacy Antigravity orchestrator models are pruned once per
-/// Antigravity generation. Write failures are isolated and throttled with a
-/// bounded cooldown so persistent write locks or read-only stores do not repeat
-/// detection or write attempts on every query; returns the unified overlay so
-/// callers filter stale rows and normalize aliases/defaults consistently.
+/// Antigravity generation. Concurrent callers for the same `(path, generation)`
+/// coalesce onto a single leader (both on cold detection and on cooldown retry)
+/// to avoid duplicate detection and write-lock contention. Write failures are
+/// isolated with a bounded cooldown and return the unified overlay for callers.
 pub(super) fn ensure_antigravity_clean(
     db: &mut Connection,
     path: &Path,
 ) -> Option<Arc<StaleAntigravityOverlay>> {
     let generation = read_antigravity_generation(db)?;
     let now = Instant::now();
-    let overlay = match lookup_cache(path, &generation, now) {
-        CacheLookup::Clean => return None,
-        CacheLookup::Deferred {
-            overlay,
-            retry_due: false,
-        } => return Some(overlay),
-        CacheLookup::Deferred {
-            overlay,
-            retry_due: true,
-        } => overlay,
-        CacheLookup::Miss => detect_stale_overlay(db, path, &generation)?,
+    let (guard, overlay) = match claim_flight(path, &generation, true, now) {
+        ClaimDecision::Clean => return None,
+        ClaimDecision::Deferred(overlay) => return Some(overlay),
+        ClaimDecision::Wait(flight) => return flight.wait(),
+        ClaimDecision::Lead {
+            guard,
+            existing_overlay: Some(overlay),
+        } => {
+            #[cfg(test)]
+            wait_on_test_flight_gate();
+            (guard, overlay)
+        }
+        ClaimDecision::Lead {
+            guard,
+            existing_overlay: None,
+        } => {
+            #[cfg(test)]
+            wait_on_test_flight_gate();
+
+            match detect_stale_overlay(db, &generation) {
+                DetectResult::Clean => {
+                    return guard.finish(
+                        FlightOutcome::Clean,
+                        Some(CachedAntigravityState::Clean { generation }),
+                    );
+                }
+                DetectResult::Uncertain => {
+                    return guard.finish(FlightOutcome::Clean, None);
+                }
+                DetectResult::Stale(overlay) => (guard, overlay),
+            }
+        }
     };
+
     let _ = db.busy_timeout(HEAL_BUSY_TIMEOUT);
     let result = try_heal_antigravity_row(db);
     let _ = db.busy_timeout(DB_BUSY_TIMEOUT);
     match result {
-        Ok(Some(healed_generation)) => {
-            record_cleaned(path, healed_generation);
-            None
-        }
-        Ok(None) => {
-            invalidate_cleaned(path);
-            None
-        }
-        Err(()) => {
-            record_deferred_heal(
-                path,
+        Ok(Some(healed_generation)) => guard.finish(
+            FlightOutcome::Clean,
+            Some(CachedAntigravityState::Clean {
+                generation: healed_generation,
+            }),
+        ),
+        Ok(None) => guard.finish(FlightOutcome::Clean, None),
+        Err(()) => guard.finish(
+            FlightOutcome::Overlay(Arc::clone(&overlay)),
+            Some(CachedAntigravityState::DeferredHeal {
                 generation,
-                Arc::clone(&overlay),
-                Instant::now() + HEAL_RETRY_COOLDOWN,
-            );
-            Some(overlay)
-        }
+                overlay,
+                retry_after: Instant::now() + HEAL_RETRY_COOLDOWN,
+            }),
+        ),
     }
 }
 
@@ -324,34 +576,39 @@ fn read_antigravity_generation(db: &Connection) -> Option<String> {
     .ok()?
 }
 
-fn detect_stale_overlay(
-    db: &Connection,
-    path: &Path,
-    generation: &str,
-) -> Option<Arc<StaleAntigravityOverlay>> {
+enum DetectResult {
+    Clean,
+    Uncertain,
+    Stale(Arc<StaleAntigravityOverlay>),
+}
+
+fn detect_stale_overlay(db: &Connection, generation: &str) -> DetectResult {
     #[cfg(test)]
     DETECTION_RUNS.fetch_add(1, Ordering::SeqCst);
 
-    let (orchestrators, has_standalone_in_range) = fetch_orchestrator_range(db).ok()?;
+    let Ok((orchestrators, has_standalone_in_range)) = fetch_orchestrator_range(db) else {
+        return DetectResult::Uncertain;
+    };
     if orchestrators.is_empty() {
-        record_cleaned(path, generation.to_owned());
-        return None;
+        return DetectResult::Clean;
     }
-    let has_standalone = has_standalone_in_range
-        || db
-            .query_row(
-                HAS_STANDALONE_OUTSIDE_RANGE_QUERY,
-                params![
-                    ANTIGRAVITY_ID,
-                    ORCHESTRATOR_RANGE_START,
-                    ORCHESTRATOR_RANGE_END
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .ok()?;
+    let Ok(has_standalone) = (if has_standalone_in_range {
+        Ok(true)
+    } else {
+        db.query_row(
+            HAS_STANDALONE_OUTSIDE_RANGE_QUERY,
+            params![
+                ANTIGRAVITY_ID,
+                ORCHESTRATOR_RANGE_START,
+                ORCHESTRATOR_RANGE_END
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+    }) else {
+        return DetectResult::Uncertain;
+    };
     if !has_standalone {
-        record_cleaned(path, generation.to_owned());
-        return None;
+        return DetectResult::Clean;
     }
 
     let mut stale_ids = HashSet::new();
@@ -371,20 +628,26 @@ fn detect_stale_overlay(
         }
     }
     if stale_ids.is_empty() {
-        if !query_failed {
-            record_cleaned(path, generation.to_owned());
-        }
-        return None;
+        return if query_failed {
+            DetectResult::Uncertain
+        } else {
+            DetectResult::Clean
+        };
     }
-    Some(Arc::new(build_stale_overlay(db, stale_ids)))
+    DetectResult::Stale(Arc::new(build_stale_overlay(db, generation, stale_ids)))
 }
 
-fn build_stale_overlay(db: &Connection, stale_ids: HashSet<String>) -> StaleAntigravityOverlay {
+fn build_stale_overlay(
+    db: &Connection,
+    generation: &str,
+    stale_ids: HashSet<String>,
+) -> StaleAntigravityOverlay {
     let first_surviving_model_id = first_surviving_model(db, &stale_ids);
     let promote_first_to_default =
         first_surviving_model_id.is_some() && !has_surviving_default(db, &stale_ids);
     let cleaned_aliases = read_cleaned_aliases(db, &stale_ids);
     StaleAntigravityOverlay {
+        generation: generation.to_owned(),
         stale_ids,
         first_surviving_model_id,
         promote_first_to_default,

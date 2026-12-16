@@ -603,3 +603,268 @@ fn enterprise_argon_is_retained_and_cached_clean() {
     assert_eq!(HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst) - heal_before, 0);
     assert!(is_cached_clean(&path, "gen-enterprise"));
 }
+
+struct TestFlightGateHandle {
+    gate: Arc<TestFlightGate>,
+}
+
+impl TestFlightGateHandle {
+    fn install() -> Self {
+        let gate = Arc::new(TestFlightGate {
+            entered: Mutex::new(false),
+            entered_cv: Condvar::new(),
+            released: Mutex::new(false),
+            released_cv: Condvar::new(),
+        });
+        *TEST_FLIGHT_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&gate));
+        Self { gate }
+    }
+
+    fn wait_entered(&self) {
+        let mut entered = self
+            .gate
+            .entered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*entered {
+            let (next, timeout) = self
+                .gate
+                .entered_cv
+                .wait_timeout(entered, Duration::from_secs(5))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            entered = next;
+            assert!(!timeout.timed_out(), "timed out waiting for leader flight");
+        }
+    }
+
+    fn release(&self) {
+        let mut released = self
+            .gate
+            .released
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *released = true;
+        self.gate.released_cv.notify_all();
+    }
+}
+
+impl Drop for TestFlightGateHandle {
+    fn drop(&mut self) {
+        self.release();
+        TEST_FLIGHT_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
+}
+
+fn wait_for_coalesced_waiters(target: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while FLIGHT_COALESCED_WAITERS.load(Ordering::SeqCst) < target {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {target} coalesced waiters (got {})",
+            FLIGHT_COALESCED_WAITERS.load(Ordering::SeqCst)
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn run_concurrent_mixed_readers() -> Vec<std::thread::JoinHandle<()>> {
+    vec![
+        std::thread::spawn(|| {
+            let searched = model_index::search("neon", Some(ANTIGRAVITY_ID)).unwrap();
+            assert_neon_normalized(&searched[0], Some(&["gemini-4-neon"]));
+        }),
+        std::thread::spawn(|| {
+            let paged = model_index::search_page("neon", Some(ANTIGRAVITY_ID), None).unwrap();
+            assert_neon_normalized(&paged.models[0], Some(&["gemini-4-neon"]));
+        }),
+        std::thread::spawn(|| {
+            assert!(
+                model_index::pinned_model(ANTIGRAVITY_ID, "gemini-pro-orchestrator-argon")
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                model_index::pinned_model(ANTIGRAVITY_ID, "gemini-4-neon-high")
+                    .unwrap()
+                    .unwrap()["is_default"],
+                true
+            );
+        }),
+        std::thread::spawn(|| {
+            let default = model_index::default_model(Some(ANTIGRAVITY_ID))
+                .unwrap()
+                .unwrap();
+            assert_neon_normalized(&default, Some(&["gemini-4-neon"]));
+        }),
+        std::thread::spawn(|| {
+            let (_, catalog_models) = read_catalog(false, true).unwrap();
+            assert!(catalog_models
+                .iter()
+                .all(|model| model["model_id"] != "gemini-pro-orchestrator-argon"));
+            let neon = catalog_models
+                .iter()
+                .find(|model| model["model_id"] == "gemini-4-neon-high")
+                .unwrap();
+            assert_neon_normalized(neon, Some(&["gemini-4-neon"]));
+        }),
+    ]
+}
+
+#[test]
+fn read_catalog_reuses_cached_overlay_without_rescanning_after_write_failure() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let db = seed_legacy_db(&stale_antigravity_discovery(), "gen-no-rescan");
+    db.execute_batch(
+        "CREATE TRIGGER block_antigravity_heal BEFORE UPDATE ON providers
+         WHEN NEW.id = 'antigravity'
+         BEGIN SELECT RAISE(ABORT, 'simulated cleanup write failure'); END;",
+    )
+    .unwrap();
+
+    let detect_before = DETECTION_RUNS.load(Ordering::SeqCst);
+    let heal_before = HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst);
+    let prune_before = PRUNE_DISCOVERY_RUNS.load(Ordering::SeqCst);
+
+    for _ in 0..5 {
+        let (_, catalog_models) = read_catalog(false, true).unwrap();
+        let antigravity_models: Vec<&Value> = catalog_models
+            .iter()
+            .filter(|model| model["provider_instance_id"] == ANTIGRAVITY_ID)
+            .collect();
+        assert_eq!(antigravity_models.len(), 2);
+        assert_neon_normalized(antigravity_models[0], Some(&["gemini-4-neon"]));
+        assert_eq!(
+            antigravity_models[1]["model_id"],
+            "gemini-pro-orchestrator-neon"
+        );
+        assert!(antigravity_models[1]
+            .get("provider_model_aliases")
+            .is_none());
+        assert!(catalog_models
+            .iter()
+            .any(|model| model["model_id"] == "opencode/gpt-5"));
+    }
+
+    // Only the initial failed heal attempt scanned models or ran prune_discovery;
+    // subsequent full-catalog reads reused the cached overlay directly.
+    assert_eq!(DETECTION_RUNS.load(Ordering::SeqCst) - detect_before, 1);
+    assert_eq!(HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst) - heal_before, 1);
+    assert_eq!(
+        PRUNE_DISCOVERY_RUNS.load(Ordering::SeqCst) - prune_before,
+        1
+    );
+}
+
+#[test]
+fn concurrent_first_queries_coalesce_detection_and_heal_write() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let db = seed_legacy_db(&stale_antigravity_discovery(), "gen-concurrent-cold");
+    let path = provider_db_path();
+
+    let detect_before = DETECTION_RUNS.load(Ordering::SeqCst);
+    let heal_before = HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst);
+    let waiters_before = FLIGHT_COALESCED_WAITERS.load(Ordering::SeqCst);
+
+    let gate = TestFlightGateHandle::install();
+    let leader = std::thread::spawn(|| {
+        let (_, catalog_models) = read_catalog(false, true).unwrap();
+        assert!(catalog_models
+            .iter()
+            .all(|model| model["model_id"] != "gemini-pro-orchestrator-argon"));
+    });
+    gate.wait_entered();
+
+    let followers = run_concurrent_mixed_readers();
+    wait_for_coalesced_waiters(waiters_before + followers.len());
+    gate.release();
+
+    leader.join().unwrap();
+    for handle in followers {
+        handle.join().unwrap();
+    }
+
+    assert_eq!(DETECTION_RUNS.load(Ordering::SeqCst) - detect_before, 1);
+    assert_eq!(HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst) - heal_before, 1);
+    assert_eq!(argon_indexed_count(&db), 0);
+    assert!(is_cached_clean(&path, "gen-concurrent-cold"));
+}
+
+#[test]
+fn concurrent_cooldown_retry_coalesces_write_attempts() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let db = seed_legacy_db(&stale_antigravity_discovery(), "gen-concurrent-retry");
+    let path = provider_db_path();
+
+    let lock_conn = Connection::open(&path).unwrap();
+    lock_conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let detect_before = DETECTION_RUNS.load(Ordering::SeqCst);
+    let heal_before = HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst);
+
+    let _ = read_catalog(false, true).unwrap();
+    assert_eq!(DETECTION_RUNS.load(Ordering::SeqCst) - detect_before, 1);
+    assert_eq!(HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst) - heal_before, 1);
+
+    // Cooldown expires while the write lock is still held: all 6 concurrent queries
+    // coalesce into a single retry attempt with zero re-detections.
+    expire_deferred_heal_for_test(&path);
+    let waiters_before = FLIGHT_COALESCED_WAITERS.load(Ordering::SeqCst);
+    let gate = TestFlightGateHandle::install();
+    let leader = std::thread::spawn(|| {
+        let (_, catalog_models) = read_catalog(false, true).unwrap();
+        assert!(catalog_models
+            .iter()
+            .all(|model| model["model_id"] != "gemini-pro-orchestrator-argon"));
+    });
+    gate.wait_entered();
+    let followers = run_concurrent_mixed_readers();
+    wait_for_coalesced_waiters(waiters_before + followers.len());
+    gate.release();
+    leader.join().unwrap();
+    for handle in followers {
+        handle.join().unwrap();
+    }
+    assert_eq!(DETECTION_RUNS.load(Ordering::SeqCst) - detect_before, 1);
+    assert_eq!(HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst) - heal_before, 2);
+    assert_eq!(argon_indexed_count(&db), 1);
+
+    // Release lock and expire cooldown again: all 6 concurrent queries coalesce into
+    // one successful heal without re-running detection, transitioning cache to Clean.
+    lock_conn.execute_batch("ROLLBACK").unwrap();
+    drop(lock_conn);
+    expire_deferred_heal_for_test(&path);
+    let waiters_before = FLIGHT_COALESCED_WAITERS.load(Ordering::SeqCst);
+    let gate = TestFlightGateHandle::install();
+    let leader = std::thread::spawn(|| {
+        let (_, catalog_models) = read_catalog(false, true).unwrap();
+        assert!(catalog_models
+            .iter()
+            .all(|model| model["model_id"] != "gemini-pro-orchestrator-argon"));
+    });
+    gate.wait_entered();
+    let followers = run_concurrent_mixed_readers();
+    wait_for_coalesced_waiters(waiters_before + followers.len());
+    gate.release();
+    leader.join().unwrap();
+    for handle in followers {
+        handle.join().unwrap();
+    }
+    assert_eq!(DETECTION_RUNS.load(Ordering::SeqCst) - detect_before, 1);
+    assert_eq!(HEAL_WRITE_ATTEMPTS.load(Ordering::SeqCst) - heal_before, 3);
+    assert_eq!(argon_indexed_count(&db), 0);
+    assert!(is_cached_clean(&path, "gen-concurrent-retry"));
+}

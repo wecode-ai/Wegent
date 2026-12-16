@@ -171,19 +171,35 @@ impl AcpProvider {
     }
 
     fn public_models<'a>(&'a self, discovery: &'a Discovery) -> impl Iterator<Item = Value> + 'a {
+        self.public_models_with_overlay(discovery, None)
+    }
+
+    fn public_models_with_overlay<'a>(
+        &'a self,
+        discovery: &'a Discovery,
+        overlay: Option<&'a stale_models::StaleAntigravityOverlay>,
+    ) -> impl Iterator<Item = Value> + 'a {
+        let aliases: &[String] = match overlay {
+            Some(overlay) => overlay.cleaned_aliases(),
+            None => &discovery.provider_model_aliases,
+        };
         discovery
             .models
             .iter()
+            .filter(move |model| overlay.is_none_or(|overlay| !overlay.is_stale(&model.id)))
             .enumerate()
             .map(move |(index, model)| {
+                let is_default = model.is_default
+                    || (index == 0
+                        && overlay.is_some_and(|overlay| overlay.promotes_first_to_default()));
                 let mut entry = json!({
                     "runtime": "acp", "provider": self.id, "provider_instance_id": self.id,
                     "model_id": model.id, "local_model_id": model.id, "label": model.label,
-                    "account_label": self.label, "is_default": model.is_default,
+                    "account_label": self.label, "is_default": is_default,
                     "supported_permission_modes": ["full-access"],
                 });
-                if index == 0 && !discovery.provider_model_aliases.is_empty() {
-                    entry["provider_model_aliases"] = json!(discovery.provider_model_aliases);
+                if index == 0 && !aliases.is_empty() {
+                    entry["provider_model_aliases"] = json!(aliases);
                 }
                 if let Some(family) = &model.family {
                     entry["model_family"] = json!(family);
@@ -532,23 +548,23 @@ pub(super) fn read_catalog(
         None
     };
     let mut query = db
-        .prepare("SELECT config, snapshot FROM providers ORDER BY id")
+        .prepare("SELECT config, snapshot, generation FROM providers ORDER BY id")
         .map_err(store_error)?;
     let rows = query
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(store_error)?;
     let mut models = Vec::new();
     for row in rows {
-        let (config, snapshot) = row.map_err(store_error)?;
+        let (config, snapshot, generation) = row.map_err(store_error)?;
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery = if include_models {
-            let mut parsed: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
-            if provider.id == ANTIGRAVITY_ID && stale_antigravity.is_some() {
-                stale_models::prune_discovery(&mut parsed);
-            }
-            parsed
+            serde_json::from_str(&snapshot).map_err(store_error)?
         } else {
             let status: DiscoveryStatus = serde_json::from_str(&snapshot).map_err(store_error)?;
             Discovery {
@@ -564,7 +580,10 @@ pub(super) fn read_catalog(
             _ => descriptors.push(descriptor),
         }
         if include_models {
-            models.extend(provider.public_models(&discovery));
+            let overlay = stale_antigravity.as_deref().filter(|overlay| {
+                provider.id == ANTIGRAVITY_ID && overlay.generation() == generation
+            });
+            models.extend(provider.public_models_with_overlay(&discovery, overlay));
         }
     }
     Ok((descriptors, models))
