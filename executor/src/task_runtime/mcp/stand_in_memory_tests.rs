@@ -414,7 +414,8 @@ async fn delegated_worker_raw_catalog_is_readonly_and_roles_have_history_tools()
         &context,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .into_value();
     let names: Vec<_> = result["result"]["tools"]
         .as_array()
         .unwrap()

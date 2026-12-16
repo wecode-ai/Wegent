@@ -2,7 +2,7 @@ export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
-import { isModelPickerDefault } from '@/lib/model-ui'
+import { isModelPickerDefault, modelSelectionKey } from '@/lib/model-ui'
 import {
   findRuntimeProvider,
   getDefaultRuntimeProvider,
@@ -48,7 +48,8 @@ export function conversationExecutionTool(
 
 export function conversationExecutionTools(
   models: UnifiedModel[],
-  instances: ConversationToolInstance[]
+  instances: ConversationToolInstance[],
+  forNewChat = false
 ) {
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
@@ -72,15 +73,40 @@ export function conversationExecutionTools(
       tool.available = true
     }
     tool.models.push(model)
-    if (
-      tool.available !== false &&
-      !model.compatibilityDisabled &&
-      (!tool.preferredModel || isModelPickerDefault(model))
-    ) {
+    if (tool.available === false || model.compatibilityDisabled) continue
+    if (forNewChat) {
+      if (model.isActive === false) continue
+      tool.selectableModels ??= new Map()
+      tool.selectableModels.set(modelSelectionKey(model), model)
+    }
+    if (!tool.preferredModel || isModelPickerDefault(model)) {
       tool.preferredModel = model
     }
   }
   return tools
+}
+
+export function modelForNewChatToolSwitch(
+  ownershipKey: string,
+  current: UnifiedModel | null,
+  target: ConversationExecutionTool
+) {
+  const storageKey = (id: string) => `wework.newChatModel.${ownershipKey}.${id}`
+  const source = conversationExecutionTool(current)
+  if (current && source && !current.compatibilityDisabled && current.isActive !== false) {
+    try {
+      globalThis.localStorage?.setItem(storageKey(source.id), modelSelectionKey(current))
+    } catch {
+      // A failed preference write must not block switching tools.
+    }
+  }
+  try {
+    const key = globalThis.localStorage?.getItem(storageKey(target.id))
+    if (key) return target.selectableModels?.get(key) ?? target.preferredModel
+  } catch {
+    // Storage can be unavailable even when the catalog is ready.
+  }
+  return target.preferredModel
 }
 
 export function savedConversationProvider(

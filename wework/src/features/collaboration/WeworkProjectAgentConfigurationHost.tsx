@@ -49,11 +49,12 @@ export function createWeworkProjectAgentConfigurationHost(
     projectDefinition && agentResourceApi
       ? {
           api: createProjectAgentEditorApi(projectDefinition.agents, agentResourceApi),
+          local: false,
           modelApi: projectDefinition.modelApi,
           ownerLabel: projectDefinition.name,
         }
       : localAgentApi && localModelApi
-        ? { api: localAgentApi, modelApi: localModelApi, ownerLabel: undefined }
+        ? { api: localAgentApi, local: true, modelApi: localModelApi, ownerLabel: undefined }
         : undefined
   return {
     ...weworkProjectAgentConfigurationHost,
@@ -235,6 +236,7 @@ export function createWeworkProjectAgentConfigurationHost(
             return (
               <ProjectChatAgentEditor
                 api={localAgentApi}
+                local
                 deviceApi={deviceApi}
                 modelApi={localModelApi}
                 pluginApi={pluginApi}
@@ -253,6 +255,7 @@ export function createWeworkProjectAgentConfigurationHost(
             return (
               <ProjectChatAgentEditor
                 api={editor.api}
+                local={editor.local}
                 deviceApi={deviceApi}
                 editingAgentId={resourceId}
                 key={resourceId}

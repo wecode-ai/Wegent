@@ -88,13 +88,15 @@ def test_update_team_persists_display_name_in_metadata(test_db, test_user):
     result = team_kinds_service.update_with_user(
         test_db,
         team_id=team.id,
-        obj_in=TeamUpdate(displayName="Spec Dev Team"),
+        obj_in=TeamUpdate(displayName="Spec Dev Team", collaboration_category="dev"),
         user_id=test_user.id,
     )
 
     test_db.refresh(team)
     assert result["displayName"] == "Spec Dev Team"
     assert team.json["metadata"]["displayName"] == "Spec Dev Team"
+    assert result["collaboration_category"] == "dev"
+    assert team.json["metadata"]["labels"]["collaboration_category"] == "dev"
 
 
 def test_update_team_stores_updated_at_as_utc(test_db, test_user, monkeypatch):

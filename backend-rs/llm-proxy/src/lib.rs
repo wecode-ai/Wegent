@@ -52,7 +52,9 @@ use crate::http_compat::FastApiError;
 use wegent_access::permissions;
 use wegent_http_compat as http_compat;
 use wegent_identity::auth;
-use wegent_identity::runtime_model_auth::TransactionRuntimeModelUser;
+use wegent_identity::runtime_model_auth::{
+    InferenceGrant, IssueModelRun, TransactionRuntimeModelUser,
+};
 use wegent_python_compat::json_compat;
 
 pub mod model_config;
@@ -73,7 +75,18 @@ pub struct ModelLookup<'a> {
     pub entity_resolvers: &'a permissions::EntityResolvers,
 }
 
+pub type IssueGrantCheck<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = brz_mysql::MysqlResult<bool>> + Send + 'a>>;
+
 pub struct LlmProxyState {
+    pub check_issue_grant: for<'a> fn(
+        &'a mut brz_mysql::MysqlTransactionService,
+        &'a IssueModelRun,
+        i32,
+        i64,
+    ) -> IssueGrantCheck<'a>,
+    /// Indexed lookup for a single project offer, compiled at startup.
+    pub project_model_grant_sql: String,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub entity_resolvers: permissions::EntityResolvers,
@@ -338,19 +351,59 @@ async fn resolve_request_in_transaction(
     run(
         &state.mysql,
         async move |transaction| {
+            let grant_id = match &principal {
+                TransactionRuntimeModelUser::Inference(_, _, grant) => grant.clone(),
+                _ => None,
+            };
             let identity = wegent_identity::runtime_model_auth::runtime_model_user_in_transaction(
                 transaction,
                 principal,
             )
             .await?;
+            let mut provided_model = false;
+            if let Some(grant) = grant_id {
+                let model = identity.1.unwrap_or_default();
+                let authorized = match grant {
+                    InferenceGrant::Issue(run) => {
+                        provided_model = run.model_grant.is_some();
+                        (state.check_issue_grant)(transaction, &run, identity.0.id, model).await
+                    }
+                    InferenceGrant::Project(grant) => {
+                        provided_model = true;
+                        let active: brz_mysql::MysqlResult<Option<(i64,)>> = transaction
+                            .fetch_optional(
+                                &state.project_model_grant_sql[..],
+                                (grant, identity.0.id, model),
+                            )
+                            .await;
+                        active.map(|row| row.is_some())
+                    }
+                }
+                .map_err(|error| {
+                    tracing::error!(%error, "Cloud model grant lookup failed");
+                    FastApiError::unhandled()
+                })?;
+                if !authorized {
+                    return Err(FastApiError::detail(
+                        StatusCode::FORBIDDEN,
+                        "Cloud model access denied",
+                    ));
+                }
+            }
             let lookup = ModelLookup {
                 mysql: &state.mysql,
                 redis: state.redis.as_ref(),
                 entity_resolvers: &state.entity_resolvers,
             };
-            let context =
-                resolve_proxy_request(transaction, &lookup, identity, parse_body()?, model_headers)
-                    .await?;
+            let context = resolve_proxy_request(
+                transaction,
+                &lookup,
+                identity,
+                parse_body()?,
+                model_headers,
+                provided_model,
+            )
+            .await?;
             Ok(Completion::Rollback(context))
         },
         FastApiError::unhandled,
@@ -385,6 +438,7 @@ async fn resolve_proxy_request(
     identity: (UserRow, Option<i64>),
     parsed_body: (Value, String),
     model_headers: ModelHeaders,
+    provided_model: bool,
 ) -> Result<ProxyRequestContext, FastApiError> {
     let ModelHeaders {
         model_type,
@@ -398,7 +452,26 @@ async fn resolve_proxy_request(
     let model_type = required_header(model_type, MODEL_TYPE_HEADER)?;
     let namespace = required_header(namespace, MODEL_NAMESPACE_HEADER)?;
     let resource_user_id = resource_user_id(resource_user_id_header)?;
-    validate_model_access(lookup, &user, &model_type, &namespace, resource_user_id).await?;
+    if provided_model {
+        // The signed child grant was checked on this transaction. The Model
+        // Kind ID check below additionally binds these headers to its target.
+        if bound_model_kind_id.is_none()
+            || resource_user_id <= 0
+            || model_type
+                != if namespace == "default" {
+                    "user"
+                } else {
+                    "group"
+                }
+        {
+            return Err(FastApiError::detail(
+                StatusCode::FORBIDDEN,
+                "Cloud model access denied",
+            ));
+        }
+    } else {
+        validate_model_access(lookup, &user, &model_type, &namespace, resource_user_id).await?;
+    }
     let row: Option<ModelKindRow> = transaction
         .fetch_optional(
             model_kind_statement(resource_user_id, &namespace, &model_name),
@@ -499,6 +572,11 @@ pub enum ModelInterfaceSelection<'a> {
         bound_model_id: Option<i64>,
     },
     Preferred(&'a str),
+    /// A trusted project resolver already checked this exact grant and Kind.
+    ProjectOffer {
+        kind_id: i64,
+        preferred: Option<&'a str>,
+    },
 }
 
 /// Resolve the effective configuration and return the same Model CRD for callers
@@ -512,7 +590,12 @@ pub async fn resolve_model_config_with_spec(
     resource_user_id: i64,
     interface: Option<ModelInterfaceSelection<'_>>,
 ) -> Result<(model_config::ModelConfig, Value, i64), FastApiError> {
-    validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
+    if !matches!(
+        interface,
+        Some(ModelInterfaceSelection::ProjectOffer { .. })
+    ) {
+        validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
+    }
     let row: Option<ModelKindRow> = state
         .mysql
         .fetch_optional(
@@ -566,6 +649,15 @@ fn model_config_from_row(
                 ));
             }
             protocol
+        }
+        Some(ModelInterfaceSelection::ProjectOffer { kind_id, preferred }) => {
+            if kind_id != row.id || !matches!(model_type, "group" | "user") {
+                return Err(FastApiError::detail(
+                    StatusCode::FORBIDDEN,
+                    "Cloud model access denied",
+                ));
+            }
+            preferred.filter(|protocol| spec["modelConfig"]["interfaces"][*protocol].is_object())
         }
         Some(ModelInterfaceSelection::Preferred(protocol)) => spec["modelConfig"]["interfaces"]
             [protocol]

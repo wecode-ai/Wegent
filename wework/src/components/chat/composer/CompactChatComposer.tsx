@@ -118,6 +118,7 @@ interface CompactChatComposerProps {
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
   onSetGoal?: () => void
+  onSelectPersistentModel?: (model: UnifiedModel) => void
   goalDraftActive?: boolean
   onCancelGoalDraft?: () => void
   onRemoveAttachment?: (attachmentId: number) => void
@@ -130,6 +131,7 @@ interface CompactChatComposerProps {
   selectedModelOptions?: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   onSelectModel?: (model: UnifiedModel | null) => boolean | void
+  onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption?: (optionId: string, value: string) => void
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   modelSelectorOverride?: ReactNode
@@ -179,6 +181,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onSetPlanMode,
       onClearPlanMode,
       onSetGoal,
+      onSelectPersistentModel,
       goalDraftActive = false,
       onCancelGoalDraft,
       onRemoveAttachment = () => {},
@@ -192,6 +195,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       permissionControls,
       onSelectModel,
       onSelectModelOption,
+      onSelectModelAndOptions,
       onBlockedModelSelect,
       modelSelectorOverride,
       isModelSelectionReady = true,
@@ -383,6 +387,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
         disabled={disabled || !onSelectModel}
         onSelectModel={onSelectModel ?? (() => {})}
         onSelectModelOption={onSelectModelOption ?? (() => {})}
+        onSelectModelAndOptions={onSelectModelAndOptions}
         onBlockedModelSelect={onBlockedModelSelect}
         nextTurn={isStreaming && modelChangePending}
       />
@@ -546,6 +551,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               planModeActive={planModeActive}
               onSetPlanMode={onSetPlanMode}
               onSetGoal={onSetGoal}
+              onSelectPersistentModel={onSelectPersistentModel}
               onSelectModel={onSelectModel}
               onBlockedModelSelect={onBlockedModelSelect}
               isModelSelectionReady={isModelSelectionReady}
@@ -578,7 +584,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 >
                   <Square className="h-4 w-4 fill-current" />
                 </ControlButton>
-              ) : isStreaming && canSend ? (
+              ) : isStreaming && canSend && followUpBehavior !== 'send-only' ? (
                 <div className="absolute bottom-1 right-1 flex items-center rounded-[22px] bg-text-primary text-background">
                   <ControlButton
                     variant="primary"
@@ -810,6 +816,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 planModeActive={planModeActive}
                 onSetPlanMode={onSetPlanMode}
                 onSetGoal={onSetGoal}
+                onSelectPersistentModel={onSelectPersistentModel}
                 onSelectModel={onSelectModel}
                 onBlockedModelSelect={onBlockedModelSelect}
                 isModelSelectionReady={isModelSelectionReady}

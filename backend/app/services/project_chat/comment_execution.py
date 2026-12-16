@@ -342,8 +342,13 @@ async def _continue_runtime(
             "attachments": attachments,
         }
     )
+    from app.services.project_runner_grants import project_model_options
+
     compiled = compile_runtime_task_create(
-        db=db, user_id=execution.executor_owner_user_id, request=intent
+        db=db,
+        user_id=execution.executor_owner_user_id,
+        request=intent,
+        **project_model_options(db, execution, intent),
     )
     response = _response(
         db, request, trigger, execution.agent_id, target.sender_name, execution

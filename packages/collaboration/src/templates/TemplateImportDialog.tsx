@@ -119,7 +119,12 @@ export function TemplateImportDialog({
           {error}
         </p>
       )}
-      {document && <TemplatePreview document={document} locale={locale} />}
+      {document && (
+        <>
+          <h3 className="text-base font-semibold">{document.spec.displayName}</h3>
+          <TemplatePreview document={document} locale={locale} />
+        </>
+      )}
     </TemplatePanel>
   )
 }

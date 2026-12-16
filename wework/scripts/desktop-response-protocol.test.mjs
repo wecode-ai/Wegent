@@ -1,18 +1,27 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { ServerResponse } from 'node:http'
+import { performance } from 'node:perf_hooks'
 import test from 'node:test'
 import { gzipSync, zstdCompressSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
 import { DesktopE2EServer } from '../e2e/desktop/modules/desktop-server.mjs'
+import {
+  CONCURRENT_QUESTION_ID,
+  CONCURRENT_SCENARIO,
+  concurrentCompletion,
+  concurrentPrompt,
+} from '../e2e/desktop/modules/mcp-concurrent-model.mjs'
 import { createMcpElicitationModel } from '../e2e/desktop/modules/mcp-elicitation-model.mjs'
 import { mcpToolRequestEvents, readRequestBody } from '../e2e/desktop/modules/response-protocol.mjs'
 import {
+  DEFAULT_STEP_TIMEOUT_MS,
   MCP_ELICITATION_ACCEPTED_MARKER,
   MCP_ELICITATION_COMPLETION_TEXT,
   MCP_ELICITATION_NAMESPACE,
   MCP_ELICITATION_PROMPT,
   MCP_ELICITATION_TOOL_NAME,
+  MODEL_API_KEY,
 } from '../e2e/desktop/modules/shared.mjs'
 import { createDesktopScenario } from '../e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs'
 import { createDesktopScenario as createActionScenario } from '../e2e/desktop/scenarios/stand-in-action-confirmation.scenario.mjs'
@@ -307,6 +316,101 @@ test('waits for a yielded MCP elicitation cell and uses its cancellation result'
       `${MCP_ELICITATION_COMPLETION_TEXT}:${index + 1}`
     )
   }
+})
+
+async function concurrentWait(t) {
+  const server = new DesktopE2EServer('/isolated-protocol')
+  const abort = new AbortController()
+  server.setScenario(CONCURRENT_SCENARIO)
+  server.holdScenarioResponse(CONCURRENT_SCENARIO)
+  t.after(() => {
+    abort.abort()
+    server.releaseScenarioResponse(CONCURRENT_SCENARIO)
+  })
+  // Resume after discovery, the yielded MCP call and the native question.
+  server.concurrentMcpSignal = abort.signal
+  server.concurrentMcpCell = '42'
+  for (let i = 0; i < 3; i++) server.recordScenarioRequest(CONCURRENT_SCENARIO, {})
+  const input = [{ type: 'message', role: 'user', content: concurrentPrompt('accept') }]
+  const tools = [{ type: 'function', name: 'functions__wait' }]
+  const request = async (callId, output) => {
+    input.push({ type: 'function_call_output', call_id: callId, output })
+    const stream = Readable.from([JSON.stringify({ input, tools })])
+    stream.headers = { authorization: `Bearer ${MODEL_API_KEY}` }
+    let item
+    server.writeSse = (_, events) => {
+      item = events.find(event => event.type === 'response.output_item.done').item
+    }
+    await server.handleModelResponse(stream, { end() {} }, 'responses')
+    return item
+  }
+  const wait = await request(
+    'ordinary-concurrent_accept',
+    JSON.stringify({
+      answers: { [CONCURRENT_QUESTION_ID]: { answers: ['Continue'] } },
+    })
+  )
+  return {
+    server,
+    abort,
+    request,
+    wait,
+    count: () => server.scenarioRequests.get(CONCURRENT_SCENARIO).length,
+  }
+}
+
+test('only a completed concurrent MCP cell advances the fifth request', async t => {
+  const { server, request, wait, count } = await concurrentWait(t)
+  const next = await request(wait.call_id, 'Script running with cell ID 42\nOutput:\n')
+  assert.equal(count(), 4)
+  assert.equal(next.name, 'functions__wait')
+  assert.notEqual(next.call_id, wait.call_id)
+  assert.deepEqual(JSON.parse(next.arguments), { cell_id: '42', yield_time_ms: 1000 })
+  server.heldScenarioResponses.get(CONCURRENT_SCENARIO).release()
+  const final = await request(
+    next.call_id,
+    'E2E_MCP_ELICITATION_CONCURRENT:concurrent_accept:accept'
+  )
+  assert.equal(final.content[0].text, concurrentCompletion('accept'))
+  assert.equal(count(), 5)
+})
+
+test('concurrent MCP waits share one deadline even after another yield', async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { request, wait, count } = await concurrentWait(t)
+  const running = 'Script running with cell ID 42\nOutput:\n'
+  now = DEFAULT_STEP_TIMEOUT_MS - 25
+  const next = await request(wait.call_id, running)
+  assert.equal(JSON.parse(next.arguments).yield_time_ms, 25)
+  now += 25
+  await assert.rejects(
+    request(next.call_id, running),
+    /Timed out waiting for concurrent_accept MCP cell 42/
+  )
+  assert.equal(count(), 4)
+})
+
+for (const [reason, output, error] of [
+  ['foreign cell', 'Script running with cell ID 43\nOutput:\n', /different cell/],
+  [
+    'wrong action',
+    'E2E_MCP_ELICITATION_CONCURRENT:concurrent_accept:cancel',
+    /Missing concurrent MCP result/,
+  ],
+]) {
+  test(`rejects a concurrent MCP ${reason} before advancing`, async t => {
+    const { request, wait, count } = await concurrentWait(t)
+    await assert.rejects(request(wait.call_id, output), error)
+    assert.equal(count(), 4)
+  })
+}
+
+test('aborted concurrent MCP cases cannot issue another wait', async t => {
+  const { abort, request, wait, count } = await concurrentWait(t)
+  abort.abort()
+  assert.equal(await request(wait.call_id, 'Script running with cell ID 42\nOutput:\n'), undefined)
+  assert.equal(count(), 4)
 })
 
 for (const [surface, createScenario] of [

@@ -140,7 +140,10 @@ function ScopedProjectCollaborationGroups({
     if (collectionResource.hasSubscribers()) await reload()
   }
 
-  const projectGroupIds = new Set(groups.map(group => group.id))
+  const availableGroups = useMemo(() => {
+    const projectGroupIds = new Set(groups.map(group => group.id))
+    return workspaceGroups.filter(group => !projectGroupIds.has(group.id))
+  }, [groups, workspaceGroups])
   const agentActions =
     canManage && agentConfiguration
       ? {
@@ -225,7 +228,7 @@ function ScopedProjectCollaborationGroups({
       />
       {groupsFailed ? (
         <div className="collaboration-alert" role="alert" data-testid="project-groups-load-error">
-          {locale === 'zh-CN' ? '加载协作小组失败：' : 'Failed to load collaboration groups: '}
+          {translate('todo.project_team_roles_load_failed', '无法加载团队分工。')}{' '}
           {translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')}
           <ControlButton variant="unstyled"
             type="button"
@@ -262,9 +265,10 @@ function ScopedProjectCollaborationGroups({
           },
         })}
       <WorkspaceCollaborationGroupsConfiguration
+        projectRoles
         groups={groups}
         collectionState={collectionState}
-        availableGroups={workspaceGroups.filter(group => !projectGroupIds.has(group.id))}
+        availableGroups={availableGroups}
         members={availableMembers}
         agents={availableAgents}
         locale={locale}

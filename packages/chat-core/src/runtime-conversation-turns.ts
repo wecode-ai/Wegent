@@ -6,9 +6,15 @@ export {
   appendRuntimeConversationGuidance,
 } from "./runtime-turns";
 export { retainProjectionForTailItem, runtimeTurnTailRevisionKey } from "./runtime-turn-projection";
-export { appendAcceptedRuntimeConversationUser } from "./runtime-turn-updates";
+export { appendAcceptedRuntimeConversationUser, hasVisibleAssistantText } from './runtime-turn-updates'
+export { assistantTextRepresentationContent } from "./runtime-turn-merge";
 export { lastHistoryIndex } from './runtime-history-pages'
-export { indexRuntimeHistorySnapshot } from './runtime-history-index'
+export {
+  indexRuntimeHistorySnapshot,
+  runtimeConversationTurnActiveSleep,
+  runtimeConversationTurnGuidanceIds,
+  type RuntimeGuidanceIdIndex,
+} from './runtime-history-index'
 
 export {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,

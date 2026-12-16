@@ -2568,6 +2568,11 @@ fn persistent_codex_app_server_launch_config(
     launch_config
         .config_overrides
         .extend(codex_tool_orchestration_overrides());
+    // A yielded MCP call can still occupy the nested Code Mode dispatcher.
+    // Keep user questions on the independent, native model-tool path.
+    launch_config
+        .config_overrides
+        .push(r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned());
     launch_config
         .config_overrides
         .extend(codex_runtime_default_config_overrides());
@@ -5192,6 +5197,7 @@ async fn prepare_codex_fork_launch_config(
     source_thread_id: &str,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
+    let _launch = crate::services::capability_activation::begin_execution().await;
     build_codex_launch_config_for_fork(request, source_thread_id)
 }
 
@@ -6353,14 +6359,18 @@ fn normalize_reasoning(value: Option<&Value>) -> NormalizedReasoning {
 
 fn normalize_reasoning_effort(value: Option<&str>) -> String {
     let aliased = normalize_reasoning_effort_alias(value.unwrap_or_default());
-    if matches!(
-        aliased.as_str(),
-        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-    ) {
+    if is_codex_reasoning_effort(&aliased) {
         aliased
     } else {
         DEFAULT_REASONING_EFFORT.to_owned()
     }
+}
+
+pub(crate) fn is_codex_reasoning_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+    )
 }
 
 /// Canonicalize aliases without replacing unsupported or disabled values with a default.

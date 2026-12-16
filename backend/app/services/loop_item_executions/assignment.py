@@ -162,8 +162,12 @@ def prepare_assignment(
         "workspace_policy": (profile_metadata.get("workspace_policy") or "project"),
     }
     if runtime != "wegent" and config.get("execution_policy"):
-        from app.services.runner_routing import resolve_routing
+        from app.services.runner_routing import group_member_selection, resolve_routing
 
+        if effective_context.get("dispatch_role") == "member":
+            effective_context["runner_selection"] = group_member_selection(
+                config, effective_context.get("runner_selection")
+            )
         routing = resolve_routing(
             db,
             config=config,

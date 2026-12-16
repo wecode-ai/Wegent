@@ -37,6 +37,7 @@ export function useStandInConversationModel(
   persisted?: StandInConversationPersistedModel
 ): ConversationModelControls & {
   refreshModelCatalog(): void
+  retryCatalog(): void
   selectedIdentity: RunnerModelIdentity | null
 } {
   const persistedSelection = persisted?.selection
@@ -126,6 +127,7 @@ export function useStandInConversationModel(
     unavailable: !loading && !selectedIdentity,
     error: catalog.error,
     refreshModelCatalog: catalog.refresh,
+    retryCatalog: catalog.retryCatalog,
     onModelSelectorOpenChange: open => {
       if (open) catalog.openPicker(!selectedIdentity || selectedIdentity.source === 'cloud')
     },

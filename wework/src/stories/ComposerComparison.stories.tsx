@@ -30,6 +30,10 @@ import { createComposerCatalogStore } from '../../../packages/collaboration/src/
 import { createCollaborationTranslator, type CollaborationProject } from '@wegent/collaboration'
 import type { LocalDeviceApp } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
+import { withoutPersistentMode } from '@wegent/collaboration/controls/model-ui'
+import { PersistentWorkingTimer } from '@/components/chat/composer/PersistentWorkingTimer'
+import { astra } from './fixtures/models'
+import { PersistentModeSetting } from './fixtures/persistentMode'
 
 const meta = {
   title: 'Patterns/ComposerComparison',
@@ -80,12 +84,13 @@ const models: UnifiedModel[] = [
   },
 ]
 function useTaskControls(
-  port?: Pick<IssueHomeTaskComposerProps, 'attachments' | 'onFileSelect' | 'onRemoveAttachment'>
+  port?: Pick<IssueHomeTaskComposerProps, 'attachments' | 'onFileSelect' | 'onRemoveAttachment'>,
+  choices = models
 ): ProjectChatControls {
-  const [selectedModel, setSelectedModel] = useState<UnifiedModel | null>(models[0])
+  const [selectedModel, setSelectedModel] = useState<UnifiedModel | null>(choices[0])
   const [selectedModelOptions, setOptions] = useState<ModelOptions>({ reasoning_effort: 'medium' })
   return {
-    models,
+    models: choices,
     skills: [],
     selectedModel,
     selectedModelOptions,
@@ -96,6 +101,10 @@ function useTaskControls(
     errors: new Map(),
     isOptionsLocked: false,
     setSelectedModel,
+    setSelectedModelAndOptions: (model, options) => {
+      setSelectedModel(model)
+      setOptions(options)
+    },
     setSelectedModelOption: (key, value) => setOptions(current => ({ ...current, [key]: value })),
     toggleSkill: () => {},
     handleFileSelect: async files => port?.onFileSelect(files),
@@ -180,10 +189,8 @@ function IssueExample({ creation = false }) {
     </section>
   )
 }
-function Comparison() {
-  const controls = useTaskControls()
-  const { t } = useTranslation('componentCatalog')
-  const catalog = useMemo(
+function useExampleCatalog() {
+  return useMemo(
     () => ({
       appsStore: createComposerCatalogStore<LocalDeviceApp>(),
       catalogEvents: {},
@@ -192,6 +199,12 @@ function Comparison() {
     }),
     []
   )
+}
+
+function Comparison() {
+  const controls = useTaskControls()
+  const { t } = useTranslation('componentCatalog')
+  const catalog = useExampleCatalog()
   const [value, onChange] = useState('')
   const [project, onProject] = useState(projects[0].id)
   const [result, setResult] = useState('')
@@ -244,6 +257,84 @@ export const ThreeProductionFlows: Story = {
     await userEvent.click(within(region).getByTestId('personal-home-new-issue'))
   },
 }
+
+const persistentModels = [astra, ...models]
+
+function PersistentCommandsExample() {
+  const { t } = useTranslation('componentCatalog')
+  const controls = useTaskControls(undefined, persistentModels)
+  const catalog = useExampleCatalog()
+  const [enabled, setEnabled] = useState(false)
+  const [goal, setGoal] = useState(false)
+  const [value, onChange] = useState('')
+  const [startedAt, setStartedAt] = useState<number>()
+  const [result, setResult] = useState('')
+  const running = startedAt !== undefined
+  return (
+    <AppPreferencesContext.Provider
+      value={{
+        preferences: { ...defaultAppPreferences, persistentModeEnabled: enabled },
+        loaded: true,
+      }}
+    >
+      <ComposerCatalogContext.Provider value={catalog}>
+        <section className="flex min-h-96 w-full max-w-2xl flex-col gap-3">
+          <PersistentModeSetting
+            enabled={enabled}
+            onChange={checked => {
+              setEnabled(checked)
+              if (!checked && controls.selectedModel) {
+                controls.setSelectedModelAndOptions?.(
+                  controls.selectedModel,
+                  withoutPersistentMode(controls.selectedModelOptions)
+                )
+              }
+            }}
+          />
+          <p className="min-h-44 flex-1 text-sm text-text-secondary">
+            {t('persistentCommandsHint')}
+          </p>
+          {running && <PersistentWorkingTimer timing={{ state: 'working', startedAt }} />}
+          <BufferedChatInput
+            value={value}
+            onChange={onChange}
+            onSubmit={(text, options) => {
+              const persistent = controls.selectedModelOptions.reasoning === 'persistent'
+              const label = goal
+                ? 'goalDraft'
+                : options?.guideWhenBusy
+                  ? 'followUp'
+                  : persistent
+                    ? 'persistentTask'
+                    : 'ordinaryTask'
+              setResult(t(label) + ' · ' + (text ?? value))
+              if (!goal && !running && persistent) setStartedAt(Date.now())
+              setGoal(false)
+            }}
+            goalDraftActive={goal}
+            onSetGoal={() => setGoal(true)}
+            onCancelGoalDraft={() => setGoal(false)}
+            isStreaming={running}
+            isPersistentTurnActive={running}
+            onPause={() => setStartedAt(undefined)}
+            disabled={false}
+            requireText
+            variant="desktop"
+            presentation="chat"
+            alwaysShowComposerToolbar
+            showProjectWorkBar={false}
+            showWorkspaceMenu={false}
+            showPluginPicker={false}
+            projectChat={controls}
+          />
+          <output className="break-words text-sm text-text-secondary">{result}</output>
+        </section>
+      </ComposerCatalogContext.Provider>
+    </AppPreferencesContext.Provider>
+  )
+}
+
+export const PersistentCommands: Story = { render: () => <PersistentCommandsExample /> }
 
 type PreviewMessage = QueuedWorkbenchMessage & Pick<ComposerMessageStep, 'mode'>
 

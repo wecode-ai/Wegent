@@ -28,6 +28,7 @@ export async function verifyLinkExistingTask({
     `Link existing task ${process.pid}`
   )
   const before = await request(`/api/v1/loop-items/${issue.id}`)
+  assert.equal(String(before.assignee_user_id), String(owner.id))
   // The board and personal home must expose the same shared action.
   await openIssueLinkedTasks(control)
   await control.command('waitFor', '[data-testid="issue-link-existing-task"]', { visible: true })
@@ -36,7 +37,7 @@ export async function verifyLinkExistingTask({
     'click',
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
-  await control.command('click', '[data-testid="personal-home-scope-participating"]')
+  await control.command('click', '[data-testid="personal-home-scope-assigned"]')
   const homeIssue = `[data-testid="personal-home-issue-${issue.id}"]`
   await control.command('waitFor', homeIssue, { visible: true })
   await control.command('click', homeIssue)

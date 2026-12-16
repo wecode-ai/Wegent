@@ -739,6 +739,7 @@ fn migrates_legacy_schema_without_assignee_agent_id() {
                 model_namespace: None,
                 allowed_models: Some(Vec::new()),
                 capability_description: None,
+                category: None,
                 capability_mode: Some("follow_device".to_owned()),
                 system_prompt: None,
                 visibility: None,

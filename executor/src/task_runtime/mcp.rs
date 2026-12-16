@@ -44,6 +44,7 @@ mod parent_issue;
 mod stand_in;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
+mod tool_list;
 pub(crate) use context::is_independent_issue_origin;
 #[cfg(test)]
 use context::role_categories;
@@ -55,6 +56,7 @@ pub(crate) use stand_in::{
     begin_stand_in_turn_witness, bind_stand_in_turn_context, observe_stand_in_turn_boundary,
     stand_in_turn_versions,
 };
+pub(crate) use tool_list::visible_tools;
 
 pub const SPACE_MCP_SERVER_NAME: &str = "wework_space";
 pub const NOTIFICATIONS_MCP_SERVER_NAME: &str = "wework_notifications";
@@ -665,7 +667,7 @@ pub(crate) async fn handle_request_with_context(
     runtime: &TaskRuntime,
     request: &Value,
     context: &SpaceMcpRequestContext,
-) -> Option<Value> {
+) -> Option<McpResponse> {
     let id = request.get("id").cloned();
     match request
         .get("method")
@@ -715,33 +717,7 @@ pub(crate) async fn handle_request_with_context(
                 None => error_response(id, -32602, "Unknown Wework control resource"),
             }
         }),
-        "tools/list" => id.map(|id| {
-            let tools = visible_tools(runtime, context);
-            let names = tools
-                .iter()
-                .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join(",");
-            write_space_mcp_log(&format!(
-                "[wework-space-mcp] stage=tools_list manager_mode={} tool_count={} tools={}",
-                is_manager_context(context.grant()),
-                tools.len(),
-                names,
-            ));
-            if context
-                .stand_in
-                .as_ref()
-                .is_some_and(|identity| identity.coordinator_batch.is_some())
-            {
-                write_space_mcp_log(&format!(
-                    "[wework-space-mcp] stage=coordinator_tool_contracts contracts={}",
-                    stand_in::tool_contract_diagnostics(&tools),
-                ));
-            }
-            let mut result = json!({});
-            result["tools"] = Value::Array(tools);
-            result_response(id, result)
-        }),
+        "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;
             let name = request.pointer("/params/name").and_then(Value::as_str)?;
@@ -1257,6 +1233,23 @@ async fn call_individual_tool(
         }
     }
     if should_use_backend {
+        // The personal assignment endpoint accepts a user session. A device
+        // manager instead carries the signed task binding required by MCP.
+        if name == "assign_board_item"
+            && arguments["assignee_type"] == "agent"
+            && !context.managed_manager
+            && is_manager_context(grant)
+            && grant.is_some_and(|g| {
+                g.automation_run_id.is_none()
+                    && g.dispatch_id.is_some()
+                    && g.item_id.as_deref() == arguments["item_id"].as_str()
+            })
+        {
+            return match batch::cloud(context, name, arguments).await {
+                Ok(item) => text_result(item.to_string(), false),
+                Err(error) => text_result(error, true),
+            };
+        }
         let project_id = requested_project_id.as_deref().unwrap_or_default();
         let backend_context = BackendToolContext {
             backend_url: backend_url.unwrap_or_default(),
@@ -3796,38 +3789,6 @@ fn build_tools() -> Vec<Value> {
     tools
 }
 
-pub(crate) fn visible_tools(runtime: &TaskRuntime, context: &SpaceMcpRequestContext) -> Vec<Value> {
-    if context.surface == WeworkMcpSurface::StandIn {
-        return stand_in::tools(context);
-    }
-    if context.surface == WeworkMcpSurface::Control {
-        return crate::workbench_control::tools();
-    }
-    if context.surface == WeworkMcpSurface::Notifications {
-        return tools()
-            .iter()
-            .filter(|tool| tool["name"] == "send_notification")
-            .cloned()
-            .collect();
-    }
-    if is_role_bound(context.grant()) {
-        return tools()
-            .iter()
-            .filter(|tool| {
-                tool["name"]
-                    .as_str()
-                    .and_then(board_tool_category)
-                    .is_some_and(|category| grant_allows(context.grant(), category))
-            })
-            .cloned()
-            .collect();
-    }
-    tools_for_bound_project(
-        runtime,
-        context.grant().and_then(|grant| grant.space_id.as_deref()),
-    )
-}
-
 fn is_role_bound(grant: Option<&SpaceContextGrant>) -> bool {
     grant.is_some_and(|grant| grant.role.is_some())
 }
@@ -3908,11 +3869,6 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "delete_table_field" => Some(BoardToolCategory::Execution),
         _ => None,
     }
-}
-
-fn tools_for_bound_project(runtime: &TaskRuntime, project_id: Option<&str>) -> Vec<Value> {
-    let _ = (runtime, project_id);
-    tools().to_vec()
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
@@ -4031,14 +3987,34 @@ fn text_result(text: String, is_error: bool) -> Value {
     })
 }
 
-fn result_response(id: Value, result: Value) -> Value {
-    let mut response = json!({"jsonrpc": "2.0", "id": id});
-    response["result"] = result;
-    response
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum McpResponse {
+    Json(Value),
+    ToolList {
+        jsonrpc: &'static str,
+        id: Value,
+        result: &'static serde_json::value::RawValue,
+    },
 }
 
-fn error_response(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+#[cfg(test)]
+impl McpResponse {
+    pub(crate) fn into_value(self) -> Value {
+        serde_json::to_value(self).unwrap()
+    }
+}
+
+fn result_response(id: Value, result: Value) -> McpResponse {
+    let mut response = json!({"jsonrpc": "2.0", "id": id});
+    response["result"] = result;
+    McpResponse::Json(response)
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> McpResponse {
+    McpResponse::Json(
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+    )
 }
 
 #[cfg(test)]
@@ -4377,7 +4353,15 @@ mod tests {
             .unwrap();
         let runtime = TaskRuntime::new(store).unwrap();
 
-        let names = tools_for_bound_project(&runtime, Some("cloud-aitable"))
+        let context = SpaceMcpRequestContext::new(
+            Some(SpaceContextGrant {
+                space_id: Some("cloud-aitable".into()),
+                ..SpaceContextGrant::default()
+            }),
+            None,
+            None,
+        );
+        let names = visible_tools(&context)
             .into_iter()
             .filter_map(|tool| tool["name"].as_str().map(ToOwned::to_owned))
             .collect::<Vec<_>>();
@@ -5104,7 +5088,7 @@ mod tests {
             ..role_grant(SpaceContextRole::Executor)
         };
         let context = SpaceMcpRequestContext::new(Some(grant.clone()), None, None);
-        let visible = visible_tools(&runtime, &context);
+        let visible = visible_tools(&context);
         let names = visible
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -5157,6 +5141,7 @@ mod tests {
                     model_namespace: None,
                     allowed_models: Some(Vec::new()),
                     capability_description: None,
+                    category: None,
                     capability_mode: Some("follow_device".to_owned()),
                     system_prompt: None,
                     visibility: Some("creator_admin".to_owned()),
@@ -5280,9 +5265,6 @@ mod tests {
 
     #[test]
     fn collaboration_manager_receives_management_and_execution_tools() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let runtime = TaskRuntime::new(store).unwrap();
         let context = SpaceMcpRequestContext::new(
             Some(SpaceContextGrant {
                 space_id: Some("space-1".to_owned()),
@@ -5293,7 +5275,7 @@ mod tests {
             None,
             None,
         );
-        let visible = visible_tools(&runtime, &context);
+        let visible = visible_tools(&context);
         let names = visible
             .iter()
             .filter_map(|tool| tool["name"].as_str())

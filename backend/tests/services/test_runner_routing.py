@@ -180,6 +180,43 @@ def test_pool_filters_by_provider_and_model(test_db, routing_setup):
     assert result.candidates == [devices[0]]
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+def test_runner_choices_are_scoped_to_the_actor_and_target_project(
+    test_db, routing_setup, automatic
+):
+    user, devices, issue = routing_setup
+    other = User(user_name="other-runner-owner", password_hash="test", preferences="{}")
+    test_db.add(other)
+    test_db.flush()
+    devices[1].user_id = other.id
+    unrelated = _make_project(test_db, user, project_id="1000000000002")
+
+    def device(name, owner_id, **spec):
+        row = Kind(
+            kind="Device",
+            name=name,
+            namespace="default",
+            user_id=owner_id,
+            is_active=True,
+            json={"spec": {"deviceType": "local", **spec}},
+        )
+        test_db.add(row)
+        test_db.flush()
+        return row
+
+    personal = device("personal", user.id)
+    device("workspace-owned", user.id, workspaceOwnerId=str(unrelated.workspace_id))
+    authorize_resource(test_db, unrelated, device("unrelated", other.id))
+
+    with pytest.raises(HTTPException) as error:
+        resolve(test_db, user, issue, "user_select", automatic=automatic)
+    choices = error.value.detail["runner_selection_request"]["environments"]
+    expected = {str(row.id): True for row in devices}
+    if not automatic:
+        expected[str(personal.id)] = False
+    assert {row["id"]: row["project_authorized"] for row in choices} == expected
+
+
 def test_user_default_is_only_used_for_user_selection(test_db, routing_setup):
     user, devices, issue = routing_setup
     user.preferences = json.dumps({"default_execution_target": devices[0].name})
@@ -1092,7 +1129,10 @@ def _resolve_saved_cloud_selection(
 ):
     calls = []
 
-    def require_cloud_model(db, user_id, model, *, allow_hidden=False):
+    def require_cloud_model(
+        db, user_id, model, *, allow_hidden=False, model_binding=None
+    ):
+        assert model_binding is None
         calls.append(allow_hidden)
         return {
             "weworkCloudModelNamespace": "default",
@@ -1171,3 +1211,274 @@ def test_acp_catalog_models_keep_instance_identity_through_materialization():
         "runnerModelProvider": "acp-other",
         "providerInstanceId": "acp-other",
     }
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, group):
+    import jwt
+
+    from app.core.config import settings
+    from app.core.session_token import is_user_session_payload
+    from app.models.delivery import CloudProject, ProjectChatAgent
+    from app.models.namespace import Namespace
+    from app.models.resource_member import ResourceMember
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services.project_runner_grants import (
+        checked_offers,
+        project_model_options,
+        resolve_execution_device,
+    )
+    from app.services.runner_routing import execution_device_authorized
+    from tests.services.test_runtime_work_service import _codex_provider_model
+
+    user, devices, issue = routing_setup
+    project = test_db.get(CloudProject, issue.cloud_project_id)
+    owner = User(user_name="resource-owner", password_hash="test", preferences="{}")
+    test_db.add(owner)
+    test_db.flush()
+
+    def resource(kind):
+        return Kind(
+            kind=kind,
+            name=f"personal-{kind}",
+            namespace="default",
+            user_id=owner.id,
+            is_active=True,
+            json=devices[0].json if kind == "Device" else {},
+        )
+
+    device, team = map(resource, ("Device", "Team"))
+    model = _codex_provider_model(
+        test_db, owner.id, name="offered-model", api_model_id="gpt-test"
+    )
+    model.json = {
+        **model.json,
+        "spec": {**model.json["spec"], "isWeworkAvailable": True, "modelType": "llm"},
+    }
+    if group:
+        ns = Namespace(
+            name="my-group", owner_user_id=user.id, level="group", is_active=True
+        )
+        test_db.add(ns)
+        test_db.flush()
+        membership = ResourceMember.create(
+            resource_type="Namespace",
+            resource_id=ns.id,
+            entity_type="user",
+            entity_id=str(owner.id),
+            role="Owner",
+            status="approved",
+            invited_by_user_id=user.id,
+        )
+        test_db.add(membership)
+        device.namespace = team.namespace = model.namespace = ns.name
+        device.user_id = model.user_id = user.id
+        model.json = {
+            **model.json,
+            "metadata": {"name": model.name, "namespace": ns.name},
+        }
+    test_db.add_all([device, team])
+    test_db.flush()
+    authorize_resource(test_db, project, team)
+    agent = ProjectChatAgent(
+        id="project-bound",
+        cloud_project_id=project.id,
+        name="bound",
+        status="active",
+        created_by_user_id=owner.id,
+        metadata_json={"wegent_team_id": team.id},
+    )
+    authorize_project_agent(test_db, agent)
+
+    def grant(kind, target, entity, key):
+        row = ResourceMember.create(
+            resource_type=f"CollaborationAgent{kind}",
+            resource_id=target.id,
+            entity_type=entity,
+            entity_id=str(key),
+            role="Developer",
+            status="approved",
+            invited_by_user_id=owner.id,
+        )
+        test_db.add(row)
+        test_db.flush()
+        return row
+
+    parent = grant("", team, "user", user.id)
+    device_grant = grant("Device", device, "agent_grant", parent.id)
+    model_grant = grant("Model", model, "agent_grant", parent.id)
+    config = {
+        "runtime": "codex",
+        "execution_policy": {"mode": "user_select"},
+        "model_policy": {"mode": "user_select"},
+    }
+
+    def run():
+        return resolve_routing(
+            test_db,
+            config=config,
+            project_id=project.id,
+            agent_id=agent.id,
+            user_id=user.id,
+            issue_id=issue.id,
+            selection={},
+        )
+
+    with pytest.raises(HTTPException) as error:
+        run()
+    assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    parent.entity_type = "project"
+    parent.entity_id = project.id
+    test_db.flush()
+    assert run().candidates == [device]
+    agent.metadata_json = {**agent.metadata_json, "authorization_version": 3}
+    test_db.flush()
+    # A v2 space share cannot substitute for the exact v3 installation.
+    with pytest.raises(HTTPException) as error:
+        run()
+    assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    definition = ResourceMember.create(
+        resource_type="Team",
+        resource_id=team.id,
+        entity_type="project",
+        entity_id=project.id,
+        role="Developer",
+        status="approved",
+        invited_by_user_id=owner.id,
+    )
+    test_db.add(definition)
+    test_db.flush()
+    assert run().candidates == [device]
+    definition.status = "rejected"
+    test_db.flush()
+    with pytest.raises(HTTPException) as error:
+        run()
+    assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    agent.metadata_json = {**agent.metadata_json, "authorization_version": 2}
+    test_db.flush()
+    route = run()
+    assert route.candidates == [device]
+    execution = _execution_stub(
+        agent_id=agent.id,
+        cloud_project_id=project.id,
+        assigner_user_id=user.id,
+        runtime_selection={"runner_routing": route.snapshot()},
+    )
+    assert execution_device_authorized(test_db, execution, device)
+    assert (
+        resolve_execution_device(
+            test_db, execution, user_id=device.user_id, device_id=device.name
+        )
+        is device
+    )
+    if group:
+        membership.role = "Developer"
+        test_db.flush()
+        assert not execution_device_authorized(test_db, execution, device)
+        ns.owner_user_id = owner.id
+        test_db.flush()
+        assert execution_device_authorized(test_db, execution, device)
+        membership.status = "rejected"
+        test_db.flush()
+        # Namespace ownership independently authorizes the project grant.
+        # The project grant can be used even without general Model access.
+        assert execution_device_authorized(test_db, execution, device)
+        from app.services.llm_proxy_service import _validate_model_access
+
+        with pytest.raises(HTTPException) as error:
+            _validate_model_access(test_db, owner, "group", ns.name, model.user_id)
+        assert error.value.status_code == 403
+        assert run().snapshot()["project_model_offer"] == str(model_grant.id)
+        membership.status = "approved"
+        device.namespace = "default"
+        test_db.flush()
+        assert not execution_device_authorized(test_db, execution, device)
+        device.namespace = ns.name
+        ns.owner_user_id = user.id
+        membership.role = "Owner"
+        test_db.flush()
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="run",
+        cloudProjectId=project.id,
+        modelId=model.name,
+        modelType="group" if group else "user",
+        modelOptions={
+            "weworkCloudModelNamespace": model.namespace,
+            "weworkCloudModelResourceUserId": str(model.user_id),
+        },
+    )
+    gateway = project_model_options(test_db, execution, request)["project_model_config"]
+    claims = jwt.decode(
+        gateway["api_key"], settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+    )
+    assert claims["scope"] == "model:inference"
+    assert claims["model_kind_id"] == model.id
+    assert claims["project_model_grant"] == model_grant.id
+    assert not is_user_session_payload(claims)
+    assert "sk-test" not in str(gateway)
+    assert "api_key" not in str(execution.runtime_selection)
+    with pytest.raises(HTTPException):
+        project_model_options(
+            test_db, execution, request.model_copy(update={"model_id": "other"})
+        )
+    from sqlalchemy import event
+
+    calls = []
+
+    def count(*args):
+        calls.append(1)
+
+    routes = [(agent.id, route.snapshot())]
+    for index in range(7):
+        other = ProjectChatAgent(
+            id=f"project-member-{index}",
+            cloud_project_id=project.id,
+            name=f"member-{index}",
+            created_by_user_id=owner.id,
+            metadata_json={"wegent_team_id": str(team.id)},
+        )
+        authorize_project_agent(test_db, other)
+        routes.append((other.id, route.snapshot()))
+    connection = test_db.connection()
+    event.listen(connection, "before_cursor_execute", count)
+    try:
+        for size in (1, 8):
+            calls.clear()
+            assert len(checked_offers(test_db, project.id, routes[:size])) == size
+            assert len(calls) == 1
+    finally:
+        event.remove(connection, "before_cursor_execute", count)
+    for key in ("project_device_offer", "project_model_offer"):
+        snapshot = execution.runtime_selection["runner_routing"]
+        original = snapshot[key]
+        snapshot[key] = "000" + original
+        assert not execution_device_authorized(test_db, execution, device)
+        snapshot[key] = original
+    for row in (agent, parent, model_grant, device_grant):
+        previous = row.status
+        row.status = "rejected"
+        test_db.flush()
+        assert not execution_device_authorized(test_db, execution, device)
+        row.status = previous
+        test_db.flush()
+    model_grant.status = "rejected"
+    test_db.flush()
+    with pytest.raises(HTTPException) as error:
+        run()
+    assert error.value.detail["error_code"] == "RUNNER_MODEL_REQUIRED"
+
+    picker = error.value.detail["runner_selection_request"]
+    assert picker["cloud_only"]
+    assert [env["id"] for env in picker["environments"]] == [str(device.id)]
+    assert picker["environments"][0]["models"] == []
+    assert "codex" in picker["environments"][0]["runtimes"]
+    model_grant.status = "approved"
+    device_grant.status = "rejected"
+    test_db.flush()
+    with pytest.raises(HTTPException) as error:
+        run()
+    picker = error.value.detail["runner_selection_request"]
+    assert picker["model_policy"]["model"]["model_id"] == model.name
+    assert [item["name"] for item in picker["cloud_models"]] == [model.name]
+    assert "sk-test" not in str(picker)

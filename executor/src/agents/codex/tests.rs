@@ -3141,6 +3141,9 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
     assert!(launch_config
         .config_overrides
         .contains(&"features.multi_agent_v2.non_code_mode_only=false".to_owned()));
+    assert!(launch_config.config_overrides.contains(
+        &r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned()
+    ));
 
     assert_eq!(
         launch_config.env.get("HTTP_PROXY").map(String::as_str),
@@ -5213,6 +5216,37 @@ fn codex_rejects_incomplete_dispatch_instead_of_exposing_personal_tools() {
         }),
     );
     assert!(build_codex_launch_config(&request).is_err());
+}
+
+#[test]
+fn persistent_effort_survives_thread_resume_and_collaboration_overrides() {
+    let _environment = environment::LaunchEnvironment::new();
+    let mut request = ExecutionRequest {
+        model_config: json!({
+            "model_id": "gpt-6.3-astra",
+            "reasoning": {"effort": "persistent"},
+        }),
+        ..Default::default()
+    };
+    for mode in ["default", "plan"] {
+        request
+            .extra
+            .insert("collaborationMode".into(), json!(mode));
+        let launch = build_codex_launch_config(&request).unwrap();
+        for params in [
+            thread_start_params(&request, &launch),
+            thread_resume_params("existing-thread", &request, &launch),
+        ] {
+            assert_eq!(params["config"]["model_reasoning_effort"], "persistent");
+        }
+        let turn = turn_start_params("existing-thread", &request, &launch, Vec::new());
+        assert_eq!(turn["effort"], "persistent");
+        assert_eq!(turn["collaborationMode"]["mode"], mode);
+        assert_eq!(
+            turn["collaborationMode"]["settings"]["reasoning_effort"],
+            "persistent"
+        );
+    }
 }
 
 #[test]

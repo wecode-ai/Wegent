@@ -4,6 +4,7 @@
 //! Revalidation uses the shared project role query and the current revocable
 //! workspace resource grants. Definition ownership never grants project use.
 
+use crate::board_snapshot::permissions::PROJECT_TEAM_GRANT;
 use crate::cloud_projects::members::{MEMBERSHIP_COLUMNS, MembershipRow as Grant};
 use crate::project_store::{COLUMNS, LIVE, Node};
 use anyhow::{Context, Result, bail};
@@ -153,6 +154,16 @@ pub async fn team_execution_on(
     workspace_id: i64,
     team_id: i64,
 ) -> Result<KindRow> {
+    scoped_team_execution_on(query, project_id, workspace_id, team_id, false).await
+}
+
+async fn scoped_team_execution_on(
+    query: &mut impl MysqlQuery,
+    project_id: &str,
+    workspace_id: i64,
+    team_id: i64,
+    project_only: bool,
+) -> Result<KindRow> {
     let workspace: Option<WorkspaceState> = query
         .fetch_optional(
             "SELECT kind, is_active FROM kinds WHERE id = ?",
@@ -163,9 +174,7 @@ pub async fn team_execution_on(
     if workspace.kind != "CollaborationWorkspace" || workspace.is_active == 0 {
         bail!("Project not found");
     }
-    let grant: Option<Grant> = query
-        .fetch_optional(team_grant_statement(workspace_id, team_id), ())
-        .await?;
+    let grant = scoped_grant(query, project_id, workspace_id, team_id, project_only).await?;
     // `db.get(Kind, team_id)`: the plain labeled by-id read; the kind and
     // active checks stay in code, never in the predicate.
     let team: Option<KindRow> = query
@@ -196,7 +205,11 @@ pub async fn team_execution_on(
     if !grant.as_ref().is_some_and(approved) {
         bail!("Agent resource authorization is revoked or unavailable");
     }
-    // `require_binding`: the project still has an active agent bound to it.
+    // A v3 call already loaded the exact active binding by ID. A bare Team
+    // request must find an independently authorized pre-v3 installation.
+    if project_only {
+        return Ok(team);
+    }
     let binding: Option<MysqlRow> = query
         .fetch_optional(binding_probe_statement(project_id, team_id), ())
         .await?;
@@ -204,6 +217,26 @@ pub async fn team_execution_on(
         bail!("Agent is not enabled in this project");
     }
     Ok(team)
+}
+
+async fn scoped_grant(
+    query: &mut impl MysqlQuery,
+    project: &str,
+    workspace: i64,
+    team: i64,
+    project_only: bool,
+) -> Result<Option<Grant>> {
+    if project_only {
+        let grant: Option<Grant> = query
+            .fetch_optional(PROJECT_TEAM_GRANT, (team, project, project))
+            .await?;
+        return grant
+            .map(Some)
+            .context("Agent resource authorization is revoked or unavailable");
+    }
+    Ok(query
+        .fetch_optional(team_grant_statement(workspace, team), ())
+        .await?)
 }
 
 fn team_grant_statement(workspace_id: i64, team_id: i64) -> String {
@@ -236,7 +269,7 @@ fn binding_probe_statement(project_id: &str, team_id: i64) -> String {
          AND CAST(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"wegent_team_id\\\"') \
          WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, \
          '$.\\\"wegent_team_id\\\"')) END AS SIGNED INTEGER) = {team_id} \
-         AND loop_items.resource_type IN ('chat_agent') \n LIMIT 1"
+         AND NOT (JSON_EXTRACT(loop_items.metadata,'$.authorization_version') <=> 3) AND loop_items.resource_type IN ('chat_agent') \n LIMIT 1"
     )
 }
 
@@ -288,7 +321,16 @@ pub async fn agent_execution_on(
         bail!("Private Agent is not shared with this member");
     }
     let team = if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|v| *v != 0) {
-        Some(team_execution_on(query, project_id, workspace_id, team_id).await?)
+        Some(
+            scoped_team_execution_on(
+                query,
+                project_id,
+                workspace_id,
+                team_id,
+                metadata["authorization_version"] == 3,
+            )
+            .await?,
+        )
     } else {
         let grant: Option<Grant> = query
             .fetch_optional(project_agent_grant_statement(workspace_id, agent_id), ())
@@ -640,6 +682,17 @@ pub async fn team(mut mysql: &impl Mysql, project_id: &str, team_id: i64) -> Res
     team_on(&mut mysql, project_id, team_id).await
 }
 
+/// Compile a freshly loaded Project Agent under its own definition grant.
+pub async fn team_for_agent(mut mysql: &impl Mysql, agent: &Node, team_id: i64) -> Result<KindRow> {
+    if agent.resource_type != "chat_agent"
+        || agent.status != "active"
+        || integer(&agent.metadata.0["wegent_team_id"]) != Some(team_id)
+    {
+        bail!("Agent is not enabled in this project");
+    }
+    require_bound_team(&mut mysql, &agent.cloud_project_id, team_id, Some(agent)).await
+}
+
 pub async fn team_on(
     query: &mut impl MysqlQuery,
     project_id: &str,
@@ -659,15 +712,20 @@ async fn require_bound_team(
         .fetch_optional(resolution::team_by_id_statement(), (team_id,))
         .await?
         .context("Agent resource authorization is revoked or unavailable")?;
-    let grant: Option<Grant> = query
-        .fetch_optional(team_grant_statement(workspace, team_id), ())
-        .await?;
+    let grant = scoped_grant(
+        query,
+        project_id,
+        workspace,
+        team_id,
+        binding.is_some_and(|a| a.metadata.0["authorization_version"] == 3),
+    )
+    .await?;
     if let Some(grant) = grant {
         if !approved(&grant) {
             bail!("Agent resource authorization is revoked or unavailable")
         }
         if binding.is_none() {
-            let found: Option<i64> = query.fetch_optional(format!("SELECT 1 FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS SIGNED)=? LIMIT 1"),(project_id,team_id)).await?;
+            let found: Option<i64> = query.fetch_optional(format!("SELECT 1 FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND NOT (JSON_EXTRACT(metadata,'$.authorization_version') <=> 3) AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS SIGNED)=? LIMIT 1"),(project_id,team_id)).await?;
             if found.is_none() {
                 bail!("Agent is not enabled in this project")
             }

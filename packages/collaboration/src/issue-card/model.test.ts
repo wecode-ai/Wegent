@@ -131,6 +131,7 @@ describe('collaboration issue card model', () => {
       shortReference: '#16',
       date: { value: '2026-09-21', label: '09-21' },
     })
+    expect(build(new Date(2026, 8, 23, 0, 15).toISOString()).date?.label).toBe('09-23')
     expect(build('2026-09-23').date?.label).toBe('09-23')
     expect(build('2027-09-23').date?.label).toBe('2027-09-23')
   })

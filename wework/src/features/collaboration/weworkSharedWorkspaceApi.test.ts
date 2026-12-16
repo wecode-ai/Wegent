@@ -151,6 +151,10 @@ const deliveryFile: ProjectDeliveryFile = {
 
 function createMockDeliveryApi() {
   return {
+    getCloudProject: vi.fn(async (id: string) => {
+      if (id !== project.id) throw new Error(`Project ${id} was not found`)
+      return project
+    }),
     listCloudProjects: vi.fn().mockResolvedValue({ items: [project] }),
     createCloudProject: vi.fn().mockResolvedValue(project),
     updateCloudProject: vi.fn().mockResolvedValue(project),
@@ -303,7 +307,7 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       permission_sources: authoritative.permission_sources,
       capability_description: 'Reviewer',
     }
-    vi.mocked(deliveryApi.listCloudProjects).mockResolvedValue({ items: [authoritative] })
+    vi.mocked(deliveryApi.getCloudProject).mockResolvedValue(authoritative)
     vi.mocked(deliveryApi.listCloudProjectMembers).mockResolvedValue([member])
     vi.mocked(deliveryApi.updateCloudProjectMember).mockResolvedValue(member)
     const api = createWeworkDeliverySharedWorkspaceApi(deliveryApi)

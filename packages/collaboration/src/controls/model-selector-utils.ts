@@ -4,13 +4,39 @@ import {
   isCodexOfficialModel,
   isModelPickerDefault,
   isSameModelSelection,
+  modelSelectionKey,
   normalizeModelOptionValue,
+  supportsPersistentMode,
 } from "./model-ui";
 import type {
   ModelCompatibilityDisabledReason,
   ModelOptions,
   UnifiedModel,
 } from "@wegent/chat-core/models";
+
+interface ModelCatalogIndex {
+  byKey: ReadonlyMap<string, UnifiedModel>
+  persistentModels: UnifiedModel[]
+}
+
+// Share the same immutable catalog snapshot across task resolution, the picker and slash commands.
+const catalogIndexes = new WeakMap<readonly UnifiedModel[], ModelCatalogIndex>()
+
+export function modelCatalogIndex(models: readonly UnifiedModel[]): ModelCatalogIndex {
+  const cached = catalogIndexes.get(models)
+  if (cached) return cached
+  const byKey = new Map<string, UnifiedModel>()
+  const persistentModels: UnifiedModel[] = []
+  for (const model of models) {
+    const key = modelSelectionKey(model)
+    if (byKey.has(key)) continue
+    byKey.set(key, model)
+    if (!model.compatibilityDisabled && supportsPersistentMode(model)) persistentModels.push(model)
+  }
+  const index = { byKey, persistentModels }
+  catalogIndexes.set(models, index)
+  return index
+}
 
 export function isVisibleModelSelectorControl(
   control: ModelControlConfig,
@@ -48,6 +74,7 @@ export function modelPowerOptions(
 ): ModelOptions {
   const nextOptions = { ...options };
   delete nextOptions.reasoning;
+  delete nextOptions.reasoningBeforePersistent
   if (setting.reasoningEffort !== undefined) {
     nextOptions.reasoning = setting.reasoningEffort;
   }
@@ -193,7 +220,7 @@ function configuredPowerPresets(
             : [];
       for (const configuredEffort of configuredEfforts) {
         const effort = normalizeModelOptionValue("reasoning", configuredEffort);
-        if (!effort) continue;
+        if (!effort || effort === 'persistent') continue
         settings.push(modelPowerSetting(model, effort));
       }
     }

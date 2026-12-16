@@ -27,7 +27,6 @@ import {
   createProjectParticipantSections,
   projectAiSettingsGroup,
   ProjectAutomaticProcessing,
-  ProjectCollaborationGroups,
   ProjectExecutionEnvironments,
   ProjectIssueTable,
 } from '@wegent/collaboration'
@@ -53,7 +52,6 @@ export function createCloudTodoBoardSlots(
   selectedProject: LocatedCloudProject
 ) {
   const {
-    user,
     runtimeWork,
     services,
     startupActive,
@@ -173,7 +171,7 @@ export function createCloudTodoBoardSlots(
         <ProjectIssueTable
           issues={selectedProjectBoardItems}
           assignmentsByIssueId={issueTableAssignmentsByIssue}
-          emptyLabel={t('todo.issue_table_empty', '暂无 Issue')}
+          emptyLabel={t('todo.issue_table_empty', '暂无事项')}
           issueLabel={t('todo.issue_column', 'Issue')}
           statusLabel={t('todo.status', '状态')}
           assignmentsLabel={t('todo.assignments', '分配')}
@@ -182,8 +180,8 @@ export function createCloudTodoBoardSlots(
           executionLabel={t('todo.execution_status', '执行状态')}
           updatedLabel={t('todo.updated_at', '更新时间')}
           projectKey={selectedProject.project_key}
-          searchPlaceholder={t('todo.search_issues', '搜索 Issue')}
-          createLabel={t('todo.new_issue', '新建 Issue')}
+          searchPlaceholder={t('todo.search_issues', '搜索事项')}
+          createLabel={t('todo.new_issue', '新建事项')}
           statusName={status =>
             nativeStatuses.find(candidate => candidate.id === status)?.name ?? status
           }
@@ -206,13 +204,13 @@ export function createCloudTodoBoardSlots(
       <ProjectSettingsShell
         pageRenderer={DesktopProjectSettingsPages}
         scopeKey={`${selectedProject.location}:${selectedProject.id}`}
-        ariaLabel={t('todo.project_settings', '项目设置')}
+        ariaLabel={t('todo.project_settings')}
         selectedSectionId={projectSettingsSectionId}
         onSectionChange={setProjectSettingsSectionId}
         sections={[
           {
             id: 'project',
-            label: t('todo.basic_information', '基本信息'),
+            label: boardTranslate('todo.project_basic_information'),
             testId: 'cloud-project-settings-project',
             content:
               selectedProject.location === 'cloud' ? (
@@ -238,8 +236,7 @@ export function createCloudTodoBoardSlots(
               ),
           },
           ...createProjectParticipantSections({
-            translate: (key, fallback, options) =>
-              fallback === undefined ? t(key, options) : t(key, fallback, options),
+            translate: boardTranslate,
             membersContent: (
               <CollaborationSettings
                 api={
@@ -251,12 +248,8 @@ export function createCloudTodoBoardSlots(
                 onQuickAddRequestConsumed={consumeAssigneeQuickAddRequest}
                 section="members"
                 onChange={updated => replaceProject(selectedProject, updated as CloudProject)}
-                onError={() =>
-                  setBoardError(t('todo.project_members_save_failed', '项目成员保存失败'))
-                }
-                translate={(key, fallback, options) =>
-                  fallback === undefined ? t(key, options) : t(key, fallback, options)
-                }
+                onError={() => setBoardError(t('todo.project_members_save_failed'))}
+                translate={boardTranslate}
               />
             ),
             agentsContent: (
@@ -271,69 +264,30 @@ export function createCloudTodoBoardSlots(
                 onQuickAddRequestConsumed={consumeAssigneeQuickAddRequest}
                 section="agents"
                 onChange={updated => replaceProject(selectedProject, updated as CloudProject)}
-                onError={() =>
-                  setBoardError(t('todo.project_agents_save_failed', '项目智能体保存失败'))
-                }
-                onAgentsChange={() => {
+                onError={() => setBoardError(t('todo.project_agents_save_failed'))}
+                onAgentsChange={agents => {
                   if (selectedProject.location === 'cloud') {
-                    void cloudWorkspace.commands.refreshProjectAgents(String(selectedProject.id))
+                    void cloudWorkspace.commands.refreshProjectAgents(
+                      String(selectedProject.id),
+                      agents
+                    )
                     return
                   }
                   setBoardRefreshNonce(value => value + 1)
                 }}
-                translate={(key, fallback, options) =>
-                  fallback === undefined ? t(key, options) : t(key, fallback, options)
-                }
+                translate={boardTranslate}
               />
-            ),
-            groupsContent: (
-              selectedProject.location === 'cloud'
-                ? cloudWorkspaceApi?.projects.listCollaborationGroups
-                : localProjectManageApi?.projects.listCollaborationGroups
-            ) ? (
-              <ProjectCollaborationGroups
-                key={selectedProject.id}
-                api={
-                  selectedProject.location === 'cloud' ? cloudWorkspaceApi! : localProjectManageApi!
-                }
-                projectId={String(selectedProject.id)}
-                workspaceId={
-                  selectedProject.workspace_id ? String(selectedProject.workspace_id) : null
-                }
-                locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
-                currentUserId={Number(user.id)}
-                members={collaborationProjectMembers[selectedProjectKey ?? ''] ?? []}
-                agents={selectedProjectAgents.map(agent => ({
-                  id: String(agent.id),
-                  name: agent.name,
-                  agent_id: String(agent.id),
-                  ...(agent.wegentTeamId == null ? {} : { team_id: agent.wegentTeamId }),
-                }))}
-                canManage={['Owner', 'Maintainer'].includes(selectedProject.access_role ?? 'Owner')}
-                location={selectedProject.location}
-                agentConfiguration={projectAgentConfigurationHost}
-                agentResourceContext={{
-                  name: selectedProject.name,
-                  namespace: 'default',
-                }}
-              />
-            ) : (
-              <div
-                className="rounded-xl border border-border bg-surface-subtle px-5 py-4 text-sm text-text-muted"
-                data-testid="cloud-project-groups-unavailable"
-              >
-                {t('todo.collaboration_groups_unavailable', '协作小组服务当前不可用。')}
-              </div>
             ),
             testIdPrefix: 'cloud-project-settings',
           }),
           {
             id: 'environments',
-            group: projectAiSettingsGroup((key, fallback) => t(key, fallback ?? key)),
-            label: t('todo.project_execution_environments', '执行环境'),
+            group: projectAiSettingsGroup(boardTranslate),
+            label: boardTranslate('todo.project_run_arrangements'),
             testId: 'cloud-project-settings-environments',
             content: (
               <ProjectExecutionEnvironments
+                onOpenMembers={() => setProjectSettingsSectionId('members')}
                 api={
                   selectedProject.location === 'cloud' ? cloudWorkspaceApi! : localProjectManageApi!
                 }
@@ -341,9 +295,7 @@ export function createCloudTodoBoardSlots(
                   replaceProject(selectedProject, updated as CloudProject)
                 }
                 project={selectedProject}
-                translate={(key, fallback, options) =>
-                  fallback === undefined ? t(key, options) : t(key, fallback, options)
-                }
+                translate={boardTranslate}
               />
             ),
           },
@@ -354,7 +306,7 @@ export function createCloudTodoBoardSlots(
             ? [
                 {
                   id: 'automatic-processing',
-                  label: t('todo.automatic_processing', '自动处理'),
+                  label: boardTranslate('todo.automatic_processing'),
                   testId: 'cloud-project-settings-automatic-processing',
                   content: (
                     <ProjectAutomaticProcessing
@@ -372,9 +324,7 @@ export function createCloudTodoBoardSlots(
                         ...(agent.wegentTeamId == null ? {} : { team_id: agent.wegentTeamId }),
                       }))}
                       locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
-                      translate={(key, fallback, options) =>
-                        fallback === undefined ? t(key, options) : t(key, fallback, options)
-                      }
+                      translate={boardTranslate}
                     />
                   ),
                 },
@@ -502,7 +452,7 @@ export function createCloudTodoBoardSlots(
                 status === 'inbox'
                   ? t(
                       isTaskBoard ? 'todo.create_first_task' : 'todo.create_first_issue',
-                      isTaskBoard ? '创建第一个任务' : '创建第一个 Issue'
+                      isTaskBoard ? '创建第一个任务' : '创建第一个事项'
                     )
                   : t('todo.create_task_in_pending', '创建到待开始'),
               ariaLabel: t(isTaskBoard ? 'todo.new_task_in_column' : 'todo.new_issue_in_column', {
@@ -663,7 +613,7 @@ export function createCloudTodoBoardSlots(
                       : 'todo.new_issue_in_column',
                     boardParent || isMyTasksBoard
                       ? '在{{column}}中新建任务'
-                      : '在{{column}}中新建 Issue',
+                      : '在{{column}}中新建事项',
                     { column: column.label }
                   )}
                   side="bottom"
@@ -848,15 +798,23 @@ export function createCloudTodoBoardSlots(
             />
           ) : null
         }
-        rootLabel={isMyTasksBoard ? '任务' : isAITableProject ? '父任务' : 'Issue'}
-        rootUnitLabel={isMyTasksBoard ? '个任务' : isAITableProject ? '条记录' : '个 Issue'}
+        rootLabel={isMyTasksBoard ? '任务' : isAITableProject ? '父任务' : undefined}
+        rootUnitLabel={
+          isMyTasksBoard
+            ? '个任务'
+            : isAITableProject
+              ? '条记录'
+              : boardTranslate(
+                  boardLayerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
+                )
+        }
         saveGlobalDisabled={
           groupScopeBusy ||
           !['Owner', 'Maintainer'].includes(selectedProject.access_role ?? 'Owner')
         }
         saveGlobalLabel="应用到全局"
         searchPlaceholder={
-          boardParent ? t('todo.search_tasks', '搜索任务') : t('todo.search_issues', '搜索 Issue')
+          boardParent ? t('todo.search_tasks', '搜索任务') : t('todo.search_issues', '搜索事项')
         }
         showQuickStart={Boolean(
           quickStartStorageKey &&
