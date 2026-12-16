@@ -546,6 +546,7 @@ export async function createLocalCollaborationProject(control, contentSelector, 
   await revealCollaborationSidebarElement(control, selector)
   await control.command('click', selector)
   await waitForLocalProjectNavigation(control, contentSelector, projectName)
+  return project
 }
 
 async function waitForFolderPathReady(control, expectedPath) {
