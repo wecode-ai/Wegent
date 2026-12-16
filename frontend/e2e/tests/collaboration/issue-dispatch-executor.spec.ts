@@ -295,7 +295,7 @@ test.describe('Collaboration group Executor coordination', () => {
     )
     const me = await apiRequest<{ id: number }>(request, model.token, '/api/users/me')
     const agent = await createProjectAgent(page, 'Release reviewer', model.modelName)
-    const group = await createCollaborationGroup(page, 'Release group', {
+    const group = await createCollaborationGroup(page, fixture.projectId, 'Release group', {
       agentIds: [String(agent.wegentTeamId)],
       humanId: String(me.id),
       leader: { id: String(me.id), type: 'human' },
@@ -308,7 +308,10 @@ test.describe('Collaboration group Executor coordination', () => {
       await page.goto(fixture.projectPath + '/issues/' + fixture.issueId)
       await page.getByTestId('cloud-todo-detail-assignee').click()
       await page.getByTestId('cloud-todo-detail-assignee-option-group:' + group).click()
+      const round = page.getByTestId('issue-work-summary-coordination')
+      await round.click()
       const submit = page.getByTestId('issue-coordination-submit')
+      await expect(submit).toBeVisible()
       await expect(submit).toBeDisabled()
       await page.getByTestId(/^issue-dispatch-instructions-/).fill(instruction)
       await captureEvidence(page, info, 'human-lead-round')
@@ -330,6 +333,7 @@ test.describe('Collaboration group Executor coordination', () => {
         executionNote: 'Release log checked.',
       })
       await page.reload()
+      await round.click()
       await page.getByTestId('issue-coordination-action').click()
       await page.getByTestId('issue-coordination-action-option-decision').click()
       await page.getByTestId('issue-decision-reason').fill('The reviewer verified the release log.')
@@ -549,7 +553,7 @@ test.describe('Collaboration group Executor coordination', () => {
       model.modelName
     )
     const groupName = `Coordinate Group ${suffix}`
-    const groupId = await createCollaborationGroup(page, groupName, {
+    const groupId = await createCollaborationGroup(page, fixture.projectId, groupName, {
       agentIds: [leader, collector, reviewer].map(agent => String(agent.wegentTeamId)),
       humanId: '',
       leader: { id: String(leader.wegentTeamId), type: 'agent' },

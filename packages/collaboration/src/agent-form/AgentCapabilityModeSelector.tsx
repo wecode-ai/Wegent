@@ -1,11 +1,8 @@
-import { RadioGroup, Radio } from '../controls/RadioGroup'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
-//
 // SPDX-License-Identifier: Apache-2.0
 
-import { Blocks, Check, Laptop, LoaderCircle } from 'lucide-react'
-import type { ReactNode } from 'react'
-
+import { Laptop, LoaderCircle } from 'lucide-react'
+import { SegmentedControl } from '../controls/SegmentedControl'
 import type { UnifiedAgentCapabilityMode } from './types'
 
 export interface AgentCapabilityModeLabels {
@@ -26,6 +23,7 @@ export function AgentCapabilityModeSelector({
   capabilityItems = [],
   capabilitySummary,
   currentDevice,
+  followDisabledHint,
   labels,
   loadingCapabilities = false,
   onChange,
@@ -36,6 +34,7 @@ export function AgentCapabilityModeSelector({
   capabilityItems?: string[]
   capabilitySummary?: string
   currentDevice?: { id: string; name: string } | null
+  followDisabledHint?: string
   labels: AgentCapabilityModeLabels
   loadingCapabilities?: boolean
   onChange(value: UnifiedAgentCapabilityMode): void
@@ -43,143 +42,61 @@ export function AgentCapabilityModeSelector({
   value: UnifiedAgentCapabilityMode
 }) {
   return (
-    <section className="space-y-3">
-      <SectionHeading>{labels.title}</SectionHeading>
-      <RadioGroup
+    <section className="space-y-2 text-sm text-text-secondary">
+      <h4>{labels.title}</h4>
+      <SegmentedControl
+        className="md:w-full"
+        label={labels.title}
         value={value}
         disabled={busy}
-        name={`${testIdPrefix}-capability-mode`}
-        aria-label={labels.title}
-        onValueChange={next => {
-          if (next === 'follow_device' || next === 'manual') onChange(next)
-        }}
-        className="grid gap-3 md:grid-cols-2"
-      >
-        <ModeCard
-          checked={value === 'follow_device'}
-          description={labels.followDescription}
-          disabled={busy}
-          icon={<Laptop aria-hidden="true" className="h-4 w-4" />}
-          value="follow_device"
-          testId={`${testIdPrefix}-capability-mode-follow`}
-          title={labels.followTitle}
-        />
-        <ModeCard
-          checked={value === 'manual'}
-          description={labels.manualDescription}
-          disabled={busy}
-          icon={<Blocks aria-hidden="true" className="h-4 w-4" />}
-          value="manual"
-          testId={`${testIdPrefix}-capability-mode-manual`}
-          title={labels.manualTitle}
-        />
-      </RadioGroup>
-
+        onChange={onChange}
+        options={[
+          {
+            value: 'follow_device',
+            label: labels.followTitle,
+            title: followDisabledHint ?? labels.followDescription,
+            disabled: Boolean(followDisabledHint),
+            testId: `${testIdPrefix}-capability-mode-follow`,
+          },
+          {
+            value: 'manual',
+            label: labels.manualTitle,
+            title: labels.manualDescription,
+            testId: `${testIdPrefix}-capability-mode-manual`,
+          },
+        ]}
+      />
       {value === 'follow_device' ? (
-        <div
-          className="rounded-xl bg-surface px-4 py-3"
-          data-testid={`${testIdPrefix}-device-capability-preview`}
-        >
-          <div className="flex items-start gap-3">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-background text-text-secondary">
-              {loadingCapabilities ? (
-                <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
-              ) : (
-                <Laptop aria-hidden="true" className="h-4 w-4" />
-              )}
+        <div className="space-y-2" data-testid={`${testIdPrefix}-device-capability-preview`}>
+          <p className="leading-5">{labels.followDescription}</p>
+          <div className="flex items-center gap-2">
+            {loadingCapabilities ? (
+              <LoaderCircle aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
+            ) : (
+              <Laptop aria-hidden="true" className="h-4 w-4 shrink-0" />
+            )}
+            <span className="shrink-0 font-medium text-text-primary">
+              {labels.devicePreviewTitle}
             </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="text-sm font-medium text-text-primary">
-                  {labels.devicePreviewTitle}
-                </span>
-                <span className="truncate text-xs text-text-muted">
-                  {currentDevice?.name || labels.devicePreviewUnavailable}
-                </span>
-              </span>
-              {loadingCapabilities ? (
-                <span className="mt-1 block text-xs text-text-muted">
-                  {labels.loadingCapabilities}
-                </span>
-              ) : capabilityItems.length ? (
-                <span className="mt-2 flex flex-wrap gap-1.5">
-                  {capabilityItems.map(item => (
-                    <span
-                      className="rounded-md border border-border bg-background px-2 py-1 text-xs text-text-secondary"
-                      key={item}
-                    >
-                      {item}
-                    </span>
-                  ))}
-                </span>
-              ) : capabilitySummary ? (
-                <span className="mt-1 block text-xs text-text-secondary">{capabilitySummary}</span>
-              ) : null}
-              <span className="mt-2 block text-xs leading-5 text-text-muted">
-                {labels.devicePreviewHint}
-              </span>
+            <span className="min-w-0 break-words">
+              {currentDevice?.name ||
+                (loadingCapabilities
+                  ? labels.loadingCapabilities
+                  : labels.devicePreviewUnavailable)}
             </span>
           </div>
+          {currentDevice && !loadingCapabilities ? (
+            <>
+              <p className="break-words">{capabilityItems.join(' · ') || capabilitySummary}</p>
+              <p className="text-xs leading-5">{labels.devicePreviewHint}</p>
+            </>
+          ) : null}
         </div>
       ) : (
-        <div
-          className="flex items-center gap-2 rounded-xl bg-surface px-4 py-3 text-xs leading-5 text-text-secondary"
-          data-testid={`${testIdPrefix}-manual-capability-summary`}
-        >
-          <Check aria-hidden="true" className="h-3.5 w-3.5" />
-          {labels.manualReady}
-        </div>
+        <p className="leading-5" data-testid={`${testIdPrefix}-manual-capability-summary`}>
+          {followDisabledHint ?? labels.manualReady}
+        </p>
       )}
     </section>
-  )
-}
-
-function ModeCard({
-  checked,
-  description,
-  disabled,
-  value,
-  icon,
-  testId,
-  title,
-}: {
-  checked: boolean
-  description: string
-  disabled: boolean
-  value: UnifiedAgentCapabilityMode
-  icon: ReactNode
-  testId: string
-  title: string
-}) {
-  return (
-    <label
-      className={[
-        'flex min-h-28 cursor-pointer items-start gap-3 rounded-xl border px-4 py-3.5 transition-[border-color,background-color,box-shadow]',
-        checked
-          ? 'border-focus bg-focus/5 ring-1 ring-focus/15'
-          : 'border-border bg-background hover:bg-muted/40',
-        disabled ? 'pointer-events-none opacity-50' : undefined,
-      ]
-        .filter(Boolean)
-        .join(' ')}
-    >
-      <Radio value={value} data-testid={testId} disabled={disabled} />
-      <span className="min-w-0">
-        <span className="flex items-center gap-2 text-sm font-medium text-text-primary">
-          <span className="text-text-secondary">{icon}</span>
-          {title}
-        </span>
-        <span className="mt-1.5 block text-xs leading-5 text-text-secondary">{description}</span>
-      </span>
-    </label>
-  )
-}
-
-function SectionHeading({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex items-center gap-3">
-      <h3 className="shrink-0 text-sm font-medium text-text-primary">{children}</h3>
-      <div className="h-px flex-1 bg-border" />
-    </div>
   )
 }

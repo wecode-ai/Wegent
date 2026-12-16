@@ -285,7 +285,7 @@ use super::{
         reorder_codex_global_projects, set_codex_global_project_appearance,
         set_codex_global_project_pinned, set_codex_global_thread_pinned,
         sync_codex_global_remote_projects, upsert_codex_global_local_project,
-        CodexGlobalProjectIndex, CodexGlobalRemoteProject,
+        CodexGlobalProjectIndex, CodexGlobalRemoteProject, RemoteProjectsSyncOptions,
     },
     codex_notifications::{codex_notification, is_root_codex_turn_event},
     codex_rollout::rollout_context_usage,

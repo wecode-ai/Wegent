@@ -18,6 +18,8 @@ export interface MessageLayoutTypography {
   codeLineHeight: number
   rootFontSize: number
   textBubbleMaxWidth?: number
+  textBubbleMaxWidthRatio?: number
+  textBubbleMinClearance?: number
   assistantBubblePadding?: number
 }
 
@@ -28,6 +30,8 @@ export const MESSAGE_LAYOUT_CSS_PROPERTIES = [
   '--font-weight-ui',
   '--text-code',
   '--conversation-text-bubble-max-width',
+  '--conversation-text-bubble-max-width-ratio',
+  '--conversation-text-bubble-min-clearance',
   '--conversation-assistant-bubble-padding',
 ] as const
 
@@ -47,10 +51,19 @@ export function messageLayoutTypographyFromStyles(
     style.properties['--font-ui']?.trim() || style.fontFamily || 'system-ui, sans-serif'
   const weight = style.properties['--font-weight-ui']?.trim() || style.fontWeight || '400'
   const rootSize = Number.parseFloat(style.rootFontSize) || 16
+  const ratio = Number.parseFloat(
+    style.properties['--conversation-text-bubble-max-width-ratio'] ?? ''
+  )
+  const clearance = Number.parseFloat(
+    style.properties['--conversation-text-bubble-min-clearance'] ?? ''
+  )
   return {
     rootFontSize: rootSize,
     textBubbleMaxWidth:
-      Number.parseFloat(style.properties['--conversation-text-bubble-max-width'] ?? '') || undefined,
+      Number.parseFloat(style.properties['--conversation-text-bubble-max-width'] ?? '') ||
+      undefined,
+    textBubbleMaxWidthRatio: Number.isFinite(ratio) && ratio > 0 && ratio <= 1 ? ratio : undefined,
+    textBubbleMinClearance: Number.isFinite(clearance) && clearance >= 0 ? clearance : undefined,
     assistantBubblePadding:
       Number.parseFloat(style.properties['--conversation-assistant-bubble-padding'] ?? '') ||
       undefined,
@@ -102,8 +115,28 @@ let messageObjectLayoutHeightCache = new WeakMap<WorkbenchMessage, Map<string, n
 let messagePreparedTextCache = new WeakMap<WorkbenchMessage, Map<string, PreparedText>>()
 const messageSignatureCache = new WeakMap<WorkbenchMessage, string>()
 const blockSignatureCache = new WeakMap<object, string>()
+const typographyKeyCache = new WeakMap<MessageLayoutTypography, string>()
 let fontMetricsRevision = 0
 let observedFonts: FontFaceSet | undefined
+
+function getTypographyLayoutKey(typography: MessageLayoutTypography): string {
+  const cached = typographyKeyCache.get(typography)
+  if (cached !== undefined) return cached
+  const key = [
+    typography.font,
+    typography.userFont,
+    typography.lineHeight,
+    typography.userLineHeight,
+    typography.codeLineHeight,
+    typography.rootFontSize,
+    typography.textBubbleMaxWidth ?? '',
+    typography.textBubbleMaxWidthRatio ?? '',
+    typography.textBubbleMinClearance ?? '',
+    typography.assistantBubblePadding ?? '',
+  ].join('|')
+  typographyKeyCache.set(typography, key)
+  return key
+}
 
 export function getMessageFontMetricsRevision(): number {
   const fonts = typeof document === 'undefined' ? undefined : document.fonts
@@ -127,7 +160,7 @@ export function getMessagePretextIntrinsicHeight(
   }
 
   const width = normalizeLayoutWidth(containerWidth)
-  const layoutKey = `${width}|${JSON.stringify(typography)}`
+  const layoutKey = `${width}|${getTypographyLayoutKey(typography)}`
   const objectCachedHeight = messageObjectLayoutHeightCache.get(message)?.get(layoutKey)
   if (objectCachedHeight !== undefined) return objectCachedHeight
 
@@ -164,6 +197,20 @@ function setObjectCachedLayoutHeight(message: WorkbenchMessage, width: string, h
   messageObjectLayoutHeightCache.set(message, new Map([[width, height]]))
 }
 
+function resolveTextBubbleMaxWidth(
+  containerWidth: number,
+  typography: MessageLayoutTypography,
+  defaultRatio = 1
+): number {
+  const ratio = typography.textBubbleMaxWidthRatio ?? defaultRatio
+  const clearance = typography.textBubbleMinClearance ?? 0
+  const proportionalWidth = Math.min(
+    Math.floor(containerWidth * ratio),
+    Math.max(MIN_TEXT_WIDTH, containerWidth - clearance)
+  )
+  return Math.min(proportionalWidth, typography.textBubbleMaxWidth ?? Infinity)
+}
+
 function estimateUserMessageHeight(
   message: WorkbenchMessage,
   containerWidth: number,
@@ -171,10 +218,8 @@ function estimateUserMessageHeight(
 ): number {
   const contentWidth = Math.max(
     MIN_TEXT_WIDTH,
-    Math.min(
-      Math.floor(containerWidth * USER_MAX_WIDTH_RATIO),
-      typography.textBubbleMaxWidth ?? Infinity
-    ) - USER_CONTENT_HORIZONTAL_PADDING
+    resolveTextBubbleMaxWidth(containerWidth, typography, USER_MAX_WIDTH_RATIO) -
+      USER_CONTENT_HORIZONTAL_PADDING
   )
   const textHeight = message.content
     ? measurePretextHeight(
@@ -204,9 +249,11 @@ function estimateAssistantMessageHeight(
     return FAILED_ASSISTANT_CARD_HEIGHT + HOVER_ACTION_HEIGHT
   }
 
-  const textWidth =
-    Math.min(containerWidth, typography.textBubbleMaxWidth ?? Infinity) -
-    2 * (typography.assistantBubblePadding ?? 0)
+  const textWidth = Math.max(
+    MIN_TEXT_WIDTH,
+    resolveTextBubbleMaxWidth(containerWidth, typography, 1) -
+      2 * (typography.assistantBubblePadding ?? 0)
+  )
   const textHeight = message.content.trim()
     ? measureAssistantMarkdownHeight(message, textWidth, typography)
     : 0

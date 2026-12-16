@@ -1,4 +1,5 @@
-import { useState, type SetStateAction } from 'react'
+import { issueAgentChoices } from '../platform/issueAgentChoices'
+import { useMemo, useState, type SetStateAction } from 'react'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import type { CollaborationTranslate } from '../i18n'
 import { canAssignCollaborationIssue } from '../permissions'
@@ -91,7 +92,11 @@ export function useIssueAssigneeController({
   const assigneeAgent = projectAgents.find(agent => assigneeTarget === `agent:${agent.id}`)
   const assigneeResource = workspaceAgents.find(agent => assigneeTarget === `resource:${agent.id}`)
   const assigneeTeam = wegentTeams.find(team => assigneeTarget === `team:${team.id}`)
-  const assigneeGroup = projectGroups.find(group => assigneeTarget === `group:${group.id}`)
+  const choices = useMemo(
+    () => issueAgentChoices(projectAgents, projectGroups, projectMembers),
+    [projectAgents, projectGroups, projectMembers]
+  )
+  const assigneeGroup = choices.leaders.find(({ group }) => assigneeTarget === `group:${group.id}`)
   const assigneeName =
     assigneeGroup?.name ||
     assigneeTeam?.displayName ||
@@ -340,6 +345,7 @@ export function useIssueAssigneeController({
 
   return {
     ...outside,
+    choices,
     workspaceAgents,
     notifyAssignee,
     setNotifyAssignee,

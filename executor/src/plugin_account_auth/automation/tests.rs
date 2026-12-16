@@ -142,6 +142,46 @@ fn completed_targets_and_failed_registrations_release_only_their_own_reservation
 }
 
 #[tokio::test(start_paused = true)]
+async fn disconnect_retires_retries_and_inflight_results_only_for_the_selected_connector() {
+    let logins = Arc::new(PendingLogins::default());
+    let key = (42, "mail".to_owned());
+    let sibling = (42, "calendar".to_owned());
+    logins.submit(key.0, key.1.clone());
+    logins.submit(sibling.0, sibling.1.clone());
+    let mut batch = logins.take();
+    batch.finish(&key, LoginOutcome::RetryRegistration);
+    assert!(logins.registering(key.0, &key.1));
+    logins.disconnect(batch.revision, key.clone());
+    assert!(!logins.registering(key.0, &key.1));
+    assert!(logins.next_ready().is_none());
+    assert!(logins.registering(sibling.0, &sibling.1));
+    batch.finish(&sibling, LoginOutcome::Registered);
+
+    for outcome in [LoginOutcome::RetryRegistration, LoginOutcome::Registered] {
+        logins.submit(key.0, key.1.clone());
+        let mut active = logins.take();
+        logins.disconnect(active.revision, key.clone());
+        assert!(logins.registration_cancelled(&key));
+        assert!(!logins.registering(key.0, &key.1));
+        assert_eq!(
+            logins
+                .wait_registered(active.revision, &key, tokio::time::Instant::now())
+                .await,
+            Err(AuthError("plugin_auth_reconnect_required"))
+        );
+        active.finish(&key, outcome);
+        assert!(!logins.recently_registered(active.revision, &key));
+        assert!(!logins.registration_cancelled(&key));
+        assert!(logins.next_ready().is_none());
+    }
+    assert!(logins.recently_registered(batch.revision, &sibling));
+    logins.clear_owner();
+    logins.submit(key.0, key.1.clone());
+    logins.disconnect(batch.revision, key.clone());
+    assert!(logins.take().contains(&key));
+}
+
+#[tokio::test(start_paused = true)]
 async fn login_indexes_preserve_replacements_and_release_cancelled_batches() {
     let logins = Arc::new(PendingLogins::default());
     let first = (42, "first".to_owned());
@@ -423,6 +463,8 @@ fn registration_fixture() -> (tempfile::TempDir, Value) {
 
 #[tokio::test]
 async fn expired_intent_does_not_suppress_the_next_login() {
+    // This fixture pins its inventory across both discovery passes.
+    let _activation = crate::services::capability_activation::activate().await;
     let (home, package) = registration_fixture();
     let intents = |id: &str| {
         json!({"success": true, "migrations": [{

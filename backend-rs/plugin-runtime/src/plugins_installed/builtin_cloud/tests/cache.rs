@@ -200,6 +200,11 @@ pub(super) async fn history_cache_contract(
         "missing IDs defer instead of scanning in a request"
     );
     assert_eq!(observed.take_reads().len(), 2);
+    // Rebuild the cold cache on a legacy schema without the account index.
+    mysql
+        .execute("DROP INDEX ix_kinds_user_kind_ns_active ON kinds", ())
+        .await
+        .unwrap();
     assert!(
         history_cache::refresh(mysql, Some(redis), user_id)
             .await
@@ -210,9 +215,8 @@ pub(super) async fn history_cache_contract(
             .await
             .unwrap()
             .unwrap()
-            .ids
-            .len(),
-        3
+            .ids,
+        BTreeSet::from([110001, 110002, 110003])
     );
     empty_legacy_writer(mysql, redis).await;
     active_move_snapshot(mysql, redis).await;

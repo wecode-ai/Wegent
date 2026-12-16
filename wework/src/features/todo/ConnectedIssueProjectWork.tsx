@@ -1,3 +1,5 @@
+import { useTranslation } from '@/hooks/useTranslation'
+import { codeWorkspaceLabels } from './codeWorkspaceLabels'
 import { useMemo, type ReactNode } from 'react'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPaneEnvironment'
@@ -42,6 +44,7 @@ export function ConnectedIssueProjectWork({
   inheritFromTask = null,
   children,
 }: ConnectedIssueProjectWorkProps) {
+  const { t } = useTranslation('common')
   const { state } = useWorkbenchPaneContext()
   const resolvedProject = useMemo<ProjectWithTasks | null>(() => {
     if (!project) return null
@@ -130,10 +133,11 @@ export function ConnectedIssueProjectWork({
   const connectedProjectWork = useMemo<ProjectWorkControls>(
     () => ({
       ...projectWork,
+      ...codeWorkspaceLabels(t),
       showProjectClearButton: false,
       showProjectSelector,
     }),
-    [projectWork, showProjectSelector]
+    [projectWork, showProjectSelector, t]
   )
 
   const standaloneDeviceId = useMemo(

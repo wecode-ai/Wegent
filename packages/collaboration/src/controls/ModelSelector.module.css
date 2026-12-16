@@ -2,6 +2,79 @@
   max-width: calc(100vw - 32px);
 }
 
+.persistentLabel,
+.persistentToggle[data-pull-state='ready'],
+.persistentFill,
+.persistentToggle[aria-pressed='true'] {
+  color: rgb(var(--color-reasoning-persistent));
+}
+
+.persistentToggle[data-pull-state='holding'] .persistentOutline {
+  opacity: 0.3;
+  transition: opacity 180ms linear;
+}
+
+.persistentToggle:hover > span {
+  background: rgb(var(--color-muted));
+}
+
+.persistentToggle[aria-pressed='true'] {
+  touch-action: none;
+  translate: var(--retreat, 0px) 0;
+}
+
+.pullLens {
+  position: absolute;
+  width: 1.75rem;
+  height: 1.75rem;
+  overflow: visible;
+  pointer-events: none;
+  fill: rgb(var(--color-bg-base));
+  stroke: rgb(var(--color-border));
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.06));
+}
+
+.pullLens:dir(rtl) {
+  scale: -1 1;
+}
+
+.persistentToggle[data-pull-state='idle'][aria-pressed='false'] .pullLens {
+  display: none;
+}
+
+.persistentToggle:is([data-pull-state='ready'], [aria-pressed='true']) .pullLens path {
+  d: var(--joined-lens);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .persistentToggle:is([data-pull-state='ready'], [aria-pressed='true']) .pullLens path {
+    transition: d 165ms cubic-bezier(0.22, 0, 0.1, 1);
+  }
+
+  .persistentToggle:is([data-pull-state='ready'], [aria-pressed='true']) .pullLens {
+    animation: pull-join 162ms ease-in-out;
+  }
+}
+
+@keyframes pull-join {
+  50% {
+    transform: scale(1.245);
+  }
+}
+
+.persistentFill {
+  animation: persistent-fill linear both;
+}
+
+@keyframes persistent-fill {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 @media (max-width: 767px), (pointer: coarse) {
   .menuWrapper button,
   .menuWrapper input,
@@ -14,8 +87,7 @@
 
 .mainMenu {
   transform-origin: right bottom;
-  animation: model-selector-main-enter 320ms cubic-bezier(0.23, 1, 0.32, 1) 30ms
-    both;
+  animation: model-selector-main-enter 320ms cubic-bezier(0.23, 1, 0.32, 1) 30ms both;
 }
 
 .viewContainer {
@@ -24,7 +96,7 @@
 }
 
 .viewContainer[data-model-picker-switchable='true'] {
-  height: 160px;
+  height: var(--model-selector-simple-height, auto);
   interpolate-size: allow-keywords;
   transition: height 320ms cubic-bezier(0.19, 1, 0.22, 1);
 }
@@ -140,6 +212,99 @@
   line-height: 16px;
 }
 
+.summaryButton {
+  --model-summary-surface: rgb(var(--color-popover));
+}
+
+.summaryButton:hover {
+  --model-summary-surface: rgb(var(--color-muted));
+}
+
+.modelNameViewport {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.modelNameViewport[data-marquee='true'] {
+  flex: 1 1 auto;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+
+.modelNameViewport[data-marquee='true']:where(:dir(rtl)) {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to left, #000 calc(100% - 18px), transparent 100%);
+}
+
+.modelNameTrack {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.modelNameViewport[data-marquee='true'] .modelNameTrack {
+  gap: var(--model-name-marquee-gap, 40px);
+  will-change: transform;
+  animation: model-selector-name-marquee var(--model-name-marquee-duration, 9s) linear infinite;
+}
+
+.modelNamePrimary,
+.modelNameClone {
+  display: inline-block;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.modelNameFadeStart {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 14px;
+  pointer-events: none;
+  background: linear-gradient(to right, var(--model-summary-surface), transparent);
+  opacity: 0;
+  will-change: opacity;
+  animation: model-selector-name-fade-start var(--model-name-marquee-duration, 9s) linear infinite;
+}
+
+.modelNameFadeStart:where(:dir(rtl)) {
+  background: linear-gradient(to left, var(--model-summary-surface), transparent);
+}
+
+.viewTrack[data-active='false'] .modelNameViewport[data-marquee='true'] .modelNameTrack,
+.viewTrack[data-active='false'] .modelNameFadeStart {
+  animation: none;
+  will-change: auto;
+}
+
+@keyframes model-selector-name-marquee {
+  0%,
+  16% {
+    transform: translate3d(0, 0, 0);
+  }
+
+  100% {
+    transform: translate3d(calc(-1 * var(--model-name-loop-distance, 0px)), 0, 0);
+  }
+}
+
+@keyframes model-selector-name-fade-start {
+  0%,
+  16%,
+  100% {
+    opacity: 0;
+  }
+
+  20%,
+  96% {
+    opacity: 1;
+  }
+}
+
 @keyframes model-selector-main-enter {
   from {
     opacity: 0;
@@ -155,8 +320,7 @@
 @keyframes model-selector-submenu-enter {
   from {
     opacity: 0;
-    transform: translate3d(var(--model-selector-submenu-enter-x), 3px, 0)
-      scale(0.985);
+    transform: translate3d(var(--model-selector-submenu-enter-x), 3px, 0) scale(0.985);
   }
 
   to {
@@ -178,9 +342,16 @@
   .viewContainer,
   .viewTrack,
   .advancedViewTrack > div,
-  .submenu {
+  .submenu,
+  .modelNameViewport[data-marquee='true'] .modelNameTrack,
+  .modelNameFadeStart {
     animation: none;
     transition: none;
+  }
+
+  .modelNameClone,
+  .modelNameFadeStart {
+    display: none;
   }
 }
 

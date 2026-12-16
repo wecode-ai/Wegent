@@ -29,6 +29,7 @@ mod admin_public_teams;
 mod bots;
 mod teams;
 
+pub use bots::conversion::{ExecutionPolicy, ModelPolicy};
 pub use teams::{
     NamespaceContext, resolve_namespace_context,
     teams_repository::{AccessibleTeamsQuery, TeamRow, accessible_teams},

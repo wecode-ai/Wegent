@@ -11,6 +11,7 @@ import {
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
 import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/local-issue-dispatch.mjs'
+import { verifyAntigravityAccountMenuQuota } from '../modules/antigravity-quota-menu.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
 import {
@@ -561,10 +562,6 @@ export async function createDesktopScenario({
         `${projectRow} ${testId('project-new-conversation-button')}`
       )
       await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
-      const toolPicker = testId('workbench-harness-selector')
-      await ensureExperimentalFeaturesDisabled(control)
-      await control.command('waitFor', testId('model-selector-button'), { visible: true })
-      await control.command('waitFor', toolPicker, { visible: false })
       const customProviderId = await configureOpenCode(
         control,
         executablePath,
@@ -573,6 +570,10 @@ export async function createDesktopScenario({
         capture
       )
       assert.notEqual(customProviderId, OPENCODE_PRESET, 'Custom ACP has its own instance ID')
+      const toolPicker = testId('workbench-harness-selector')
+      await ensureExperimentalFeaturesDisabled(control)
+      await control.command('waitFor', testId('model-selector-button'), { visible: true })
+      await control.command('waitFor', toolPicker, { visible: true, timeoutMs: uiTimeoutMs })
       const providerId = OPENCODE_PRESET
       const openCodeTool = testId(`workbench-conversation-tool-acp:${providerId}`)
       if (process.env.WEWORK_E2E_WITHOUT_CODEX === '1') {
@@ -637,6 +638,7 @@ export async function createDesktopScenario({
         JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       )
       assert.ok(task?.taskId, 'ACP conversation did not create a standard runtime task')
+      await control.command('waitFor', toolPicker, { visible: false, timeoutMs: uiTimeoutMs })
       const row = testId(`runtime-local-task-row-${task.taskId}`)
 
       await control.command('waitFor', testId('pause-response-button'), { visible: false })
@@ -778,6 +780,15 @@ export async function createDesktopScenario({
         [task.taskId],
         uiTimeoutMs
       )
+
+      await verifyAntigravityAccountMenuQuota({
+        control,
+        executorHome,
+        resultDir,
+        probeTimeoutMs: ACP_PROBE_SETTLE_MS,
+        uiTimeoutMs,
+        capture,
+      })
     },
   }
 }

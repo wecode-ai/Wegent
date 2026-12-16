@@ -59,6 +59,12 @@ pub struct ResponseCreateInput {
 pub struct WegentOptions {
     #[serde(default, deserialize_with = "generation_options")]
     pub generation: Option<serde_json::Value>,
+    /// `action=pipeline:confirm` advances the `previous_response_id` pipeline
+    /// Task to its next stage. Kept as a raw string here so an unsupported
+    /// value is the endpoint's `400` (see `pipeline_confirm::requested`)
+    /// rather than a body-parse `422`.
+    #[serde(default)]
+    pub action: Option<String>,
 }
 
 fn generation_options<'de, D: serde::Deserializer<'de>>(
@@ -773,5 +779,23 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn parses_the_wegent_options_action() {
+        let request: ResponseCreateInput = serde_json::from_value(json!({
+            "model": "m",
+            "previous_response_id": "resp_12",
+            "wegent_options": {"action": "pipeline:confirm"},
+        }))
+        .unwrap();
+        assert_eq!(
+            request.wegent_options.unwrap().action.as_deref(),
+            Some("pipeline:confirm")
+        );
+
+        // No action keeps the original create body untouched.
+        let request: ResponseCreateInput = serde_json::from_value(json!({"model": "m"})).unwrap();
+        assert!(request.wegent_options.is_none());
     }
 }

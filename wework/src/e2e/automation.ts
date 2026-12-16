@@ -3834,15 +3834,20 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       const target = command.target
       const result = await waitForDesktopControlElement(
         { ...command, target: undefined, enabled: true, visible: true },
-        element =>
-          chooseDesktopControlChoice(
+        element => {
+          // A selected view can replace its switcher with a static current-page label.
+          if (target && element.matches('span[aria-current="page"]') && element.matches(target)) {
+            return element.textContent?.trim() ?? ''
+          }
+          return chooseDesktopControlChoice(
             element,
             command.value ?? '',
             command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
             target
               ? () => findDesktopControlElements(target).some(desktopControlElementVisible)
               : undefined
-          ),
+          )
+        },
         desktopControlChoiceEnabled
       )
       if (target) {

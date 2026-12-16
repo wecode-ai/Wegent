@@ -24,6 +24,7 @@ pub struct CollaborativeProject {
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
     let sql = include_str!("collaboration_access.sql")
         .replace("{parent_filter}", "")
+        .replace("{membership_filter}", "")
         .replace("{candidate_filter}", "")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
@@ -42,7 +43,7 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
     format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
 }
 
-/// Resolve only the projects referenced by a bounded Issue comment-feed page.
+/// Limit project and membership lookups to the requested IDs and their parents.
 pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
     // The caller has parsed every project identifier as a signed integer.
     let ids = project_ids
@@ -59,6 +60,10 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
+        .replace(
+            "{membership_filter}",
+            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id IN (SELECT workspace_id FROM parents)))"),
+        )
         .replace(
             "{candidate_filter}",
             &format!(" AND loop_items.id IN ({quoted})"),
@@ -122,6 +127,23 @@ pub async fn authorized_projects_on(
     let rows: Vec<MysqlRow> = query
         .fetch_all(access_sql(user_id, project_id, workspace_id), ())
         .await?;
+    project_access_rows(rows)
+}
+
+pub(super) async fn authorized_project_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    user_id: i32,
+    project_id: i64,
+) -> Result<Option<AuthorizedProject>, brz_mysql::MysqlError> {
+    let rows = query
+        .fetch_all(access_sql_for_project_ids(user_id, &[project_id]), ())
+        .await?;
+    Ok(project_access_rows(rows)?.into_iter().next())
+}
+
+fn project_access_rows(
+    rows: Vec<MysqlRow>,
+) -> Result<Vec<AuthorizedProject>, brz_mysql::MysqlError> {
     rows.into_iter()
         .map(|row| {
             let workspace_id: i64 = row.get_required("workspace_id")?;

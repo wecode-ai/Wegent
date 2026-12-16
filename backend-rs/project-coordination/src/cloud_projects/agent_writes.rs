@@ -129,8 +129,18 @@ async fn write(
                 binding::validate_policies(&query, &scope, &meta).await?;
             }
             let team_backed = meta["runtime"] == "wegent";
+            let project_only = meta["authorization_version"] == 3;
+            if input.share_with_project && !project_only
+                || project_only
+                    && (input.share_with_workspace
+                        || !team_backed
+                        || meta["visibility"] == "private"
+                        || (!create && meta["wegent_team_id"] != initial["wegent_team_id"]))
+            {
+                return Err(unprocessable("Invalid project Agent authorization scope"));
+            }
             if team_backed && input.status.as_deref() != Some("archived") {
-                team::authorize(&query, &scope, &meta, input.share_with_workspace).await?;
+                team::authorize(&query, &scope, &meta, &input).await?;
                 agent.device_id = None;
                 agent.local_project_id = None;
             }
@@ -145,9 +155,7 @@ async fn write(
             if let Some(status) = &input.status {
                 agent.status = Some(status.clone());
             }
-            if create {
-                meta["authorization_version"] = json!(2);
-            }
+
             agent.metadata = Some(Json(meta));
             drop(query);
             let pending = if create {
@@ -167,10 +175,11 @@ async fn write(
                     if team_backed {
                         team::binding(
                             &query,
-                            &scope,
+                            scope.project_id,
+                            scope.workspace_id,
                             agent.bot_config().wegent_team_id(),
                             None,
-                            input.share_with_workspace,
+                            project_only,
                         )
                         .await?;
                     } else {
@@ -241,4 +250,24 @@ async fn write(
         StatusCode::OK
     };
     Ok(Response::owned_bytes(status, lease.hold(body?)).content_type("application/json"))
+}
+
+#[cfg(test)]
+pub(super) async fn create_project_binding(mysql: &brz_mysql::MysqlService, body: Value) -> String {
+    let input = Input::parse(body, true).unwrap();
+    let meta = input.metadata(json!({}), true).unwrap();
+    let mut agent = persistence::new_agent(1001, 7, &input);
+    mysql
+        .with_transaction(async |tx| {
+            let query = TransactionView::new(tx, mysql);
+            team::authorize_binding(&query, 7, 1001, Some(2001), &meta, &input)
+                .await
+                .unwrap();
+            drop(query);
+            agent.metadata = Some(Json(meta.clone()));
+            persistence::insert(tx, &agent, 7).await
+        })
+        .await
+        .unwrap();
+    agent.id
 }

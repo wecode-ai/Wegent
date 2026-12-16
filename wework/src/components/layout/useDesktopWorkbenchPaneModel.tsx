@@ -13,6 +13,7 @@ import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  modelForNewChatToolSwitch,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
@@ -133,8 +134,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [toolChoice, setToolChoice] = useState<{ scope: string; id: string } | null>(null)
   const [toolMenuOpen, setToolMenuOpen] = useState(false)
   const draftToolId =
-    paneContext.experimentalFeaturesEnabled &&
-    toolChoice?.scope === paneContext.paneSession.scopeKey
+    !paneContext.currentRuntimeTask && toolChoice?.scope === paneContext.paneSession.scopeKey
       ? toolChoice.id
       : modelTool?.id
   const [localHarnessModelKeys, setLocalHarnessModelKeys] = useState<
@@ -448,10 +448,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     toolMenuOpen ||
       (!paneContext.currentRuntimeTask && paneContext.paneActive && paneContext.paneVisible)
   )
+  const canSwitchTools = !paneContext.currentRuntimeTask
   const toolIndex = useMemo(() => {
     const tools = conversationExecutionTools(
       paneContext.paneModelChat.models,
-      providerInstances ?? []
+      providerInstances ?? [],
+      canSwitchTools
     )
     for (const provider of localFallbackProviders) {
       if (!tools.has(provider.id)) {
@@ -465,7 +467,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       }
     }
     return tools
-  }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders])
+  }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders, canSwitchTools])
   const nativeFallbackRuntimes = useMemo(() => {
     if (
       localFallbackProviders.length === 0 &&
@@ -508,7 +510,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     panelState.setCentralHarnessError(null)
     setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id })
     if (tool.id !== modelTool?.id && tool.preferredModel) {
-      paneContext.paneModelChat.setSelectedModel(tool.preferredModel)
+      paneContext.paneModelChat.setSelectedModel(
+        modelForNewChatToolSwitch(ownershipKey, paneContext.paneModelChat.selectedModel, tool)
+      )
     }
   }
   const harnessActions = useDesktopPaneHarnessActions({
@@ -654,8 +658,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const activeNewChatRuntime =
     activeNewChatLauncher === 'conversation' ? conversationTool?.runtime : activeNewChatLauncher
   const requiresConversationToolSelection =
-    paneContext.experimentalFeaturesEnabled &&
-    !paneContext.currentRuntimeTask &&
+    canSwitchTools &&
     activeNewChatLauncher === 'conversation' &&
     (!selectedToolId || unavailableDraftTool)
   const composerSupportsGoal = paneContext.currentRuntimeTask
@@ -702,7 +705,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const inlineComposerDisabledReason = showConversationDeviceBanner
     ? undefined
     : composerDisabledReason
-  const filterByConversationTool = paneContext.experimentalFeaturesEnabled || Boolean(boundToolId)
   const retryFailedMessageAfterModelSelect = useCallback(() => {
     const message = panelSession.takePendingModelRetry()
     if (!message) return
@@ -718,7 +720,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
-      ...(filterByConversationTool && selectedToolId
+      ...(selectedToolId
         ? {
             models: unavailableDraftTool ? [] : (conversationTool?.models ?? []),
             selectedModel: unavailableDraftTool
@@ -755,7 +757,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [
       paneContext.paneModelChat,
       modelTool?.id,
-      filterByConversationTool,
       selectedToolId,
       fallbackSelectedModel,
       conversationTool?.models,
@@ -949,7 +950,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneMessages: terminalMessages,
     updateBrowserState: browserActions.updateBrowserState,
     syncActiveEmbeddedBrowserLabel: browserActions.syncActiveEmbeddedBrowserLabel,
-    openBrowserTab: browserActions.openBrowserTab,
     closeSmartAppDevelopmentPreviewBrowser: browserActions.closeSmartAppDevelopmentPreviewBrowser,
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
@@ -1033,12 +1033,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     canBrowseFiles: paneLayout.canBrowseFiles,
     onNavigate: panelActions.navigateRightWorkspace,
     onSelectReview: fileActions.selectReviewView,
-    onSelectBrowser: panelActions.selectBrowserView,
+    onSelectBrowser: browserActions.selectBrowserView,
     onToggleBrowserPanel: () => {
       const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
       if (rightPanelOpen) panelActions.toggleRightPanel()
       else if (isRightWorkspaceBrowserTab(rightPanelView)) panelState.setRightPanelOpen(true)
-      else panelActions.selectBrowserView()
+      else browserActions.selectBrowserView()
     },
     onSelectChat: panelActions.selectChatView,
     onSelectFiles: fileActions.selectFilesView,
@@ -1122,7 +1122,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     conversationToolLabel: unavailableDraftTool
       ? undefined
       : conversationExecutionToolLabel(selectedToolId, conversationTool, modelTool),
-    conversationTools: [...toolIndex.values()],
+    conversationTools: canSwitchTools && toolMenuOpen ? [...toolIndex.values()] : [],
     selectedToolId,
     chooseConversationTool,
     nativeFallbackRuntimes,
@@ -1130,7 +1130,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     requiresConversationToolSelection,
     selectedConversationToolUnavailable: Boolean(
       requiresConversationToolSelection ||
-      (paneContext.experimentalFeaturesEnabled &&
+      (canSwitchTools &&
         activeNewChatLauncher === 'conversation' &&
         selectedToolId &&
         (!conversationTool?.preferredModel || modelTool?.id !== selectedToolId))

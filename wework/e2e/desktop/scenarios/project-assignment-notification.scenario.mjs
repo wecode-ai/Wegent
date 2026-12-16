@@ -1,7 +1,7 @@
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { dragBoardCard } from '../modules/collaboration-board-flows.mjs'
 import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
+import { openCollaborationCatalog } from '../modules/collaboration-sidebar-navigation.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 
@@ -172,14 +172,7 @@ async function verifyCanonicalDeviceCatalog(control, request, timeoutMs) {
     'The desktop Runtime did not register its canonical device resource',
     timeoutMs
   )
-  await revealCollaborationSidebarElement(
-    control,
-    inCollaborationSidebar('[data-testid="collaboration-primary-devices"]')
-  )
-  await control.command(
-    'click',
-    inCollaborationSidebar('[data-testid="collaboration-primary-devices"]')
-  )
+  await openCollaborationCatalog(control, 'devices')
   for (const device of resources.execution_environments) {
     await control.command(
       'waitFor',

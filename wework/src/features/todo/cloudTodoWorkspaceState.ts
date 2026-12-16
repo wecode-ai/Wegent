@@ -18,7 +18,7 @@ export function initialCloudTodoWorkspaceState(hasLocal: boolean) {
   return {
     internalSelectedProjectRef: null as RuntimeProjectSpaceRef | null,
     projectView: 'board' as ProjectView,
-    projectSettingsSectionId: 'project',
+    projectSettingsSectionId: 'members',
     assigneeQuickAddRequest: null as AssigneeQuickAddRequest | null,
     boardSettingsOpen: false,
     selectedItem: null as LocatedLoopItem | null,

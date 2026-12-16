@@ -117,6 +117,8 @@ impl CodexAppServerClient {
         launch_config: Option<&CodexLaunchConfig>,
     ) -> Result<Value, String> {
         let started = Instant::now();
+        // Keep the process alive between fork RPCs and the cold parent's thread/closed.
+        let preparation = self.state.lock().await.preparing_turns.begin();
         let notification_hub = self.ensure_process().await?.notifications;
         // A new parent turn can start while the fork is being prepared.
         let mut parent_notifications = notification_hub.subscribe_thread(source_thread_id);
@@ -135,6 +137,7 @@ impl CodexAppServerClient {
         let mut fork_notifications = notification_hub.subscribe_thread(&thread_id);
         drop(notification_hub);
         self.mark_thread_active(&thread_id).await;
+        drop(preparation);
         let result = async {
             let _prediction_route = launch_config
                 .and_then(|config| config.local_proxy_registration.as_deref())
@@ -481,7 +484,7 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"turn/start"'*)
       printf '{"id":%s,"result":{"turn":{"id":"prediction-turn","status":"inProgress"}}}\n' "$id"
-      if [ '__MODE__' = 'complete' ] || [ '__MODE__' = 'concurrent-traffic' ]; then
+      if [ '__MODE__' = 'complete' ] || [ '__MODE__' = 'concurrent-traffic' ] || [ '__MODE__' = 'hold-close' ]; then
         printf '%s\n' '{"method":"item/completed","params":{"threadId":"unrelated","item":{"type":"agentMessage","text":"wrong"}}}'
         printf '%s\n' '{"method":"item/completed","params":{"threadId":"prediction","turnId":"prediction-turn","item":{"type":"agentMessage","text":"{\"suggestion\":\"请继续\"}"}}}'
         printf '%s\n' '{"method":"turn/completed","params":{"threadId":"prediction","turn":{"id":"prediction-turn","status":"completed"}}}'
@@ -489,7 +492,11 @@ while IFS= read -r line; do
         printf '%s\n' '{"method":"turn/started","params":{"threadId":"source","turn":{"id":"new-parent-turn"}}}'
       fi ;;
     *'"method":"turn/interrupt"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
-    *'"method":"thread/unsubscribe"'*) printf '{"id":%s,"result":{"status":"notLoaded"}}\n' "$id" ;;
+    *'"method":"thread/unsubscribe"'*)
+      if [ '__MODE__' = 'hold-close' ]; then
+        printf '{"id":%s,"result":{"status":"unsubscribed"}}\n' "$id"
+        printf '%s\n' '{"method":"test/unsubscribed","params":{"threadId":"source"}}'
+      else printf '{"id":%s,"result":{"status":"notLoaded"}}\n' "$id"; fi ;;
   esac
 done
 "#;
@@ -726,9 +733,27 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn prediction_releases_a_cold_parent_before_starting_its_fork() {
-        let fixture = Fixture::new("complete");
+        let fixture = Fixture::new("hold-close");
+        let hub = fixture.client.ensure_process().await.unwrap().notifications;
+        let mut events = hub.subscribe_thread("source");
         let (_cancel, receiver) = oneshot::channel();
-        fixture.predict(None, receiver).await.unwrap();
+        let prediction = fixture.predict(None, receiver);
+        tokio::pin!(prediction);
+        // The unsubscribe RPC has returned, but the parent still owns the native writer.
+        tokio::select! {
+            result = &mut prediction => panic!("Prediction skipped the parent close: {result:?}"),
+            event = timeout(Duration::from_secs(5), events.recv()) => {
+                assert_eq!(event.unwrap().unwrap()["method"], "test/unsubscribed");
+            }
+        }
+        assert_eq!(fixture.client.restart_if_idle().await, Err((1, 0)));
+        hub.send(json!({"method":"thread/closed","params":{"threadId":"source"}}))
+            .await;
+        timeout(Duration::from_secs(5), prediction)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixture.client.restart_if_idle().await, Ok(()));
         let calls = fixture.calls();
         let release = calls
             .iter()

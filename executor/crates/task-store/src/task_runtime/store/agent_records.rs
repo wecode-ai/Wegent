@@ -212,6 +212,9 @@ impl LocalTaskStore {
         if let Some(description) = input.capability_description.as_ref() {
             metadata["capability_description"] = json!(description);
         }
+        if let Some(category) = input.category {
+            metadata["category"] = json!(category);
+        }
         if let Some(capability_mode) = input.capability_mode.as_ref() {
             metadata["capability_mode"] = json!(capability_mode);
         }
@@ -348,6 +351,11 @@ impl LocalTaskStore {
         }
         let project = get_item_from(&transaction, project_id, "project")?
             .ok_or(TaskRuntimeError::ProjectNotFound)?;
+        if project.metadata["leader_agent_id"].as_str() == Some(agent_id) {
+            return Err(TaskRuntimeError::Invalid(
+                "PROJECT_AGENT_IN_USE: replace or clear the project leader first".into(),
+            ));
+        }
         if project.metadata["collaboration_groups"]
             .as_array()
             .is_some_and(|groups| {

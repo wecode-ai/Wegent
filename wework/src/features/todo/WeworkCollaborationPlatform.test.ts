@@ -1,8 +1,10 @@
+import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
 import { ApiError } from '@/api/http'
 import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
+import { createLocalDeliveryApi, projectRecords } from './WeworkCollaborationPlatform.testFixtures'
 import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
 import { createWeworkProjectSession, type ProjectSessionInput } from './weworkProjectSession'
 import {
@@ -18,11 +20,16 @@ import type {
 } from '@/features/workbench/workbenchServices'
 import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import type {
-  CollaborationApp,
-  CollaborationPlatformLocation,
-  SharedWorkspaceApi,
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cloudRunnerModels,
+  runnerModelKey,
+  runnerModelIdentity,
+  createSharedWorkspaceHttpApi,
+  mapCollaborationOwnedAgentDto,
+  type CollaborationApp,
+  type CollaborationPlatformLocation,
+  type SharedWorkspaceApi,
 } from '@wegent/collaboration'
 import {
   createElement,
@@ -454,44 +461,6 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function createLocalDeliveryApi() {
-  return {
-    listCloudProjects: vi.fn().mockResolvedValue({
-      items: [
-        {
-          id: DEFAULT_WORK_ITEM_PROJECT_ID,
-          project_key: 'WORK',
-          name: 'My Tasks',
-          project_store: 'local',
-          metadata: { system_kind: 'default_work_items' },
-          collaboration_groups: [],
-        },
-        {
-          id: 'local-project',
-          name: 'Local project',
-          project_store: 'local',
-          metadata: { code_project_key: 'runtime-project' },
-        },
-      ],
-    }),
-    getBoardSnapshot: vi.fn().mockResolvedValue({
-      items: [],
-      task_bindings: [],
-      members: [],
-      agents: [],
-    }),
-    importLocalCodeProject: vi.fn().mockResolvedValue({
-      id: 'local-project',
-      name: 'Local project',
-      project_store: 'local',
-      metadata: {
-        code_project_key: 'runtime-project',
-        workspace_roots: ['/workspace/imported'],
-      },
-    }),
-  } as unknown as LocalProjectSpaceApi
-}
-
 function createLocalDetailServices() {
   return {
     deviceApi: {
@@ -731,24 +700,27 @@ describe('Wework collaboration workspace API', () => {
       update: vi.fn().mockRejectedValue(new Error('Local Issue sent to cloud')),
       archive: vi.fn().mockRejectedValue(new Error('Local Issue sent to cloud')),
     }
-    vi.mocked(localDeliveryApi.listCloudProjects).mockResolvedValue({
-      items: [
-        {
-          id: 'local-project',
-          name: 'Local project',
-          project_store: 'local',
-          automatic_processing_rules: [
-            {
-              id: 'local-automation',
-              projectId: 'local-project',
-              name: 'Local automation',
-              enabled: true,
-              version: 1,
-            },
-          ],
-        },
-      ],
-    } as never)
+    Object.assign(
+      localDeliveryApi,
+      projectRecords({
+        items: [
+          {
+            id: 'local-project',
+            name: 'Local project',
+            project_store: 'local',
+            automatic_processing_rules: [
+              {
+                id: 'local-automation',
+                projectId: 'local-project',
+                name: 'Local automation',
+                enabled: true,
+                version: 1,
+              },
+            ],
+          },
+        ],
+      })
+    )
     const getAgent = vi.fn(async () => ({
       teamId: 91,
       botId: 92,
@@ -2209,7 +2181,7 @@ describe('Wework collaboration workspace API', () => {
       }))
     const delivery = {
       ...createLocalDeliveryApi(),
-      listCloudProjects: vi.fn().mockResolvedValue({
+      ...projectRecords({
         items: [
           {
             id: DEFAULT_WORK_ITEM_PROJECT_ID,
@@ -2288,7 +2260,7 @@ describe('Wework collaboration workspace API', () => {
     })
     const delivery = {
       ...createLocalDeliveryApi(),
-      listCloudProjects: vi.fn().mockResolvedValue({
+      ...projectRecords({
         items: [
           {
             id: DEFAULT_WORK_ITEM_PROJECT_ID,
@@ -2331,6 +2303,96 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
+  it.each(['native', 'cloud'])('recovers stale automation with %s', async source => {
+    const model = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'available',
+    } as const
+    const cloud = {
+      name: 'replacement',
+      type: 'public',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai', apiFormat: 'chat/completions' },
+    } as const
+    const replacement = source === 'cloud' ? cloudRunnerModels([cloud])[0] : model
+    const listModels = vi.fn(async () => [cloud]).mockRejectedValueOnce(new Error('Offline'))
+    const rule = {
+      id: 'rule',
+      version: 1,
+      targetKind: 'agent',
+      targetId: 'agent',
+      enabled: false,
+      runnerSelection: { model: { ...model, model_id: 'removed' } },
+    }
+    const project = {
+      id: 'local-project',
+      name: 'Local',
+      project_store: 'local',
+      version: 1,
+      automatic_processing_rules: [rule],
+    }
+    const updateCloudProject = vi.fn(async () => ({ ...project, version: 2 }))
+    const delivery = {
+      getCloudProject: async () => project,
+      updateCloudProject,
+    } as unknown as DeliveryApi
+    const details = {
+      localProjectChatAgentApi: {
+        listModels,
+        list: async () => [
+          {
+            id: 'agent',
+            runtime: 'codex',
+            executionPolicy: { mode: 'fixed', environment_id: 'device' },
+            modelPolicy: { mode: 'user_select' },
+          },
+        ],
+        listRunnerEnvironments: async () => [
+          { id: 'device', project_authorized: true, status: 'online', models: [model] },
+        ],
+      },
+    } as unknown as ProjectSpaceDetailServices
+    const api = createLocalWorkspaceApi(delivery, 1, 'admin', null, details)!.automations!
+    const view = render(createElement(RunnerSelectionHost))
+    try {
+      await expect(
+        api.update(project.id, rule.id, {
+          version: 1,
+          enabled: true,
+          runnerSelection: { model: { ...model, model_id: 'invalid' } },
+        })
+      ).rejects.toThrow('RUNNER_MODEL_UNAVAILABLE')
+      expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
+      expect(updateCloudProject).not.toHaveBeenCalled()
+      const save = api.update(project.id, rule.id, { version: 1, enabled: true })
+      const retry = await screen.findByTestId('runner-selection-retry-cloud-models')
+      expect(screen.getByTestId('runner-selection-model')).toBeEnabled()
+      if (source === 'cloud') {
+        fireEvent.click(retry)
+        await waitFor(() =>
+          expect(screen.queryByTestId('runner-selection-retry-cloud-models')).toBeNull()
+        )
+      }
+      fireEvent.click(screen.getByTestId('runner-selection-model'))
+      const option = await screen.findByTestId(
+        'runner-selection-model-option-' + runnerModelKey(replacement)
+      )
+      fireEvent.click(option)
+      fireEvent.click(screen.getByTestId('runner-selection-confirm'))
+      await expect(save).resolves.toMatchObject({
+        enabled: true,
+        runnerSelection: { model: runnerModelIdentity(replacement) },
+      })
+      expect(listModels).toHaveBeenCalledTimes(source === 'cloud' ? 2 : 1)
+      expect(updateCloudProject).toHaveBeenCalledOnce()
+    } finally {
+      view.unmount()
+    }
+  })
+
   it('routes local automatic processing CRUD through the combined platform API', async () => {
     let project = {
       id: 'local-project',
@@ -2341,6 +2403,7 @@ describe('Wework collaboration workspace API', () => {
     }
     const deliveryApi = {
       listCloudProjects: vi.fn(async () => ({ items: [project] })),
+      getCloudProject: vi.fn(async () => project),
       updateCloudProject: vi.fn(async (_projectId: string, input: Record<string, unknown>) => {
         project = {
           ...project,
@@ -2615,7 +2678,7 @@ describe('Wework collaboration workspace API', () => {
       } as unknown as SharedWorkspaceApi,
       createLocalWorkspaceApi(
         {
-          listCloudProjects: vi.fn(async () => ({ items: records })),
+          ...projectRecords({ items: records }),
           updateCloudProject: update,
         } as unknown as DeliveryApi,
         1,
@@ -2676,15 +2739,15 @@ describe('Wework collaboration workspace API', () => {
     }
     const adopted = { ...original, id: 'adopted', name: 'Adopted' }
     let project = { id: 'local-project', version: 1, collaboration_groups: [original] }
-    const list = vi.fn(async () => ({ items: [project] }))
-    list.mockImplementationOnce(async () => {
+    const getCloudProject = vi.fn(async () => project)
+    getCloudProject.mockImplementationOnce(async () => {
       const snapshot = project
       project = { ...project, version: 2, collaboration_groups: [original, adopted] }
-      return { items: [snapshot] }
+      return snapshot
     })
     const api = createLocalWorkspaceApi(
       {
-        listCloudProjects: list,
+        getCloudProject,
         updateCloudProject: async (_id: string, input: typeof project) => {
           if (input.version !== project.version) throw new Error('Project version conflict')
           project = {
@@ -2738,6 +2801,58 @@ describe('Wework collaboration workspace API', () => {
     ])
   })
 
+  it('checks editor runtimes during discovery without hiding shared or project agents', async () => {
+    const agents = [
+      { team_id: 1, name: 'a', runtime: 'Chat' },
+      { team_id: 2, name: 'missing-bot', runtime: '' },
+      { team_id: 3, name: 'no-shell', runtime: null, shared: false },
+      { team_id: 4, name: 'unknown', status: 'available' },
+      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available' },
+      { team_id: 6, name: 'claude', runtime: 'ClaudeCode' },
+      { team_id: 7, name: 'acp', runtime: 'ACP' },
+      {
+        team_id: 8,
+        name: 'shared',
+        runtime: null,
+        shared: true,
+        can_delegate: true,
+        can_maintain: true,
+      },
+    ]
+    const get = vi.fn().mockResolvedValue({ agents, execution_environments: [] })
+    const cloud = createSharedWorkspaceHttpApi({
+      get,
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    })
+    const api = createWeworkPlatformApi(
+      cloud as unknown as SharedWorkspaceApi,
+      {
+        resources: {
+          list: async () => ({
+            agents: [
+              { id: 'local', name: 'local', runtime: 'claude_code' },
+              { id: 'unsupported', name: 'unsupported', runtime: 'Chat' },
+            ],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi
+    )!
+    const market = await api.resources!.list({ market: true })
+    expect(market.agents).toMatchObject([
+      { id: 'local', location: 'local' },
+      { name: 'codex', status: 'available' },
+      { name: 'claude' },
+      { name: 'acp' },
+      { name: 'shared', shared: true, canDelegate: true, canMaintain: true },
+    ])
+    expect(get).toHaveBeenCalledExactlyOnceWith('/v1/resources?catalog=agents')
+    const project = await api.resources!.list({ market: true, projectId: 'project' })
+    expect(project.agents).toEqual(agents.map(mapCollaborationOwnedAgentDto))
+  })
+
   it('keeps the local resource catalog available when default-Agent provisioning fails', async () => {
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const detailServices = {
@@ -2752,6 +2867,24 @@ describe('Wework collaboration workspace API', () => {
     } as unknown as ProjectSpaceDetailServices
     const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)!
 
+    const combined = createWeworkPlatformApi(
+      {
+        workspaces: {},
+        resources: {
+          list: async () => ({
+            agents: [{ id: 'cloud', runtime: 'Codex' }],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi,
+      api
+    )
+    await expect(combined!.resources!.list({ market: true })).resolves.toMatchObject({
+      agents: [{ id: 'cloud' }],
+      unavailableSource: 'local',
+    })
+    expect(detailServices.localProjectChatAgentApi!.ensureDefault).not.toHaveBeenCalled()
+    diagnostic.mockClear()
     await expect(api.resources!.list()).resolves.toMatchObject({ agents: [] })
     expect(
       diagnostic.mock.calls.map(([prefix, record]) => [prefix, JSON.parse(String(record))])
@@ -2905,6 +3038,7 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
+      executionPolicy: { mode: 'user_select' },
     }
     const detailServices = {
       ...createLocalDetailServices(),
@@ -2929,8 +3063,8 @@ describe('Wework collaboration workspace API', () => {
 
     await expect(api?.resources?.list()).resolves.toMatchObject({
       agents: [
-        { id: 'LA-local', location: 'local' },
-        { id: 'LA-default', location: 'local', deletable: false },
+        { id: 'LA-local', location: 'local', hasFixedDevice: true },
+        { id: 'LA-default', location: 'local', deletable: false, hasFixedDevice: false },
       ],
     })
   })
@@ -3091,23 +3225,26 @@ describe('Wework collaboration workspace API', () => {
 
   it('filters the system My Tasks project from local and cloud collaboration lists', async () => {
     const localDeliveryApi = createLocalDeliveryApi()
-    vi.mocked(localDeliveryApi.listCloudProjects).mockResolvedValue({
-      items: [
-        {
-          id: 'default-work-items',
-          project_key: 'WORK',
-          name: '我的任务',
-          project_store: 'local',
-          metadata: { system_kind: 'default_work_items' },
-        },
-        {
-          id: 'local-project',
-          project_key: 'LOCAL',
-          name: 'Local project',
-          project_store: 'local',
-        },
-      ],
-    } as never)
+    Object.assign(
+      localDeliveryApi,
+      projectRecords({
+        items: [
+          {
+            id: 'default-work-items',
+            project_key: 'WORK',
+            name: '我的任务',
+            project_store: 'local',
+            metadata: { system_kind: 'default_work_items' },
+          },
+          {
+            id: 'local-project',
+            project_key: 'LOCAL',
+            name: 'Local project',
+            project_store: 'local',
+          },
+        ],
+      })
+    )
     const listCloudProjects = vi.fn().mockResolvedValue([
       {
         id: 'default-work-items',

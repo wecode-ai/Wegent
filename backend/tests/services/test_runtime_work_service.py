@@ -4,18 +4,22 @@
 
 import asyncio
 import uuid
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import event, update
+from sqlalchemy.orm import Session
 
 from app.core.constants import CLIENT_ORIGIN_WEWORK
 from app.models.delivery import CloudProject, LoopItem, LoopItemTaskBinding
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.task import TaskResource
+from app.models.user import User
 from tests.utils.collaboration import authorize_project
 
 
@@ -3143,6 +3147,7 @@ def test_materialize_initial_runtime_supervisor_model(
         model_id="runtime-model",
         model_type="runtime",
         model_options={"permissionMode": "workspace-write"},
+        shared_agent=False,
     )
 
 
@@ -3282,6 +3287,69 @@ def test_team_runtime_compilation_reuses_canonical_builder_without_task_rows(
     )
 
     assert builder.build.call_args.kwargs["new_session"] is False
+
+
+@pytest.mark.parametrize("new_session", [True, False])
+def test_personal_team_read_is_reused_only_within_one_runtime_turn(
+    test_db: Session, test_user: User, test_admin_user: User, new_session: bool
+) -> None:
+    from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
+    from app.services.runtime_work_service import materialize_runtime_task_create
+
+    team = Kind(kind="Team", name="unconfigured", user_id=test_user.id, json={})
+    test_db.add(team)
+    test_db.flush()
+    request = RuntimeTaskMaterializeRequest(
+        schemaVersion=3,
+        wegentTeamId=team.id,
+        newSession=new_session,
+        deviceId="local-device-1",
+        workspacePath="/repo",
+        taskId="personal-team-task",
+        runtime="codex",
+        message="Review the change",
+    )
+    materialize = partial(
+        materialize_runtime_task_create,
+        db=test_db,
+        user_id=test_user.id,
+        request=request,
+    )
+    reads: list[str] = []
+
+    def record_sql(
+        _connection: object, _cursor: object, statement: str, *args: object
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+
+    connection = test_db.get_bind()
+    event.listen(connection, "before_cursor_execute", record_sql)
+    try:
+        with pytest.raises(HTTPException) as error:
+            materialize()
+    finally:
+        event.remove(connection, "before_cursor_execute", record_sql)
+    assert error.value.status_code == 422
+    assert "not runnable" in error.value.detail
+    # One Team and one execution user before validating the invalid definition.
+    assert len(reads) == 2, reads
+
+    # The previous ORM object cannot authorize a transferred or inactive Team.
+    for change in (
+        {"user_id": test_admin_user.id},
+        {"user_id": test_user.id, "is_active": False},
+    ):
+        test_db.execute(
+            update(Kind)
+            .where(Kind.id == team.id)
+            .values(**change)
+            .execution_options(synchronize_session=False)
+        )
+        with pytest.raises(HTTPException) as denied:
+            materialize()
+        assert denied.value.status_code == 422
+        assert "not accessible or active" in denied.value.detail
 
 
 def test_team_create_v3_keeps_executor_wire_protocol_at_v2(
@@ -6113,6 +6181,7 @@ def test_runtime_address_team_binding_is_additive() -> None:
 
 @pytest.mark.asyncio
 async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
+    test_db,
     monkeypatch,
     runtime_send_history,
 ):
@@ -6134,7 +6203,7 @@ async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
     handle = {"wegentTeam": {"id": 42}}
 
     await service.send_runtime_message(
-        db=None,
+        db=test_db,
         user_id=7,
         request=RuntimeSendRequest(
             address=RuntimeTaskAddress(

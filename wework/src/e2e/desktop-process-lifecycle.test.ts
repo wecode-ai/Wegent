@@ -138,10 +138,21 @@ async function sqliteProcesses(
           forceKillIfPresent(pid)
         }
       }
-      await lifecycle.waitForOwnedProcessExit(
-        { ...snapshot, capturedAt: Date.now(), degraded: [] },
-        { timeoutMs: 3000, isAlive: lifecycle.processIsAlive }
-      )
+      try {
+        await lifecycle.waitForOwnedProcessExit(
+          { ...snapshot, capturedAt: Date.now(), degraded: [] },
+          { isAlive: lifecycle.processIsAlive }
+        )
+      } catch (error) {
+        console.error('SQLite fixture cleanup failed', {
+          applicationPid: application.pid,
+          writerPid: detail.writerPid,
+          groupMemberPid: detail.groupMemberPid,
+          exitCode: application.exitCode,
+          signalCode: application.signalCode,
+        })
+        throw error
+      }
       await rm(home, { recursive: true, force: true })
       ownedProcesses.delete(detail.writerPid)
       if (detail.groupMemberPid) ownedProcesses.delete(detail.groupMemberPid)
@@ -542,6 +553,35 @@ describe('desktop process lifecycle', () => {
   )
 
   posixTest(
+    'a slow host Quit drains the writer whose identity was pinned before shutdown',
+    async () => {
+      const fixture = await sqliteProcesses(true)
+      const stopDesktopAppProcess = await loadDesktopStop()
+      const { processIsAlive } = await loadProcessLifecycle()
+      const now = Date.now
+      let clock: ReturnType<typeof vi.spyOn> | undefined
+      try {
+        await stopDesktopAppProcess(fixture.application, {
+          shutdownSnapshot: fixture.snapshot,
+          requestQuit: async () => {
+            const exit = once(fixture.application, 'exit')
+            fixture.application.kill('SIGTERM')
+            await exit
+            expect(processIsAlive(fixture.writerPid)).toBe(true)
+            clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 10_001)
+          },
+        })
+        expect(clock).toBeDefined()
+        expect(processIsAlive(fixture.writerPid)).toBe(false)
+      } finally {
+        clock?.mockRestore()
+        await fixture.cleanup()
+      }
+    },
+    20_000
+  )
+
+  posixTest(
     'a controlled Quit snapshot still expires before independent writer cleanup',
     async () => {
       const fixture = await sqliteProcesses()
@@ -924,58 +964,24 @@ describe('desktop process lifecycle', () => {
   test.each([false, true])(
     'normal application shutdown stops independent SQLite writers before removing their home: ignores TERM=%s',
     async ignoreTerm => {
-      const { processIsAlive, waitForOwnedProcessExit } = await loadProcessLifecycle()
-      const moduleUrl = pathToFileURL(
-        resolve(import.meta.dirname, '../../e2e/desktop/modules/shared.mjs')
-      ).href
-      const { stopDesktopAppProcess } = await import(/* @vite-ignore */ moduleUrl)
-      const home = await mkdtemp(join(tmpdir(), 'wework-owned-sqlite-'))
-      const application = spawn(
-        process.execPath,
-        [
-          resolve(import.meta.dirname, '../../e2e/desktop/fixtures/owned-sqlite-writer.mjs'),
-          'application',
-          home,
-          String(ignoreTerm),
-        ],
-        { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }
-      ) as ChildProcess & { captureShutdownSnapshot?: () => Promise<unknown> }
-      ownedProcessGroups.add(application.pid!)
-      const [detail] = (await once(application, 'message')) as [
-        { writerPid: number; writerStartedAt: number; applicationStartedAt: number },
-      ]
-      ownedProcesses.add(detail.writerPid)
-      const snapshot = {
-        applicationPid: application.pid,
-        platform: process.platform,
-        capturedAt: Date.now(),
-        degraded: [],
-        processes: [
-          { pid: application.pid, parentPid: process.pid, startedAt: detail.applicationStartedAt },
-          { pid: detail.writerPid, parentPid: application.pid, startedAt: detail.writerStartedAt },
-        ],
-      }
-      application.captureShutdownSnapshot = async () => {
-        expect(processIsAlive(application.pid!)).toBe(true)
-        return snapshot
-      }
+      const { processIsAlive } = await loadProcessLifecycle()
+      const stopDesktopAppProcess = await loadDesktopStop()
+      const fixture = await sqliteProcesses(ignoreTerm)
+      const { application, snapshot, writerPid, home } = fixture
+      Object.assign(application, {
+        captureShutdownSnapshot: async () => {
+          expect(processIsAlive(application.pid!)).toBe(true)
+          return snapshot
+        },
+      })
       try {
         await stopDesktopAppProcess(application)
 
-        expect(
-          processIsAlive(detail.writerPid),
-          'Owned Codex SQLite writer survived teardown'
-        ).toBe(false)
+        expect(processIsAlive(writerPid), 'Owned Codex SQLite writer survived teardown').toBe(false)
         await rm(home, { recursive: true, force: true })
         await expect(access(home)).rejects.toMatchObject({ code: 'ENOENT' })
       } finally {
-        for (const pid of [detail.writerPid, application.pid!]) {
-          if (processIsAlive(pid)) forceKillIfPresent(pid)
-        }
-        await waitForOwnedProcessExit(snapshot, { timeoutMs: 3000, isAlive: processIsAlive })
-        await rm(home, { recursive: true, force: true })
-        ownedProcesses.delete(detail.writerPid)
-        ownedProcessGroups.delete(application.pid!)
+        await fixture.cleanup()
       }
     },
     20_000

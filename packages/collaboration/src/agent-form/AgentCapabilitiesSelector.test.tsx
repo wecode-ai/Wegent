@@ -10,7 +10,8 @@ import {
   type AgentCapabilitiesLabels,
   type AgentCapabilitySkill,
 } from "./AgentCapabilitiesSelector";
-import type { UnifiedAgentPluginRef } from "./types";
+import { AgentMcpServices } from './AgentMcpServices'
+import { type AgentMcpDraft, parseAgentMcpServers, type UnifiedAgentPluginRef } from "./types";
 
 const labels: AgentCapabilitiesLabels = {
   add: "Add",
@@ -59,7 +60,7 @@ afterEach(() => {
 });
 
 function element<T extends HTMLElement>(testId: string): T {
-  const result = container.querySelector<T>(`[data-testid="${testId}"]`);
+  const result = document.querySelector<T>(`[data-testid="${testId}"]`)
   if (!result) throw new Error(`Missing element ${testId}`);
   return result;
 }
@@ -93,6 +94,39 @@ function Harness() {
 }
 
 describe("AgentCapabilitiesSelector", () => {
+  it('rejects conflicting MCP imports atomically and keeps opaque service options intact', () => {
+    const existing = { Review_Server: { command: 'review', env: { CUSTOM_NAME: 'fixture' } } }
+    const added = { docs: { url: 'https://example.org/mcp' } }
+    let value: AgentMcpDraft = JSON.stringify(existing)
+    const field = {
+      label: 'MCP',
+      testId: 'agent-mcp',
+      value,
+      onChange(next: AgentMcpDraft) {
+        value = next
+      },
+    }
+    act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
+    act(() => element('agent-mcp-add').click())
+    act(() => element('agent-mcp-mode-json').click())
+
+    function apply(config: object) {
+      const input = element<HTMLTextAreaElement>('agent-mcp')
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+        setter.call(input, JSON.stringify(config))
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      act(() => element('agent-mcp-apply').click())
+    }
+
+    apply({ ...added, Review_Server: { command: 'other' } })
+    expect(element('agent-mcp-editor').querySelector('[role="alert"]')).toBeTruthy()
+    expect(parseAgentMcpServers(value)).toEqual(existing)
+    apply(added)
+    expect(parseAgentMcpServers(value)).toEqual({ ...existing, ...added })
+  })
+
   it("closes each picker after selecting a capability", () => {
     act(() => root.render(<Harness />));
 

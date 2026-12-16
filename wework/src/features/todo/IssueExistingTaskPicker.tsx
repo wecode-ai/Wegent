@@ -88,17 +88,19 @@ export function IssueExistingTaskPicker({
             <p className="text-base font-medium">{t('todo.link_existing_task')}</p>
             <p className="mt-1 text-xs text-text-muted">{t('todo.link_existing_hint')}</p>
           </div>
-          <div className="mb-2 flex shrink-0 items-center gap-2 rounded-lg border border-border px-3">
-            <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-text-muted" />
+          <div className="relative mb-2 flex shrink-0 items-center">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 h-4 w-4 text-text-muted"
+            />
             <ControlInput
-              appearance="plain"
               aria-label={t('todo.search_existing_task')}
               placeholder={t('todo.search_existing_task')}
               data-testid="issue-existing-task-search"
               value={query}
               disabled={pending}
               onChange={event => setQuery(event.target.value)}
-              className="h-11 min-w-0 flex-1 md:h-9"
+              className="h-11 min-w-0 flex-1 pl-9 md:h-9"
             />
           </div>
           {error && (
