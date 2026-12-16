@@ -30,12 +30,20 @@ export function resolveIssueRunTarget(
   draft: WorkspaceStandInSettings | undefined,
   // Undefined means standalone, null means the project still needs a workspace.
   projectDevice: string | null | undefined,
-  fallback: string
+  fallback: string,
+  agentDefaults?: { model?: WorkspaceStandInSettings['model'] }
 ) {
   const fixed = environment ? getRegisteredWorkbenchDevice(devices, environment) : undefined
-  if (environment && (!fixed || fixed.status === 'offline')) {
-    return { problem: 'unavailable', fixed } as const
+  const available = fixed?.status === 'offline' ? undefined : fixed
+  // A personal delegation can replace either default. A device change starts a new model choice.
+  if (agentDefaults) {
+    return {
+      deviceId: draft?.executionDeviceId || available?.device_id || fallback,
+      draft,
+      defaultModel: !draft && (!environment || available) ? agentDefaults.model : undefined,
+    } as const
   }
+  if (environment && !available) return { problem: 'unavailable', fixed } as const
   if (projectDevice === null) return { problem: 'workspace', fixed } as const
   const chosen = projectDevice || draft?.executionDeviceId
   if (fixed && chosen && !sameDevice(devices, chosen, fixed.device_id)) {

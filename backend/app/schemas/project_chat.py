@@ -320,6 +320,7 @@ class LoopItemExecutionBatchCreate(ProjectChatSchema):
         default=None, min_length=1, max_length=255
     )
     manager_agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    runner_selection: RunnerSelection | None = None
     items: list[LoopItemExecutionBatchItem] = Field(min_length=1, max_length=20)
 
 

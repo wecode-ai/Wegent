@@ -40,14 +40,5 @@ export function createLocalDeliveryApi() {
       members: [],
       agents: [],
     }),
-    importLocalCodeProject: vi.fn().mockResolvedValue({
-      id: 'local-project',
-      name: 'Local project',
-      project_store: 'local',
-      metadata: {
-        code_project_key: 'runtime-project',
-        workspace_roots: ['/workspace/imported'],
-      },
-    }),
   } as unknown as LocalProjectSpaceApi
 }

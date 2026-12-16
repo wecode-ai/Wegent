@@ -82,7 +82,6 @@ export function AgentFormDialog({
   loading,
   loadingLabel,
   mcp,
-  model,
   modelControl,
   executionControl,
   name,
@@ -118,7 +117,6 @@ export function AgentFormDialog({
   loading?: boolean
   loadingLabel?: string
   mcp?: AgentFormField<AgentMcpDraft>
-  model?: AgentFormSelectField
   modelControl?: ReactNode
   executionControl?: ReactNode
   name?: AgentFormField
@@ -145,12 +143,11 @@ export function AgentFormDialog({
   const titleId = `${testIds.dialog}-title`
   const identityField = displayName ?? name
   const hasCapabilities = Boolean(capabilityMode || capabilities || mcp)
-  const modelField = modelControl ?? (model ? <SelectInput busy={busy} field={model} /> : null)
   const runtimeControls = (
     <>
       {runtime ? <SelectInput busy={busy} field={runtime} /> : null}
       {executionControl}
-      {modelField}
+      {modelControl}
     </>
   )
 
@@ -327,7 +324,7 @@ export function AgentFormDialog({
           </>
         }
         controls={
-          runtimeSettings || hasCapabilities || modelField || runtime || executionControl
+          runtimeSettings || hasCapabilities || modelControl || runtime || executionControl
             ? controls
             : null
         }

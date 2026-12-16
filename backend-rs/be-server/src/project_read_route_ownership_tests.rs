@@ -267,3 +267,19 @@ fn project_leader_write_is_selected_and_registered() {
             .any(|(path, methods)| path == PATH && methods & PUT != 0)
     );
 }
+
+#[test]
+fn agent_project_agreements_use_session_routes() {
+    let path = "/api/v1/agent-project-agreements";
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+    let table =
+        crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
+    let bits = wegent_project_coordination::registered_routes()
+        .into_iter()
+        .filter(|(p, _)| *p == path)
+        .fold(0, |bits, (_, v)| bits | v);
+    assert_eq!(bits, (1 << 1) | (1 << 5));
+    assert!(table.matches(&http::Method::GET, path));
+    assert!(table.matches(&http::Method::POST, path));
+    assert!(!table.matches(&http::Method::PATCH, path));
+}

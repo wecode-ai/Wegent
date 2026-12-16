@@ -36,11 +36,10 @@ interface ProjectsViewProps {
   projects: CollaborationProject[]
   messages: PlatformMessages
   locale: CollaborationLocale
-  supportsLocalImport: boolean
   navigationIncomplete?: boolean
   projectsLoading?: boolean
   onOpenProject(project: CollaborationProject): void
-  onCreateProject(mode: 'blank' | 'folder' | 'existing'): void
+  onCreateProject(opener: HTMLButtonElement): void
 }
 
 export function CollaborationProjectsView({
@@ -50,7 +49,6 @@ export function CollaborationProjectsView({
   projects,
   messages,
   locale,
-  supportsLocalImport,
   navigationIncomplete,
   projectsLoading,
   onOpenProject,
@@ -108,7 +106,6 @@ export function CollaborationProjectsView({
               className="collaboration-primary-button"
               testId="collaboration-projects-create"
               messages={messages}
-              supportsLocalImport={supportsLocalImport}
               onSelect={onCreateProject}
             />
           </>

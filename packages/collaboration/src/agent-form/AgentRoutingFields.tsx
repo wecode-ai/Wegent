@@ -1,15 +1,10 @@
-import { resolveRuntimeProvider } from '@/providers'
-import { useTranslation } from '@/hooks/useTranslation'
+import { useRunnerUi } from './runnerUi'
+import { runnerModelDisplayName } from './runnerModelCatalog'
 import { Cloud, Laptop } from 'lucide-react'
 import { useMemo } from 'react'
-import {
-  runnerModelDisplayName,
-  runnerModelIdentity,
-  runnerModelKey,
-  type RunnerEnvironment,
-} from '@wegent/collaboration'
-import { SelectField, type SelectFieldOption } from '@wegent/collaboration/controls/SelectField'
-import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { runnerModelIdentity, runnerModelKey, type RunnerEnvironment } from './runnerRouting'
+import { SelectField, type SelectFieldOption } from '../controls/SelectField'
+import { Button as ControlButton } from '../markdown/Button'
 import { AgentEnvironmentPicker } from './AgentEnvironmentPicker'
 import type { useAgentRouting } from './useAgentRouting'
 
@@ -18,9 +13,7 @@ const accountSources = (environment: RunnerEnvironment) =>
   [
     ...new Set(
       environment.models
-        .map(model =>
-          resolveRuntimeProvider(model.runtime).routingPolicy.filterEnvironmentAccountLabel(model)
-        )
+        .map(model => (model.runtime === 'acp' ? undefined : model.account_label))
         .filter(Boolean)
     ),
   ].join(', ')
@@ -38,7 +31,7 @@ function CatalogFailure({
   disabled: boolean
   blocking?: boolean
 }) {
-  const { t } = useTranslation('common')
+  const { t } = useRunnerUi()
   return (
     <div
       className="flex flex-wrap items-center gap-x-2 text-xs"
@@ -74,7 +67,7 @@ export function AgentEnvironmentFields({
   selectionOnly?: boolean
   fixedOnly?: boolean
 }) {
-  const { t } = useTranslation('common')
+  const { t } = useRunnerUi()
   const policy = routing.executionPolicy
   const environment = policy?.mode === 'fixed' ? routing.candidates[0] : undefined
   const accounts = useMemo(() => (environment ? accountSources(environment) : ''), [environment])
@@ -122,8 +115,7 @@ export function AgentEnvironmentFields({
         <p className="break-words">
           {t(`workbench.runner_owner_${environment.owner_type}`)} ·{' '}
           {t(`workbench.runner_status_${environment.status}`)}
-          {resolveRuntimeProvider(routing.runtime).capabilities.showsAccountSources &&
-            ` · ${accounts || t('workbench.runner_account_unknown')}`}
+          {routing.runtime !== 'acp' && ` · ${accounts || t('workbench.runner_account_unknown')}`}
         </p>
       ) : policy?.mode === 'fixed' &&
         policy.environment_id &&
@@ -176,7 +168,7 @@ export function AgentModelFields({
   prefix: string
   selectionOnly?: boolean
 }) {
-  const { t } = useTranslation('common')
+  const { t } = useRunnerUi()
   const environmentSelected = Boolean(
     routing.executionPolicy &&
     (routing.executionPolicy.mode !== 'fixed' || routing.executionPolicy.environment_id)
@@ -191,12 +183,7 @@ export function AgentModelFields({
       ? runnerModelKey(routing.model)
       : ''
   const sources = useMemo(() => {
-    if (
-      chooseAtRuntime ||
-      !routing.model ||
-      !resolveRuntimeProvider(routing.model.runtime).capabilities.showsAccountSources
-    )
-      return []
+    if (chooseAtRuntime || !routing.model || routing.model.runtime === 'acp') return []
     return routing.candidates.flatMap(environment => {
       const model = environment.models.find(candidate => runnerModelKey(candidate) === modelValue)
       return model ? [{ environment, account: model.account_label }] : []
@@ -221,9 +208,8 @@ export function AgentModelFields({
     for (const [value, model] of routing.modelsByKey) {
       const cloud = model.source === 'cloud'
       const Icon = cloud ? Cloud : Laptop
-      const provider = resolveRuntimeProvider(
-        model.runtime
-      ).routingPolicy.formatAgentModelOptionPrefix(model)
+      const provider =
+        model.runtime === 'acp' ? (model.account_label || model.provider) + ' · ' : ''
       const name = runnerModelDisplayName(model, (key, fallback) =>
         t(key, { defaultValue: fallback })
       )

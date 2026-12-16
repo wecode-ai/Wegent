@@ -29,6 +29,17 @@ fn next_at(rule: &Node, now: NaiveDateTime) -> Result<NaiveDateTime> {
     next_occurrence(expression, timezone, now, workday_only(&rule.metadata.0)?)
 }
 
+// Read the new row on the writer before commit. Dispatch must never race replication.
+async fn insert_run(
+    tx: &mut impl MysqlTransaction,
+    values: serde_json::Value,
+) -> brz_mysql::MysqlResult<Node> {
+    let id = store::insert(tx, "automation_run", values).await?;
+    store::locked(tx, "automation_run", &id)
+        .await?
+        .ok_or(brz_mysql::MysqlError::RowNotFound)
+}
+
 pub async fn check(state: &Scheduler<'_>) -> Result<usize> {
     let now = Utc::now().naive_utc();
     let ids:Vec<Id>=state.mysql.fetch_all("SELECT rule.id FROM loop_items rule JOIN loop_items project ON project.id=rule.cloud_project_id AND project.resource_type='project' WHERE rule.resource_type='automation_rule' AND project.status='active' AND rule.status='enabled' AND rule.due_at>'1970-01-02' AND rule.due_at<=? AND (rule.deleted_at IS NULL OR rule.deleted_at<='1970-01-02')",(now,)).await?;
@@ -50,18 +61,15 @@ pub async fn check(state: &Scheduler<'_>) -> Result<usize> {
                 }
             };
             let mut metadata=rule.meta();
-            let run_id=if can_dispatch {
-                let id=store::insert(tx,"automation_run",store::new_run(&rule,"scheduled",scheduled_for,None)).await?;
-                metadata["last_run_at"]=json!(iso(scheduled_for));Some(id)
+            let run=if can_dispatch {
+                let run=insert_run(tx,store::new_run(&rule,"scheduled",scheduled_for,None)).await?;
+                metadata["last_run_at"]=json!(iso(scheduled_for));Some(run)
             }else{None};
             metadata.as_object_mut().unwrap().remove("schedule_error");
             tx.execute("UPDATE loop_items SET due_at=?,metadata=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(next,Json(metadata),rule.id.as_str())).await?;
-            Ok(run_id.map(|run_id|(rule,run_id)))
+            Ok(run.map(|run|(rule,run)))
         }).await?;
-        if let Some((rule, run_id)) = claimed {
-            let run = store::get(state.mysql, "automation_run", &run_id)
-                .await?
-                .expect("committed automation run");
+        if let Some((rule, run)) = claimed {
             dispatch::run(state, &rule, &run).await?;
             count += 1;
         }

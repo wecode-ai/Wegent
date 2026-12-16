@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementBadge, AgreementListView } from './AgreementCenter'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
 import { AgentSearchField } from './AgentSearchField'
@@ -13,7 +14,7 @@ import { TabsList, TabsPanel, TabsRoot, TabsTab } from '../controls/Tabs'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
 import type { CollaborationOwnedAgent, CollaborationWorkspace } from '../types'
-import { AgentMarketCard, AgentProfile, MarketAvatar, type MarketActions } from './AgentMarketCard'
+import { AgentMarketCard, AgentProfile, type MarketActions } from './AgentMarketCard'
 import {
   agentMarketMessages,
   buildAgentMarket,
@@ -35,6 +36,9 @@ interface AgentMarketProps extends MarketActions {
   unavailableSource?: 'local' | 'cloud'
   loadError?: string | null
   onOpenResource?(kind: 'devices'): void
+  scope: ResourceScope
+  pending?: boolean
+  onScopeChange?(scope: ResourceScope): void
   onRetry?(): void
   projectFilter?: ReactNode
   onCreate?(): void
@@ -178,6 +182,9 @@ export function AgentMarket({
   onCreate,
   unavailableSource,
   loadError,
+  scope,
+  pending,
+  onScopeChange,
   onRetry,
   ...actions
 }: AgentMarketProps) {
@@ -188,7 +195,6 @@ export function AgentMarket({
     () => buildAgentMarket(agents, workspaces, copy, currentUserId),
     [agents, workspaces, copy, currentUserId]
   )
-  const [scope, setScope] = useState<ResourceScope>('all')
   const [category, setCategory] = useState('')
   const [filters, setFilters] = useState({
     all: emptyFilter,
@@ -221,7 +227,10 @@ export function AgentMarket({
   const active = filter.query.trim() || filter.device || filter.model
   const discover = scope === 'all'
   const selected = discover && catalog.hasCategory(category) ? category : ''
+  const showCategories =
+    catalog.sections.length > 1 || catalog.sections[0]?.items.length > previewSize
   const search = useAgentSearch(catalog.search, filter.query)
+  const searching = Boolean(filter.query.trim() && !search.data)
   const { items, total } = useMemo(
     () => catalog.filter(scope, filter, selected, search.data),
     [catalog, scope, filter, selected, search.data]
@@ -295,7 +304,7 @@ export function AgentMarket({
         value={scope}
         onValueChange={next => {
           if (next === 'all' || next === 'shared' || next === 'mine') {
-            setScope(next)
+            onScopeChange?.(next)
             setPageIndex(0)
           }
         }}
@@ -347,6 +356,7 @@ export function AgentMarket({
                   data-testid={`collaboration-agents-scope-${tab}`}
                 >
                   {copy.tabs[tab]}
+                  {tab === 'mine' && <AgreementBadge />}
                 </TabsTab>
               ))}
             </TabsList>
@@ -367,7 +377,8 @@ export function AgentMarket({
             className={styles.body}
             data-testid={`collaboration-agents-panel-${scope}`}
           >
-            {discover && catalog.sections.length > 1 && (
+            {scope === 'mine' && !profile && <AgreementListView view="inbox" />}
+            {discover && showCategories && (
               <SegmentedControl
                 className={styles.categories}
                 label={copy.category}
@@ -393,11 +404,14 @@ export function AgentMarket({
                 </Button>
               </div>
             )}
-            {filter.query.trim() && !search.data ? (
+            {(pending || searching) && (
               <p className={styles.matches} role="status">
                 {messages.loading}
               </p>
-            ) : !items.length ? (
+            )}
+            {searching || !items.length ? (
+              !searching &&
+              !pending &&
               !loadError &&
               !unavailableSource && (
                 <EmptyMarket
@@ -422,8 +436,7 @@ export function AgentMarket({
               <div className={styles.groups}>
                 {catalog.sections.map(({ category: value, label, items: rows }) => {
                   if (selected && selected !== value) return null
-                  const preview =
-                    !selected && catalog.sections.length > 1 && rows.length > previewSize
+                  const preview = !selected && rows.length > previewSize
                   return (
                     <section
                       key={value}
@@ -432,27 +445,22 @@ export function AgentMarket({
                     >
                       <div className={styles.sectionTitle}>
                         <h2>{label}</h2>
-                        <span>{rows.length}</span>
+                        {!preview && <span>{rows.length}</span>}
+                        {preview && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className={styles.more}
+                            data-testid={`collaboration-agents-more-${value}`}
+                            onClick={() => select(value)}
+                          >
+                            {formatCount(copy.showMore, rows.length)}
+                            <ChevronRight aria-hidden="true" />
+                          </Button>
+                        )}
                       </div>
                       {renderGrid(preview ? rows.slice(0, previewSize) : rows, false)}
-                      {preview && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={styles.more}
-                          data-testid={`collaboration-agents-more-${value}`}
-                          onClick={() => select(value)}
-                        >
-                          <span className={styles.faces}>
-                            {rows.slice(previewSize, previewSize + 3).map(item => (
-                              <MarketAvatar item={item} key={item.agent.id} />
-                            ))}
-                          </span>
-                          {formatCount(copy.showMore, rows.length)}
-                          <ChevronRight aria-hidden="true" />
-                        </Button>
-                      )}
                     </section>
                   )
                 })}

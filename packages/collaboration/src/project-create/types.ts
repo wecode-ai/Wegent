@@ -26,6 +26,7 @@ export interface ProjectCreateTarget {
 }
 
 export interface ProjectCreateResourceSelection {
+  templateRouting?: import("../templates/types").TemplateRoutingResolver;
   template?: import("../templates/types").CollaborationTemplate;
   memberUserIds: number[];
   agentResourceIds: string[];
@@ -108,6 +109,7 @@ export type ProjectCreateCollaborationGroupGenerationEvent =
     };
 
 export interface ProjectCreateResourceSetup {
+  modelHost?: import("../project-agent-config/types").ProjectAgentConfigurationHost;
   location: ProjectCreateLocation;
   currentUser: {
     id: number;

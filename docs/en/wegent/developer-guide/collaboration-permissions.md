@@ -4,6 +4,8 @@ sidebar_position: 36
 
 # Collaboration permission architecture and invariants
 
+Project workbench distribution permits effective project members to run an approved project surface. Public links, individual Issue invitations, personal installation rights and project runtime access are distinct. Publishers gain no project access. Approved capabilities remain subject to current membership, resource and external service permissions. Sessions bind the member, installation revision and grant revision. Assets and operations recheck access. Creating a native Issue with a business reference validates the session and grant inside the transaction and rolls back on conflicts. CP01–CP20 remain unchanged. Migration `e740c65d931b` follows `c9f6ea420d17` directly. Separate workbench tables leave project containment and membership in the existing collaboration model.
+
 Project Issue creation checks project write access and locks eligible group grants in one transaction. A project-owned group requires the target project’s namespace and an active project grant. A workspace group requires membership in the parent workspace and an active workspace grant. Independent Issues cannot invite project-only groups. Creating an Issue grants no resource access. Execution still validates current bindings and grants under CP04, CP10, CP13, CP14 and CP15.
 
 Native subagent results bind to the original parent thread and turn. Personal assistant conversations also retain the parent turn's owner request and verify at queue admission that it has not been replaced or cancelled. The executor rechecks the parent turn and owner request before launch so a stale result cannot continue under a new request's authority. Existing source authorization, Issue task permissions and native approvals still apply. CP01–CP20 remain unchanged.
@@ -453,6 +455,14 @@ Read the next page of grants by sending the `role` and its `next_cursor` value a
 In the Agent catalog, `can_delegate` and `can_maintain` reflect personal grants. Only existing Team workspace shares populate `workspace_ids`. Creating an independent Issue, changing its resource invitations or assigning an already invited Agent rechecks the actor's right to use that Agent. Processing also checks current Issue access and the resource invitation in the same transaction. Retained snapshots confer no authority to delegate again. When the independent Issue API creates an Issue directly in a project or moves one into a project, the actor must still own each Agent participant and Agent assignee.
 
 Personal Runtime checks the grant and execution dependencies on creation and continuation. Recipients delegate under their own identity and supply any resources the agent does not offer. Execution carries member roles, instructions and exclusive resource restrictions. It inherits no owner credentials, MCP settings, plugins or skills. Project dispatch still checks project and Issue access, Agent resource authorization, an enabled binding and device authority. Revoking a Team workspace share invalidates the corresponding project bindings even when a user retains maintenance access through a Wegent group.
+
+#### Agent project invitations
+
+GET/POST `/api/v1/agent-project-agreements` require a user session. Owners version their approval policy and offered resources. Requesters need both project management and agent use rights. The server resolves selected resources from that policy. The Team lock serializes writes and only one agreement is current per pair. Reading, requesting, declining and withdrawing grant no access.
+
+The unique Team/project relationship in `resource_members` uses the separate `AgentProjectInvitation` type and grants no access. In `kinds`, `AgentProjectPolicy` holds the policy and `AgentProjectTerms` holds the terms and read state of each proposal. Resubmitting replaces the active terms so an earlier decision cannot approve a revised proposal.
+
+Manual and automatic acceptance share a transaction that checks current requester, owner and resource authority, then writes the project Team grant, enabled binding and selected child offers. The owner can inspect and leave without project content access. Departure revokes project authority and requests cancellation. Withdrawal or rejection cannot clear the next approval requirement. CP04, CP09–CP13, CP15 and CP16 are unchanged. The desktop collaboration-personal-issues scenario covers both parties.
 
 #### Runtime resources per grant
 

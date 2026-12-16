@@ -142,6 +142,36 @@ impl AutomationEvent {
     }
 }
 
+// Let the unique public ID serialize webhook, polling and recovery deliveries.
+// Read the winner inside the same transaction, including when another worker inserted it.
+async fn admit_event_run(
+    tx: &mut impl MysqlTransaction,
+    rule: &Node,
+    public_id: &str,
+    internal: bool,
+) -> brz_mysql::MysqlResult<(Node, bool)> {
+    let id = store::id();
+    let mut values = store::new_run(rule, "event", Utc::now().naive_utc(), Some(public_id));
+    values["id"] = json!(id);
+    store::insert_once(tx, "automation_run", values).await?;
+    let mut run: Node = tx.fetch_one(
+        format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_run' AND public_id=? FOR UPDATE"),
+        (public_id,),
+    ).await?;
+    if run.unresolved() {
+        tx.execute(
+            "UPDATE loop_items SET status='pending',description='',completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+            (UNSET,run.id.as_str()),
+        ).await?;
+        run.status = "pending".into();
+        run.description.clear();
+        run.version += 1;
+        return Ok((run, true));
+    }
+    let dispatch = run.id == id || (internal && run.status == "pending");
+    Ok((run, dispatch))
+}
+
 pub(super) async fn process(
     state: &Scheduler<'_>,
     event: &AutomationEvent,
@@ -192,31 +222,13 @@ pub(super) async fn process(
             format!("automation-event:{}:{}", event.event_id, rule.id).as_bytes(),
         )[..36]
             .to_owned();
-        let admission=state.mysql.with_transaction(async |tx| {
-            let existing:Option<Node>=tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_run' AND public_id=? FOR UPDATE"),(public_id.as_str(),)).await?;
-            if let Some(existing)=existing {if !existing.unresolved() && !(existing.status=="pending" && event.source=="wework"){return Ok((existing.id,false))}
-                tx.execute("UPDATE loop_items SET status='pending',description='',completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(UNSET,existing.id.as_str())).await?;
-                return Ok((existing.id,true))}
-            // The unique public_id decides concurrent webhook/poll delivery.
-            let id=store::insert(tx,"automation_run",store::new_run(&rule,"event",Utc::now().naive_utc(),Some(&public_id))).await?;
-            Ok((id,true))
-        }).await;
-        let (run_id, needs_dispatch) = match admission {
-            Ok(admitted) => admitted,
-            Err(error) if error.database_code() == Some(1062) => {
-                let existing:Node=state.mysql.fetch_one(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_run' AND public_id=?"),(public_id.as_str(),)).await?;
-                {
-                    let needs_dispatch = existing.unresolved()
-                        || existing.status == "pending" && event.source == "wework";
-                    (existing.id, needs_dispatch)
-                }
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let (mut run, needs_dispatch) = state
+            .mysql
+            .with_transaction(async |tx| {
+                admit_event_run(tx, &rule, &public_id, event.source == "wework").await
+            })
+            .await?;
         if needs_dispatch {
-            let mut run = store::get(state.mysql, "automation_run", &run_id)
-                .await?
-                .expect("admitted run");
             let mut metadata = run.meta();
             metadata["event"] = json!({"type":event.event_type,"source":event.source,"event_id":event.event_id,"subscription_id":event.subscription_id,"subject_type":event.subject_type,"subject_id":event.subject_id,"actor_user_id":event.actor_user_id,"payload":event.payload});
             if event.payload["execution_config"].is_object() {
@@ -300,7 +312,9 @@ pub(super) async fn process(
                 }
             }
         }
-        if let Some(run) = store::get(state.mysql, "automation_run", &run_id).await? {
+        if event.source == "wework" || !needs_dispatch {
+            runs.push(run)
+        } else if let Some(run) = store::get(state.mysql, "automation_run", &run.id).await? {
             runs.push(run)
         }
     }

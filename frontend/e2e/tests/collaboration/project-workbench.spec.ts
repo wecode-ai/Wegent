@@ -1,0 +1,330 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+import { execFile } from 'node:child_process'
+import { readFile, readdir } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { promisify } from 'node:util'
+import JSZip from 'jszip'
+import type { WorkbenchState } from '@wegent/collaboration/project-workbench'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { waitForIssueDrawerToSettle, webApi } from '../../utils/collaboration-test-support'
+import { projectTest } from '../../utils/collaboration-project-fixture'
+
+async function scaffoldApp(testInfo: TestInfo) {
+  const name = `web-app-${crypto.randomUUID()}`
+  const source = testInfo.outputPath(name)
+  const scaffold = resolve(__dirname, '../../../../packages/smart-app-sdk/scaffold.mjs')
+  await promisify(execFile)(process.execPath, [scaffold, source], { timeout: 5000 })
+  const manifest = JSON.parse(await readFile(resolve(source, 'project-app.json'), 'utf8'))
+  const files: Record<string, string> = {}
+  for (const filename of await readdir(resolve(source, 'dist'))) {
+    files['dist/' + filename] = await readFile(resolve(source, 'dist', filename), 'base64')
+  }
+  return { name, source, manifest, files }
+}
+
+async function projectAction<T>(
+  page: Page,
+  endpoint: string,
+  control: string,
+  action: string
+): Promise<T> {
+  const saved = page.waitForResponse(
+    response =>
+      new URL(response.url()).pathname === endpoint &&
+      response.request().method() === 'POST' &&
+      response.request().postDataJSON().action === action,
+    { timeout: 8000 }
+  )
+  await page.getByTestId(control).click({ timeout: 5000 })
+  const response = await saved
+  expect(response.ok(), 'Project workbench ' + action + ' returned HTTP ' + response.status()).toBe(
+    true
+  )
+  return response.json()
+}
+
+async function createFromPrompt(page: Page, projectId: string) {
+  const endpoint = '/api/v1/cloud-projects/' + projectId + '/workbenches'
+  const modelRules =
+    (process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999') + '/stream-rules'
+  const name = 'generated-' + crypto.randomUUID()
+  const prompt = 'Create ' + name + ' with a button that reveals the current project name.'
+  const configured = await page.request.post(modelRules, {
+    data: {
+      matchText: name,
+      responseContent: JSON.stringify({
+        name,
+        required: ['project.context'],
+        html: '<button data-testid="reveal-project">Show project</button><output></output>',
+        css: 'output { display: block }',
+        js: "document.querySelector('button').addEventListener('click', () => { document.querySelector('output').textContent = app.context.project.name })",
+      }),
+    },
+  })
+  expect(configured.ok(), 'Register the unique workbench model response').toBe(true)
+  try {
+    await page.getByTestId('workbench-add').click({ timeout: 5000 })
+    await page.getByTestId('workbench-add-ai').click({ timeout: 5000 })
+    const input = page.getByTestId('workbench-create-prompt')
+    await input.fill(prompt)
+    await projectAction(page, endpoint, 'workbench-create-generate', 'generate')
+    await expect(page.getByTestId('workbench-create-name')).toHaveValue(name)
+    await input.fill(prompt + ' Use a larger button.')
+    await expect(page.getByTestId('workbench-create-publish')).toBeDisabled()
+    await input.fill(prompt)
+    await page.getByTestId('workbench-preview').click({ timeout: 5000 })
+    const preview = page.getByTestId('workbench-preview-frame').contentFrame()
+    await preview.getByTestId('reveal-project').click({ timeout: 8000 })
+    await expect(preview.locator('output')).toHaveText(/\S+/)
+    const release = await projectAction<{ id: string; appId: string }>(
+      page,
+      endpoint,
+      'workbench-create-publish',
+      'create'
+    )
+    const project = await webApi<{ name: string }>(page, '/api/v1/cloud-projects/' + projectId)
+    const installed = await projectAction<{ id: string }>(
+      page,
+      endpoint,
+      'workbench-save',
+      'install'
+    )
+    const frame = page.getByTestId('project-workbench-frame').contentFrame()
+    await frame.getByTestId('reveal-project').click({ timeout: 8000 })
+    await expect(frame.locator('output')).toHaveText(project.name)
+    const state = await webApi<WorkbenchState>(page, endpoint + '?installedOnly=1')
+    expect(state.installations).toMatchObject([
+      {
+        id: installed.id,
+        approved: ['project.context'],
+        release: { id: release.id, appId: release.appId, granted: true },
+      },
+    ])
+    await webApi(page, '/api/v1/smart-apps/project-releases', {
+      method: 'POST',
+      body: { action: 'withdraw', appId: release.appId, releaseId: release.id },
+    })
+  } finally {
+    const removed = await page.request.delete(modelRules, { params: { matchText: name } })
+    expect(removed.ok(), 'Remove only this workbench model response').toBe(true)
+  }
+}
+
+projectTest(
+  'isolates an unavailable app link and preserves native project and Issue navigation',
+  async ({ page, scheduledProject: { path, issueId } }) => {
+    await page.goto(`${path}?workbench=missing&loc=customer-1`)
+    const host = page.getByTestId('project-workbench-host')
+    await expect(host.getByTestId('workbench-return-native')).toBeVisible({ timeout: 8000 })
+    await expect(host.getByTestId('collaboration-board')).toHaveCount(0)
+    await host.getByTestId('workbench-return-native').click()
+    await expect(page).toHaveURL(`${path}?view=board`)
+    await expect(host.getByTestId('collaboration-board')).toBeVisible({ timeout: 8000 })
+    const originalViewport = page.viewportSize()!
+    await page.setViewportSize({ width: 1195, height: 841 })
+    const views = host.getByTestId('project-shell-view-navigation')
+    await expect(views.getByRole('tab', { selected: true })).toBeVisible({ timeout: 3000 })
+    const header = host.getByTestId('cloud-project-header')
+    await expect(header.getByTestId('project-workbench-switcher')).toBeVisible()
+    await expect
+      .poll(
+        async () => {
+          const [top, navigation] = await Promise.all([header.boundingBox(), views.boundingBox()])
+          return !!top && !!navigation && navigation.y >= top.y + top.height - 1
+        },
+        { timeout: 3000, message: 'Project views occupy a row below the header' }
+      )
+      .toBe(true)
+    await page.setViewportSize({ width: 960, height: 760 })
+    const sidebar = page.getByTestId('collaboration-context-sidebar')
+    await expect(sidebar).toBeVisible({ timeout: 3000 })
+    await expect(views).toBeVisible()
+    await page.setViewportSize({ width: 767, height: 760 })
+    await expect(sidebar).toBeHidden({ timeout: 3000 })
+    await page.setViewportSize(originalViewport)
+    await page.goBack()
+    await expect(host.getByTestId('workbench-return-native')).toBeVisible({ timeout: 5000 })
+    await page.goto(`${path}?view=manage&section=workbenches`)
+    await expect(page.getByTestId('project-workbench-settings')).toBeVisible({ timeout: 8000 })
+    await test.step('Generate, preview, publish and open a custom workbench', () =>
+      createFromPrompt(page, path.split('/').at(-1)!))
+    await page.goto(`${path}/issues/${issueId}?workbench=missing`)
+    await waitForIssueDrawerToSettle(page)
+    await expect(host).toHaveCount(0)
+  }
+)
+
+projectTest(
+  'publishes a project app, grants access and loads its default in an isolated SDK session',
+  async ({ page, scheduledProject: { path } }, testInfo) => {
+    const projectId = path.split('/').at(-1)!
+    const endpoint = `/api/v1/cloud-projects/${projectId}/workbenches`
+    const { name, manifest, files } = await scaffoldApp(testInfo)
+    await page.goto(`${path}?view=board`)
+    const project = await webApi<{ name: string }>(page, `/api/v1/cloud-projects/${projectId}`)
+    const click = (id: string) => page.getByTestId(id).click({ timeout: 5000 })
+    const author = '/api/v1/smart-apps/project-releases'
+    const { id } = await webApi<{ id: string }>(page, author, {
+      method: 'POST',
+      body: { action: 'publish', name, manifest, files },
+    })
+    await click('project-workbench-switcher')
+    await click('project-workbench-manage')
+    await expect(page.getByTestId('project-workbench-settings')).toBeVisible()
+    await expect(page.getByTestId('workbench-upload')).toHaveCount(0)
+    const catalog = async (trigger: string): Promise<WorkbenchState> => {
+      const read = page.waitForResponse(
+        response => {
+          const url = new URL(response.url())
+          return (
+            response.request().method() === 'GET' &&
+            url.pathname === endpoint &&
+            url.searchParams.get('catalogOnly') === '1'
+          )
+        },
+        { timeout: 8000 }
+      )
+      await click(trigger)
+      const response = await read
+      expect(response.ok(), 'Read add-workbench catalog').toBe(true)
+      return response.json()
+    }
+    let projectApps = await catalog('workbench-add')
+    while (!projectApps.catalog.some(item => item.id === id)) {
+      expect(projectApps.nextCatalogCursor, 'Find the release in the project catalog').toBeTruthy()
+      projectApps = await catalog('workbench-catalog-next')
+    }
+    const release = projectApps.catalog.find(item => item.id === id)!
+    expect(release).toMatchObject({ name, owned: true, granted: false })
+    const targetProjectId = projectApps.invitationRef
+    expect(targetProjectId).toBeTruthy()
+    const installId = 'workbench-install-' + id
+    await expect(page.getByTestId(installId)).toBeDisabled()
+    await expect(page.getByTestId('workbench-withdraw-' + id)).toHaveCount(0)
+    await expect(page.getByTestId('workbench-invitation')).toBeVisible()
+    await webApi(page, author, {
+      method: 'POST',
+      body: { action: 'grant', appId: release.appId, targetProjectId },
+    })
+    await click('workbench-refresh')
+    await click(installId)
+    const saved = await projectAction<{ ok: boolean; id: string }>(
+      page,
+      endpoint,
+      'workbench-save',
+      'install'
+    )
+    expect(saved.ok).toBe(true)
+    const installed = await webApi<WorkbenchState>(page, endpoint + '?installedOnly=1')
+    const instance = installed.installations.find(item => item.release.id === release.id)!
+    expect(instance).toMatchObject({ id: saved.id, enabled: true, approved: ['project.context'] })
+    await click('workbench-more-' + instance.id)
+    const defaults = await projectAction<WorkbenchState>(
+      page,
+      endpoint,
+      `workbench-default-${instance.id}`,
+      'default'
+    )
+    expect(defaults.defaultInstallationId).toBe(instance.id)
+
+    await page.goto(path)
+    const frame = page.getByTestId('project-workbench-frame')
+    await expect(frame).toHaveAttribute('data-status', 'active', { timeout: 8000 })
+    await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin')
+    expect(new URL((await frame.getAttribute('src'))!).origin).not.toBe(new URL(page.url()).origin)
+    const heading = frame.contentFrame().getByTestId('project-name')
+    await expect(heading).toHaveText(project.name, { timeout: 5000 })
+    await expect(page.getByTestId('collaboration-board')).toHaveCount(0)
+    await click('project-workbench-switcher')
+    await click('project-workbench-switcher-option-native')
+    await expect(page).toHaveURL(`${path}?view=board`)
+    await expect(page.getByTestId('collaboration-board')).toBeVisible({ timeout: 8000 })
+    await expect(frame).toHaveCount(0)
+    await page.goBack()
+    await expect(heading).toHaveText(project.name, { timeout: 8000 })
+
+    // Only revoke and withdraw the release created for this disposable project.
+    await webApi(page, author, {
+      method: 'POST',
+      body: { action: 'revoke', appId: release.appId, targetProjectId },
+    })
+    const revoked = await webApi<WorkbenchState>(page, endpoint)
+    expect(revoked.defaultInstallationId).toBeNull()
+    await page.reload()
+    await expect(page.getByTestId('collaboration-board')).toBeVisible({ timeout: 8000 })
+    await expect(frame).toHaveCount(0)
+    await webApi(page, author, {
+      method: 'POST',
+      body: { action: 'withdraw', appId: release.appId, releaseId: release.id },
+    })
+  }
+)
+
+test('an author can publish and withdraw a Web release without a project', async ({
+  page,
+}, testInfo) => {
+  const { source, manifest, files, name } = await scaffoldApp(testInfo)
+  const endpoint = '/api/v1/smart-apps/project-releases'
+  const waitForMutation = (action: string) =>
+    page.waitForResponse(
+      response =>
+        new URL(response.url()).pathname === endpoint &&
+        response.request().method() === 'POST' &&
+        response.request().postDataJSON().action === action,
+      { timeout: 8000 }
+    )
+  const waitForPage = () =>
+    page.waitForResponse(
+      response =>
+        new URL(response.url()).pathname === endpoint && response.request().method() === 'GET',
+      { timeout: 8000 }
+    )
+  await page.goto('/resource-library?type=workbench')
+  const publisher = page.getByTestId('workbench-publisher')
+  await expect(publisher.getByTestId('publisher-app')).toBeVisible({ timeout: 8000 })
+  await expect(publisher.getByTestId('workbench-upload')).toBeEnabled()
+  await publisher.getByTestId('workbench-upload').setInputFiles(source, { timeout: 5000 })
+  await expect(publisher.getByTestId('workbench-name')).toHaveValue(name)
+  const archive = new JSZip()
+  const zipName = name + '-zip'
+  archive.file('project-app.json', JSON.stringify({ ...manifest, name: zipName }))
+  for (const [path, data] of Object.entries(files)) archive.file(path, data, { base64: true })
+  await publisher.getByTestId('workbench-upload-zip').setInputFiles(
+    {
+      name: zipName + '.zip',
+      mimeType: 'application/zip',
+      buffer: await archive.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
+    },
+    { timeout: 5000 }
+  )
+  await expect(publisher.getByTestId('workbench-name')).toHaveValue(zipName)
+  const published = waitForMutation('publish')
+  const refreshed = waitForPage()
+  await publisher.getByTestId('workbench-publish').click({ timeout: 5000 })
+  const response = await published
+  expect(response.ok(), 'Publishing without project membership').toBe(true)
+  const { id } = (await response.json()) as { id: string }
+  let listing = await refreshed
+  while (true) {
+    expect(listing.ok(), 'Read owned Smart Apps').toBe(true)
+    const result = (await listing.json()) as {
+      items: { release?: { id: string } | null }[]
+      nextCursor?: string
+    }
+    if (result.items.some(item => item.release?.id === id)) break
+    expect(result.nextCursor, 'Find the new release in the publisher catalog').toBeTruthy()
+    const next = waitForPage()
+    await publisher.getByTestId('publisher-next').click({ timeout: 5000 })
+    listing = await next
+  }
+  await publisher.getByTestId(`workbench-distribute-${id}`).click({ timeout: 5000 })
+  await expect(publisher.getByTestId('workbench-grant-target')).toBeVisible()
+  await publisher.getByTestId(`workbench-withdraw-${id}`).click({ timeout: 5000 })
+  const withdrawn = waitForMutation('withdraw')
+  await page.getByTestId('confirmation-request-confirm').click({ timeout: 5000 })
+  expect((await withdrawn).ok(), 'Withdraw the temporary release').toBe(true)
+  await expect(publisher.getByTestId(`workbench-withdraw-${id}`)).toHaveCount(0)
+})

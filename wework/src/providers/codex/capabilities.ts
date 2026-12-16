@@ -13,7 +13,6 @@ export const codexCapabilities: RuntimeProviderCapabilities = {
   requiresModelCatalogReady: true,
   usesProxyResolution: true,
   isInstanceBound: false,
-  showsAccountSources: true,
   supportsCloudModels: true,
   supportsBackgroundReview: true,
   supportsNativeCliFallback: false,
