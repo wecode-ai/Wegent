@@ -4475,6 +4475,8 @@
     "message_sequence_move_down": "下移第 {{number}} 条",
     "message_sequence_remove": "删除第 {{number}} 条",
     "message_sequence_attach": "为第 {{number}} 条消息添加附件",
+    "message_sequence_open": "按顺序发送…",
+    "message_sequence_resume": "继续编辑消息组…",
     "message_sequence_action": "按顺序发送",
     "message_sequence_group": "消息组",
     "message_sequence_normal_only": "当前会话工具仅支持按顺序发送普通消息。请将标出的消息切换为普通模式再发送。",

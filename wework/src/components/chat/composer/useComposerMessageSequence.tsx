@@ -1,10 +1,8 @@
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { getNativeFilePath } from '@/desktop/nativeFilePaths'
 import { useCallback, useId, useState, useSyncExternalStore } from 'react'
-import { ListOrdered } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
-import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import {
   normalizeQuickPhraseStep,
   type QuickPhrase,
@@ -347,23 +345,7 @@ export function useComposerMessageSequence({
     start()
   }
 
-  const label = t('workbench.message_sequence_action')
   const valid = visible && visible.steps.length > 0 && visible.steps.every(hasMessage)
-  const action = (
-    <Button
-      type="button"
-      variant="unstyled"
-      className={`${composerIconActionDensity} inline-flex items-center justify-center rounded-full hover:bg-muted aria-expanded:bg-muted`}
-      aria-label={label}
-      aria-expanded={Boolean(visible?.open)}
-      aria-controls={visible?.open ? panelId : undefined}
-      data-testid="composer-message-sequence"
-      disabled={disabled || busy}
-      onClick={toggle}
-    >
-      <ListOrdered className="size-4" aria-hidden="true" />
-    </Button>
-  )
   const panel = visible?.open ? (
     <>
       <ComposerMessageSequenceEditor
@@ -460,12 +442,13 @@ export function useComposerMessageSequence({
       </Button>
     ) : null
   return {
-    action,
+    menu: busy
+      ? undefined
+      : { hasDraft: Boolean(visible?.steps.length), onOpen: toggle, onSelectGroup },
     panel,
     pending,
     cancelFailedAdmission,
     draftOpen: Boolean(visible?.open),
-    onSelectGroup,
   }
 }
 

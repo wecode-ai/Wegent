@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openMessageSequence } from './message-sequence.mjs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -38,7 +39,7 @@ export async function submitAcpMessageSequence(
   { verifyModes = false } = {}
 ) {
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: first })
-  await control.command('clickWhenEnabled', testId('composer-message-sequence'))
+  await openMessageSequence(control)
   if (verifyModes) {
     const mode = testId('sequence-mode-1')
     const disabled = ':is([aria-disabled="true"],[data-disabled],:disabled)'

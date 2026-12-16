@@ -205,6 +205,11 @@ function projectWorkControls(overrides: Partial<ProjectWorkControls> = {}): Proj
   }
 }
 
+async function openMessageSequence() {
+  await userEvent.click(screen.getByTestId('quick-phrase-button'))
+  await userEvent.click(screen.getByTestId('composer-message-sequence'))
+}
+
 describe('ChatInput', () => {
   beforeEach(async () => {
     await installDshUiTestContributions(
@@ -309,7 +314,7 @@ describe('ChatInput', () => {
           messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
         />
       )
-      fireEvent.click(screen.getByTestId('composer-message-sequence'))
+      await openMessageSequence()
       fireEvent.change(screen.getByTestId('sequence-files-1'), {
         target: { files: [existingFile] },
       })
@@ -384,7 +389,7 @@ describe('ChatInput', () => {
         }}
       />
     )
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     const editor = screen.getByTestId('sequence-content-1')
     await waitFor(() => expect(editor).toHaveFocus())
     const placeCaret = (element: HTMLElement, offset: number) => {
@@ -398,7 +403,7 @@ describe('ChatInput', () => {
     })
     fireEvent.click(screen.getByTestId('sequence-return'))
     expect(editor).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     const reopened = screen.getByTestId('sequence-content-1') as HTMLElement & { value: string }
     await waitFor(() => expect(reopened).toHaveFocus())
     act(() => placeCaret(reopened, 2))
@@ -409,7 +414,7 @@ describe('ChatInput', () => {
     expect(window.getSelection()!.focusOffset).toBe(2)
   })
 
-  test('integrates work-item context and goal into the composer without a separate card', () => {
+  test('integrates work-item context and goal into the composer without a separate card', async () => {
     const goal: RuntimeGoal = {
       threadId: 'thread-1',
       objective: '完成工作项验收',
@@ -457,9 +462,10 @@ describe('ChatInput', () => {
     rerender(<ChatInput {...props} allowContextHeaderCollapse />)
     expect(composer).toHaveAttribute('data-short-collapse', 'true')
     expect(composer).toContainElement(screen.getByRole('button', { name: 'Provider' }))
-    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
+    expect(composer).toContainElement(screen.getByTestId('quick-phrase-button'))
+    expect(screen.queryByTestId('composer-message-sequence')).not.toBeInTheDocument()
     expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    await openMessageSequence()
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
