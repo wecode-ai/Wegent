@@ -10,15 +10,68 @@
 //! and leaves the stored value untouched. `updated_at` and `completed_at` are
 //! independent wall-clock reads, `completed_at` first (`db.py:181-184`).
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
+use brz_mysql::{Json, Mysql, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::{Map, Value};
 
 use super::{local_datetime, sql, subtask_column};
 use wegent_python_compat::py_json::{python_dumps, python_dumps_size};
 use wegent_task_store::result_cap::{
-    SUBTASK_RESULT_MAX_BYTES, cap_result_size, compact_reply_for_retry,
+    SUBTASK_RESULT_MAX_BYTES, cap_result_size_with_reduction, compact_reply_for_retry,
 };
+
+/// Retry the entire transaction so both rows and the delivery marker are
+/// locked and rechecked again. Never retry a possibly successful COMMIT.
+pub(super) async fn write_terminal_with_retry<M, T, F>(
+    mysql: &M,
+    has_result: bool,
+    ready_to_commit: &AtomicBool,
+    reply_only: &AtomicBool,
+    operation: F,
+) -> MysqlResult<T>
+where
+    M: Mysql,
+    T: Send,
+    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> MysqlResult<T> + Send + Copy,
+{
+    let mut retried = false;
+    loop {
+        ready_to_commit.store(false, Ordering::Relaxed);
+        let outcome = mysql.with_transaction(operation).await;
+        let Err(failure) = outcome else {
+            return outcome;
+        };
+        if ready_to_commit.load(Ordering::Relaxed) {
+            return Err(failure);
+        }
+        let code = failure.database_code();
+        if !retried
+            && (matches!(code, Some(1205 | 1213))
+                || matches!(
+                    failure,
+                    MysqlError::QueryTimedOut | MysqlError::PoolTimedOut
+                ))
+        {
+            retried = true;
+            tracing::warn!(%failure, "retrying terminal transaction");
+            if code != Some(1213) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        } else if has_result
+            && !reply_only.load(Ordering::Relaxed)
+            && matches!(code, Some(1118 | 1153 | 1406 | 3150))
+        {
+            // Row, packet, column or JSON value too large. The parent task
+            // also stores a copy of the result, so either UPDATE may fail.
+            reply_only.store(true, Ordering::Relaxed);
+            tracing::warn!(%failure, "retrying terminal transaction with reply text only");
+        } else {
+            return Err(failure);
+        }
+    }
+}
 
 /// `_update_subtask_sync`'s `result` assignment (`db.py:136-177`).
 ///
@@ -31,7 +84,8 @@ fn stored_result(
     result: Option<&Value>,
     existing: Option<Value>,
     reply_only: bool,
-) -> Option<Value> {
+    max_bytes: usize,
+) -> Option<(Value, bool)> {
     let result = result?.as_object()?;
     let mut stored = if reply_only {
         compact_reply_for_retry(result)
@@ -62,26 +116,22 @@ fn stored_result(
             step.shift_remove("output");
         }
     }
-    Some(cap_with_running_metadata(
-        stored,
-        metadata,
-        SUBTASK_RESULT_MAX_BYTES,
-    ))
+    Some(cap_with_running_metadata(stored, metadata, max_bytes))
 }
 
 fn cap_with_running_metadata(
     mut payload: Map<String, Value>,
     metadata: Map<String, Value>,
     max_bytes: usize,
-) -> Value {
+) -> (Value, bool) {
     if metadata.is_empty() {
-        return cap_result_size(Value::Object(payload), max_bytes);
+        return cap_result_size_with_reduction(Value::Object(payload), max_bytes);
     }
     let metadata = Value::Object(metadata);
     let metadata_bytes = python_dumps_size(&metadata);
     let remaining = max_bytes.checked_sub(metadata_bytes);
     if remaining.is_some_and(|bytes| bytes < 2) {
-        return metadata;
+        return (metadata, !payload.is_empty());
     }
     let Value::Object(metadata) = metadata else {
         unreachable!("running metadata is an object");
@@ -89,19 +139,20 @@ fn cap_with_running_metadata(
     let Some(payload_budget) = remaining else {
         // Even the metadata alone cannot fit. Keep the existing hard cap.
         payload.extend(metadata);
-        return cap_result_size(Value::Object(payload), max_bytes);
+        return cap_result_size_with_reduction(Value::Object(payload), max_bytes);
     };
     for key in metadata.keys() {
         payload.shift_remove(key);
     }
     // Joining two nonempty Python JSON objects replaces two braces with
     // a comma and a space; their encoded lengths add exactly.
-    let mut result = cap_result_size(Value::Object(payload), payload_budget);
+    let (mut result, capped) =
+        cap_result_size_with_reduction(Value::Object(payload), payload_budget);
     result
         .as_object_mut()
         .expect("capped object")
         .extend(metadata);
-    result
+    (result, capped)
 }
 
 pub(super) async fn lock_subtask<T: MysqlTransaction>(
@@ -119,6 +170,7 @@ pub(super) async fn lock_subtask<T: MysqlTransaction>(
 pub(super) struct SubtaskWrite {
     pub(super) row: MysqlRow,
     pub(super) result: Option<Value>,
+    pub(super) guidance: Option<super::delivery_snapshot::Guidance>,
     pub(super) metrics_message: Option<String>,
 }
 
@@ -131,7 +183,7 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     status: &str,
     result: Option<&Arc<Value>>,
     reply_only: bool,
-    keep_result: bool,
+    keep_reduced_result: bool,
     error: Option<&str>,
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
@@ -158,23 +210,46 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     // result, copying the incoming JSON, and encoding it can all be expensive.
     let result = result.cloned();
     let metrics_error = error.map(str::to_owned);
-    let (row, stored_json, stored, metrics_message) = tokio::task::spawn_blocking(move || {
-        let existing = subtask_column::<Json<Value>>(&row, "result").map(|json| json.0);
-        let (stored_json, stored) = if result.as_deref().is_some_and(Value::is_object) {
-            let stored = stored_result(result.as_deref(), existing, reply_only);
-            (stored.as_ref().map(python_dumps), stored)
-        } else {
-            // A status-only write leaves the existing result in place.
-            (None, existing)
-        };
-        let message = wegent_execution_runtime::task_run_metrics::failure_message(
-            metrics_error.as_deref(),
-            stored.as_ref(),
-        );
-        (row, stored_json, stored.filter(|_| keep_result), message)
-    })
-    .await
-    .expect("terminal result preparation failed");
+    let (row, stored_json, stored, guidance, metrics_message) =
+        tokio::task::spawn_blocking(move || {
+            let existing = subtask_column::<Json<Value>>(&row, "result").map(|json| json.0);
+            let (stored_json, stored, reduced) = if result.as_deref().is_some_and(Value::is_object)
+            {
+                let (stored, capped) = stored_result(
+                    result.as_deref(),
+                    existing,
+                    reply_only,
+                    SUBTASK_RESULT_MAX_BYTES,
+                )
+                .expect("object result");
+                (
+                    Some(python_dumps(&stored)),
+                    Some(stored),
+                    keep_reduced_result && (capped || reply_only),
+                )
+            } else {
+                // A status-only write leaves the existing result in place.
+                (None, existing, false)
+            };
+            let guidance = if reduced {
+                super::delivery_snapshot::Guidance::removed(result.as_deref(), stored.as_ref())
+            } else {
+                None
+            };
+            let message = wegent_execution_runtime::task_run_metrics::failure_message(
+                metrics_error.as_deref(),
+                stored.as_ref(),
+            );
+            (
+                row,
+                stored_json,
+                stored.filter(|_| reduced),
+                guidance,
+                message,
+            )
+        })
+        .await
+        .expect("terminal result preparation failed");
 
     // `fields["completed_at"] = datetime.now()` is assigned before the ORM's
     // `updated_at` `onupdate` stamp (`db.py:181-184`), so the two wall-clock
@@ -298,6 +373,7 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     Ok(Some(SubtaskWrite {
         row,
         result: stored,
+        guidance,
         metrics_message,
     }))
 }
@@ -312,7 +388,12 @@ mod tests {
         // `if result is not None` (`db.py:136`): a FAILED completion without a
         // payload writes no `result` column.
         assert_eq!(
-            stored_result(None, Some(json!({"value": "existing"})), false),
+            stored_result(
+                None,
+                Some(json!({"value": "existing"})),
+                false,
+                SUBTASK_RESULT_MAX_BYTES
+            ),
             None
         );
     }
@@ -326,7 +407,8 @@ mod tests {
             "sources": ["reference"]
         });
         assert_eq!(
-            stored_result(Some(&input), None, true),
+            stored_result(Some(&input), None, true, SUBTASK_RESULT_MAX_BYTES)
+                .map(|(result, _)| result),
             Some(json!({"value": "partial answer", "error_type": "EXECUTOR_DISPATCH_FAILED"})),
         );
     }
@@ -343,7 +425,13 @@ mod tests {
             "sources": ["x".repeat(SUBTASK_RESULT_MAX_BYTES)],
             "_chat_metrics": {"shell": "caller supplied"},
         });
-        let result = stored_result(Some(&input), Some(existing), false).expect("result");
+        let (result, _) = stored_result(
+            Some(&input),
+            Some(existing),
+            false,
+            SUBTASK_RESULT_MAX_BYTES,
+        )
+        .expect("result");
         assert!(python_dumps(&result).len() <= SUBTASK_RESULT_MAX_BYTES);
         assert_eq!(
             result,
@@ -361,11 +449,12 @@ mod tests {
         let payload = json!({"value": "内容\n".repeat(100)});
         let metadata = json!({"silent_exit": true, "silent_exit_reason": "段落\n结束"});
         let max_bytes = 200;
-        let result = cap_with_running_metadata(
+        let (result, capped) = cap_with_running_metadata(
             payload.as_object().unwrap().clone(),
             metadata.as_object().unwrap().clone(),
             max_bytes,
         );
+        assert!(capped);
         assert!(python_dumps(&result).len() <= max_bytes);
         assert_eq!(result["silent_exit"], metadata["silent_exit"]);
         assert_eq!(result["silent_exit_reason"], metadata["silent_exit_reason"]);
@@ -373,10 +462,37 @@ mod tests {
     }
 
     #[test]
+    fn capped_result_keeps_removed_guidance_separate() {
+        use crate::delivery_snapshot::Guidance;
+
+        let first = json!({"type": "guidance", "id": "first", "content": "ask".repeat(100)});
+        let last = json!({"type": "guidance", "id": "last"});
+        let input = json!({
+            "value": "answer",
+            "blocks": [first, {"type": "text", "content": "answer"}, last],
+        });
+        let (stored, capped) = stored_result(Some(&input), None, false, 128).unwrap();
+        assert!(capped);
+        assert!(python_dumps(&stored).len() <= 128);
+        assert_eq!(
+            stored["blocks"],
+            json!([{"type": "text", "content": "answer"}])
+        );
+        let guidance = Guidance::removed(Some(&input), Some(&stored)).unwrap();
+        assert_eq!(guidance.blocks, [first, last]);
+    }
+
+    #[test]
     fn a_present_result_still_merges_and_sanitizes() {
         let existing = json!({"silent_exit": true, "silent_exit_reason": "max_steps", "_chat_metrics": {"shell": "Chat"}});
         let input = json!({"value": "ok", "_chat_metrics": "caller supplied", "thinking": [{"title": "step", "input": "in", "output": "out"}]});
-        let result = stored_result(Some(&input), Some(existing), false).expect("result");
+        let (result, _) = stored_result(
+            Some(&input),
+            Some(existing),
+            false,
+            SUBTASK_RESULT_MAX_BYTES,
+        )
+        .expect("result");
         assert_eq!(result["value"], json!("ok"));
         assert_eq!(result["silent_exit"], json!(true));
         assert_eq!(result["silent_exit_reason"], json!("max_steps"));

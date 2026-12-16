@@ -414,6 +414,7 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
         persist::Transition::Committed {
             task,
             reduced_result,
+            guidance,
         } => {
             events::publish_task_completed(
                 ctx,
@@ -424,30 +425,21 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
                 error,
             )
             .await;
-            if let Some(result) = reduced_result {
-                // Preserve fresh guidance frames separately from the reduced chat:done result.
-                let guidance = collected_result.as_deref().map(|result| {
-                    wegent_execution_emission::emitter::guidance_created_payloads(
-                        task_id, subtask_id, result,
-                    )
-                });
-                (task, Some(result), guidance, None, None)
-            } else {
-                (
-                    task,
-                    collected_result.map(Arc::unwrap_or_clone),
-                    None,
-                    None,
-                    None,
-                )
-            }
+            (
+                task,
+                reduced_result.or_else(|| collected_result.map(Arc::unwrap_or_clone)),
+                guidance,
+                None,
+                None,
+            )
         }
         persist::Transition::Replay {
             task,
             result,
             error,
             source,
-        } => (task, result, None, Some(error), source),
+            guidance,
+        } => (task, result, guidance, Some(error), source),
     };
     Ok(Some(TerminalCompletion {
         result: final_result,

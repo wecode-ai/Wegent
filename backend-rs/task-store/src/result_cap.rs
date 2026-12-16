@@ -163,14 +163,19 @@ pub fn compact_reply_for_retry(result: &Map<String, Value>) -> Map<String, Value
 
 /// Cap an object result by its actual `python_dumps` size. `max_bytes` must
 /// leave room for an empty object; non-object payloads are not stored as results.
-pub fn cap_result_size(mut result: Value, max_bytes: usize) -> Value {
+pub fn cap_result_size(result: Value, max_bytes: usize) -> Value {
+    cap_result_size_with_reduction(result, max_bytes).0
+}
+
+/// Also report whether the original object exceeded the cap.
+pub fn cap_result_size_with_reduction(mut result: Value, max_bytes: usize) -> (Value, bool) {
     assert!(max_bytes >= 2);
     if !result.is_object() {
-        return result;
+        return (result, false);
     }
     let mut size = python_dumps_size(&result);
     if size <= max_bytes {
-        return result;
+        return (result, false);
     }
     let object = result.as_object_mut().expect("object result");
     if let Some(Value::Array(blocks)) = object.get_mut("blocks") {
@@ -181,7 +186,7 @@ pub fn cap_result_size(mut result: Value, max_bytes: usize) -> Value {
                 }
             }
             if size <= max_bytes {
-                return result;
+                return (result, true);
             }
         }
     }
@@ -194,7 +199,7 @@ pub fn cap_result_size(mut result: Value, max_bytes: usize) -> Value {
     if size > max_bytes {
         fit_reply(&mut result, size, max_bytes);
     }
-    result
+    (result, true)
 }
 
 fn reply_texts(result: &mut Value) -> Vec<&mut String> {

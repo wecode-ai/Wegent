@@ -6,16 +6,16 @@
 //! (`app/services/chat/storage/db.py`, `app/services/chat/trigger/lifecycle.py`).
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use brz_mysql::{FromMysqlCol, Json, Mysql, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
 use chrono::NaiveDateTime;
 use serde_json::{Map, Value};
 
+use super::delivery::PendingDelivery;
 use super::sql;
 use super::task_column;
-use super::{CompletionStore, Delivery, DeviceAttempt, delivery};
+use super::{CompletionStore, Delivery, DeviceAttempt, delivery_snapshot};
 use wegent_execution_runtime::session;
 use wegent_python_compat::py_json::python_dumps;
 use wegent_task_store::task_store::subtask_column_index;
@@ -26,13 +26,13 @@ use pipeline_status::collaboration_status;
 pub use pipeline_status::{CollaborationStatus, settle_unavailable_on};
 
 #[path = "persist_status.rs"]
-mod persist_status;
+pub(super) mod persist_status;
 #[path = "persist_terminal.rs"]
 mod persist_terminal;
-use persist_status::read_status;
-use persist_status::update_task_status_on;
-use persist_status::{lock_task, update_locked_task_status};
-use persist_terminal::{SubtaskWrite, lock_subtask, update_subtask_status_on};
+use persist_status::{lock_task, read_status, update_locked_task_status, update_task_status_on};
+use persist_terminal::{
+    SubtaskWrite, lock_subtask, update_subtask_status_on, write_terminal_with_retry,
+};
 
 /// `TaskStatus`'s field order (`app/schemas/kind.py`), used to render the task
 /// CRD's `status` object the way `model_dump(mode="json")` does.
@@ -214,66 +214,17 @@ pub async fn persist_completed_result<M: Mysql, R: Redis>(
 pub enum Transition {
     Committed {
         task: CollaborationStatus,
-        // The committed result when a replayable completion required a reply-only retry.
+        // The committed result when a replayable completion was capped or retried.
         reduced_result: Option<Value>,
+        guidance: Option<Vec<Value>>,
     },
     Replay {
         task: CollaborationStatus,
         result: Option<Value>,
         error: Option<String>,
         source: Option<Value>,
+        guidance: Option<Vec<Value>>,
     },
-}
-
-/// Retry the entire transaction so both rows and the delivery marker are
-/// locked and rechecked again. Never retry a possibly successful COMMIT.
-async fn write_terminal_with_retry<M, T, F>(
-    mysql: &M,
-    has_result: bool,
-    ready_to_commit: &AtomicBool,
-    reply_only: &AtomicBool,
-    operation: F,
-) -> MysqlResult<T>
-where
-    M: Mysql,
-    T: Send,
-    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> MysqlResult<T> + Send + Copy,
-{
-    let mut retried = false;
-    loop {
-        ready_to_commit.store(false, Ordering::Relaxed);
-        let outcome = mysql.with_transaction(operation).await;
-        let Err(failure) = outcome else {
-            return outcome;
-        };
-        if ready_to_commit.load(Ordering::Relaxed) {
-            return Err(failure);
-        }
-        let code = failure.database_code();
-        if !retried
-            && (matches!(code, Some(1205 | 1213))
-                || matches!(
-                    failure,
-                    MysqlError::QueryTimedOut | MysqlError::PoolTimedOut
-                ))
-        {
-            retried = true;
-            tracing::warn!(%failure, "retrying terminal transaction");
-            if code != Some(1213) {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        } else if has_result
-            && !reply_only.load(Ordering::Relaxed)
-            && matches!(code, Some(1118 | 1153 | 1406 | 3150))
-        {
-            // Row, packet, column or JSON value too large. The parent task
-            // also stores a copy of the result, so either UPDATE may fail.
-            reply_only.store(true, Ordering::Relaxed);
-            tracing::warn!(%failure, "retrying terminal transaction with reply text only");
-        } else {
-            return Err(failure);
-        }
-    }
 }
 
 enum PendingTransition {
@@ -282,7 +233,13 @@ enum PendingTransition {
         CollaborationStatus,
         crate::chat_metrics::RunLabels,
     ),
-    Replay(Transition),
+    Replay {
+        task: CollaborationStatus,
+        result: Option<Value>,
+        error: Option<String>,
+        source: Option<Value>,
+        snapshot: Option<delivery_snapshot::Rows>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,7 +325,16 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             if marker.is_some() || pending_execution {
                 let saved = marker.and_then(|marker| serde_json::from_str::<Value>(marker).ok());
                 let status = &task_json["status"];
-                return Ok(Some(PendingTransition::Replay(Transition::Replay {
+                let snapshot = match task_json["metadata"]["labels"]
+                    [delivery.snapshot_label(subtask_id)]
+                .as_str()
+                {
+                    Some(name) => {
+                        Some(delivery_snapshot::read(transaction, name, task_id, subtask_id).await?)
+                    }
+                    None => None,
+                };
+                return Ok(Some(PendingTransition::Replay {
                     task: CollaborationStatus {
                         status: status["status"]
                             .as_str()
@@ -383,8 +349,9 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
                     },
                     result: subtask_column::<Json<Value>>(&row, "result").map(|value| value.0),
                     error: subtask_column::<String>(&row, "error_message"),
+                    snapshot,
                     source: saved.and_then(|value| value.get("event").cloned()),
-                })));
+                }));
             }
         }
         if matches!(
@@ -407,7 +374,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             &normalized_status,
             result,
             reply_only,
-            reply_only && replayable_done,
+            replayable_done,
             error,
             executor_name,
             executor_namespace,
@@ -418,6 +385,17 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             return Ok(None);
         };
         let labels = super::metrics::labels(&subtask.row, &task);
+        // The raw device envelope can contain the same oversized result.
+        // Keep it outside the Task JSON whenever the device result was reduced.
+        let external_source = delivery.and_then(|(kind, source)| {
+            (matches!(kind, Delivery::Device(_)) && subtask.result.is_some())
+                .then_some(source)
+                .flatten()
+        });
+        let snapshot = (subtask.guidance.is_some() || external_source.is_some()).then(|| {
+            let token = wegent_backend_persistence::redis_lock::lock_token();
+            format!("{task_id}:{subtask_id}:{token}")
+        });
         let task_status = update_locked_task_status(
             transaction,
             &task_table,
@@ -425,7 +403,15 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             task,
             task_id,
             subtask_id,
-            delivery,
+            delivery.map(|(delivery, source)| PendingDelivery {
+                delivery,
+                source: if external_source.is_some() {
+                    None
+                } else {
+                    source
+                },
+                snapshot: snapshot.as_deref(),
+            }),
             true,
             false,
             None,
@@ -433,6 +419,15 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         )
         .await?
         .ok_or(MysqlError::RowNotFound)?;
+        if let Some(name) = snapshot {
+            delivery_snapshot::write(
+                transaction,
+                &name,
+                subtask.guidance.as_ref(),
+                external_source,
+            )
+            .await?;
+        }
         ready_to_commit.store(true, Ordering::Relaxed);
         Ok(Some(PendingTransition::Written(
             subtask,
@@ -446,12 +441,31 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             .await?;
     let (subtask, task_status, labels) = match committed {
         None => return Ok(None),
-        Some(PendingTransition::Replay(transition)) => return Ok(Some(transition)),
+        Some(PendingTransition::Replay {
+            task,
+            result,
+            error,
+            source,
+            snapshot,
+        }) => {
+            let (guidance, snapshot_source) = match snapshot {
+                Some(rows) => delivery_snapshot::decode(rows).await?,
+                None => (None, None),
+            };
+            return Ok(Some(Transition::Replay {
+                task,
+                result,
+                error,
+                source: snapshot_source.or(source),
+                guidance,
+            }));
+        }
         Some(PendingTransition::Written(subtask, task, labels)) => (subtask, task, labels),
     };
     let SubtaskWrite {
         row,
         result: stored,
+        guidance,
         metrics_message,
     } = subtask;
     super::metrics::record(
@@ -471,47 +485,8 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     Ok(Some(Transition::Committed {
         task: task_status,
         reduced_result: stored,
+        guidance: guidance.map(|guidance| guidance.blocks),
     }))
-}
-
-pub(super) async fn acknowledge_delivery<M: Mysql, R: Redis>(
-    ctx: &CompletionStore<'_, M, R>,
-    task_id: i64,
-    subtask_id: i64,
-    delivery: Delivery<'_>,
-) -> MysqlResult<()> {
-    let (task_table, _) = super::resolve_tables(ctx.task_store, ctx.tables, task_id).await?;
-    let mysql = ctx
-        .mysql
-        .route(wegent_backend_persistence::task_routing::ByTaskId(
-            task_id as u64,
-        ));
-    mysql
-        .with_transaction(async |transaction| {
-            let Some(task) = lock_task(transaction, &task_table, task_id).await? else {
-                return Ok(());
-            };
-            let Some(Json(mut task)) = task_column::<Json<Value>>(&task, "json") else {
-                return Ok(());
-            };
-            if let Delivery::Device(stream) = delivery
-                && stream.attempt != delivery::device_attempt_id(&task, subtask_id)
-            {
-                return Ok(());
-            }
-            if let Some(labels) = delivery::labels(&mut task).as_object_mut()
-                && labels.shift_remove(&delivery.label(subtask_id)).is_some()
-            {
-                transaction
-                    .execute(
-                        format!("UPDATE {task_table} SET json=? WHERE id=?"),
-                        (python_dumps(&task), task_id),
-                    )
-                    .await?;
-            }
-            Ok(())
-        })
-        .await
 }
 
 async fn can_fail_dispatch<T: MysqlTransaction>(
@@ -821,7 +796,11 @@ pub async fn update_video_completion_on(
         task,
         task_id,
         subtask_id,
-        Some((Delivery::Callback, Some(&event))),
+        Some(PendingDelivery {
+            delivery: Delivery::Callback,
+            source: Some(&event),
+            snapshot: None,
+        }),
         true,
         true,
         None,
