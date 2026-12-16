@@ -238,7 +238,7 @@ pub(crate) async fn subscribe(
         Ok(request) => request,
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
-    let _access = match require_comment_scope(
+    let (access, provider_issue) = match require_comment_scope(
         state,
         user_id,
         &request.project_id,
@@ -252,6 +252,15 @@ pub(crate) async fn subscribe(
     };
     let room = request.subscription_room();
     let issue = request.task_id.is_some();
+    // A provider read independently authorized by membership needs no invitation.
+    let invited = access.role == "IssueManager"
+        && provider_issue.is_none()
+        && matches!(access.project.task_provider().as_str(), "github" | "gitlab");
+    if invited && let Some(room) = &room {
+        runtime
+            .emitters()
+            .join_issue_chat(socket_id, &super::issue_room_access::invitation_room(room));
+    }
     if issue
         && let Some(room) = &room
         && runtime
@@ -267,7 +276,9 @@ pub(crate) async fn subscribe(
     let rollback = |ack| {
         let reply = Reply::payload(ack);
         if issue && let Some(room) = &room {
-            reply.leave(room.clone())
+            reply
+                .leave(room.clone())
+                .leave(super::issue_room_access::invitation_room(room))
         } else {
             reply
         }
@@ -352,7 +363,9 @@ pub(crate) async fn unsubscribe(data: Value) -> Result<Reply<Value>, ClientError
         return Ok(Reply::payload(ack_error("INVALID_MESSAGE", "project_id")));
     };
     let room = project_chat_room(&project_id, task_id.as_deref());
-    Ok(Reply::payload(json!({"ok": true})).leave(room))
+    Ok(Reply::payload(json!({"ok": true}))
+        .leave(room.clone())
+        .leave(super::issue_room_access::invitation_room(&room)))
 }
 
 /// `on_project_chat_message_send`.

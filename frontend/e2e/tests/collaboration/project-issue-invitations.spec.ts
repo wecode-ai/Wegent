@@ -11,6 +11,28 @@ for (const provider of ['local', 'gitlab', 'github'] as const) {
   test.describe(`${provider} Issue invitations (CP07, CP14)`, () => {
     test.use({ taskProvider: provider, localIssueIndex: true, issueSecurity: 'related' })
 
+    if (provider !== 'local') {
+      test('a Viewer can comment on a related-only Issue during an explicit invitation', async ({
+        mentions,
+      }) => {
+        const { api, recipientApi: viewer, project, issue, recipient } = mentions
+        const participants = `/api/v1/loop-items/${issue.id}/collaborators`
+        const comments = `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
+        await mentions.grant('workspace', 'Viewer')
+        expect((await viewer.get(comments)).status).toBe(404)
+        await apiData(api.post(participants, { user_id: recipient.id }))
+        await apiData(
+          viewer.post(comments, {
+            body: 'Feedback as an invited Viewer',
+            client_message_id: crypto.randomUUID(),
+          })
+        )
+        expect((await viewer.get(comments)).status).toBe(200)
+        expect((await api.delete(`${participants}/${recipient.id}`)).status).toBe(204)
+        expect((await viewer.get(comments)).status).toBe(404)
+      })
+    }
+
     test('a guest can discuss one Issue until removed without joining its project', async ({
       mentions,
       page,
@@ -56,8 +78,28 @@ for (const provider of ['local', 'gitlab', 'github'] as const) {
       const list = () => apiData(guest.get<{ items: { id: string }[] }>(participating))
       expect((await list()).items.map(item => item.id)).toContain(issue.id)
       expect((await guest.get(projectPath)).status).toBe(404)
-      expect((await guest.get(`/api/v1/loop-items/${sibling.id}`)).status).toBe(404)
-      const message = await mentions.chat('recipient').send({
+      const siblingPath = `/api/v1/loop-items/${sibling.id}`
+      expect(await apiData(api.get(siblingPath))).toMatchObject({ id: sibling.id })
+      expect((await guest.get(siblingPath)).status).toBe(404)
+      const guestChat = mentions.chat('recipient')
+      const received = new Set<string>()
+      await guestChat.subscribe(project.id, issue.id, 0, event => received.add(event.messageId))
+      const ownerChat = mentions.chat()
+      const sendOwnerMessage = (text: string) =>
+        ownerChat.send({
+          projectId: project.id,
+          taskId: issue.id,
+          clientMessageId: crypto.randomUUID(),
+          text,
+        })
+      const shared = await sendOwnerMessage('Visible during invitation')
+      await expect
+        .poll(() => received.has(shared.messageId), {
+          message: 'Invited socket receives live Issue messages',
+          timeout: 5000,
+        })
+        .toBe(true)
+      const message = await guestChat.send({
         projectId: project.id,
         taskId: issue.id,
         clientMessageId: crypto.randomUUID(),
@@ -69,6 +111,11 @@ for (const provider of ['local', 'gitlab', 'github'] as const) {
 
       expect((await api.delete(`${participants}/${recipient.id}`)).status).toBe(204)
       expect((await guest.get(path)).status).toBe(404)
+      const privateMessage = await sendOwnerMessage('After invitation removal')
+      await expect(guestChat.subscribe(project.id, issue.id, 0, () => {})).rejects.toThrow(
+        /not found/i
+      )
+      expect(received.has(privateMessage.messageId)).toBe(false)
       expect((await guest.get(participants)).status).toBe(404)
       expect((await list()).items.map(item => item.id)).not.toContain(issue.id)
       expect(

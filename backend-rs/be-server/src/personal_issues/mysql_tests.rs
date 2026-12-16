@@ -1403,6 +1403,16 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             )
             .await
             .unwrap();
+        let recipients =
+            wegent_project_coordination::loop_tasks::issue_invitation::invited_recipients(
+                mysql,
+                "project-guest-issue",
+                "1001",
+                &[8, 9].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recipients, [8].into());
         for (user_id, expected) in [(8, true), (9, false)] {
             let allowed = wegent_project_coordination::loop_tasks::issue_invitation::permits_read(
                 mysql,

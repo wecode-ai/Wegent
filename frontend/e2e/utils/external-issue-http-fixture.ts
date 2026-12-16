@@ -22,7 +22,8 @@ export async function createExternalIssueHttpFixture(
   let assigneeId: number | undefined
   const server = createServer((request, response) => {
     const url = new URL(request.url || '/', 'http://fixture')
-    const isDetail = request.url === path
+    const sibling = request.url === path.slice(0, -1) + '2'
+    const isDetail = request.url === path || sibling
     const isList = url.pathname === path.slice(0, -2)
     const authenticated =
       provider === 'github'
@@ -35,8 +36,9 @@ export async function createExternalIssueHttpFixture(
         : 404
     requests.push({ method: request.method, path: request.url || '', status })
     response.writeHead(status, { 'content-type': 'application/json' })
+    const number = sibling ? 2 : 1
     const issue = {
-      ...(provider === 'github' ? { number: 1 } : { iid: 1 }),
+      ...(provider === 'github' ? { number } : { iid: number }),
       title: 'External confidential Issue',
       ...(provider === 'github'
         ? { body: 'Provider-owned Issue description' }

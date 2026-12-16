@@ -11,6 +11,10 @@ use crate::state::AppState;
 
 pub(super) struct ProjectIssueRoomAccess(pub(super) std::sync::Weak<AppState>);
 
+pub(super) fn invitation_room(room: &str) -> String {
+    format!("invitation:{room}")
+}
+
 #[async_trait::async_trait]
 impl IssueRoomAccess for ProjectIssueRoomAccess {
     /// Revalidate the captured recipients using their namespace-owned identity.
@@ -35,20 +39,50 @@ impl IssueRoomAccess for ProjectIssueRoomAccess {
                     return Vec::new();
                 }
             };
-        // External providers retain their existing subscription admission policy.
-        // Native invitations do not extend provider authority or add per-chunk HTTP calls.
-        if external.is_some() {
-            return sockets;
+        if external
+            .as_ref()
+            .is_some_and(|project| project.id != project_id)
+        {
+            return Vec::new();
         }
-        let mut decisions = std::collections::HashMap::new();
+        let invitation = invitation_room(room);
         let mut recipients = Vec::new();
+        let mut pending = Vec::new();
+        let mut guests = std::collections::HashSet::new();
         for socket in sockets {
-            let user_id = socket.rooms().iter().find_map(|room| {
+            let rooms = socket.rooms();
+            if !rooms.iter().any(|name| &**name == room) {
+                continue;
+            }
+            if external.is_some() && !rooms.iter().any(|name| &**name == invitation.as_str()) {
+                recipients.push(socket);
+                continue;
+            }
+            let user_id = rooms.iter().find_map(|room| {
                 room.strip_prefix("wework-runtime:user:")
                     .and_then(|id| id.parse::<i64>().ok())
             });
             let Some(user_id) = user_id else { continue };
-            let permitted = if let Some(permitted) = decisions.get(&user_id) {
+            if external.is_some() {
+                guests.insert(user_id);
+            }
+            pending.push((socket, user_id));
+        }
+        let invited = crate::loop_tasks::issue_invitation::invited_recipients(
+            &state.mysql,
+            issue_id,
+            project_id,
+            &guests,
+        )
+        .await;
+        let Ok(invited) = invited else {
+            return recipients;
+        };
+        let mut decisions = std::collections::HashMap::new();
+        for (socket, user_id) in pending {
+            let permitted = if invited.contains(&user_id) {
+                true
+            } else if let Some(permitted) = decisions.get(&user_id) {
                 *permitted
             } else {
                 let permitted = crate::socketio::project_chat_events::permits_comment(
@@ -62,6 +96,7 @@ impl IssueRoomAccess for ProjectIssueRoomAccess {
                 recipients.push(socket);
             } else {
                 socket.leave(room.to_owned());
+                socket.leave(invitation.clone());
             }
         }
         recipients

@@ -760,6 +760,11 @@ class ExternalLoopItemProvider:
     ) -> dict[str, object]:
         project, number = self._resolve_project(db, item_id)
         access = require_issue_access(db, project.id, item_id, user_id)
+        if (
+            "status" in values.model_fields_set
+            and values.status not in EXTERNAL_BOARD_STATUSES
+        ):
+            raise HTTPException(422, "Unsupported board status")
         if values.position is not None:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -864,14 +869,20 @@ class ExternalLoopItemProvider:
         if "status" in dumped:
             payload["state"] = self._open_state(project)
         issue = current if not payload else self._update_issue(project, number, payload)
-        if "title" in dumped or "description" in dumped:
-            persist_external_badge_source(
+        if {"title", "description", "status"} & dumped.keys():
+            row = persist_external_badge_source(
                 db,
                 project_id=str(project.id),
                 item_id=item_id,
                 source="issue",
                 content=f"{issue.get('title') or ''}\n{issue.get(self._body_key(project)) or ''}",
             )
+            if row is not None:
+                row.title = str(issue.get("title") or item_id)
+                row.status = self._status(
+                    self._labels(issue), str(issue.get("state") or "")
+                )
+                row.completed_at = self._completion_time(issue, row.status)
             db.commit()
         if payload:
             self._invalidate_issue_page_cache(project.id)
@@ -1901,6 +1912,19 @@ class ExternalLoopItemProvider:
         return item
 
     @staticmethod
+    def _completion_time(issue: dict[str, Any], status: str) -> datetime | None:
+        if status != "completed":
+            return None
+        value = issue.get("closed_at") or issue.get("updated_at")
+        if not value:
+            return datetime.now(timezone.utc).replace(tzinfo=None)
+        return (
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+        )
+
+    @staticmethod
     def shadow_row(values: dict[str, Any]) -> LoopItem:
         return LoopItem(
             id=str(values["id"]),
@@ -1912,6 +1936,9 @@ class ExternalLoopItemProvider:
             created_by_user_id=int(values["created_by_user_id"]),
             assignee_user_id=values["assignee_user_id"],
             status=str(values["status"]),
+            completed_at=ExternalLoopItemProvider._completion_time(
+                values, str(values["status"])
+            ),
             priority=str(values["priority"]),
             sort_order=int(values["sort_order"]),
             metadata_json={"tags": values["tags"], "external_shadow": True},

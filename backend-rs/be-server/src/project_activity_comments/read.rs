@@ -316,6 +316,9 @@ pub(super) async fn visible_external(
     let issue =
         crate::loop_item_pages::get_issue(http, &state.auth.jwt_key, &provider_project, number)
             .await?;
+    if issue.number() != number {
+        return Err(todo_not_found());
+    }
     let projected = issue_response_with_on(
         query,
         &provider_project,
@@ -328,7 +331,11 @@ pub(super) async fn visible_external(
     )
     .await
     .map_err(internal_error)?;
-    if !projected.can_view_detail() {
+    if !projected.can_view_detail()
+        && !permits_read_on(query, item_id, user_id)
+            .await
+            .map_err(internal_error)?
+    {
         return Err(todo_not_found());
     }
     Ok(projected.into_loop_items())

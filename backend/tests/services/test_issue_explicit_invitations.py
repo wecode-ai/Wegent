@@ -963,13 +963,28 @@ def test_cp14_provider_invitation_is_scoped_and_revocable(
         with pytest.raises(HTTPException) as command:
             remote.add_comment(test_db, issue, outsider.id, "/move other/project")
         assert command.value.status_code == 403
+    with pytest.raises(HTTPException) as invalid:
+        remote.update(
+            test_db,
+            issue,
+            outsider.id,
+            LoopItemUpdate(version=detail["version"], status="x,wegent:security:open"),
+        )
+    assert invalid.value.status_code == 422
     edited = remote.update(
         test_db,
         issue,
         outsider.id,
-        LoopItemUpdate(version=detail["version"], title="Shared"),
+        LoopItemUpdate(version=detail["version"], title="Shared", status="completed"),
     )
     assert edited["title"] == "Shared"
+    page, _ = loop_item_service.list_my_work_page(test_db, outsider.id)
+    assert page[0]["title"] == "Shared"
+    assert page[0]["status"] == "completed"
+    assert page[0]["completed_at"] is not None
+    assert not loop_item_service.list_my_work_page(
+        test_db, outsider.id, include_completed=False
+    )[0]
     for read in (
         lambda: require_cloud_project_role(test_db, delivery_project.id, outsider.id),
         lambda: remote.get(test_db, sibling, outsider.id),
