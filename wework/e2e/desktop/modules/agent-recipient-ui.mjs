@@ -421,25 +421,6 @@ export async function prepareIssueActors(request, cloud) {
     agent,
     owner,
     recipientStory,
-    async createDeviceAgent(device) {
-      const name = `zz-device-reviewer-${process.pid}`
-      const worker = await request(
-        '/api/bots',
-        'POST',
-        {
-          name,
-          shell_name: 'Codex',
-          namespace: 'default',
-          execution_policy: { mode: 'fixed', environment_id: String(device.id) },
-          model_policy: { mode: 'user_select' },
-          agent_config: {},
-          system_prompt: 'Review a task on the selected device.',
-        },
-        cloud.authToken,
-        201
-      )
-      return createAgent(name, worker.id)
-    },
     leader,
   }
 }

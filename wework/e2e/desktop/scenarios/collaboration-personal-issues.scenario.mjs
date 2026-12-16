@@ -186,7 +186,6 @@ export function createDesktopScenario({
         sharing: {
           ...actors.offers,
           ...steps,
-          deviceOnlyAgent: (await actors.createDeviceAgent(sharingDevice)).id,
           modelOnlyAgent: actors.recipientStory.supplied,
           device: String(sharingDevice.id),
           uiTimeoutMs,

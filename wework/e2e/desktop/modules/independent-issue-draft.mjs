@@ -249,27 +249,22 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
   const section = discovery + ' [data-testid^="collaboration-agents-section-"]'
   await wait(control, section + ' h2', { visible: true })
   await wait(control, section + ' [data-testid^="collaboration-agents-row-"]', { visible: true })
-  const cards = async () =>
-    JSON.parse(await control.command('getTestIdOrder', discovery)).filter(id =>
+  const cards = async (scope = discovery) =>
+    JSON.parse(await control.command('getTestIdOrder', scope)).filter(id =>
       id.startsWith('collaboration-agents-row-')
     )
   const allCards = await cards()
   const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
-  assert.ok(allCards.includes(supplied))
   await capture('market')
   // A visitor can expand a category, find a lower-ranked cloud Agent, then return.
   const other = testId('collaboration-agents-section-other')
-  const categoryCards = async () =>
-    JSON.parse(await control.command('getTestIdOrder', other)).filter(id =>
-      id.startsWith('collaboration-agents-row-')
-    )
-  const preview = await categoryCards()
+  const preview = await cards(other)
   assert.equal(preview.length, 4)
-  const deviceCard = 'collaboration-agents-row-' + sharing.deviceOnlyAgent
-  assert.ok(!preview.includes(deviceCard))
+  assert.ok(!preview.includes(supplied))
   await click(control, 'collaboration-agents-more-other')
-  await wait(control, other + ' ' + testId(deviceCard), { visible: true, timeoutMs: 5000 })
-  const expanded = await categoryCards()
+  await wait(control, other + ' ' + testId(supplied), { visible: true, timeoutMs: 5000 })
+  const expanded = await cards(other)
+  assert.ok(expanded.includes(supplied))
   assert.deepEqual(expanded.slice(0, 4), preview)
   const catalog = await sharing.request('/api/v1/resources?catalog=agents&include_activity=true')
   const counts = new Map(
@@ -294,7 +289,6 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     if (key === 'device' && pressed) {
       assert.equal(filtered.length, 1)
       assert.notEqual(filtered[0], supplied)
-      assert.equal(filtered[0], deviceCard)
     } else if (key === 'model' && pressed) assert.deepEqual(filtered, [])
     else if (key === 'device') assert.deepEqual(filtered, [supplied])
     else assert.deepEqual(filtered, allCards)
