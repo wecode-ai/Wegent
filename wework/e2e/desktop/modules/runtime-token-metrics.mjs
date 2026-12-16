@@ -150,11 +150,15 @@ export function createRuntimeTokenMetricsChecks({
       assert.match(settled, MEASURED_SPEED)
       assert.match(settled, COLD_CACHE)
 
-      // The metric is the lowest-priority composer chrome: it hides in a narrow
-      // composer and comes back once the window widens again.
+      // The metric is the lowest-priority composer chrome: it hides in a
+      // genuinely narrow composer and comes back once the window widens again.
+      // The 640px toolbar threshold keeps the metric visible in the
+      // conversation reading column at ordinary window sizes, so the narrow
+      // case needs a window small enough that the toolbar drops well below the
+      // threshold on every layout; 560px measures roughly 520px of toolbar.
       const previousSize = JSON.parse(
         await control.command('setMainWindowSize', 'body', {
-          value: JSON.stringify({ width: 720, height: 900 }),
+          value: JSON.stringify({ width: 560, height: 900 }),
         })
       )
       try {
