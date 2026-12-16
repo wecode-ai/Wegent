@@ -747,8 +747,8 @@ function sameGeometry(
   );
 }
 
-function quantizeWidth(width: number) {
-  return Math.round(width * 64) / 64;
+function quantizeSize(size: number) {
+  return Math.round(size * 64) / 64;
 }
 
 /** Width-only consumers have no dependency on scrolling or subtree layout. */
@@ -767,7 +767,7 @@ export function useElementWidth<T extends HTMLElement>(
     (element: T | null) => {
       if (!enabled || !element) return;
       const update = (raw: number) => {
-        const next = quantizeWidth(raw);
+        const next = quantizeSize(raw);
         setMeasurement((current) =>
           current.key === resetKey && current.width === next
             ? current
@@ -790,6 +790,27 @@ export function useElementWidth<T extends HTMLElement>(
   );
   const width = enabled && measurement.key === resetKey ? measurement.width : 0;
   return [width, attach] as const;
+}
+
+/** Height-only observer using ResizeObserver without forcing synchronous layout on mount. */
+export function useElementHeight<T extends HTMLElement>(enabled = true) {
+  const [height, setHeight] = useState(0);
+  const attach = useCallback(
+    (element: T | null) => {
+      if (!enabled || !element || typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(([entry]) => {
+        if (!entry) return;
+        const next = quantizeSize(
+          entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height,
+        );
+        setHeight((current) => (current === next ? current : next));
+      });
+      observer.observe(element, { box: "border-box" });
+      return () => observer.disconnect();
+    },
+    [enabled],
+  );
+  return [enabled ? height : 0, attach] as const;
 }
 
 function observeElementGeometry(

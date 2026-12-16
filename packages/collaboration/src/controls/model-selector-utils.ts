@@ -313,6 +313,28 @@ export function isSelectedPowerSetting(
   );
 }
 
+export function findSelectedPowerSetting(
+  powerSettings: ModelPowerSetting[],
+  selectedModel: UnifiedModel | null,
+  selectedModelOptions: ModelOptions,
+): ModelPowerSetting | undefined {
+  const selectedReasoningValue =
+    selectedModelOptions.reasoning ??
+    getControlsForModel(selectedModel).find(
+      (control) => control.id === "reasoning",
+    )?.defaultValue;
+  return (
+    powerSettings.find(
+      (setting) =>
+        setting.reasoningEffort !== undefined &&
+        isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
+    ) ??
+    powerSettings.find((setting) =>
+      isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
+    )
+  );
+}
+
 export function selectedControlOption(
   control: ModelControlConfig,
   options: ModelOptions,

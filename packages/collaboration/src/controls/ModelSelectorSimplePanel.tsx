@@ -2,9 +2,10 @@ import { useId, type Ref } from "react";
 import type { CollaborationTranslate } from "../i18n";
 import type { ModelSelectorProps } from "./model-selector-types";
 import type { ModelControlConfig } from "./model-ui";
-import type {
-  ModelPowerPreset,
-  desktopFastModeState,
+import {
+  findSelectedPowerSetting,
+  type ModelPowerPreset,
+  type desktopFastModeState,
 } from "./model-selector-utils";
 import { ModelSelectorSummary } from "./ModelSelectorSummary";
 import { ModelPowerSlider } from "./ModelPowerSlider";
@@ -62,8 +63,15 @@ export function ModelSelectorSimplePanel({
   const descriptionId = useId();
   const powerSettings = preset?.settings ?? [];
   const usePowerSlider = presetSelected && powerSettings.length >= 2;
+  const selectedPowerSetting = usePowerSlider
+    ? findSelectedPowerSetting(
+        powerSettings,
+        selectedModel,
+        selectedModelOptions,
+      )
+    : undefined;
   const sliderShowsReasoningTicks = usePowerSlider
-    ? powerSettings.some((setting) => Boolean(setting.reasoningEffort))
+    ? Boolean(selectedPowerSetting?.reasoningEffort)
     : Boolean(control && control.options.length > 0);
   const presetLabel =
     presetSelected && preset

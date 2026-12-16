@@ -10,7 +10,7 @@ import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
 import { ReasoningSlider } from "./ReasoningSlider";
 import {
   type ModelPowerSetting,
-  isSelectedPowerSetting,
+  findSelectedPowerSetting,
   modelPowerOptions,
 } from "./model-selector-utils";
 
@@ -48,20 +48,11 @@ export function ModelPowerSlider({
     (key: string, fallback: string) => t(key, fallback),
     [t],
   );
-  const selectedReasoningValue =
-    selectedModelOptions.reasoning ??
-    getControlsForModel(selectedModel).find(
-      (control) => control.id === "reasoning",
-    )?.defaultValue;
-  const selectedPowerSetting =
-    powerSettings.find(
-      (setting) =>
-        setting.reasoningEffort !== undefined &&
-        isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
-    ) ??
-    powerSettings.find((setting) =>
-      isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
-    );
+  const selectedPowerSetting = findSelectedPowerSetting(
+    powerSettings,
+    selectedModel,
+    selectedModelOptions,
+  );
   const steps = useMemo(
     () =>
       powerSettings.map((setting) => {

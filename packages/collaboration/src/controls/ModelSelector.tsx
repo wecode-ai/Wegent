@@ -11,8 +11,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from 'react'
+import { useElementHeight } from '../dom-events'
 import { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
 import { ModelSelectorEmptyState } from './ModelSelectorEmptyState'
 import { ModelSelectorMobileControl } from './ModelSelectorMobileControl'
@@ -715,6 +717,18 @@ export function ModelSelector({
     if (defaultPowerPreset) selectPowerPreset(defaultPowerPreset)
   }
 
+  const [simplePanelHeight, observeSimplePanelHeight] =
+    useElementHeight<HTMLDivElement>(
+      open && !isMobile && advancedReasoningAvailable,
+    )
+  const attachSimplePanel = useCallback(
+    (node: HTMLDivElement | null) => {
+      simplePanelRef.current = node
+      return observeSimplePanelHeight(node)
+    },
+    [observeSimplePanelHeight],
+  )
+
   return (
     <Popover
       open={open && !isMobile}
@@ -826,6 +840,13 @@ export function ModelSelector({
                   className={styles.viewContainer}
                   data-model-picker-view={resolvedDesktopMenuView}
                   data-model-picker-switchable={advancedReasoningAvailable}
+                  style={
+                    simplePanelHeight > 0
+                      ? ({
+                          '--model-selector-simple-height': `${simplePanelHeight}px`,
+                        } as CSSProperties)
+                      : undefined
+                  }
                 >
                   {advancedReasoningAvailable ? (
                     <div
@@ -839,7 +860,7 @@ export function ModelSelector({
                       <ModelSelectorSimplePanel
                         translate={t}
                         active={resolvedDesktopMenuView === 'simple'}
-                        panelRef={simplePanelRef}
+                        panelRef={attachSimplePanel}
                         maxHeight={desktopMenuMaxHeight}
                         sourceLabel={selectedModelSourceLabel}
                         modelName={selectedModelName}
