@@ -139,10 +139,14 @@ export function useGetRemoteProjectRegistrations({
   removedRemoteProjectsRef,
   getRuntimeWorkSnapshot,
   sidebarDevicesRef,
+  getRemoteAccountScope,
+  getAuthorizedRemoteHostIds,
 }: {
   removedRemoteProjectsRef: RefObject<RuntimeProjectSyncTarget[]>
   getRuntimeWorkSnapshot: () => RuntimeWorkListResponse | null
   sidebarDevicesRef: RefObject<DeviceInfo[]>
+  getRemoteAccountScope?: () => string | undefined
+  getAuthorizedRemoteHostIds?: () => ReadonlySet<string> | undefined
 }) {
   return useCallback(
     (identity: LocalRuntimeSidebarIdentity) => {
@@ -159,9 +163,17 @@ export function useGetRemoteProjectRegistrations({
         localSidebarIdentity: identity,
         devices: sidebarDevicesRef.current,
         excludedTargets: removedRemoteProjectsRef.current,
+        accountScope: getRemoteAccountScope?.(),
+        authorizedRemoteHostIds: getAuthorizedRemoteHostIds?.(),
       })
     },
-    [getRuntimeWorkSnapshot, removedRemoteProjectsRef, sidebarDevicesRef]
+    [
+      getAuthorizedRemoteHostIds,
+      getRemoteAccountScope,
+      getRuntimeWorkSnapshot,
+      removedRemoteProjectsRef,
+      sidebarDevicesRef,
+    ]
   )
 }
 

@@ -2051,6 +2051,8 @@ function adaptRuntimeWorkListResponse(
       stringValue(workspace.workspaceSource) ?? stringValue(workspace.workspace_source)
     const remoteHostId =
       stringValue(workspace.remoteHostId) ?? stringValue(workspace.remote_host_id)
+    const remoteAccountScope =
+      stringValue(workspace.remoteAccountScope) ?? stringValue(workspace.remote_account_scope)
     const workspaceDeviceId =
       workspaceSource === 'remote' && remoteHostId ? remoteHostId : localDeviceId
     const workspaceId = stableLocalId(`${workspaceDeviceId}\0${workspacePath}`)
@@ -2067,6 +2069,7 @@ function adaptRuntimeWorkListResponse(
       label,
       workspaceSource,
       remoteHostId,
+      ...(remoteAccountScope ? { remoteAccountScope } : {}),
       mapped: true,
       tasks,
     }
@@ -2183,7 +2186,10 @@ export function createRuntimeWorkApiFromIpc(
 
   const requestLocalSidebarMutation = async (
     method: string,
-    data: RuntimeRemoteProjectsSyncRequest | RuntimeProjectActivateRequest,
+    data:
+      | RuntimeRemoteProjectsSyncRequest
+      | RuntimeProjectActivateRequest
+      | RuntimeProjectPinRequest,
     sidebarOptions?: LocalRuntimeSidebarOptions
   ): Promise<RuntimeSidebarMutationResponse> => {
     const identity = sidebarOptions?.localSidebarIdentity
@@ -2927,9 +2933,10 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.sidebar.projects.reorder', data)
     },
     setRuntimeProjectPinned(
-      data: RuntimeProjectPinRequest
+      data: RuntimeProjectPinRequest,
+      sidebarOptions?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
-      return requestWithLocalDevice('runtime.sidebar.projects.pin', data)
+      return requestLocalSidebarMutation('runtime.sidebar.projects.pin', data, sidebarOptions)
     },
     setRuntimeProjectAppearance(
       data: RuntimeProjectAppearanceRequest
