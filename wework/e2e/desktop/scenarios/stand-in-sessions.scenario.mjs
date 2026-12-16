@@ -1266,8 +1266,11 @@ export function createDesktopScenario({
         })
       }
       const historyText = await control.command('getText', scrollArea)
+      const previousReply = historyText.lastIndexOf(ASYNC_RESULT)
+      const question = historyText.lastIndexOf(SEGMENT_CONTINUE)
+      const currentReply = historyText.lastIndexOf(SEGMENT_CONTINUED)
       assert.ok(
-        historyText.lastIndexOf(SEGMENT_CONTINUE) > historyText.lastIndexOf(ASYNC_RESULT),
+        previousReply >= 0 && previousReply < question && question < currentReply,
         'The newest question and reply must follow the previous response: ' +
           historyText.slice(-800)
       )

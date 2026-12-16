@@ -63,11 +63,19 @@ describe("native positions mixed with streamed turns", () => {
     const current = { ...latest, position: 10 }
     const previous = { ...older, sessionOffset: -1, position: 100 }
     const first = { id: 'first', status: 'done' as const, sessionOffset: -2, position: 10, items: [] }
-    const page = hydrateRuntimeConversationTurns([current], [previous], [])
+    const external: RuntimeConversationTurn = {
+      status: "done",
+      id: 'external',
+      sessionOffset: -1,
+      items: [{ type: 'assistant_text', createdAt: '', id: 'external-text', content: 'external' }],
+    }
+    const page = hydrateRuntimeConversationTurns([current], [previous, external], [])
+    expect(page.map(turn => turn.id)).toEqual(['older', 'external', 'latest'])
     const history = hydrateRuntimeConversationTurns(page, [first], [])
-    expect(history.map(turn => turn.id)).toEqual(['first', 'older', 'latest'])
+    expect(history.map(turn => turn.id)).toEqual(['first', 'older', 'external', 'latest'])
     expect(projectRuntimeConversationTurns(history).map(message => message.content)).toEqual([
       'older',
+      'external',
       'latest',
     ])
   })

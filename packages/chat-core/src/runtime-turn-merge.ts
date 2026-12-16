@@ -379,9 +379,9 @@ export function mergeRuntimeConversationItems(
   ]);
 }
 
-function observedNativePositionAnchors<
-  T extends { id: string | null; position?: number },
->(entries: T[], sources: T[][]): Map<string, number> {
+type PositionedEntry = { id: string | null; position?: number; sessionOffset?: number }
+
+function observedNativePositionAnchors<T extends PositionedEntry>(entries: T[], sources: T[][]): Map<string, number> {
   const positions = new Map(
     entries.flatMap((entry) =>
       entry.id === null || entry.position === undefined
@@ -392,19 +392,21 @@ function observedNativePositionAnchors<
   const anchors = new Map<string, number>();
   // Only original source sequences witness adjacency, never the merged union.
   for (const source of sources) {
-    const hasNativeBoundary = source.some(
-      (entry) => entry.id !== null && positions.has(entry.id),
-    );
-    let nextPosition = Infinity;
+    // A native position only describes a gap in its own session.
+    const nextBySession = new Map<number, number>()
+    for (const entry of source) {
+      if (entry.id !== null && positions.has(entry.id))
+        nextBySession.set(entry.sessionOffset ?? 0, Infinity)
+    }
     for (let index = source.length - 1; index >= 0; index--) {
-      const id = source[index].id;
+      const { id, sessionOffset = 0 } = source[index];
       if (id === null) continue;
       const position = positions.get(id);
-      if (position !== undefined) nextPosition = position;
+      if (position !== undefined) nextBySession.set(sessionOffset, position);
       // A later source can explicitly observe output after its last native
       // boundary. Preserve that trailing placement instead of an older gap.
-      else if (hasNativeBoundary || !anchors.has(id))
-        anchors.set(id, nextPosition);
+      else if (nextBySession.has(sessionOffset) || !anchors.has(id))
+        anchors.set(id, nextBySession.get(sessionOffset) ?? Infinity);
     }
   }
   return anchors;
@@ -435,25 +437,14 @@ function orderRuntimeConversationItems(
   return orderNativePositionEntries(items, anchors);
 }
 
-function orderNativePositionEntries<
-  T extends { id: string | null; position?: number; sessionOffset?: number },
->(entries: T[], anchors: ReadonlyMap<string, number>): T[] {
-  let nextPosition = Infinity;
-  const ordered = entries.map((entry, index) => ({
-    entry,
-    index,
-    sessionOffset: entry.sessionOffset,
-    position: Infinity,
-  }));
-  for (let index = ordered.length - 1; index >= 0; index -= 1) {
-    const item = ordered[index];
-    if (item.entry.position !== undefined) nextPosition = item.entry.position;
-    item.position =
-      item.entry.position ??
-      (item.entry.id === null ? undefined : anchors.get(item.entry.id)) ??
-      nextPosition;
-  }
-  return ordered
+function orderNativePositionEntries<T extends PositionedEntry>(entries: T[], anchors: ReadonlyMap<string, number>): T[] {
+  return entries
+    .map((entry, index) => ({
+      entry,
+      index,
+      sessionOffset: entry.sessionOffset,
+      position: entry.position ?? (entry.id === null ? undefined : anchors.get(entry.id)) ?? Infinity,
+    }))
     .sort(
       (left, right) =>
         compareNativePositions(left, right) ||
