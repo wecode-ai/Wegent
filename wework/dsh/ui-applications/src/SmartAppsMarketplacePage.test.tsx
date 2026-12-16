@@ -147,6 +147,7 @@ function item(overrides: Partial<SmartAppMarketplaceItem> = {}): SmartAppMarketp
 
 function api(items: SmartAppMarketplaceItem[] = [item()]): SmartAppsApi {
   return {
+    requestProjectReleases: vi.fn(),
     listMarketplace: vi.fn().mockResolvedValue({ items }),
     listOwned: vi.fn().mockResolvedValue({ items }),
     listTags: vi.fn().mockResolvedValue({ version: 1, items: [] }),

@@ -172,3 +172,68 @@ async fn execute_comment(
 ) -> Result<Reply<Value>, ClientError> {
     project_chat_events::comment_execute(app, runtime, user.identity().user_id, data).await
 }
+
+const WORKBENCH_EVENT: &str = "wework:workbench:invalidate";
+
+pub(crate) struct WorkbenchEvents(pub Option<brz_redis::RedisService>);
+
+#[async_trait::async_trait]
+impl wegent_project_coordination::cloud_projects::WorkbenchPublisher for WorkbenchEvents {
+    async fn invalidate(&self, channel: String) {
+        use crate::socketio::{
+            device_runtime_event::RUNTIME_NAMESPACE, runtime::deliver_local_emit,
+        };
+        use wegent_device_lifecycle::device_lifecycle::publish_room_event;
+        let payload = serde_json::json!({"channel":channel});
+        deliver_local_emit(RUNTIME_NAMESPACE, WORKBENCH_EVENT, &channel, None, &payload).await;
+        publish_room_event(
+            self.0.as_ref(),
+            WORKBENCH_EVENT,
+            &payload,
+            RUNTIME_NAMESPACE,
+            &channel,
+        )
+        .await;
+    }
+}
+
+#[brz_socket_io::event("wework:workbench:watch", namespace = "/wework-runtime")]
+async fn watch_workbench(
+    #[payload] data: Value,
+    #[auth] user: &super::AuthenticatedUser,
+    #[inject(app)] app: &Arc<AppState>,
+) -> Result<Reply<Value>, ClientError> {
+    let id = data["sessionId"].as_str().unwrap_or_default();
+    let uid = i32::try_from(user.identity().user_id)
+        .map_err(|_| ClientError::new("INVALID_USER", "Invalid user"))?;
+    let channels =
+        wegent_project_coordination::cloud_projects::workbench_channels(&app.mysql, uid, id).await;
+    let Some(channels) = channels else {
+        return Ok(Reply::payload(project_chat_events::ack_error(
+            "UNAVAILABLE",
+            "Session unavailable",
+        )));
+    };
+    let reply = Reply::payload(serde_json::json!({"ok":true,"result":channels}));
+    Ok(channels.into_iter().fold(reply, |ack, room| ack.join(room)))
+}
+
+#[brz_socket_io::event("wework:workbench:unwatch", namespace = "/wework-runtime")]
+async fn unwatch_workbench(
+    #[payload] data: Value,
+    #[auth] _user: &super::AuthenticatedUser,
+) -> Result<Reply<Value>, ClientError> {
+    let mut reply = Reply::payload(serde_json::json!({"ok":true}));
+    for room in data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(3)
+        .filter_map(Value::as_str)
+    {
+        if room.starts_with("workbench:") && room.len() <= 96 {
+            reply = reply.leave(room.to_owned());
+        }
+    }
+    Ok(reply)
+}

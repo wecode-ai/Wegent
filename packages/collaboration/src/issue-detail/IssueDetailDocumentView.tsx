@@ -1,3 +1,4 @@
+import { IssueWorkbenchPanel } from '../project-workbench/IssueWorkbenchPanel'
 import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { Button as ControlButton } from '../markdown/Button'
@@ -578,6 +579,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </IssueDetailDescriptionSection>
         ) : (
           descriptionSectionBody
+        )}
+        {item?.cloud_project_id && item.can_view_detail !== false && !item.invited_only && (
+          <IssueWorkbenchPanel issueId={item.id} projectId={String(item.cloud_project_id)} />
         )}
         {draftForm?.propertiesDisclosure ? (
           <CollapsibleRoot className="min-w-0">

@@ -602,6 +602,7 @@ export type ProjectSettingsSectionId =
   | "agents"
   | "members"
   | "environments"
+  | "workbenches"
   | "automatic-processing";
 
 export interface CollaborationLocation {
@@ -619,6 +620,7 @@ export type IssueCreateDialogOptions = Pick<
 
 export interface CollaborationHostAdapter {
   onInvitedIssueViewed?(): void;
+  workbenchSettings?: { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;

@@ -9,6 +9,7 @@ COPY wework/resources/bundled-plugins ./wework/resources/bundled-plugins
 COPY wework/dsh ./wework/dsh
 COPY wework/scripts/lib ./wework/scripts/lib
 COPY wework/electron/src/runtime/component-content-hash-runtime.mjs ./wework/electron/src/runtime/component-content-hash-runtime.mjs
+COPY packages/smart-app-sdk ./packages/smart-app-sdk
 COPY docs ./docs
 COPY scripts/stage-cloud-builtin-plugins.mjs ./scripts/stage-cloud-builtin-plugins.mjs
 ARG WEWORK_SOURCE_SHA
@@ -37,6 +38,7 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
 COPY shared/rust /app/shared/rust
 COPY shared/assets/calendars /app/shared/assets/calendars
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
+COPY packages/smart-app-sdk/wegent.js /app/packages/smart-app-sdk/wegent.js
 COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /app/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN mkdir -p be-server/src \
     && printf 'pub fn placeholder() {}\n' > be-server/src/lib.rs \
