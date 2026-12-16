@@ -8,7 +8,11 @@ mod models;
 mod prompt;
 
 mod providers;
-pub use providers::{AntigravityLogin, ApprovalMetadata, ApprovalMode};
+pub use providers::{
+    antigravity_model_matches_planner, antigravity_orchestrator_planner_key,
+    is_antigravity_orchestrator_model_id, retain_available_antigravity_models, AntigravityLogin,
+    ApprovalMetadata, ApprovalMode,
+};
 mod transport;
 
 use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};

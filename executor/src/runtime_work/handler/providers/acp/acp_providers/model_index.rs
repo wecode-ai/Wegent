@@ -54,7 +54,7 @@ const SEARCH_SCHEMA: &str = "
     END;
 ";
 
-fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(super) fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = ?1 AND type = 'table')",
         [name],
@@ -259,7 +259,7 @@ fn insert_search_entry(
 
 // A marked byte encodes as one trigram, even for a one-byte query. The marker
 // also aligns matches to byte boundaries, and hexadecimal escapes NUL and punctuation.
-fn search_text(text: &str) -> String {
+pub(super) fn search_text(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(text.len() * 3);
     for byte in text.bytes() {
@@ -270,34 +270,80 @@ fn search_text(text: &str) -> String {
     encoded
 }
 
-fn search_scope(provider: &str) -> String {
+pub(super) fn search_scope(provider: &str) -> String {
     // A second marker matches the whole provider rather than a prefix or substring.
     format!("z{}z", search_text(provider))
+}
+
+fn apply_stale_overlay(
+    mut models: Vec<Value>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
+) -> Vec<Value> {
+    let Some(overlay) = overlay else {
+        return models;
+    };
+    models.retain_mut(|model| {
+        if overlay.is_stale_payload(model) {
+            return false;
+        }
+        overlay.normalize_payload(model);
+        true
+    });
+    models
 }
 
 pub(in crate::runtime_work::handler) fn search(
     name: &str,
     provider: Option<&str>,
 ) -> Result<Vec<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(Vec::new());
     }
-    let db = provider_db()?;
-    let matched = exact_matches(&db, name, provider)?;
+    let mut db = provider_db()?;
+    let overlay = if stale_models::should_check_provider(provider) {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        None
+    };
+    let matched = apply_stale_overlay(exact_matches(&db, name, provider)?, overlay.as_deref());
     if !matched.is_empty() {
         return Ok(matched);
     }
-    fuzzy_matches(&db, name, provider)
+    Ok(apply_stale_overlay(
+        fuzzy_matches(&db, name, provider)?,
+        overlay.as_deref(),
+    ))
 }
 
 pub(in crate::runtime_work::handler) fn pinned_model(
     provider: &str,
     model_id: &str,
 ) -> Result<Option<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    pinned_model_detail_from(&provider_db()?, provider, model_id)
+    let mut db = provider_db()?;
+    let overlay = if provider == ANTIGRAVITY_ID {
+        let overlay = stale_models::ensure_antigravity_clean(&mut db, &path);
+        if overlay
+            .as_deref()
+            .is_some_and(|overlay| overlay.is_stale(model_id))
+        {
+            return Ok(None);
+        }
+        overlay
+    } else {
+        None
+    };
+    let mut model = pinned_model_detail_from(&db, provider, model_id)?;
+    if let (Some(model), Some(overlay)) = (model.as_mut(), overlay.as_deref()) {
+        if overlay.is_promoted_default(model_id) {
+            model["is_default"] = json!(true);
+        }
+    }
+    Ok(model)
 }
 
 const PINNED_MODEL_DETAIL_QUERY: &str = "
@@ -371,10 +417,19 @@ pub(in crate::runtime_work::handler) fn pinned_labels(
 }
 
 fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedModel>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    pinned_model_from(&provider_db()?, provider, model_id)
+    let mut db = provider_db()?;
+    if provider == ANTIGRAVITY_ID
+        && stale_models::ensure_antigravity_clean(&mut db, &path)
+            .as_deref()
+            .is_some_and(|overlay| overlay.is_stale(model_id))
+    {
+        return Ok(None);
+    }
+    pinned_model_from(&db, provider, model_id)
 }
 
 fn pinned_model_from(
@@ -467,16 +522,31 @@ const FUZZY_QUERY: &str = "
 pub(in crate::runtime_work::handler) fn default_model(
     provider: Option<&str>,
 ) -> Result<Option<Value>, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok(None);
     }
-    let db = provider_db()?;
-    default_from(&db, provider)
+    let mut db = provider_db()?;
+    let overlay = if stale_models::should_check_provider(provider) {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        None
+    };
+    default_from_with_overlay(&db, provider, overlay.as_deref())
 }
 
+#[cfg(test)]
 fn default_from(db: &Connection, provider: Option<&str>) -> Result<Option<Value>, AppIpcError> {
+    default_from_with_overlay(db, provider, None)
+}
+
+fn default_from_with_overlay(
+    db: &Connection,
+    provider: Option<&str>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
+) -> Result<Option<Value>, AppIpcError> {
     if let Some(provider) = provider {
-        return default_for_provider(db, provider);
+        return default_for_provider(db, provider, overlay);
     }
     let first: Option<String> = db
         .query_row(
@@ -499,10 +569,51 @@ fn default_from(db: &Connection, provider: Option<&str>) -> Result<Option<Value>
     if another {
         return Ok(None);
     }
-    default_for_provider(db, &provider)
+    default_for_provider(db, &provider, overlay)
 }
 
-fn default_for_provider(db: &Connection, provider: &str) -> Result<Option<Value>, AppIpcError> {
+fn default_for_provider(
+    db: &Connection,
+    provider: &str,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
+) -> Result<Option<Value>, AppIpcError> {
+    if let Some(overlay) = overlay.filter(|_| provider == ANTIGRAVITY_ID) {
+        let mut query = db
+            .prepare_cached(
+                "SELECT model_id, payload, is_default FROM provider_models WHERE provider_id = ?1
+                 ORDER BY is_default DESC, ordinal",
+            )
+            .map_err(store_error)?;
+        let mut rows = query
+            .query_map([provider], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(store_error)?;
+        let mut kept: Vec<(String, bool)> = Vec::with_capacity(2);
+        while let Some(row) = rows.next().transpose().map_err(store_error)? {
+            let (model_id, payload, is_default) = row;
+            if overlay.is_stale(&model_id) {
+                continue;
+            }
+            kept.push((payload, is_default));
+            if kept.len() == 2 {
+                break;
+            }
+        }
+        let Some((payload, _)) = kept.first() else {
+            return Ok(None);
+        };
+        if kept.get(1).is_some_and(|(_, is_default)| *is_default) {
+            return Ok(None);
+        }
+        let mut model: Value = serde_json::from_str(payload).map_err(store_error)?;
+        overlay.normalize_payload(&mut model);
+        return Ok(Some(model));
+    }
     let mut query = db
         .prepare_cached(
             "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1

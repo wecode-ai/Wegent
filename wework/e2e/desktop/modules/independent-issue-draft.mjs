@@ -1,3 +1,5 @@
+import { choosePersonalModel, verifyPersonalModel } from './agent-recipient-ui.mjs'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { verifyProjectGrant } from './agent-project-grant.mjs'
 import { verifyEveryone, verifyGroupCreation, verifyMarketAccess } from './agent-sharing-story.mjs'
@@ -347,14 +349,45 @@ export async function verifyCatalogDelegation(
   await sharing.capture('close-delegation')
 }
 
+async function verifyPersonalOverride(control, agent, { navigate, wait, click, owner, capture }) {
+  // The same Agent is configurable when delegated directly, before it leads the group.
+  await navigate(control, 'collaboration-primary-agents')
+  const search = testId('collaboration-agents-search')
+  await wait(control, search, { visible: true })
+  await control.command('fill', search, { value: agent.name })
+  await wait(control, testId(`collaboration-agents-profile-${agent.id}`), { visible: true })
+  await click(control, `collaboration-agents-profile-${agent.id}`)
+  await wait(control, testId(`collaboration-agent-profile-delegate-${agent.id}`), { visible: true })
+  await click(control, `collaboration-agent-profile-delegate-${agent.id}`)
+  await verifyDelegationSettings(control)
+  const device = testId('issue-run-device')
+  const cloud = 'Wework E2E Cloud Device'
+  await wait(control, device + ':enabled', { visible: true })
+  await click(control, 'issue-run-device')
+  await control.command('clickElementWithText', '[role="listbox"] [role="option"]', {
+    text: cloud,
+    visible: true,
+    timeoutMs: 5000,
+  })
+  await wait(control, device, { visible: true, text: cloud })
+  const personalModel = await choosePersonalModel(control, { click, wait, capture }, owner, 'owner')
+  await control.command('fill', testId('independent-issue-title'), {
+    value: 'Override online Agent defaults',
+  })
+  await click(control, 'independent-issue-save')
+  await wait(control, testId('independent-issue-actions'), { visible: true })
+  await openIssueLinkedTasks(control, target => testId('independent-issue-dialog') + ' ' + target)
+  await click(control, 'cloud-todo-create-task')
+  await verifyPersonalModel(control, { click, wait }, personalModel)
+  await click(control, 'ai-chat-modal-close')
+  await wait(control, testId('ai-chat-modal'), { visible: false })
+  await click(control, 'independent-issue-close')
+  await wait(control, testId('independent-issue-dialog'), { visible: false })
+}
+
 /** Delegate to a group after its leader has changed from selectable to fixed routing. */
-export async function verifyAgentLedIssue(
-  control,
-  agent,
-  project,
-  device,
-  { request, navigate, click, wait }
-) {
+export async function verifyAgentLedIssue(control, agent, project, device, actions) {
+  const { request, navigate, click, wait } = actions
   const catalog = await request(`/api/v1/resources/execution-environments?project_id=${project.id}`)
   const runner = catalog.find(item => item.id === String(device.id))
   const model = runner?.models.find(entry => entry.runtime === 'codex')
@@ -366,6 +399,8 @@ export async function verifyAgentLedIssue(
       model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
     },
   })
+
+  await verifyPersonalOverride(control, agent, actions)
   const workspace = `/api/v1/workspaces/${project.workspace_id}`
   await request(`${workspace}/agents`, 'POST', { team_id: agent.id }, undefined, 201)
   const leader = { kind: 'agent', id: String(agent.id), name: agent.name }
