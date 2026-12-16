@@ -281,14 +281,14 @@ async function verifyProjectAssistants(control, helperId, timeoutMs) {
   )
   await close()
 
-  const row = await waitForTestIdByText(
-    control,
-    scoped(selector('project-agent-list')),
-    'project-agent-row-',
-    lead
-  )
-  await projectAgentAction(control, CONTENT, row.slice('project-agent-row-'.length), 'edit')
+  // The helper's summary also includes the lead name. Follow the saved assignment.
+  const helperRow = scoped(selector(`project-agent-row-${helperId}`))
+  await control.command('waitFor', helperRow + '[data-leader-id]', { visible: true })
+  const leadId = await control.command('getAttribute', helperRow, { value: 'data-leader-id' })
+  await projectAgentAction(control, CONTENT, leadId, 'edit')
+  await control.command('waitFor', selector('agent-studio-tab-team'), { visible: true })
   await click('agent-studio-tab-team')
+  await control.command('waitFor', selector('agent-team-lead'), { text: lead })
   await click(roleId)
   await control.command(
     'waitFor',
