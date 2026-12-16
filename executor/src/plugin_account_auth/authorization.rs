@@ -572,7 +572,7 @@ fn new_generation() -> Result<String, AuthError> {
 
 // A first automatic enrollment may have no explicit login. Share its generation
 // with a concurrent logout, whichever starts first.
-fn current_generation(lock: &fs::File) -> Result<String, AuthError> {
+fn current_generation(lock: &FileLease) -> Result<String, AuthError> {
     let mut generation = read_generation(lock)?;
     if generation.is_empty() {
         generation = new_generation()?;
@@ -663,7 +663,8 @@ fn disconnect_at(
     }
     // Retire this generation under the same lock as binding cleanup. A late
     // enrollment may finish at the backend but cannot recreate local state.
-    lock.set_len(0)
+    lock.0
+        .set_len(0)
         .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     let path = expected.directory.join("bindings").join(&expected.name);
     if path.exists() {
