@@ -1,10 +1,11 @@
 import { useCallback, useRef, useState } from 'react'
-import { FileArchive, FolderOpen, LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react'
+import { LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react'
 import { Textarea } from '../controls/Textarea'
 import { TextField } from '../controls/TextField'
 import { Button } from '../markdown/Button'
 import { WorkbenchPreview } from './WorkbenchPreview'
-import { readBundle, readZip, type ProjectBundle } from './bundle'
+import type { ProjectBundle } from './bundle'
+import { BundlePicker, type BundleReader } from './BundlePicker'
 import type { WorkbenchClient } from './client'
 import { appIcon } from './icons'
 import { messages } from './messages'
@@ -29,10 +30,6 @@ function copy(zh: boolean) {
         generating: '正在生成工作台…',
         rework: '需求已修改，请重新生成后再发布。',
         failure: '生成失败，请检查模型配置或修改需求后重试。',
-        zip: '选择 ZIP 文件',
-        folder: '选择文件夹',
-        importHint: '选择包含 project-app.json 和 dist 目录的发布包。',
-        reading: '正在读取发布包…',
         name: '工作台名称',
         scope: '本次授权仅面向当前项目。发布后还需确认权限并安装，启用后项目成员即可使用。',
         publish: '发布并授权本项目',
@@ -48,83 +45,12 @@ function copy(zh: boolean) {
         generating: 'Generating workbench…',
         rework: 'Your requirements changed. Regenerate before publishing.',
         failure: 'Generation failed. Check the model settings or edit your request and try again.',
-        zip: 'Choose ZIP file',
-        folder: 'Choose folder',
-        importHint: 'Select a release containing project-app.json and the dist folder.',
-        reading: 'Reading release…',
         name: 'Workbench name',
         scope:
           'This grant applies only to this project. Review permissions and install after publishing. Project members can use the workbench once enabled.',
         publish: 'Publish and authorize this project',
         publishing: 'Publishing…',
       }
-}
-
-function BundlePicker({
-  text,
-  disabled,
-  load,
-}: {
-  text: ReturnType<typeof copy>
-  disabled: boolean
-  load(read: (signal: AbortSignal) => Promise<ProjectBundle>): void
-}) {
-  const directory = useRef<HTMLInputElement>(null)
-  const zip = useRef<HTMLInputElement>(null)
-  return (
-    <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-7">
-      <p className="text-center text-sm text-text-secondary">{text.importHint}</p>
-      <div className="flex flex-wrap justify-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={disabled}
-          data-testid="workbench-create-pick-zip"
-          onClick={() => zip.current?.click()}
-        >
-          <FileArchive />
-          {text.zip}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={disabled}
-          data-testid="workbench-create-pick-folder"
-          onClick={() => directory.current?.click()}
-        >
-          <FolderOpen />
-          {text.folder}
-        </Button>
-        <input
-          type="file"
-          hidden
-          disabled={disabled}
-          accept=".zip,application/zip"
-          ref={zip}
-          data-testid="workbench-create-zip"
-          onChange={event => {
-            const file = event.currentTarget.files?.[0]
-            if (file) load(signal => readZip(file, signal))
-            event.currentTarget.value = ''
-          }}
-        />
-        <input
-          type="file"
-          hidden
-          multiple
-          disabled={disabled}
-          {...{ webkitdirectory: '' }}
-          ref={directory}
-          data-testid="workbench-create-folder"
-          onChange={event => {
-            const files = event.currentTarget.files
-            if (files?.length) load(signal => readBundle(files, signal))
-            event.currentTarget.value = ''
-          }}
-        />
-      </div>
-    </div>
-  )
 }
 
 export function CreateWorkbench(props: Props) {
@@ -148,7 +74,7 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
   const promptTooLong = new TextEncoder().encode(prompt.trim()).length > 16384
   const nameTooLong = new TextEncoder().encode(name.trim()).length > 100
   const invalid = promptTooLong || (result && nameTooLong)
-  async function load(read: (signal: AbortSignal) => Promise<ProjectBundle>) {
+  async function load(read: BundleReader) {
     if (pending || operation.current) return
     const controller = new AbortController()
     operation.current = controller
@@ -224,9 +150,9 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
           </div>
         </div>
       ) : (
-        <BundlePicker text={text} disabled={busy} load={load} />
+        <BundlePicker labels={labels} disabled={busy} load={load} />
       )}
-      {status === 'reading' && mode === 'import' && <p role="status">{text.reading}</p>}
+      {status === 'reading' && mode === 'import' && <p role="status">{labels.reading}</p>}
       {invalid && (
         <p role="alert" className="text-sm text-destructive">
           {locale.startsWith('zh')

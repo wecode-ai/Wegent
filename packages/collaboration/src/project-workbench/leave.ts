@@ -1,3 +1,4 @@
+import { createHistoryGuard, type NavigationHistory } from './history'
 import { useRef, useState } from 'react'
 import { useDOMEvent, useWindowEvent } from '../dom-events'
 import { useDialogRequests } from '../controls/useDialogRequests'
@@ -18,13 +19,11 @@ export function leaveWorkbench(
 ) {
   if (!projectId || typeof window === 'undefined') return proceed()
   const request: Request = { projectId, issueId, proceed }
-  const event = new CustomEvent(leaveEvent, { detail: request, cancelable: true })
+  const event = new CustomEvent(leaveEvent, {
+    detail: request,
+    cancelable: true,
+  })
   if (window.dispatchEvent(event)) proceed()
-}
-
-interface NavigationHistory extends EventTarget {
-  currentEntry?: { key: string }
-  traverseTo(key: string): { finished: Promise<unknown> }
 }
 
 function historyEntries() {
@@ -32,6 +31,9 @@ function historyEntries() {
     ? undefined
     : (window as { navigation?: NavigationHistory }).navigation
 }
+
+// Project frames and Issue panels in this window share one history.
+const guard = createHistoryGuard()
 
 export function useWorkbenchLeave(
   projectId: string,
@@ -45,7 +47,6 @@ export function useWorkbenchLeave(
   const [dirty, setDirty] = useState(false)
   const unsaved = useRef(false)
   const pending = useRef(false)
-  const entry = useRef<string | undefined>(undefined)
   const history = historyEntries()
   const confirm = async (proceed: () => void) => {
     if (pending.current) return
@@ -93,27 +94,16 @@ export function useWorkbenchLeave(
   useDOMEvent<Event & { navigationType: string; from: { key: string } }>(
     history ?? null,
     'currententrychange',
-    (event) => {
-      if (event.navigationType === 'traverse' && !entry.current) entry.current = event.from.key
-    },
+    (event) =>
+      guard.changed(
+        event.navigationType === 'traverse' ? event.from.key : undefined,
+      ),
     { enabled: active && dirty },
   )
-
-  // A history traversal has already committed its URL by popstate. Stop the
-  // router from unmounting the frame until the user accepts the traversal.
   useWindowEvent(
     'popstate',
     (event) => {
-      if (!event.isTrusted || !entry.current) return
-      const previous = entry.current
-      entry.current = undefined
-      if (!history || history.currentEntry?.key === previous || window.confirm(labels.closed))
-        return
-      event.stopImmediatePropagation()
-      entry.current = previous
-      void history.traverseTo(previous).finished.catch(() => {
-        entry.current = undefined
-      })
+      if (event.isTrusted && history) void guard.pop(history, event, confirm)
     },
     { capture: true, enabled: active && dirty },
   )
@@ -122,7 +112,6 @@ export function useWorkbenchLeave(
     dialogs: dialogs.dialogs,
     setDirty(value: boolean) {
       unsaved.current = value
-      if (!value) entry.current = undefined
       setDirty(value)
     },
   }

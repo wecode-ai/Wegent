@@ -1,3 +1,4 @@
+import { createHistoryGuard } from './history'
 import { invocationBindings } from './parseBindings'
 import { createWorkbenchClient, type WorkbenchSession } from './client'
 import { panelTitle, forIssue } from './issuePanel'
@@ -8,6 +9,48 @@ import { acceptsHandshake, frameUrl, validLocation } from './bridge'
 import { packageFiles } from './bundle'
 
 describe('isolated project application', () => {
+  it.each([false, true])(
+    'guards one traversal for two dirty frames (approve=%s)',
+    async (approve) => {
+      const guard = createHistoryGuard()
+      const routed: string[] = []
+      let prompts = 0
+      async function confirm(proceed: () => void) {
+        prompts++
+        expect(history.currentEntry.key).toBe('editor')
+        if (approve) proceed()
+      }
+      class History extends EventTarget {
+        currentEntry = { key: 'editor' }
+        traverseTo(key: string) {
+          return { finished: this.visit(key) }
+        }
+        async visit(key: string) {
+          guard.changed(this.currentEntry.key)
+          this.currentEntry = { key }
+          let stopped = false
+          const event = {
+            stopImmediatePropagation() {
+              stopped = true
+            },
+          }
+          const first = guard.pop(this, event, confirm)
+          if (!stopped) {
+            const second = guard.pop(this, event, confirm)
+            if (!stopped) routed.push(key)
+            await second
+          }
+          await first
+        }
+      }
+      const history = new History()
+      await history.visit('board')
+      expect(prompts).toBe(1)
+      expect(routed).toEqual(approve ? ['board'] : [])
+      expect(history.currentEntry.key).toBe(approve ? 'board' : 'editor')
+    },
+  )
+
   const host = 'https://wegent.example.org'
   const origin = 'https://app.sandbox.example.net'
 
