@@ -848,6 +848,18 @@ export function createRuntimeTaskStreamHandlers(
           normalizedBlockType: block?.type ?? null,
         },
       );
+      // A completed tool or file-change block also ends a model call. Those
+      // arrive as created blocks rather than a tool-done update, so the next
+      // model call must still start its own speed window. Read this from the raw
+      // payload because a partially normalized block can still be dropped.
+      const rawBlock: Record<string, unknown> = isRecord(payload.block)
+        ? payload.block
+        : {};
+      const completesModelCall =
+        rawBlock.type === "file_changes" ||
+        (rawBlock.type === "tool" &&
+          (rawBlock.status === "done" || rawBlock.status === "error"));
+      if (completesModelCall) generationKey = "";
       if (!block) return;
       // A settled turn must not be reopened by a block that arrives late, but
       // background terminals keep streaming blocks after the assistant turn

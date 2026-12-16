@@ -39,6 +39,12 @@ interface TurnState {
   lastUsageAt: number | null;
   outputStarted: boolean;
   lastTokensPerSecond: number | null;
+  /**
+   * Last positive speed of any model call in this turn. It outlives the
+   * per-call window resets so a cancelled follow-up call cannot erase the only
+   * measurement the turn produced.
+   */
+  lastPositiveTokensPerSecond: number | null;
   liveWindow: OutputBucket[];
   cacheUsage: CacheUsage | null;
   lastPublishAt: number;
@@ -213,10 +219,20 @@ function publishNow(
 ): void {
   const taskKey = runtimeTokenMetricsKey(identity.address);
   clearPublishTimer(taskKey);
-  // A settled snapshot outlives the component that produced it. Visibility
-  // changes unmount the indicator without settling the turn, and the final
-  // value must still be there when it remounts.
-  if (!hasListeners(taskKey) && phase !== "settled") return;
+  // A settled snapshot outlives the component that produced it, and the turn
+  // start must overwrite the previous turn's snapshot before any delta exists.
+  // Visibility changes unmount the indicator without settling the turn, so the
+  // value has to be there when it remounts.
+  const listeners = listenersByTask.get(taskKey);
+  if (!listeners?.size) {
+    // Nothing is rendering this task. Drop any snapshot left over from an
+    // earlier turn so a composer that mounts later starts from this turn's
+    // state instead of the previous turn's final numbers.
+    if (phase === "streaming") snapshotsByTask.delete(taskKey);
+    else publish(taskKey, buildSnapshot(turn, phase, now));
+    turn.lastPublishAt = now;
+    return;
+  }
   publish(taskKey, buildSnapshot(turn, phase, now));
   turn.lastPublishAt = now;
 }
@@ -273,6 +289,7 @@ function createTurn(turnId: string, now: number): TurnState {
     lastUsageAt: null,
     outputStarted: false,
     lastTokensPerSecond: null,
+    lastPositiveTokensPerSecond: null,
     liveWindow: [],
     cacheUsage: null,
     lastPublishAt: now,
@@ -314,23 +331,32 @@ export function resetRuntimeTokenMetricsOutputWindow(
   const taskKey = runtimeTokenMetricsKey(identity.address);
   const turn = turnsByTask.get(taskKey);
   if (!turn || turn.turnId !== identity.turnId) return;
+  const wasStreaming = turn.outputStarted || turn.liveWindow.length > 0;
+  clearPublishTimer(taskKey);
   // Publish once for each model call, including the first 250ms sample.
   // Keeping lastDeltaAt lets the next delta own the new speed window.
-  if (turn.firstDeltaAt !== null || turn.liveWindow.length > 0) {
-    clearPublishTimer(taskKey);
-    turn.lastPublishAt = now - STREAMING_PUBLISH_INTERVAL_MS;
-  }
+  turn.lastPublishAt = now - STREAMING_PUBLISH_INTERVAL_MS;
   turn.firstDeltaAt = null;
   turn.lastOutputCompletedAt = null;
   turn.lastUsageAt = null;
   turn.lastTokensPerSecond = null;
   turn.liveWindow = [];
   turn.outputStarted = false;
+  // An empty block can start the next model call without any delta. Publishing
+  // the reset immediately keeps the indicator showing the waiting state instead
+  // of the previous call's speed.
+  if (wasStreaming && hasListeners(taskKey))
+    publish(taskKey, buildSnapshot(turn, "streaming", now));
 }
 
 function pruneLiveWindow(turn: TurnState, now: number): void {
   const cutoff = now - LIVE_WINDOW_MS;
-  while (turn.liveWindow.length > 0 && turn.liveWindow[0].at < cutoff)
+  // A bucket timestamp is the start of its interval, so the bucket only leaves
+  // the window once its whole interval is older than the cutoff.
+  while (
+    turn.liveWindow.length > 0 &&
+    turn.liveWindow[0].at + LIVE_BUCKET_MS <= cutoff
+  )
     turn.liveWindow.shift();
 }
 
@@ -351,22 +377,30 @@ function observeTokensPerSecond(turn: TurnState, now: number): number | null {
     MAX_TOKENS_PER_SECOND,
     tokens / (elapsed / 1000),
   );
+  if (turn.lastTokensPerSecond > 0)
+    turn.lastPositiveTokensPerSecond = turn.lastTokensPerSecond;
   return turn.lastTokensPerSecond;
 }
 
 function settledTokensPerSecond(turn: TurnState): number | null {
   if (turn.lastTokensPerSecond !== null) return turn.lastTokensPerSecond;
-  if (!turn.outputStarted || turn.firstDeltaAt === null) return null;
-  const outputTokens = turn.cacheUsage?.outputTokens;
-  if (!validTokenCount(outputTokens) || outputTokens <= 0) return null;
-  const completedAt =
-    turn.lastOutputCompletedAt ?? turn.lastUsageAt ?? turn.lastDeltaAt;
-  if (completedAt === null) return null;
-  const elapsedMs = Math.max(1, completedAt - turn.firstDeltaAt);
-  return Math.min(
-    MAX_TOKENS_PER_SECOND,
-    outputTokens / (elapsedMs / 1_000),
-  );
+  if (turn.outputStarted && turn.firstDeltaAt !== null) {
+    const outputTokens = turn.cacheUsage?.outputTokens;
+    const completedAt =
+      turn.lastOutputCompletedAt ?? turn.lastUsageAt ?? turn.lastDeltaAt;
+    if (validTokenCount(outputTokens) && outputTokens > 0 && completedAt !== null) {
+      const elapsedMs = Math.max(1, completedAt - turn.firstDeltaAt);
+      const measured = Math.min(
+        MAX_TOKENS_PER_SECOND,
+        outputTokens / (elapsedMs / 1_000),
+      );
+      if (measured > 0) turn.lastPositiveTokensPerSecond = measured;
+      return measured;
+    }
+  }
+  // A follow-up model call that never produced output must not erase the
+  // measurement the turn already published.
+  return turn.lastPositiveTokensPerSecond;
 }
 
 function validTokenCount(value: number | undefined): value is number {
@@ -431,7 +465,9 @@ export function beginRuntimeTokenMetrics(
   now = Date.now(),
 ): boolean {
   if (!collectionEnabled) return false;
-  if (!hasListeners(runtimeTokenMetricsKey(identity.address))) return false;
+  // Track the new turn even without a listener, and reset any settled snapshot
+  // from an earlier turn. Otherwise a composer that was hidden when this turn
+  // started would show the previous turn's speed until it produced output.
   const turn = ensureTurn(identity, now);
   turn.cacheUsage = cacheUsageFromUsage(baselineUsage);
   publishNow(identity, turn, "streaming", now);

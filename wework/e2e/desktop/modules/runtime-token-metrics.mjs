@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { waitForValue } from './wait.mjs'
 import {
@@ -22,6 +24,7 @@ const COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_DONE'
 const TRIGGER = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-token-metrics-trigger"]`
 const SUMMARY = `${TRIGGER} [data-testid^="runtime-token-summary"]`
 const POPOVER = '[data-testid="runtime-token-metrics-popover"]'
+const TOGGLE = '[data-testid="general-runtime-token-metrics-toggle"]'
 
 const summaryVisible = snapshot => snapshot.testIds.includes('runtime-token-metrics-trigger')
 
@@ -29,7 +32,14 @@ const summaryVisible = snapshot => snapshot.testIds.includes('runtime-token-metr
  * Exercises the real preference store, runtime stream parser, metrics store and
  * composer. Only the upstream model response is simulated.
  */
-export function createRuntimeTokenMetricsChecks({ uiTimeoutMs }) {
+export function createRuntimeTokenMetricsChecks({
+  uiTimeoutMs,
+  electronUserDataDirectory,
+  restartDesktopApp,
+}) {
+  const readSavedPreference = async () =>
+    JSON.parse(await readFile(join(electronUserDataDirectory, 'app-preferences.json'), 'utf8'))
+      .runtimeTokenMetricsEnabled
   return {
     async handleModelRequest(body, response, id) {
       if (!latestModelInputText(body).includes(PROMPT)) return false
@@ -90,6 +100,33 @@ export function createRuntimeTokenMetricsChecks({ uiTimeoutMs }) {
       // The settled snapshot must survive the popover interaction.
       assert.match(await control.command('getText', SUMMARY), /tok\/s|缓存命中|cache/i)
 
+      // The metric is the lowest-priority composer chrome: it hides in a narrow
+      // composer and comes back once the window widens again.
+      const previousSize = JSON.parse(
+        await control.command('setMainWindowSize', 'body', {
+          value: JSON.stringify({ width: 720, height: 900 }),
+        })
+      )
+      try {
+        await waitForSnapshot(
+          control,
+          snapshot => !summaryVisible(snapshot),
+          'Narrowing the window did not hide the runtime metrics indicator',
+          uiTimeoutMs
+        )
+        await control.command('setMainWindowSize', 'body', {
+          value: JSON.stringify({ width: 1440, height: 900 }),
+        })
+        await waitForSnapshot(
+          control,
+          summaryVisible,
+          'Widening the window did not restore the runtime metrics indicator',
+          uiTimeoutMs
+        )
+      } finally {
+        await control.command('setMainWindowSize', 'body', { value: JSON.stringify(previousSize) })
+      }
+
       await setRuntimeTokenMetricsEnabled(control, false)
       await waitForSnapshot(
         control,
@@ -97,7 +134,39 @@ export function createRuntimeTokenMetricsChecks({ uiTimeoutMs }) {
         'Disabling the preference did not hide the runtime metrics indicator',
         uiTimeoutMs
       )
+      assert.equal(
+        await readSavedPreference(),
+        false,
+        'Disabling the metric display did not persist to disk'
+      )
+
+      // A device preference has to survive a real Electron restart.
+      await restartDesktopApp({ forceStop: true })
+      await control.command('navigate', 'body', { value: '/settings/general' })
+      await waitForSnapshot(
+        control,
+        snapshot => snapshot.testIds.includes('general-runtime-token-metrics-toggle'),
+        'The settings page did not render after the restart',
+        uiTimeoutMs
+      )
+      await control.command('waitFor', TOGGLE, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        await control.command('getAttribute', TOGGLE, { value: 'aria-checked' }),
+        'false',
+        'The restarted app did not restore the disabled metric preference'
+      )
+      assert.equal(
+        await readSavedPreference(),
+        false,
+        'Restarting Wework rewrote the disabled metric preference'
+      )
+
       await setRuntimeTokenMetricsEnabled(control, true)
+      assert.equal(
+        await readSavedPreference(),
+        true,
+        'Re-enabling the metric display did not persist to disk'
+      )
       await waitForSnapshot(
         control,
         summaryVisible,

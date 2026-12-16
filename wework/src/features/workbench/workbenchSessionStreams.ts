@@ -158,15 +158,18 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onAssistantStart: (address, turnId) => {
       if (!owner.isHeld()) return
+      // The lifecycle identity is tracked even while collection is off. The
+      // producer suppresses repeat starts for a turn, so a preference enabled
+      // mid-turn could otherwise never find the active turn id.
+      const task = rememberTokenMetricsTask(address)
+      const previousTurnId = task.turnId
+      task.turnId = turnId
+      if (previousTurnId === turnId) return
       if (!runtimeTokenMetricsCollectionEnabled()) {
         settleRuntimeConversationAcceptedMessage(address)
         owner.telemetry.onAssistantStart(address, turnId)
         return
       }
-      const task = rememberTokenMetricsTask(address)
-      const previousTurnId = task.turnId
-      task.turnId = turnId
-      if (previousTurnId === turnId) return
       settleRuntimeConversationAcceptedMessage(address)
       const baselineUsage = task.baselineUsage
       task.baselineUsage = null

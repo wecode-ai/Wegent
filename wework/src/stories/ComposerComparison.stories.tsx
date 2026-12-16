@@ -706,7 +706,9 @@ export const MessageSequence: Story = {
 }
 
 function RuntimeTokenMetricsPreview() {
-  const { t } = useTranslation('componentCatalog')
+  const { t, i18n } = useTranslation('componentCatalog')
+  // Follow the Storybook locale toolbar, as the composer examples do.
+  const locale = i18n.language === 'en' ? 'en' : 'zh-CN'
   const snapshots = [
     {
       label: t('runtimeSpeedAndCache'),
@@ -760,7 +762,7 @@ function RuntimeTokenMetricsPreview() {
             <div className="mb-1 text-xs text-text-muted">{label}</div>
             <RuntimeTokenMetricsIndicator
               snapshot={snapshot}
-              translate={createCollaborationTranslator('zh-CN')}
+              translate={createCollaborationTranslator(locale)}
             />
           </div>
         ))}

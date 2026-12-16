@@ -91,6 +91,8 @@ export function createDesktopScenario({
   subagentTextRelease,
   subagentToolRelease,
   cloud,
+  electronUserDataDirectory,
+  restartDesktopApp,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
   const oversizedEvent = createOversizedEventChecks({ resultDir, uiTimeoutMs })
@@ -113,7 +115,11 @@ export function createDesktopScenario({
     captureScreenshot,
   })
   const visualizationScroll = createVisualizationScrollChecks({ workspacePath, uiTimeoutMs })
-  const runtimeTokenMetrics = createRuntimeTokenMetricsChecks({ uiTimeoutMs })
+  const runtimeTokenMetrics = createRuntimeTokenMetricsChecks({
+    uiTimeoutMs,
+    electronUserDataDirectory,
+    restartDesktopApp,
+  })
   const capture = (control, name) => captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
   const captureSubagent = (control, name) => captureScreenshot(control, name, 'body')
   const subagentToolRenderTimeoutMs =

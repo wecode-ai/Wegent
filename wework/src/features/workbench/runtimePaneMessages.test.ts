@@ -1900,6 +1900,54 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
   })
 
+  test('starts a new speed window after a completed file-change block', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantGenerationStarted = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantGenerationStarted,
+    })
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'text-1', type: 'text', content: 'first call', status: 'streaming' },
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'changes-1',
+        type: 'file_changes',
+        fileChanges: {
+          files: [
+            {
+              path: 'notes.md',
+              change_type: 'modified',
+              additions: 1,
+              deletions: 0,
+              binary: false,
+            },
+          ],
+        },
+        status: 'done',
+      },
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'text-2', type: 'thinking', content: 'second call', status: 'streaming' },
+    })
+
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+  })
+
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

@@ -294,12 +294,27 @@ describe("runtime token metrics", () => {
     stop();
   });
 
-  test("does not collect output or overwrite turns without a listener", () => {
+  test("tracks a new turn without a listener but keeps the client empty", () => {
     const identity = { address, turnId: "turn-1" };
-    expect(beginRuntimeTokenMetrics(identity, null, 0)).toBe(false);
+    // The turn is tracked so a later mount does not show the previous turn, but
+    // sampling still needs a listener.
+    expect(beginRuntimeTokenMetrics(identity, null, 0)).toBe(true);
     recordRuntimeTokenOutput(identity, { text: "ignored", reasoning: "" }, 100);
     recordRuntimeTokenUsage(identity, usage(), 100);
 
+    expect(getRuntimeTokenMetrics(address)).toBeNull();
+  });
+
+  test("drops a stale settled snapshot when the next turn starts unobserved", () => {
+    const settled = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(settled, null, 0);
+    recordRuntimeTokenUsage(settled, usage({ input: 100, cached: 90 }), 100);
+    settleRuntimeTokenMetrics(settled, 200);
+    stop();
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({ turnId: "turn-1", phase: "settled" });
+
+    beginRuntimeTokenMetrics({ address, turnId: "turn-2" }, null, 300);
     expect(getRuntimeTokenMetrics(address)).toBeNull();
   });
 
@@ -369,6 +384,61 @@ describe("runtime token metrics", () => {
       expect(formatCacheHitPercent(value)).toBe(label);
     },
   );
+
+  test("keeps the last positive speed when a follow-up call produces nothing", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 0);
+    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 600);
+    vi.advanceTimersByTime(1_000);
+    const measured = getRuntimeTokenMetrics(address)?.tokensPerSecond;
+    expect(measured).toBeGreaterThan(0);
+
+    // The provider starts a second model call, then the turn is cancelled
+    // before that call emits any output.
+    resetRuntimeTokenMetricsOutputWindow(identity, 1_200);
+    settleRuntimeTokenMetrics(identity, 1_400);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      phase: "settled",
+      tokensPerSecond: measured,
+    });
+    stop();
+  });
+
+  test("publishes the waiting state when a model call window resets", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 0);
+    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 600);
+    vi.advanceTimersByTime(1_000);
+    expect(getRuntimeTokenMetrics(address)?.outputStarted).toBe(true);
+
+    resetRuntimeTokenMetricsOutputWindow(identity, 1_200);
+
+    const reset = getRuntimeTokenMetrics(address);
+    expect(reset).toMatchObject({ phase: "streaming", outputStarted: false });
+    expect(reset?.tokensPerSecond).toBeNull();
+    stop();
+  });
+
+  test("keeps a bucket whose interval still overlaps the trailing window", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    vi.advanceTimersByTime(1_249);
+    // 1_249ms lands in the bucket that starts at 1_000ms.
+    recordRuntimeTokenOutput(identity, { text: "a".repeat(40), reasoning: "" }, 1_249);
+    vi.advanceTimersByTime(2_001 - 1_249);
+
+    const speed = getRuntimeTokenMetrics(address)?.tokensPerSecond;
+    // The delta is 752ms old at 2_001ms, so it must still be rate-limited by
+    // the window rather than reported as an idle zero.
+    expect(speed).toBeGreaterThan(0);
+    stop();
+  });
 
   test("does not collect when the preference is disabled", () => {
     setRuntimeTokenMetricsCollectionEnabled(false);
