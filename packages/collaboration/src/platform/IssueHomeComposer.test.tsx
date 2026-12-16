@@ -90,7 +90,7 @@ describe("Issue creation through the task composer port", () => {
             }
             groups={
               [
-                { id: "squad-1", name: "交付小队" },
+                { id: "squad-1", name: "交付小队", leader: { kind: "agent", id: "42", name: "交付助手", responsibility: "交付" } },
               ] as import("../types").CollaborationGroup[]
             }
             projects={[]}
@@ -195,7 +195,7 @@ describe("Issue creation through the task composer port", () => {
       );
       for (const [kind, id, title] of [
         ["agent", "agent-1", "研发助手"],
-        ["group", "squad-1", "交付小队"],
+        ["group", "squad-1", "交付助手"],
       ] as const) {
         const candidate = port!.members.find((item) => item.type === kind)!;
         expect(parseComposerMentions(candidate.reference!)[0].label).toBe(

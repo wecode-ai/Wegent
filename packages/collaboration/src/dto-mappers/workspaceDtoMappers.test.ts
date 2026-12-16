@@ -213,6 +213,8 @@ describe("workspace DTO mappers", () => {
         created_by_user_id: 8,
         delivery_correlation_id: "5ffd7ead-a9b6-4c02-a81f-59b06dfe5610",
         status: "delivered",
+        has_notes: true,
+        message_count: 2,
         markdown: "# Result",
         chat: { message: "done" },
         assets: [
@@ -236,6 +238,8 @@ describe("workspace DTO mappers", () => {
       createdByUserId: 8,
       deliveryCorrelationId: "5ffd7ead-a9b6-4c02-a81f-59b06dfe5610",
       status: "delivered",
+      hasNotes: true,
+      messageCount: 2,
       markdown: "# Result",
       assets: [{ displayName: "report.txt", sizeBytes: 12 }],
     });

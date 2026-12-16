@@ -22,6 +22,7 @@ test('loads the default-disabled runtime setting and applies explicit changes', 
   let configurationDefinition
   let configured = { enabled: true }
   let runtimeEnabled = false
+  let signedIn = true
   const ctx = {
     wework: {
       backend: {
@@ -31,6 +32,9 @@ test('loads the default-disabled runtime setting and applies explicit changes', 
             async request(method, params) {
               backendRequests.push({ method, params })
               if (method === 'getSettings') return { enabled: runtimeEnabled }
+              if (!signedIn && (method === 'getStatus' || method === 'flush')) {
+                return { configured: false, enabled: false }
+              }
               if (method === 'getStatus') {
                 return {
                   configured: true,
@@ -139,4 +143,10 @@ test('loads the default-disabled runtime setting and applies explicit changes', 
   assert.equal(backendRequests.at(-2).method, 'setEnabled')
   assert.equal(backendRequests.at(-2).params.enabled, false)
   assert.equal(backendRequests.at(-1).method, 'getStatus')
+
+  signedIn = false
+  await store.refreshStatus()
+  assert.equal(store.getSnapshot().status, null)
+  await store.retry()
+  assert.equal(store.getSnapshot().status, null)
 })

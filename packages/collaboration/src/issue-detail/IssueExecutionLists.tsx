@@ -1,5 +1,5 @@
 import { ChevronRight, Plus } from 'lucide-react'
-import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue, CollaborationStatus } from '../types'
@@ -20,7 +20,10 @@ import {
 const PREVIEW_LIMIT = 2
 
 type CompactPanel = { open: boolean; toggle(): void }
-type ProgressSegment = { count: number; state: 'approval' | 'active' | 'idle' | 'done' }
+type ProgressSegment = {
+  count: number
+  state: 'approval' | 'active' | 'idle' | 'done'
+}
 
 function ExecutionProgress({ segments }: { segments: readonly ProgressSegment[] }) {
   const activeSegments = segments.filter(segment => segment.count > 0)
@@ -49,7 +52,7 @@ function ExecutionListSection({
   children,
 }: {
   title: string
-  compact?: CompactPanel
+  compact: CompactPanel
   count: number
   countLabel?: string
   progress?: readonly ProgressSegment[]
@@ -63,107 +66,57 @@ function ExecutionListSection({
 }) {
   const id = useId()
   const [expanded, setExpanded] = useState(false)
-  const listRef = useRef<HTMLDivElement>(null)
   const canExpand = count > PREVIEW_LIMIT
 
-  if (count === 0 && !actions && (!compact || !countTestId)) return null
-
-  if (compact) {
-    return (
-      <section className="desktop-issue-work-section" data-testid={testId}>
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          className="desktop-issue-work-trigger"
-          id={id + '-title'}
-          data-testid={toggleTestId}
-          aria-controls={id}
-          aria-expanded={compact.open}
-          onClick={compact.toggle}
-        >
-          <strong>{title}</strong>
-          <span data-testid={countTestId}>{countLabel ?? count}</span>
-          {progress ? <ExecutionProgress segments={progress} /> : null}
-          <ChevronRight aria-hidden="true" size={12} />
-        </ControlButton>
-        {compact.open && actions ? (
-          <div className="desktop-issue-work-inline-actions">{actions}</div>
-        ) : null}
-        <div
-          id={id}
-          role="region"
-          aria-labelledby={id + '-title'}
-          hidden={!compact.open}
-          data-testid={listTestId}
-          className="desktop-issue-work-panel"
-        >
-          {compact.open ? (
-            <>
-              {children(expanded)}
-              {canExpand ? (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={toggleTestId + '-show-all'}
-                  aria-expanded={expanded}
-                  onClick={() => setExpanded(current => !current)}
-                  className="task-detail-workspace-ghost-action"
-                >
-                  {expanded
-                    ? translate('todo.collapse', '收起')
-                    : translate('todo.view_all_count', '查看全部 {{count}} 个', { count })}
-                </ControlButton>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-      </section>
-    )
-  }
+  if (count === 0 && !actions && !countTestId) return null
 
   return (
-    <section className="task-detail-workspace-section" data-testid={testId}>
-      <div className="task-detail-workspace-section-head">
-        <h3 id={`${id}-title`} className="task-detail-workspace-section-title">
-          {title}
-        </h3>
-        <span className="task-detail-workspace-count" data-testid={countTestId}>
-          {count}
-        </span>
-        <div className="task-detail-workspace-section-actions">
-          {canExpand ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid={toggleTestId}
-              aria-controls={id}
-              aria-expanded={expanded}
-              onClick={() => {
-                if (listRef.current) listRef.current.scrollTop = 0
-                setExpanded(current => !current)
-              }}
-              className="task-detail-workspace-ghost-action"
-            >
-              {expanded
-                ? translate('todo.collapse', '收起')
-                : translate('todo.view_all_count', '查看全部 {{count}} 个', {
-                    count,
-                  })}
-            </ControlButton>
-          ) : null}
-          {actions}
-        </div>
-      </div>
+    <section className="desktop-issue-work-section" data-testid={testId}>
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        className="desktop-issue-work-trigger"
+        id={id + '-title'}
+        data-testid={toggleTestId}
+        aria-controls={id}
+        aria-expanded={compact.open}
+        onClick={compact.toggle}
+      >
+        <strong>{title}</strong>
+        <span data-testid={countTestId}>{countLabel ?? count}</span>
+        {progress ? <ExecutionProgress segments={progress} /> : null}
+        <ChevronRight aria-hidden="true" size={12} />
+      </ControlButton>
+      {compact.open && actions ? (
+        <div className="desktop-issue-work-inline-actions">{actions}</div>
+      ) : null}
       <div
         id={id}
-        ref={listRef}
         role="region"
-        aria-labelledby={`${id}-title`}
-        tabIndex={expanded ? 0 : undefined}
+        aria-labelledby={id + '-title'}
+        hidden={!compact.open}
         data-testid={listTestId}
-        className="task-detail-flat-task-list"
+        className="desktop-issue-work-panel"
       >
-        {children(expanded)}
+        {compact.open ? (
+          <>
+            {children(expanded)}
+            {canExpand ? (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid={toggleTestId + '-show-all'}
+                aria-expanded={expanded}
+                onClick={() => setExpanded(current => !current)}
+                className="task-detail-workspace-ghost-action"
+              >
+                {expanded
+                  ? translate('todo.collapse', '收起')
+                  : translate('todo.view_all_count', '查看全部 {{count}} 个', { count })}
+              </ControlButton>
+            ) : null}
+          </>
+        ) : null}
       </div>
     </section>
   )
@@ -175,7 +128,7 @@ type LinkedEntry =
 
 export function IssueLinkedTasks({
   tasks,
-  childOnly,
+  childProgress,
   compact,
   childItems,
   statusOptions,
@@ -186,15 +139,14 @@ export function IssueLinkedTasks({
   showCurrentTaskOnly,
   linkedTaskAction,
   onCreateTask,
-  createTaskRef,
   createTaskLabel,
   onOpenTaskConversation,
   onOpenChildTask,
   translate,
 }: {
-  childOnly?: boolean
+  childProgress?: Readonly<Record<ProgressSegment['state'], number>>
   tasks: SharedIssueDetailTaskBinding[]
-  compact?: CompactPanel
+  compact: CompactPanel
   childItems: CollaborationIssue[]
   statusOptions: CollaborationStatus[]
   statusDotClasses: Readonly<Record<string, string>>
@@ -204,31 +156,29 @@ export function IssueLinkedTasks({
   showCurrentTaskOnly?: boolean
   linkedTaskAction?: ReactNode
   onCreateTask?: () => void
-  createTaskRef?: Ref<HTMLButtonElement>
   createTaskLabel?: string
   onOpenTaskConversation?: (task: SharedIssueDetailTaskBinding) => void
   onOpenChildTask?: (child: CollaborationIssue) => void
   translate: CollaborationTranslate
 }) {
-  const hasCompactPanel = Boolean(compact)
+  const childOnly = childProgress !== undefined
   const progress = useMemo(() => {
-    if (!hasCompactPanel) return
+    if (childProgress) return childProgress
     const counts = { approval: 0, active: 0, idle: 0, done: 0 }
-    for (const task of tasks) {
-      const status = taskExecutionStates?.[String(task.id)]?.status
-      if (status === 'waiting_approval') counts.approval++
-      else if (status && isExecutionActive(status)) counts.active++
-      else if (status) counts.done++
-      else counts.idle++
-    }
-    for (const child of childItems) {
-      if (child.status === 'completed') counts.done++
-      else if (child.status === 'in_progress' || child.status === 'in_review') counts.active++
-      else counts.idle++
+    if (taskExecutionStates) {
+      for (const task of tasks) {
+        const status = taskExecutionStates[String(task.id)]?.status
+        if (status === 'waiting_approval') counts.approval++
+        else if (status && isExecutionActive(status)) counts.active++
+        else if (status) counts.done++
+        else counts.idle++
+      }
+    } else {
+      counts.idle = tasks.length
     }
     return counts
-  }, [hasCompactPanel, tasks, childItems, taskExecutionStates])
-  const shouldRenderEntries = !compact || compact.open
+  }, [tasks, childProgress, taskExecutionStates])
+  const shouldRenderEntries = compact.open
   const tasksByRecency = useMemo(
     () =>
       shouldRenderEntries
@@ -262,19 +212,15 @@ export function IssueLinkedTasks({
       compact={compact}
       title={
         childOnly
-          ? compact
-            ? translate('todo.sub_issues_short', '子 Issue')
-            : translate('todo.sub_issues', '子 Issue')
-          : compact && !showCurrentTaskOnly
+          ? translate('todo.sub_issues_short', '子事项')
+          : !showCurrentTaskOnly
             ? translate('todo.my_tasks', '我的任务')
-            : showCurrentTaskOnly
-              ? translate('todo.current_running_task')
-              : translate('todo.linked_tasks', '关联任务')
+            : translate('todo.current_running_task')
       }
       count={tasks.length + childItems.length}
-      countLabel={childOnly && progress ? progress.done + '/' + childItems.length : undefined}
+      countLabel={childOnly ? progress.done + '/' + childItems.length : undefined}
       progress={
-        progress && ((childOnly && childItems.length > 0) || tasks.length > 1)
+        (childOnly && childItems.length > 0) || tasks.length > 1
           ? (['approval', 'active', 'idle', 'done'] as const).map(state => ({
               state,
               count: progress[state],
@@ -293,7 +239,6 @@ export function IssueLinkedTasks({
             {onCreateTask ? (
               <ControlButton
                 variant="unstyled"
-                ref={createTaskRef}
                 type="button"
                 data-testid={childOnly ? 'issue-children-add-child' : 'cloud-todo-create-task'}
                 onClick={() => onCreateTask()}
@@ -409,7 +354,7 @@ export function IssueDeliveries({
   translate,
 }: {
   deliveries: SharedIssueDetailDelivery[]
-  compact?: CompactPanel
+  compact: CompactPanel
   getDelivery(id: string): Promise<SharedIssueDetailDeliveryDetail>
   memberName(id: number): string | null
   onOpen(id: string): void
@@ -428,9 +373,8 @@ export function IssueDeliveries({
       {expanded =>
         (expanded ? deliveries : deliveries.slice(0, PREVIEW_LIMIT)).map(delivery => (
           <IssueDeliveryRow
-            key={delivery.id}
+            key={`${delivery.id}:${delivery.version}`}
             delivery={delivery}
-            summaryOnly={Boolean(compact)}
             getDelivery={getDelivery}
             memberName={memberName}
             onOpen={onOpen}

@@ -54,11 +54,9 @@ async function assertAssistantBubble(control, selector) {
     `rgb(${muted.split(/\s+/).join(', ')})`,
     'The assistant bubble uses the muted surface from the selected theme'
   )
-  assert.match(
-    await control.command('getComputedStyleValue', selector, { value: 'max-width' }),
-    /456px/,
-    'The assistant bubble stays within its compact width'
-  )
+  const maxWidth = await control.command('getComputedStyleValue', selector, { value: 'max-width' })
+  assert.match(maxWidth, /88%/, 'The assistant bubble caps at 88% of the thread column')
+  assert.match(maxWidth, /72px/, 'The assistant bubble preserves 72px opposite-edge clearance')
   assert.equal(style.boxShadow, 'none')
   assert.equal(style.borderTopWidth, '0px')
   return style

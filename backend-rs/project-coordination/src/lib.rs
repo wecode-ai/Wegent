@@ -94,6 +94,7 @@ pub trait RunnerCloudModels: Send + Sync {
         user_id: i32,
         model: &serde_json::Value,
         viewer: Option<&wegent_identity::auth::UserRow>,
+        project_model_id: Option<i64>,
     ) -> Result<(), CloudModelDenial>;
 
     /// Check a newly submitted automation against the caller's transaction.

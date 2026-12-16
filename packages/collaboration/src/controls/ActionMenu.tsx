@@ -63,6 +63,7 @@ interface ActionMenuProps {
   disabled?: boolean
   variant?: 'horizontal' | 'vertical'
   density?: ControlDensity
+  unstyledTrigger?: boolean
   triggerClassName?: string
   triggerRef?: Ref<HTMLButtonElement>
   placement?: 'side' | 'bottom-end' | 'top-start' | 'bottom-start' | 'top-end'
@@ -203,6 +204,7 @@ export function ActionMenu({
   disabled = false,
   variant = 'horizontal',
   density = 'compact',
+  unstyledTrigger = false,
   triggerClassName,
   triggerRef,
   placement = 'side',
@@ -234,7 +236,8 @@ export function ActionMenu({
       disabled={disabled}
       onClick={event => event.stopPropagation()}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 rounded-lg px-2 text-text-secondary hover:bg-muted',
+        !unstyledTrigger &&
+          'inline-flex items-center justify-center gap-1.5 rounded-lg px-2 text-text-secondary hover:bg-muted',
         triggerClassName,
         'outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 disabled:cursor-not-allowed disabled:opacity-40',
         triggerLabel ? controlMenuTriggerDensity[density] : controlIconActionDensity[density]

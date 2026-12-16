@@ -681,6 +681,49 @@ async fn verify_native_model_device_binding(
     assert_eq!(spec["model_policy"]["model"], native);
     assert_eq!(moved["assistant"]["definitions"][0]["settings"], settings);
     assert_eq!(read_account(mysql, user).await?, moved);
+    // Kind names match case-insensitively, while role IDs must match exactly.
+    mysql.execute(
+        "UPDATE kinds SET name=UPPER(name) WHERE user_id=? AND namespace=? AND kind IN ('Team','Bot')",
+        (user, NAMESPACE),
+    ).await?;
+    verify_role_references(mysql, user, &moved, &next).await?;
+    // Existing installations can use MySQL 8's default instead of the migration collation.
+    mysql
+        .execute(
+            "ALTER TABLE kinds
+             MODIFY name VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL,
+             MODIFY namespace VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL",
+            (),
+        )
+        .await?;
+    verify_role_references(mysql, user, &moved, &next).await
+}
+
+async fn verify_role_references(
+    mysql: &brz_mysql::MysqlService,
+    user: i64,
+    account: &Value,
+    device: &str,
+) -> anyhow::Result<()> {
+    let name = account["assistant"]["defaultTeamRef"]["name"]
+        .as_str()
+        .unwrap();
+    let team_id: i64 = mysql.fetch_one(
+        "SELECT id FROM kinds WHERE user_id=? AND namespace=? AND kind='Team' AND name=? AND is_active=TRUE",
+        (user, NAMESPACE, name),
+    ).await?;
+    let owner = i32::try_from(user)?;
+    let route = role_device(mysql, user, None).await?.unwrap();
+    assert_eq!(route.execution_device_id.as_deref(), Some(device));
+    mysql
+        .with_transaction(async |tx| {
+            assert!(owns_role_team(tx, owner, "@primary", team_id).await?);
+            assert!(!owns_role_team(tx, owner, "@Primary", team_id).await?);
+            assert!(!owns_role_team(tx, owner + 1, "@primary", team_id).await?);
+            assert!(!owns_role_team(tx, owner, "@primary", team_id + 1).await?);
+            Ok(())
+        })
+        .await?;
     Ok(())
 }
 

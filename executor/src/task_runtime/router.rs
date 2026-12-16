@@ -521,6 +521,14 @@ impl TaskRuntime {
         Ok(matches)
     }
 
+    pub(crate) fn comment_model(
+        &self,
+        task: &LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.local_store.comment_model(task, agent_id)
+    }
+
     pub async fn get_task(
         &self,
         project_id: &str,

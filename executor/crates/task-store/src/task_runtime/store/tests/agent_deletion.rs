@@ -150,3 +150,39 @@ fn project_binding_reuses_source_and_removal_preserves_definition() {
     let foreign = make_local_agent(&store, DEFAULT_WORK_ITEM_PROJECT_ID, "auto");
     assert!(store.bind_chat_agent(&project.id, &foreign.id).is_err());
 }
+
+#[test]
+fn project_leader_requires_active_membership_and_explicit_clear_before_removal() {
+    let (_directory, store, project) = chat_agent_store();
+    let local = make_local_agent(&store, &project.id, "auto");
+    let mut input = default_chat_agent_input();
+    input.name = "lead".into();
+    input.created_by_user_id = Some(project.created_by_user_id);
+    let source = store
+        .create_chat_agent(DEFAULT_WORK_ITEM_PROJECT_ID, input)
+        .unwrap();
+    let update = |data| store.update_project(&project.id, serde_json::from_value(data).unwrap());
+    let select = |version, id: &str| update(json!({"version":version,"leader_agent_id":id}));
+    assert!(select(project.version, &source.id).is_err());
+    let selected = select(project.version, &local.id).unwrap();
+    assert_eq!(selected.metadata["leader_agent_id"], local.id);
+    let edited = update(json!({"version":selected.version,"description":"edited"})).unwrap();
+    assert_eq!(edited.metadata["leader_agent_id"], local.id);
+    assert!(store
+        .delete_chat_agent(&project.id, &local.id, local.version)
+        .is_err());
+    let binding = store.bind_chat_agent(&project.id, &source.id).unwrap();
+    let selected = select(edited.version, &source.id).unwrap();
+    assert!(store
+        .delete_chat_agent(&project.id, &source.id, binding.version)
+        .is_err());
+    let cleared = update(json!({"version":selected.version,"leader_agent_id":null})).unwrap();
+    assert!(cleared.metadata["leader_agent_id"].is_null());
+    store
+        .delete_chat_agent(&project.id, &source.id, binding.version)
+        .unwrap();
+    store
+        .archive_chat_agent(&project.id, &local.id, local.version)
+        .unwrap();
+    assert!(select(cleared.version, &local.id).is_err());
+}

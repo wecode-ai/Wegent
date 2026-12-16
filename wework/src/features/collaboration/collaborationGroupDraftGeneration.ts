@@ -23,20 +23,20 @@ function parseJsonObject(content: string): Record<string, unknown> {
   try {
     return record(JSON.parse(content.trim()))
   } catch {
-    throw new Error('AI 返回了无效的协作小组结构化结果')
+    throw new Error('AI 返回了无效的团队结构化结果')
   }
 }
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('AI 返回的协作小组方案格式不正确')
+    throw new Error('AI 返回的团队方案格式不正确')
   }
   return value as Record<string, unknown>
 }
 
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
-    throw new Error(`AI 返回的协作小组方案缺少${field}`)
+    throw new Error(`AI 返回的团队方案缺少${field}`)
   }
   return value.trim()
 }
@@ -85,7 +85,7 @@ function parseGenerationEvent(
       name: requiredString(event.name, '流程名称'),
     }
   }
-  throw new Error(`AI 返回了未知的协作小组事件：${type}`)
+  throw new Error(`AI 返回了未知的团队事件：${type}`)
 }
 
 function allowedParticipantKeys(input: ProjectCreateCollaborationGroupDraftInput): Set<string> {
@@ -138,7 +138,7 @@ function createGenerationEventStreamParser(
           try {
             pendingString = JSON.parse(buffer.slice(stringStart, cursor + 1))
           } catch {
-            parseError = new Error('AI 返回了无效的协作小组结构化结果')
+            parseError = new Error('AI 返回了无效的团队结构化结果')
           }
         }
         cursor += 1
@@ -182,7 +182,7 @@ function createGenerationEventStreamParser(
           containers.length === 3 &&
           containers[2] === 'object'
         if (containers.pop() !== 'object') {
-          parseError = new Error('AI 返回了无效的协作小组结构化结果')
+          parseError = new Error('AI 返回了无效的团队结构化结果')
           continue
         }
         if (completesEvent) {
@@ -210,7 +210,7 @@ function createGenerationEventStreamParser(
           containers[0] === 'object' &&
           containers[1] === 'array'
         if (containers.pop() !== 'array') {
-          parseError = new Error('AI 返回了无效的协作小组结构化结果')
+          parseError = new Error('AI 返回了无效的团队结构化结果')
           continue
         }
         if (closesEventsArray) eventsArrayActive = false
@@ -247,7 +247,7 @@ function parseGenerationResponse(
   const response = parseJsonObject(content)
   const rawEvents = Array.isArray(response.events) ? response.events : null
   if (!rawEvents) {
-    throw new Error('AI 返回的协作小组结果缺少事件列表')
+    throw new Error('AI 返回的团队结果缺少事件列表')
   }
   const allowed = allowedParticipantKeys(input)
   return rawEvents.map(event => parseGenerationEvent(event, allowed))
@@ -362,7 +362,7 @@ export function parseCollaborationGroupDraft(
     selectedParticipants.find(participant => participant.kind === 'agent') ??
     selectedParticipants[0]
   if (!fallbackLeader) {
-    throw new Error('当前项目没有可加入协作小组的成员')
+    throw new Error('当前项目没有可加入团队的成员')
   }
   const leaderIdentity =
     requestedLeader?.type === 'participant_started'
@@ -398,8 +398,7 @@ export function parseCollaborationGroupDraft(
   const group = events.find(event => event.type === 'group')
   const principles = events.filter(event => event.type === 'principle').map(event => event.text)
   return {
-    name:
-      (group?.type === 'group' ? group.name : '') || `${input.projectName || '未命名项目'}协作小组`,
+    name: (group?.type === 'group' ? group.name : '') || `${input.projectName || '未命名项目'}团队`,
     description: input.projectDescription,
     instructions: principles.join('\n'),
     leader,
@@ -442,7 +441,7 @@ export async function generateCollaborationGroupDraft(options: {
   ]
   const eventParser = createGenerationEventStreamParser(input, options.onEvent)
   const prompt = [
-    '你是项目协作架构师。请为以下新项目生成一个可直接执行的协作小组分工。',
+    '你是项目协作架构师。请为以下新项目生成一个可直接执行的团队分工。',
     '输出必须严格匹配系统提供的 JSON Schema，只输出一个 JSON 对象，禁止输出 Markdown、说明文字或思考过程。',
     '顶层对象只包含 events。events 严格按以下顺序排列：group；每个成员依次输出 participant_started 和多个 participant_responsibility；2 到 3 个 principle；2 到 4 个 stage。',
     'participant_started 结构：{"type":"participant_started","kind":"human|agent","id":"string","leader":true|false}。',
@@ -467,7 +466,7 @@ export async function generateCollaborationGroupDraft(options: {
     `协作者：${JSON.stringify(collaborators)}`,
   ].join('\n')
   const content = await options.textGenerationApi.generateText({
-    title: '生成项目协作小组分工',
+    title: '生成项目团队分工',
     prompt,
     modelId: input.modelSelection.modelName,
     modelType: input.modelSelection.modelType,

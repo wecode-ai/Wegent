@@ -63,6 +63,17 @@ describe('device identity resolution', () => {
       'local-identity': 'Studio Mac',
       'app-identity': 'Studio Mac',
     })
+    const namedLocal = { ...local, name: 'Office laptop' }
+    expect(getIssueExecutionDeviceNames([namedLocal], runtimeWork, 'This computer')).toMatchObject({
+      'local-identity': 'Office laptop',
+    })
+    expect(
+      getWorkbenchDeviceDisplayName(
+        { ...registeredLocal[0], name: namedLocal.name },
+        null,
+        'This computer'
+      )
+    ).toBe('Studio Mac')
     expect(
       getWorkbenchDeviceDisplayName(device({ name: 'Local Executor' }), 'remote', 'This computer')
     ).toBe('Local Executor')

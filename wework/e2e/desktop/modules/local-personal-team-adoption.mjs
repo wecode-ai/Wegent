@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { disconnectDesktopCloud } from './desktop-cloud-login.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
-import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  returnFromProjectTeams,
+  selectCollaborationProjectView,
+} from './collaboration-project-navigation.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const privateSkill = 'personal-release-approval'
@@ -96,7 +100,7 @@ export async function verifyLocalPersonalTeamAdoption(
     return item.metadata.collaboration_groups.filter(group => group.name === source.name)
   }
   await selectCollaborationProjectView(control, content, 'manage')
-  await click('collaboration-project-settings-groups')
+  await openProjectTeamRoles(control, content, uiTimeoutMs)
   let group
   for (let attempt = 0; attempt < (pipeline ? 1 : 2); attempt++) {
     await click('project-personal-team-open')
@@ -120,7 +124,8 @@ export async function verifyLocalPersonalTeamAdoption(
     if (group) assert.deepEqual(groups[0], group, 'Repeated adoption changed the project group')
     group = groups[0]
   }
-  await assignIssue(title, source.name, '请核验项目交付并回复签收编号。')
+  await returnFromProjectTeams(control, content, 'board', uiTimeoutMs)
+  await assignIssue(title, group.id, '请核验项目交付并回复签收编号。')
   await captureScreenshot(control, `${prefix}-09-adopted-group-assignee.png`, content)
   let beforeSignoff
   if (pipeline) {

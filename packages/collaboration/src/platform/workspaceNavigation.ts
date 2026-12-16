@@ -7,6 +7,19 @@ import type {
   CollaborationWorkspaceNavigationContext,
 } from '../types'
 
+import type { CollaborationPlatformHostAdapter, CollaborationPlatformLocation } from './types'
+
+export function navigateWithin(
+  host: CollaborationPlatformHostAdapter,
+  patch: Partial<CollaborationPlatformLocation>
+) {
+  const location = { ...host.location, ...patch }
+  if (patch.projectView && patch.projectView !== 'manage') {
+    location.projectSettingsSection = null
+  }
+  host.navigate(location)
+}
+
 type NavigationWorkspace = {
   workspace: CollaborationWorkspace | CollaborationWorkspaceNavigationContext
   canOpen: boolean

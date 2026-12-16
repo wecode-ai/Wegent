@@ -62,6 +62,7 @@ pub(super) fn map_chat_agent(row: LoopItem) -> ChatAgent {
                     .unwrap_or_default()
             }),
         capability_description: text("capability_description", ""),
+        category: text("category", "other"),
         capability_mode: metadata
             .get("capability_mode")
             .and_then(Value::as_str)

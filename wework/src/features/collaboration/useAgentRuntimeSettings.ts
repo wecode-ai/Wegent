@@ -34,6 +34,7 @@ export function useAgentRuntimeSettings(routing: ReturnType<typeof useAgentRouti
         : modelName
   const error =
     routing.error ||
+    (!routing.valid && routing.cloudError) ||
     (!routing.activated
       ? null
       : !routing.environmentLoading &&

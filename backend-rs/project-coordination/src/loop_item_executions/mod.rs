@@ -5,6 +5,7 @@
 //! Execution endpoints: the retired claim compatibility route, the
 //! Executor round-barrier human status read, and the project execution queue.
 
+pub mod agent_offer;
 mod comment_authority;
 pub use comment_authority::CommentExecution;
 mod executions;
@@ -19,6 +20,6 @@ pub(crate) use statuses::assignment_progress;
 pub use statuses::manager_round_outcomes;
 mod transaction_view;
 pub use transaction_view::TransactionView;
-mod revocation;
+pub(crate) mod revocation;
 pub use revocation::{CancellationPublication, ExecutionCancellations};
 pub(crate) use revocation::{PendingCancellations, revoke_unauthorized_project_work};

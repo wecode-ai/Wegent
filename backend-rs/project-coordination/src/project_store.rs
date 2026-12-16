@@ -143,6 +143,15 @@ impl InsertColumns {
         Ok(Self(columns))
     }
 
+    pub async fn insert(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        kind: &str,
+        values: Value,
+    ) -> MysqlResult<String> {
+        insert_with_conflict_clause(tx, &self.0, kind, values, "").await
+    }
+
     pub async fn insert_once(
         &self,
         tx: &mut impl MysqlTransaction,
@@ -188,8 +197,10 @@ pub async fn insert(
     kind: &str,
     values: Value,
 ) -> MysqlResult<String> {
-    let columns = InsertColumns::load(tx).await?;
-    insert_with_conflict_clause(tx, &columns.0, kind, values, "").await
+    InsertColumns::load(tx)
+        .await?
+        .insert(tx, kind, values)
+        .await
 }
 
 pub async fn insert_once(

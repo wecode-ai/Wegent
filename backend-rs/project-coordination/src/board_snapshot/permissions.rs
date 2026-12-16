@@ -54,6 +54,24 @@ pub async fn team_grant<M: Mysql>(
     mysql.fetch_optional(sql, ()).await
 }
 
+/// Project-only grants must never be satisfied by a workspace or legacy binding.
+pub(crate) const PROJECT_TEAM_GRANT: &str =
+    "SELECT resource_members.status AS resource_members_status,
+    resource_members.role AS resource_members_role FROM resource_members
+    WHERE resource_type='Team' AND resource_id=? AND entity_type='project' AND entity_id=?
+    AND CAST(resource_type AS BINARY)='Team' AND CAST(entity_type AS BINARY)='project'
+    AND CAST(entity_id AS BINARY)=? LIMIT 1";
+
+pub(crate) async fn project_team_grant(
+    mysql: &impl Mysql,
+    team: i64,
+    project: &str,
+) -> MysqlResult<Option<MembershipRow>> {
+    mysql
+        .fetch_optional(PROJECT_TEAM_GRANT, (team, project, project))
+        .await
+}
+
 /// The legacy-binding scan in `require_project_team` when no `Team` grant
 /// exists: every active chat agent of the project bound to the team.
 pub async fn team_bound_agents<M: Mysql>(
@@ -85,7 +103,7 @@ pub async fn team_binding_exists<M: Mysql>(
     let sql = format!(
         "SELECT loop_items.id AS loop_items_id \n\
          FROM loop_items \n\
-         WHERE loop_items.cloud_project_id = '{project_id}' AND loop_items.status = 'active' AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND CAST(CASE JSON_EXTRACT(loop_items.metadata, '$.\"wegent_team_id\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\"wegent_team_id\"')) END AS SIGNED INTEGER) = {team_id} AND loop_items.resource_type IN ('chat_agent') \n LIMIT 1"
+         WHERE loop_items.cloud_project_id = '{project_id}' AND loop_items.status = 'active' AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND CAST(CASE JSON_EXTRACT(loop_items.metadata, '$.\"wegent_team_id\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\"wegent_team_id\"')) END AS SIGNED INTEGER) = {team_id} AND NOT (JSON_EXTRACT(loop_items.metadata,'$.authorization_version') <=> 3) AND loop_items.resource_type IN ('chat_agent') \n LIMIT 1"
     );
     let row: Option<IdRow> = mysql.fetch_optional(sql, ()).await?;
     Ok(row.is_some())

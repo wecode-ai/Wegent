@@ -137,7 +137,7 @@ async function createTask(control, label, timeoutMs, executionMode = 'current_wo
 async function addAgent(control, timeoutMs) {
   await selectCollaborationProjectView(control, CONTENT, 'manage')
 
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(control, scoped('[data-testid="project-agent-add"]'), timeoutMs)
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
     value: MARKER,

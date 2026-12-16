@@ -23,12 +23,19 @@ import { selectE2EModel } from '../modules/shared.mjs'
 import {
   openDirectProjectCreation,
   openProjectAgentCreator,
-  selectCloudAgentModel,
   selectCollaborationDomain,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import {
+  checkCloudDefinition,
+  openSavedCloudDefinition,
+  saveCloudAgentEdit,
+  selectCloudAgentModel,
+} from '../modules/workspace-agent-setup.mjs'
+import {
   collaborationProjectViewSelector,
+  returnFromProjectTeams,
+  openProjectTeamRoles,
   selectCollaborationProjectView,
 } from '../modules/collaboration-project-navigation.mjs'
 
@@ -250,7 +257,7 @@ async function createAgent(
     'wework-agent-resource-creator'
   )
   await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
-  await selectCloudAgentModel(control, request, MODEL, uiTimeoutMs, environmentId)
+  await checkCloudDefinition(control, uiTimeoutMs)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', { value: prompt })
   await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
     timeoutMs: uiTimeoutMs,
@@ -261,15 +268,14 @@ async function createAgent(
     `端上创建智能体 ${name} 未持久化`,
     uiTimeoutMs
   )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
-    timeoutMs: uiTimeoutMs,
-  })
+  await openSavedCloudDefinition(control, request, CONTENT, agent, uiTimeoutMs)
+  await selectCloudAgentModel(control, request, MODEL, uiTimeoutMs, environmentId)
+  await saveCloudAgentEdit(control, uiTimeoutMs)
   return agent
 }
 
 async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('fill', scoped('[data-testid="collaboration-group-name"]'), {
     value: GROUP,
@@ -337,7 +343,7 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
 }
 
 async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await returnFromProjectTeams(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: ISSUE })
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
@@ -361,7 +367,7 @@ async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
     control,
     'body',
     'cloud-todo-detail-assignee-option-group:',
-    GROUP,
+    LEADER,
     uiTimeoutMs
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
@@ -670,7 +676,7 @@ export function createDesktopScenario({
 
       await control.command(
         'click',
-        scoped('[data-testid="collaboration-project-settings-agents"]')
+        scoped('[data-testid="collaboration-project-settings-members"]')
       )
       await createAgent(
         control,
@@ -688,6 +694,17 @@ export function createDesktopScenario({
         MEMBER,
         `${MARKER}。你只完成负责人分配的 AI 子任务。`,
         uiTimeoutMs
+      )
+      // A tree root runs a manager task. Direct handoffs need the original
+      // execution's own remote task, with no manager or member indirection.
+      const handoffAgent = await createAgent(
+        control,
+        request,
+        project.id,
+        `远端交接执行者-${process.pid}`,
+        '确认发布范围，收到人工答复后在原会话继续。',
+        uiTimeoutMs,
+        remoteDevice.id
       )
       await createGroup(control, request, project.id, owner.id, uiTimeoutMs)
       rootIssue = await createAndAssignIssue(control, request, project.id, uiTimeoutMs)
@@ -1105,7 +1122,7 @@ export function createDesktopScenario({
         try {
           await handoff.verify(control, {
             project,
-            leader: LEADER,
+            agent: handoffAgent,
             ownerId: owner.id,
             readThread: taskId =>
               rpc('runtime.tasks.transcript', { taskId }, REMOTE_DOCKER_DEVICE_ID),

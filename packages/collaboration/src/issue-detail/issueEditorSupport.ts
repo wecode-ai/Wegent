@@ -348,7 +348,6 @@ export type TodoEditorProps = {
   onClose: () => void
   onEscape?: () => void
   presentation?: 'modal' | 'workspace-panel' | 'embedded'
-  desktopIssueLayout?: boolean
   workspacePanelFill?: boolean
   readFirst?: boolean
   showPanelControls?: boolean
@@ -393,6 +392,7 @@ export type TodoEditorProps = {
   deleteLabel?: string
   selectedTaskId?: string | null
   linkedTaskAction?: (tasks: SharedIssueDetailTaskBinding[]) => ReactNode
+  createTaskLabel?: string
   onCreateTask?: () => void
   hasTaskApproval?: (task: SharedIssueDetailTaskBinding) => boolean
   renderTaskApprovalAction?: (task: SharedIssueDetailTaskBinding, openTask?: () => void) => ReactNode

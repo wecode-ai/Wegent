@@ -102,7 +102,7 @@ it.each(['result', 'failure', 'result-back', 'failure-back', 'result-unfocused-c
     await click('collaboration-project-create-collaborator-tab-agents')
     await click('collaboration-project-create-agent-one')
     await click('collaboration-project-create-add-collaborator')
-    await click('collaboration-project-create-collaborator-tab-groups')
+    await click('collaboration-project-create-collaborator-tab-agents')
     await click('collaboration-project-create-new-group')
     const editor = get('collaboration-project-create-generation-instructions')
     expect(document.activeElement).toBe(editor)

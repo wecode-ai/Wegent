@@ -47,6 +47,19 @@ export function canAssignCollaborationIssue(
   return canModifyIssues(resolveProjectRole(project));
 }
 
+/** The project roster and the issue composer must agree on assignment eligibility. */
+export function canDelegateIssueInProject(
+  project: Partial<ProjectRoleSource> & { task_provider?: string },
+): boolean {
+  return (
+    (project.task_provider === "local" || project.task_provider === "backend") &&
+    canAssignCollaborationIssue({
+      project_store: project.project_store ?? "backend",
+      access_role: project.access_role,
+    })
+  );
+}
+
 export function canStartWorkOnCollaborationIssue(
   issue: Pick<CollaborationIssue, "can_view_detail">,
 ): boolean {
