@@ -1,6 +1,6 @@
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { getNativeFilePath } from '@/desktop/nativeFilePaths'
-import { useCallback, useId, useState, useSyncExternalStore } from 'react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
 import {
@@ -12,6 +12,7 @@ import {
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import { useTranslation } from '@/hooks/useTranslation'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   admitSequence,
@@ -195,6 +196,13 @@ export function useComposerMessageSequence({
       })
     },
     [admissionScope, setDraft]
+  )
+  const openSequence = useStableEvent(toggle, readSequenceDraft)
+  const selectGroup = useStableEvent(onSelectGroup, readSequenceDraft)
+  const hasDraft = Boolean(visible?.steps.length)
+  const menu = useMemo(
+    () => ({ hasDraft, onOpen: openSequence, onSelectGroup: selectGroup }),
+    [hasDraft, openSequence, selectGroup]
   )
   if (!target) return null
   const { scope, draftOwner } = target
@@ -442,9 +450,7 @@ export function useComposerMessageSequence({
       </Button>
     ) : null
   return {
-    menu: busy
-      ? undefined
-      : { hasDraft: Boolean(visible?.steps.length), onOpen: toggle, onSelectGroup },
+    menu: busy ? undefined : menu,
     panel,
     pending,
     cancelFailedAdmission,
