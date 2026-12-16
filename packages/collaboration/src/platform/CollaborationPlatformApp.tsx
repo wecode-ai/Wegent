@@ -471,7 +471,6 @@ function CollaborationPlatformAppContent({
     if (
       selectedProject?.project_store === 'backend' &&
       host.renderProjectWorkbench &&
-      host.location.projectView !== 'manage' &&
       !renderProject &&
       !isIssuePage &&
       !invitedRouteMatches

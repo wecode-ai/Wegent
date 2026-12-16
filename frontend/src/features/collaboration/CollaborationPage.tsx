@@ -606,30 +606,28 @@ export function CollaborationPage({
       } satisfies CollaborationPlatformLocation,
       navigate(nextLocation) {
         leaveWorkbench(projectId ?? undefined, () => {
-          const updatesCurrentIssueDrawer =
+          const sameProject =
             Boolean(projectId) &&
             nextLocation.platformView === 'spaces' &&
             nextLocation.workspaceId === workspaceId &&
-            nextLocation.projectId === projectId &&
+            nextLocation.projectId === projectId
+          const updatesCurrentIssueDrawer =
+            sameProject &&
             nextLocation.projectView === projectView &&
             nextLocation.issueId !== issueId
-          // Issue routes retain the board override only when it was in the source URL.
-          const explicitBoard = updatesCurrentIssueDrawer
+          const boardRequested = updatesCurrentIssueDrawer
             ? searchParams.get('view') === 'board'
-            : nextLocation.explicitBoard && !(workbenchClient && isBoardDefault(workbenchClient))
-          const nextPath = collaborationLocationPath({ ...nextLocation, explicitBoard })
+            : nextLocation.explicitBoard
+          const nextPath = collaborationLocationPath({
+            ...nextLocation,
+            explicitBoard: boardRequested && !(workbenchClient && isBoardDefault(workbenchClient)),
+          })
           if (updatesCurrentIssueDrawer) {
             window.history.pushState(null, '', nextPath)
             return
           }
           // Settings sections share a mounted page; a delayed route focus must not close its pickers.
-          if (
-            projectId &&
-            nextLocation.workspaceId === workspaceId &&
-            nextLocation.projectId === projectId &&
-            projectView === 'manage' &&
-            nextLocation.projectView === 'manage'
-          ) {
+          if (sameProject && projectView === 'manage' && nextLocation.projectView === 'manage') {
             router.push(nextPath, { scroll: false })
             return
           }

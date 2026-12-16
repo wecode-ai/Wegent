@@ -38,7 +38,7 @@ function SwitcherList({
 }: Pick<ProjectWorkbenchHostProps, 'client' | 'locale' | 'nativeViews' | 'currentView'> & {
   selected?: string
   onSelect(view: string, native: boolean): void
-  onManage?: () => void
+  onManage(): void
 }) {
   const registry = useRegistry(client, 'switcher')
   const labels = messages(locale)
@@ -87,7 +87,7 @@ function SwitcherList({
         </Button>
       )}
       <PageControls registry={registry} labels={labels} list="installations" />
-      {onManage && (
+      {registry.state?.canManage && (
         <div className="mt-1 border-t border-border pt-1">
           <Button
             variant="ghost"
@@ -188,14 +188,10 @@ export function ProjectWorkbenchHost(props: ProjectWorkbenchHostProps) {
               currentView={view?.id}
               selected={target ?? undefined}
               onSelect={navigate}
-              onManage={
-                state?.canManage
-                  ? () => {
-                      setSwitching(false)
-                      leaveWorkbench(client.projectId, props.onManage)
-                    }
-                  : undefined
-              }
+              onManage={() => {
+                setSwitching(false)
+                leaveWorkbench(client.projectId, props.onManage)
+              }}
             />
           )}
         </PopoverContent>

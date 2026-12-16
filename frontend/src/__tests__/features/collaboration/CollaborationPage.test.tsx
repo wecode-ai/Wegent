@@ -15,6 +15,7 @@ import {
   templateIdentity,
 } from '@wegent/collaboration/templates'
 
+import { isBoardDefault } from '@wegent/collaboration/project-workbench'
 import { CollaborationPage } from '@/features/collaboration/CollaborationPage'
 import {
   collaborationLocationPath,
@@ -56,6 +57,11 @@ let mockTemplateStore: CollaborationTemplateStore | null = null
 let mockUserLoading = false
 jest.mock('@/features/resource-library/useCollaborationTemplates', () => ({
   useCollaborationTemplates: () => mockTemplateStore,
+}))
+
+jest.mock('@wegent/collaboration/project-workbench', () => ({
+  ...jest.requireActual('@wegent/collaboration/project-workbench'),
+  isBoardDefault: jest.fn(),
 }))
 
 jest.mock('next/navigation', () => ({
@@ -422,23 +428,32 @@ describe('CollaborationPage platform routing', () => {
     expect(mockReplace).not.toHaveBeenCalled()
   })
 
-  it.each(['', '?view=board'])('preserves the board URL %s through an Issue drawer', query => {
-    const projectPath = '/collaboration/workspaces/workspace%201/projects/project%201'
-    mockPathname = projectPath
-    mockSearchParams = new URLSearchParams(query)
-    const pushState = jest.spyOn(window.history, 'pushState').mockImplementation(() => undefined)
-    const { rerender } = render(<CollaborationPage />)
+  it.each([
+    ['', true, ''],
+    ['?view=board', true, ''],
+    ['?view=board', false, '?view=board'],
+  ] as const)(
+    'normalizes Issue navigation from %s when board default is %s',
+    (query, boardDefault, expected) => {
+      jest.mocked(isBoardDefault).mockReturnValue(boardDefault)
+      const projectPath = '/collaboration/workspaces/workspace%201/projects/project%201'
+      mockPathname = projectPath
+      mockSearchParams = new URLSearchParams(query)
+      const pushState = jest.spyOn(window.history, 'pushState').mockImplementation(() => undefined)
+      const { rerender } = render(<CollaborationPage />)
 
-    capturedHost?.navigate({ ...capturedHost.location, issueId: 'issue 1' })
-    mockPathname = projectPath + '/issues/issue%201'
-    expect(pushState).toHaveBeenCalledWith(null, '', mockPathname + query)
+      capturedHost?.navigate({ ...capturedHost.location, issueId: 'issue 1' })
+      mockPathname = projectPath + '/issues/issue%201'
+      expect(pushState).toHaveBeenCalledWith(null, '', mockPathname + expected)
 
-    rerender(<CollaborationPage />)
-    capturedHost?.navigate({ ...capturedHost.location, issueId: null, explicitBoard: true })
-    expect(pushState).toHaveBeenLastCalledWith(null, '', projectPath + query)
-    expect(mockPush).not.toHaveBeenCalled()
-    pushState.mockRestore()
-  })
+      rerender(<CollaborationPage />)
+      capturedHost?.navigate({ ...capturedHost.location, issueId: null, explicitBoard: true })
+      expect(pushState).toHaveBeenLastCalledWith(null, '', projectPath + expected)
+      expect(mockPush).not.toHaveBeenCalled()
+      pushState.mockRestore()
+      jest.mocked(isBoardDefault).mockReset()
+    }
+  )
 
   it.each(['manage', 'files', 'calendar', 'gantt', 'automation', 'unknown'] as const)(
     'redirects a legacy Project %s URL into the canonical shared Workspace route',

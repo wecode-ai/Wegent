@@ -103,7 +103,8 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
           action.type === 'replace-project' &&
           state !== previous &&
           (previous.project?.id !== action.project.id ||
-            previous.project.version !== action.project.version) &&
+            previous.project.version !== action.project.version ||
+            previous.project.access_role !== action.project.access_role) &&
           action.project.id === observation.location.projectId
         ) {
           observation.onProjectChange?.(action.project)

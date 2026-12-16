@@ -399,7 +399,10 @@ describe('useCollaborationWorkspaceController location effects', () => {
     const settings = RenderControllerFixture(api, location, false, cached, true, next => {
       cached = next
     })
-    const updated = { ...projectA, version: 3, tags: ['managed'] }
+    const managed = { ...projectA, version: 3, tags: ['managed'], access_role: 'Maintainer' as const }
+    settings.commands.replaceProject(managed)
+    // A membership change need not bump the project version.
+    const updated = { ...managed, access_role: 'Viewer' as const }
     settings.commands.replaceProject(updated)
     settings.commands.replaceProject({ ...projectA, version: 2 })
     hookRuntime.reset()

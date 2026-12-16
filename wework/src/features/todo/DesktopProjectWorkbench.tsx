@@ -177,10 +177,6 @@ function CloudWorkbench(
       }
     : undefined
 
-  if (location.projectView === 'manage') {
-    return <WeworkSharedProject {...props} workbenchSettings={settings} />
-  }
-
   return (
     <IssueWorkbenchScope
       value={{
