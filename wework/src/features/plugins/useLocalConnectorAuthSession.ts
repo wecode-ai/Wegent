@@ -72,6 +72,7 @@ export function useLocalConnectorAuthSession({
   const pluginRoot = target.pluginRoot ?? null
   const instance = target.instance ?? undefined
   const purpose = target.purpose
+  const preferLocalLogin = target.preferLocalLogin
   const actionScope = target.actionScope
   const accountId = target.accountId
   const connectionId = target.connectionId
@@ -87,6 +88,7 @@ export function useLocalConnectorAuthSession({
           marketplaceId,
           ...(pluginRoot ? { pluginRoot } : {}),
           ...(purpose ? { purpose } : {}),
+          ...(preferLocalLogin ? { preferLocalLogin } : {}),
           ...(actionScope ? { actionScope } : {}),
           ...(accountId !== undefined ? { accountId } : {}),
           ...(connectionId !== undefined ? { connectionId } : {}),
@@ -102,6 +104,7 @@ export function useLocalConnectorAuthSession({
       marketplaceId,
       pluginRoot,
       purpose,
+      preferLocalLogin,
       actionScope,
       accountId,
       connectionId,

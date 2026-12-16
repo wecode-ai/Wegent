@@ -232,7 +232,7 @@ class OwnedProcessExitTimeoutError extends Error {}
 export async function stopOwnedProcessTree(
   child,
   snapshot,
-  { readIdentity = readNativeProcessIdentity, isGroupAlive = processGroupIsAlive } = {}
+  { readIdentity = readNativeProcessIdentity, isGroupAlive = processGroupIsAlive, requestQuit } = {}
 ) {
   // Validate once, before shutdown can orphan descendants or age the snapshot.
   const targets = ownedProcessIdentities(child, snapshot)
@@ -265,6 +265,8 @@ export async function stopOwnedProcessTree(
       errors.push(error)
     }
   }
+  // Host shutdown can take the entire snapshot lifetime. Pin ownership before requesting Quit.
+  await requestQuit?.()
   try {
     signalSurvivors('SIGTERM', [targets[0]])
     try {

@@ -144,6 +144,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
         if (location.issueId) {
           const issue = await currentCommands.loadSelectedIssue(location.issueId)
           if (!isCurrent()) return
+          if (state.selectedIssueLoad?.status === 'unavailable') return
           if (issue?.invited_only) {
             state = { ...state, loading: false }
             listeners.forEach(listener => listener())
@@ -205,11 +206,14 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
           startLocation()
         }
         const interval = observation.pollIntervalMs ?? 15_000
+        const issueOnly = state.selectedIssue?.invited_only ||
+          (route.issueId && state.selectedIssueLoad?.issueId === route.issueId &&
+            state.selectedIssueLoad.status !== 'failed')
         const nextPollKeys = [
           route.projectId,
           route.view !== 'manage',
           interval,
-          state.selectedIssue?.invited_only,
+          issueOnly,
         ]
         if (changed(pollKeys, nextPollKeys)) {
           pollKeys = nextPollKeys
@@ -219,7 +223,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
             route.projectId &&
             route.view !== 'manage' &&
             interval > 0 &&
-            !state.selectedIssue?.invited_only
+            !issueOnly
           ) {
             const projectId = route.projectId
             const currentCommands = commands

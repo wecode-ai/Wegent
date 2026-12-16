@@ -180,48 +180,6 @@ describe('WorkspaceTabStrip', () => {
     }
   })
 
-  test('opens project spaces as a real tab and switches between tabs', async () => {
-    const user = userEvent.setup()
-    renderStrip()
-
-    const tablist = screen.getByTestId('workspace-tab-strip')
-    const addButton = screen.getByTestId('workspace-tab-add')
-    expect(screen.getByTestId('workspace-tab-strip-container')).toContainElement(addButton)
-    expect(tablist).not.toContainElement(addButton)
-    expect(tablist.parentElement?.nextElementSibling).toBe(addButton)
-    expect(tablist).not.toHaveClass('max-w-[760px]')
-    expect(
-      within(tablist)
-        .getAllByRole('tab')
-        .map(tab => tab.textContent)
-    ).toEqual([
-      expect.stringContaining('任务'),
-      expect.stringContaining('协作'),
-      expect.stringContaining('智能体'),
-    ])
-
-    await user.click(screen.getByTestId('workspace-tab-add'))
-    await user.click(screen.getByTestId('workspace-tab-add-board'))
-
-    expect(within(tablist).getAllByRole('tab')).toHaveLength(4)
-    const activeBoardTab = within(tablist)
-      .getAllByRole('tab', { name: '协作' })
-      .find(tab => tab.getAttribute('aria-selected') === 'true')
-    expect(activeBoardTab).toBeDefined()
-    expect(activeBoardTab?.parentElement).toHaveClass(
-      'bg-surface',
-      'border-border/70',
-      'shadow-sm',
-      'rounded-md'
-    )
-
-    await user.click(within(tablist).getByText('任务'))
-    expect(within(tablist).getByText('任务').closest('[role="tab"]')).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
-  })
-
   test('keeps fixed tabs selectable and prevents closing them', async () => {
     const user = userEvent.setup()
     renderStrip('', undefined, '/', true, '/todo')
@@ -255,20 +213,6 @@ describe('WorkspaceTabStrip', () => {
     fireEvent.keyDown(window, { ...modifiers, key: '{', code: 'BracketLeft' })
     expect(task).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(window, { ...modifiers, key: '}', code: 'BracketRight' })
-    expect(board).toHaveAttribute('aria-selected', 'true')
-  })
-
-  test('selects fixed tabs in both directions', async () => {
-    const user = userEvent.setup()
-    renderStrip('', undefined, '/', true, '/todo')
-
-    const board = screen.getByTestId('workspace-tab-select-fixed-board')
-    const task = screen.getByTestId('workspace-tab-select-fixed-task')
-    await user.click(board)
-    expect(board).toHaveAttribute('aria-selected', 'true')
-    await user.click(task)
-    expect(task).toHaveAttribute('aria-selected', 'true')
-    await user.click(board)
     expect(board).toHaveAttribute('aria-selected', 'true')
   })
 

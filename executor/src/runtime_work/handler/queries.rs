@@ -79,7 +79,13 @@ impl RuntimeWorkRpcHandler {
                 "error": "Task not found on the owning Runtime",
             }));
         };
-        log_runtime_archive_link("runtime task get resolved link", &link, false);
+        let include_permissions = payload["includeTaskPermissions"] != false;
+        let operation = if include_permissions {
+            "runtime task get resolved link"
+        } else {
+            "runtime task notification resolved link"
+        };
+        log_runtime_archive_link(operation, &link, false);
         if link.status == "archived" {
             return Ok(json!({
                 "success": false,
@@ -105,7 +111,9 @@ impl RuntimeWorkRpcHandler {
         let active_provider = super::conversation_provider::active_provider(&link);
         let last_turn_id = crate::runtime_work::lifecycle::native_execution_state(&link)
             .and_then(|state| state.latest_turn_id);
-        let issue_permissions = self.owner_issue_permissions(&link);
+        let issue_permissions = include_permissions
+            .then(|| self.owner_issue_permissions(&link))
+            .flatten();
         let mut task = crate::runtime_work::response::local_task_json(link);
         if let Some(handle) = task["runtimeHandle"].as_object_mut() {
             handle.retain(|key, _| {
@@ -125,8 +133,8 @@ impl RuntimeWorkRpcHandler {
                         | "connectionEventSubscriptions"
                         | "startupFailure"
                         | "standInIdentityHistorical"
-                        | super::stand_in_task_permissions::TASK_PERMISSIONS
-                )
+                ) || (include_permissions
+                    && key == super::stand_in_task_permissions::TASK_PERMISSIONS)
             });
             if let Some(permissions) = issue_permissions {
                 handle.insert(

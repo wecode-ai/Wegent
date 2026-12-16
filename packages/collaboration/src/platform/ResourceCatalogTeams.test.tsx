@@ -342,6 +342,55 @@ it('uses scoped project IDs and never grants access to a workspace with the same
   expect(addAgent).not.toHaveBeenCalled()
 })
 
+it('keeps the newly created project lead when multiple local agents lack a team ID', async () => {
+  const createCollaborationGroup = vi.fn(
+    async (_id: string, data: Partial<CollaborationGroup>) => ({
+      ...group,
+      ...data,
+      owner_type: 'project',
+    })
+  )
+  const api = {
+    projects: { listCollaborationGroups: async () => [], createCollaborationGroup },
+    members: { list: async () => [] },
+  } as unknown as SharedWorkspaceApi
+  const project = {
+    id: workspace.id,
+    agentId: 'new-lead',
+    agents: [
+      { id: 'helper', name: 'Helper', status: 'active' },
+      { id: 'new-lead', name: 'Lead', status: 'active' },
+    ],
+    refresh: vi.fn(async () => {}),
+  }
+  await act(async () =>
+    root.render(
+      <AgentTeamPanel
+        api={api}
+        locale="en"
+        host={{} as CollaborationPlatformHostAdapter}
+        workspaces={workspaces}
+        project={project}
+        draftName="Lead"
+        startAdding
+        onSaved={vi.fn()}
+      />
+    )
+  )
+  await editRole('role-name', 'Design')
+  await editRole('role-duty', 'Provide a mockup')
+  await act(async () => teamControl('assignee').click())
+  await act(async () => teamControl('assign-agent-helper').click())
+  await act(async () => teamControl('save-role').click())
+  expect(createCollaborationGroup).toHaveBeenCalledExactlyOnceWith(
+    project.id,
+    expect.objectContaining({
+      leader: expect.objectContaining({ id: 'new-lead' }),
+      stages: [expect.objectContaining({ assignee: expect.objectContaining({ id: 'helper' }) })],
+    })
+  )
+})
+
 it('uses the authorized lead once and never substitutes the signed-in member for a missing grant', async () => {
   const listAgents = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([lead])
   const createCollaborationGroup = vi.fn(async () => group)

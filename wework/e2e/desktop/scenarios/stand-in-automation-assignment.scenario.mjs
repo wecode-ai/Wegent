@@ -1,5 +1,6 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
+import { assignmentFixtureOwner } from '../modules/stand-in-onboarding-fixture.mjs'
 import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -61,8 +62,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, res
     requiresCloudEnvironment: true,
     async prepareCloud(value) {
       cloud = value
-      await request('/admin/setup-complete', {})
-      user = await request('/users/me')
+      user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
       workspace = await request('/v1/workspaces', {
         name: 'Rust assignment index regression',
       })

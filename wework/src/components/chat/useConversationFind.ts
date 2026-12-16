@@ -25,6 +25,7 @@ import {
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
 import { getPlatform } from '@/lib/platform'
 import { isImeComposingEvent } from '@/lib/ime'
 import {
@@ -112,6 +113,7 @@ export function useConversationFind(
     | 'onLoadMoreBefore'
     | 'onLoadTranscriptGap'
   > & {
+    transcript?: LiveTranscript
     onReleaseSearchPage?: () => void
     transcriptError?: string | null
     searchMessages?: WorkbenchMessage[]
@@ -128,6 +130,8 @@ export function useConversationFind(
 ) {
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
+  const liveSnapshot = useConversationSnapshot(open && active ? props.transcript : undefined)
+  const messages = liveSnapshot?.messages ?? props.messages
   const input = useMemo(
     () => createConversationSearchInput(props.conversationKey),
     [props.conversationKey]
@@ -180,13 +184,13 @@ export function useConversationFind(
   const indexReady = open && active && Boolean(completedRequest.query.trim()) && !props.loading
   const searchIndex = useMemo(() => {
     if (!indexReady) return []
-    return measureSearch('search-index', { messageCount: props.messages.length }, () => {
+    return measureSearch('search-index', { messageCount: messages.length }, () => {
       const pageMessages = props.searchMessages ?? []
-      const liveReplies = conversationReplyQuestions(props.messages)
+      const liveReplies = conversationReplyQuestions(messages)
       const pageReplies = conversationReplyQuestions(pageMessages)
       return deduplicateConversationSearchIndex(
         [
-          ...props.messages.map(message => ({ message, source: undefined })),
+          ...messages.map(message => ({ message, source: undefined })),
           ...(onSearchTranscript
             ? []
             : pageMessages.map(message => ({ message, source: 'page' as const }))),
@@ -203,7 +207,7 @@ export function useConversationFind(
         })
       )
     })
-  }, [indexReady, onSearchTranscript, props.messages, props.searchMessages])
+  }, [indexReady, onSearchTranscript, messages, props.searchMessages])
   const transcriptSource = useMemo(
     () =>
       createTranscriptSearchResource(conversationKey, completedRequest.query, onSearchTranscript),
@@ -250,12 +254,12 @@ export function useConversationFind(
       match
         ? resolveConversationMatch(
             match,
-            props.messages,
+            messages,
             publishedSnapshot.request.query,
             props.searchMessages
           )
         : null,
-    [match, props.messages, props.searchMessages, publishedSnapshot.request]
+    [match, messages, props.searchMessages, publishedSnapshot.request]
   )
   const hydrationEnabled =
     enabled && !queryPending && publishedSnapshot.request === completedRequest
@@ -331,7 +335,7 @@ export function useConversationFind(
     for (const match of matches) {
       const target = resolveConversationMatch(
         match,
-        props.messages,
+        messages,
         publishedSnapshot.request.query,
         props.searchMessages
       )
@@ -342,7 +346,7 @@ export function useConversationFind(
         )
     }
     return counts
-  }, [matches, props.messages, props.searchMessages, publishedSnapshot.request])
+  }, [matches, messages, props.searchMessages, publishedSnapshot.request])
   const candidateTarget = useMemo(() => {
     if (
       publishedSnapshot.request !== completedRequest ||
@@ -497,6 +501,7 @@ export function useConversationFind(
   const isLoading = enabled && (queryPending || historyLoading || Boolean(props.loading))
   return {
     open: open && active,
+    liveSnapshot,
     query,
     queryPending,
     focusRequest,

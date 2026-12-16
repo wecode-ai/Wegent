@@ -110,6 +110,7 @@ export function BranchPicker({
       menuTestId={prefix + '-branch-menu'}
       searchTestId={prefix + '-branch-search-input'}
       emptyTestId={prefix + '-branch-empty'}
+      side={composer ? 'top' : undefined}
       contentClassName="md:w-80 md:max-h-[min(480px,var(--available-height))]"
       accessibleLabel={accessibleLabel}
       searchPlaceholder={t('workbench.environment_branch_search', '搜索分支')}

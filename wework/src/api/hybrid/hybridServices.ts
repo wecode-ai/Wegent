@@ -23,9 +23,13 @@ import {
   type ProjectDevicePluginApi,
 } from '@/providers'
 import {
+  attachDeletedDeviceIds,
+  attachRegisteredDeviceIds,
   createWorkbenchDeviceResolver,
   getWorkbenchDeviceIds,
   mergeDeviceLists,
+  readDeletedDeviceIds,
+  readRegisteredDeviceIds,
   workbenchDevicesShareRuntimeIdentity,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
@@ -64,7 +68,11 @@ import {
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
-import { isAppDeviceRegistration, isCurrentAppDeviceId } from '@/lib/app-device-registration'
+import {
+  isAppDeviceRegistration,
+  isCurrentAppDevice,
+  isCurrentAppDeviceId,
+} from '@/lib/app-device-registration'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
@@ -743,13 +751,17 @@ export function createHybridWorkbenchServices(
     })
     return unscopedLocalDevicesRequest
   }
-  const fetchCloudDevices = async (signal?: AbortSignal) => {
+  const fetchCloudDevices = async (signal?: AbortSignal, deletedDeviceIds?: readonly string[]) => {
     const revision = nextCloudDevicesRevision
     nextCloudDevicesRevision += 1
+    const deviceRequestOptions = {
+      ...(signal ? { signal } : {}),
+      ...(deletedDeviceIds && deletedDeviceIds.length > 0 ? { deletedDeviceIds } : {}),
+    }
     const [local, cloud] = await Promise.allSettled([
       rememberedLocalDevices.length === 0 ? listLocalDevices(signal) : rememberedLocalDevices,
-      signal
-        ? cloudServices.deviceApi.listDevices({ signal })
+      Object.keys(deviceRequestOptions).length > 0
+        ? cloudServices.deviceApi.listDevices(deviceRequestOptions)
         : cloudServices.deviceApi.listDevices(),
     ])
     signal?.throwIfAborted()
@@ -769,9 +781,29 @@ export function createHybridWorkbenchServices(
     )
     const appDeviceRegistrations = discoveredDevices.filter(isAppDeviceRegistration)
     rememberCloudDevices(devices, appDeviceRegistrations, revision)
-    return devices
+    // Retain aliases of still-registered remote App devices even when remote access is
+    // disabled, offline, or temporarily filtered out so their projects/pins are never pruned.
+    const registeredAppDeviceIds = appDeviceRegistrations.flatMap(registration =>
+      !isCurrentAppDevice(registration, localDeviceIds) &&
+      !rememberedLocalDevices.some(local =>
+        workbenchDevicesShareRuntimeIdentity(local, registration)
+      )
+        ? getWorkbenchDeviceIds(registration)
+        : []
+    )
+    attachRegisteredDeviceIds(devices, registeredAppDeviceIds, rememberedLocalDevices)
+    return attachDeletedDeviceIds(devices, readDeletedDeviceIds(discoveredDevices), [
+      ...rememberedLocalDevices,
+      ...appDeviceRegistrations,
+    ])
   }
-  const listCloudDevices = (signal?: AbortSignal): Promise<DeviceInfo[]> => {
+  const listCloudDevices = (
+    signal?: AbortSignal,
+    deletedDeviceIds?: readonly string[]
+  ): Promise<DeviceInfo[]> => {
+    if (deletedDeviceIds && deletedDeviceIds.length > 0) {
+      return fetchCloudDevices(signal, deletedDeviceIds)
+    }
     if (signal) {
       const existing = cloudDevicesRequestsBySignal.get(signal)
       if (existing) return existing
@@ -1316,8 +1348,10 @@ export function createHybridWorkbenchServices(
     reorderRuntimeProjects(data) {
       return runtimeApiForDevice(data.deviceId).then(api => api.reorderRuntimeProjects(data))
     },
-    setRuntimeProjectPinned(data) {
-      return runtimeApiForDevice(data.deviceId).then(api => api.setRuntimeProjectPinned(data))
+    setRuntimeProjectPinned(data, options) {
+      return routeLocalSidebarMutation(data.deviceId, options, api =>
+        api.setRuntimeProjectPinned(data, options)
+      )
     },
     setRuntimeProjectAppearance(data) {
       return runtimeApiForDevice(data.deviceId).then(api => api.setRuntimeProjectAppearance(data))
@@ -2269,8 +2303,22 @@ export function createHybridWorkbenchServices(
     readProjectRuntimeTaskSnapshot: cloudServices.readProjectRuntimeTaskSnapshot,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
-      listDevices: async requestOptions =>
-        mergeKnownDevices(rememberedLocalDevices, await listCloudDevices(requestOptions?.signal)),
+      listDevices: async requestOptions => {
+        const cloudDevices = await listCloudDevices(
+          requestOptions?.signal,
+          requestOptions?.deletedDeviceIds
+        )
+        const merged = mergeKnownDevices(rememberedLocalDevices, cloudDevices)
+        attachRegisteredDeviceIds(
+          merged,
+          readRegisteredDeviceIds(cloudDevices),
+          rememberedLocalDevices
+        )
+        return attachDeletedDeviceIds(merged, readDeletedDeviceIds(cloudDevices), [
+          ...rememberedLocalDevices,
+          ...currentAppDeviceRegistrations(),
+        ])
+      },
       listRuntimeWork: requestOptions => listCloudRuntimeWork(requestOptions?.signal),
     },
     getLocalRuntimeSidebarIdentity,

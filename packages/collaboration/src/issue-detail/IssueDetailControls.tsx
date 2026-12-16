@@ -32,6 +32,8 @@ export function IssueDetailCollaboratorPicker({
   confirmLabel,
   cancelLabel,
   emptyLabel,
+  alreadyAddedLabel,
+  failedLabel,
   retryLabel,
   projectMemberIds,
   excludedUserIds,
@@ -51,6 +53,8 @@ export function IssueDetailCollaboratorPicker({
   confirmLabel: string
   cancelLabel: string
   emptyLabel: string
+  alreadyAddedLabel: string
+  failedLabel: string
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   useFocusRequest(inputRef, 'initial-collaborator-focus')
@@ -61,7 +65,7 @@ export function IssueDetailCollaboratorPicker({
   const search = useIssuePeopleSearch(query, searchUsers)
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const directoryIds = new Set(search.users.map(user => user.id))
-  const users = [
+  const matches = [
     ...members
       .filter(
         member =>
@@ -71,7 +75,8 @@ export function IssueDetailCollaboratorPicker({
       )
       .map(member => ({ id: member.user_id, user_name: member.user_name })),
     ...search.users.filter(user => !memberIds.has(user.id)),
-  ].filter(user => !excludedUserIds?.has(user.id))
+  ]
+  const users = matches.filter(user => !excludedUserIds?.has(user.id))
   return (
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${className ?? ''}`}>
       <MemberSearchPicker
@@ -92,7 +97,7 @@ export function IssueDetailCollaboratorPicker({
         selectedUserIds={new Set(selected.map(user => user.id))}
         userDescription={user => (memberIds.has(user.id) ? undefined : outsideLabel)}
         placeholder={label}
-        emptyLabel={emptyLabel}
+        emptyLabel={matches.length ? alreadyAddedLabel : emptyLabel}
         addLabel={addLabel}
         addingLabel={addLabel}
         inputTestId="cloud-todo-collaborator-select"
@@ -160,7 +165,7 @@ export function IssueDetailCollaboratorPicker({
             cancel: cancelLabel,
             confirm: confirmLabel,
             pending: addLabel,
-            failed: emptyLabel,
+            failed: failedLabel,
           }}
           testIdPrefix="issue-outside-collaborator"
           onClose={() => setConfirming(false)}

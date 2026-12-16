@@ -19,7 +19,7 @@ import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
-import { DesktopTranscript } from './DesktopTranscript'
+import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import {
   DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
   DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS,
@@ -313,7 +313,7 @@ function DesktopWorkbenchConversationSurface({
 
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
-  const newChatToolSelector = experimentalFeaturesEnabled && (
+  const newChatToolSelector = !hasTask && (
     <WorkbenchHarnessSelector
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
@@ -475,11 +475,12 @@ function DesktopWorkbenchConversationSurface({
               className="relative flex min-w-0 flex-col"
               onClick={focusComposerFromConversationClick}
             >
-              <DesktopTranscript
+              <ScrollableMessageArea
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
                 imageTarget={conversationImageTarget}
+                messages={paneMessages}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}
@@ -670,27 +671,6 @@ function DesktopWorkbenchConversationSurface({
                                   projectChat={projectChatWithModelSelectorSignal}
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
-                                  renderConversationToolSelector={
-                                    experimentalFeaturesEnabled
-                                      ? selectModel => (
-                                          <WorkbenchHarnessSelector
-                                            conversationToolLabel={conversationToolLabel}
-                                            conversationTools={conversationTools}
-                                            selectedToolId={selectedToolId}
-                                            disallowEmptySelection
-                                            onOpenChange={setToolMenuOpen}
-                                            onConversationToolChange={tool => {
-                                              if (
-                                                tool.id !== selectedToolId &&
-                                                tool.preferredModel
-                                              ) {
-                                                selectModel(tool.preferredModel)
-                                              }
-                                            }}
-                                          />
-                                        )
-                                      : undefined
-                                  }
                                   queuedMessages={paneQueuedMessages}
                                   guidanceMessages={paneGuidanceMessages}
                                   codeComments={paneSession.codeCommentContexts}

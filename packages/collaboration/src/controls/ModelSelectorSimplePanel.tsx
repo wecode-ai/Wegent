@@ -10,6 +10,7 @@ import {
   type ModelControlConfig,
 } from './model-ui'
 import {
+  isSingleModelReasoningPreset,
   modelPowerOptions,
   type ModelPowerPreset,
   type ModelPowerSetting,
@@ -36,6 +37,7 @@ interface ModelSelectorSimplePanelProps extends Pick<
 > {
   onSelectModelOption: NonNullable<ModelSelectorProps['onSelectModelOption']>
   translate: CollaborationTranslate
+  panelActive?: boolean
   panelRef: Ref<HTMLDivElement>
   maxHeight: number
   sourceLabel?: string
@@ -56,6 +58,7 @@ interface ModelSelectorSimplePanelProps extends Pick<
 
 export function ModelSelectorSimplePanel({
   translate: t,
+  panelActive = true,
   panelRef,
   maxHeight,
   sourceLabel,
@@ -88,6 +91,10 @@ export function ModelSelectorSimplePanel({
     return map
   }, [powerSettings])
   const usePowerSlider = presetSelected && powerSettings.length >= 2
+  const singleModelReasoningPreset = useMemo(
+    () => (usePowerSlider ? isSingleModelReasoningPreset(powerSettings) : false),
+    [powerSettings, usePowerSlider]
+  )
   const [dragPreview, setDragPreview] = useState<ModelPowerSetting>()
   const dragPreviewRef = useRef<ModelPowerSetting | undefined>(undefined)
   function updateDragPreview(next: ModelPowerSetting | undefined) {
@@ -127,10 +134,7 @@ export function ModelSelectorSimplePanel({
     else if (selectedModelOptions.reasoning === 'persistent') onSelectModelOption('reasoning', '')
   }
   function commitSetting(target: ModelPowerSetting) {
-    if (
-      isSameModelSelection(target.model, selectedModel) &&
-      target.reasoningEffort !== undefined
-    ) {
+    if (isSameModelSelection(target.model, selectedModel) && target.reasoningEffort !== undefined) {
       const targetEffort = normalizeModelOptionValue('reasoning', target.reasoningEffort)
       if (targetEffort === currentEffort) return
       onSelectModelOption('reasoning', target.reasoningEffort)
@@ -193,6 +197,13 @@ export function ModelSelectorSimplePanel({
   const previewLabel = previewReasoning?.labelKey
     ? t(previewReasoning.labelKey, previewReasoning.label)
     : previewReasoning?.label
+  const persistentActive = Boolean(active || ready)
+  const sliderShowsReasoningTicks =
+    !persistentActive &&
+    (usePowerSlider ? singleModelReasoningPreset : Boolean(control && control.options.length > 0))
+  const effectiveReasoningLabel = ready
+    ? t('workbench.intelligence_persistent', '持续')
+    : (previewLabel ?? reasoningLabel)
   const pullHandlers = canPull ? pull.handlers : undefined
   const presetLabel =
     presetSelected && preset
@@ -224,13 +235,12 @@ export function ModelSelectorSimplePanel({
     >
       <ModelSelectorSummary
         translate={t}
+        active={panelActive}
         showFixedModelLabel={Boolean(selectedModel) && showFixedModelLabel}
         sourceLabel={sourceLabel}
         modelName={preview ? getModelDisplayLabel(preview.model, {}, t) : modelName}
-        reasoningLabel={
-          ready ? t('workbench.intelligence_persistent', '持续') : (previewLabel ?? reasoningLabel)
-        }
-        persistent={active || ready}
+        reasoningLabel={sliderShowsReasoningTicks ? undefined : effectiveReasoningLabel}
+        persistent={persistentActive}
         presetLabel={presetLabel}
         fastModeState={fastModeState}
         onToggleFastMode={() => onSelectModelOption('speed', fastModeState.nextValue)}
@@ -249,7 +259,9 @@ export function ModelSelectorSimplePanel({
           {(effectivePersistentMode?.active || pull.hasOrbit) && (
             <div
               className={
-                effectivePersistentMode?.active ? undefined : 'pointer-events-none absolute inset-0 z-20'
+                effectivePersistentMode?.active
+                  ? undefined
+                  : 'pointer-events-none absolute inset-0 z-20'
               }
             >
               <PersistentModeTrack steps={steps} fast={fastModeState.enabled} />
@@ -273,6 +285,7 @@ export function ModelSelectorSimplePanel({
                   describedBy={selectedModel ? descriptionId : undefined}
                   translate={t}
                   powerSettings={powerSettings}
+                  singleModelReasoningPreset={singleModelReasoningPreset}
                   selectedModel={preview?.model ?? selectedModel}
                   selectedModelOptions={sliderOptions}
                   onSelectModel={onSelectModel}

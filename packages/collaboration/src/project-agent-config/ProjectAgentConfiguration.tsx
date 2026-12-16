@@ -5,11 +5,11 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { createPortal } from 'react-dom'
+import { ProjectAgentPageContext, ProjectAgentPage } from '../platform/ProjectAgentPages'
 import {
-  ProjectAgentPageContext,
-  ProjectAgentCreation,
-  ProjectAgentEditor,
-} from '../platform/ProjectAgentPages'
+  useProjectSettingsRefresh,
+  ProjectSettingsRefreshFeedback,
+} from '../project-manage/useProjectSettingsRefresh'
 import { AgentInvitationPage } from './AgentInvitationPage'
 import { Plus, Search, UserRoundPlus, X } from 'lucide-react'
 import {
@@ -83,6 +83,7 @@ export function ProjectAgentConfiguration({
   const [search, setSearch] = useState<string>()
   const workspaceId = project.workspace_id
   const projectId = project.id
+  const projectRefresh = useProjectSettingsRefresh(api, projectId, onProjectChanged)
   const projectStore = project.project_store
   const canManage =
     canManageOverride ??
@@ -152,7 +153,6 @@ export function ProjectAgentConfiguration({
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const removingBinding = pendingRemoval?.definitionSource === 'shared_agent'
   const usesLocalAgentCreator = projectStore === 'local' && Boolean(host?.renderLocalAgentCreator)
-  const usesProjectAgentEditor = Boolean(host?.renderProjectAgentEditor)
   const supportsAgentCreation =
     canBrowseSources &&
     resource.canCreate() &&
@@ -266,6 +266,14 @@ export function ProjectAgentConfiguration({
   }
   const agentProjectId = scope === 'project' ? project.id : undefined
 
+  const agentProject = {
+    id: projectId,
+    name: project.name ?? projectId,
+    agents,
+    local: projectStore === 'local',
+    refresh: projectRefresh.refresh,
+  }
+
   function renderCustomAgentCreator() {
     if (mode !== 'create') return null
     const onClose = () => {
@@ -273,13 +281,11 @@ export function ProjectAgentConfiguration({
     }
     if (pages) {
       return (
-        <ProjectAgentCreation
+        <ProjectAgentPage
           key={composerVersion}
           context={pages}
           project={{
-            id: project.id,
-            name: project.name ?? project.id,
-            local: usesLocalAgentCreator,
+            ...agentProject,
             bind: agent => resource.bindCreatedAgent(agent, composerVersion),
           }}
           onClose={onClose}
@@ -288,7 +294,8 @@ export function ProjectAgentConfiguration({
             else onClose()
           }}
           onRefresh={async () => {
-            onAgentsChange?.()
+            if (!usesLocalAgentCreator) return onAgentsChange?.()
+            await resource.finishProjectAgentCreation(composerVersion, false)
           }}
         />
       )
@@ -312,49 +319,57 @@ export function ProjectAgentConfiguration({
   }
 
   function subpage(content: ReactNode) {
-    return pages?.target ? createPortal(content, pages.target) : content
+    const page = (
+      <>
+        <ProjectSettingsRefreshFeedback
+          {...projectRefresh}
+          testId="project-agent-refresh"
+          translate={translate}
+        />
+        {content}
+      </>
+    )
+    return pages?.target ? createPortal(page, pages.target) : page
   }
 
   function renderEditor(editingAgent: ProjectAgentConfigurationRecord) {
+    const identity = { id: editingAgent.id, version: editingVersion }
+    const onClose = () => resource.closeEditor(editingVersion)
+    const onSaved = () => resource.finishAgentChange(identity)
     const editor =
-      editingAgent.definitionSource === 'project' &&
-      usesProjectAgentEditor &&
-      host?.renderProjectAgentEditor
-        ? host.renderProjectAgentEditor({
+      editingAgent.definitionSource === 'project'
+        ? host?.renderProjectAgentEditor?.({
             projectId: agentProjectId,
             resourceId: editingAgent.id,
-            onClose: () => resource.closeEditor(editingVersion),
-            onSaved: () =>
-              resource.finishAgentChange({
-                id: editingAgent.id,
-                version: editingVersion,
-              }),
+            onClose,
+            onSaved,
           })
-        : editingAgent.definitionSource === 'shared_agent' &&
-            editingAgent.wegentTeamId !== null &&
-            host?.renderAgentEditor
-          ? host.renderAgentEditor({
-              projectId: scope === 'project' ? String(project.id) : undefined,
-              agent: { teamId: editingAgent.wegentTeamId },
-              namespace: creatorContext.namespace,
-              onClose: () => resource.closeEditor(editingVersion),
-              onSaved: saved =>
-                resource.saveEditedAgent(saved, {
-                  id: editingAgent.id,
-                  version: editingVersion,
-                }),
-              workspaceName: creatorContext.name,
-            })
-          : null
+        : editingAgent.wegentTeamId !== null &&
+          host?.renderAgentEditor?.({
+            projectId: agentProjectId,
+            agent: { teamId: editingAgent.wegentTeamId },
+            namespace: creatorContext.namespace,
+            onClose,
+            onSaved: saved => resource.saveEditedAgent(saved, identity),
+            workspaceName: creatorContext.name,
+          })
     if (!pages || !editor) return editor
     return subpage(
-      <ProjectAgentEditor
-        locale={pages.locale}
-        projectName={project.name ?? project.id}
-        backLabel={translate('todo.invite_back_members', '返回项目成员')}
-      >
-        {editor}
-      </ProjectAgentEditor>
+      <ProjectAgentPage
+        key={editingVersion}
+        context={pages}
+        project={{
+          ...agentProject,
+          editor: {
+            id: editingAgent.id,
+            content: editor,
+            backLabel: translate('todo.invite_back_members', '返回项目成员'),
+          },
+        }}
+        onClose={onClose}
+        onSaved={onSaved}
+        onRefresh={async () => onAgentsChange?.()}
+      />
     )
   }
 

@@ -458,6 +458,7 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
             let _native: Vec<_> = [
                 "CODEX_HOME",
                 "WEGENT_CODEX_HOME",
+                "WEGENT_CLAUDE_HOME",
                 "WEGENT_WORKBENCH_HOME",
                 "WEGENT_CAPABILITIES_HOME",
                 "CODEX_SQLITE_HOME",

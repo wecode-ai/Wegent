@@ -744,19 +744,26 @@ export function requestEmbeddedBrowserOpen(
   const normalizedUrl = normalizeBrowserUrl(url)
   if (!normalizedUrl) return false
 
+  const request = createUserBrowserOpenRequest(normalizedUrl, label)
+  embeddedBrowserOpenRequestHandlers.forEach(handler => handler(request))
+  return true
+}
+
+export function createUserBrowserOpenRequest(
+  url: string,
+  label: string
+): EmbeddedBrowserOpenRequest {
   const requestId =
     globalThis.crypto?.randomUUID?.() ?? `user-${++embeddedBrowserOpenRequestSequence}`
 
-  const request: EmbeddedBrowserOpenRequest = {
+  return {
     id: requestId,
-    url: normalizedUrl,
+    url,
     label,
     baseLabel: label,
     source: 'user',
     disposition: 'new-tab',
   }
-  embeddedBrowserOpenRequestHandlers.forEach(handler => handler(request))
-  return true
 }
 
 export function listenEmbeddedBrowserOpenRequests(

@@ -258,8 +258,11 @@ def list_loop_item_collaborators(
     item_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_flexible_for_executor),
+    project_id: str | None = None,
 ) -> list[LoopItemCollaboratorResponse]:
-    collaborators = loop_item_service.list_collaborators(db, item_id, current_user.id)
+    collaborators = loop_item_service.list_collaborators(
+        db, item_id, current_user.id, project_id=project_id
+    )
     return [
         LoopItemCollaboratorResponse.model_validate(collaborator)
         for collaborator in collaborators
@@ -276,9 +279,10 @@ def add_loop_item_collaborator(
     values: LoopItemCollaboratorCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    project_id: str | None = None,
 ) -> LoopItemCollaboratorResponse:
     collaborator = loop_item_service.add_collaborator(
-        db, item_id, values.user_id, current_user.id
+        db, item_id, values.user_id, current_user.id, project_id=project_id
     )
     return LoopItemCollaboratorResponse.model_validate(collaborator)
 
