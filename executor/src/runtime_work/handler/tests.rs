@@ -482,9 +482,11 @@ async fn archive_drains_queued_turns_and_waits_for_active_turn_stop() {
     link.runtime = "claude_code".to_owned();
     handler.upsert_local_task(link);
 
-    let mut active_req = ExecutionRequest::default();
-    active_req.task_id = "task-1".to_owned();
-    active_req.subtask_id = "sub-active".to_owned();
+    let active_req = ExecutionRequest {
+        task_id: "task-1".to_owned(),
+        subtask_id: "sub-active".to_owned(),
+        ..Default::default()
+    };
     handler
         .turn_scheduler
         .lock()
@@ -499,9 +501,11 @@ async fn archive_drains_queued_turns_and_waits_for_active_turn_stop() {
     handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
 
     for subtask_id in ["sub-queued-1", "sub-queued-2"] {
-        let mut req = ExecutionRequest::default();
-        req.task_id = "task-1".to_owned();
-        req.subtask_id = subtask_id.to_owned();
+        let req = ExecutionRequest {
+            task_id: "task-1".to_owned(),
+            subtask_id: subtask_id.to_owned(),
+            ..Default::default()
+        };
         handler
             .queue_turn(SpawnTurnRequest::new(
                 "task-1".to_owned(),
