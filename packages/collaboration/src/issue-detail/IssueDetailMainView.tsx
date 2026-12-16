@@ -1,8 +1,10 @@
+import { leaveWorkbench } from '../project-workbench/leave'
 import { Button as ControlButton } from '../markdown/Button'
 import { DialogSurface } from '../controls/DialogSurface'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
+import { IssueWorkbenchLinks } from '../project-workbench/IssueWorkbenchLinks'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
 import {
@@ -78,7 +80,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
   const viewModel = { ...model, ...createIssueDetailProperties(model) }
   const {
     props,
-    onClose,
+    onClose: closeDetail,
     extensions,
     t,
     createProps,
@@ -126,6 +128,11 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     fullScreenSectionPadding,
     parentItem,
   } = viewModel
+  const guardClose = (close: () => void) => {
+    if (!item?.cloud_project_id) return close()
+    leaveWorkbench(String(item.cloud_project_id), close, item.id)
+  }
+  const onClose = () => guardClose(closeDetail)
   const draftForm = createProps?.draftForm
   const embedded = props.presentation === 'embedded'
   const issueActions = [...(props.issueActions ?? [])]
@@ -142,7 +149,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     <DialogSurface
       {...createProps?.dialogOptions}
       active={createModal}
-      onClose={props.onEscape ?? onClose}
+      onClose={() => guardClose(props.onEscape ?? closeDetail)}
       initialFocus={() => titleRef.current}
       render={
         <div
@@ -281,6 +288,9 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             </span>
           </IssueHeaderContext>
           {workspacePanel && <span className="flex-1" />}
+          {item?.cloud_project_id && item.can_view_detail !== false && !item.invited_only && (
+            <IssueWorkbenchLinks issueId={item.id} projectId={String(item.cloud_project_id)} />
+          )}
           {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&
           (issueDirty || fieldSaves.pending || fieldSaves.saved || fieldSaves.error) ? (

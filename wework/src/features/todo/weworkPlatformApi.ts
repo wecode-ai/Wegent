@@ -78,6 +78,13 @@ export function createWeworkPlatformApi(
   if (!cloudApi?.workspaces) {
     return adaptWeworkWorkspaceApi({
       ...localApi,
+      resources: localApi.resources && {
+        ...localApi.resources,
+        async list(options) {
+          if (options?.discovery) return { agents: [], execution_environments: [] }
+          return localApi.resources!.list(options)
+        },
+      },
       projects: {
         ...localApi.projects,
         async create() {
@@ -490,6 +497,10 @@ export function createWeworkPlatformApi(
         ...cloudApi.resources?.devices,
       },
       async list(options) {
+        if (options?.discovery) {
+          if (!cloudApi.resources) throw new Error('Cloud agent directory is unavailable')
+          return cloudApi.resources.list(options)
+        }
         if (options?.projectId && cloudApi.resources) return cloudApi.resources.list(options)
         const [local, cloud] = await Promise.allSettled([
           localApi.resources?.list(options) ??

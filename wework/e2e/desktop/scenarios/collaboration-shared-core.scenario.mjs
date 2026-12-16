@@ -28,6 +28,7 @@ import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
+import { verifyProjectWorkbench } from '../modules/project-workbench.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
 import { verifyCollaborationSettingsUx } from '../modules/collaboration-settings-ux.mjs'
 import {
@@ -901,6 +902,7 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await capture(control, 'collaboration-shared-core-03-project-created.png')
+        await verifyProjectWorkbench(control, { scoped, request, project, resultDir, capture })
         await verifyPrivateProjectCreation({ control, scoped, request, workspace, project })
         await verifyCollaborationMemberSettings(control, { scoped, owner, request, project })
         await verifyCollaborationSettingsUx(control, { scoped, request, project })

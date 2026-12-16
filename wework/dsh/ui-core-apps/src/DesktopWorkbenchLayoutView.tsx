@@ -427,6 +427,7 @@ export function DesktopWorkbenchLayoutView({
                 />
               ) : (
                 <WeworkCollaborationPlatform
+                  projectContentRoute={ownedWorkspaceTab?.contentRoute}
                   homeDraft={projectChat}
                   user={workItemUser}
                   devices={state.devices}

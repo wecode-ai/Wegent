@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ResourceScope } from './resourceCatalogModel'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationGroup,
@@ -36,6 +37,8 @@ export interface CollaborationPlatformState {
   collaborationGroups: CollaborationGroup[]
   executionEnvironments: CollaborationExecutionEnvironment[]
   resources: CollaborationPlatformResources
+  agentScope?: ResourceScope
+  marketPending?: boolean
   loading: boolean
   error: string | null
 }

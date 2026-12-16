@@ -108,6 +108,9 @@ async fn create_once(
                 .and_then(|v| v.task_provider.as_deref())
                 .filter(|v| matches!(*v, "github" | "gitlab" | "dingtalk_aitable"))
                 .unwrap_or("local");
+            if input.workbench_link.is_some() && provider != "local" {
+                return Err(FastApiError::detail(StatusCode::CONFLICT, "Atomic links require a native Issue"));
+            }
             let workflow = metadata
                 .and_then(|v| v.workflow_definition.as_ref())
                 .map(brz_json::OpaqueJson::to_value);
@@ -150,10 +153,16 @@ async fn create_once(
                 )
                 .await;
                 // Only local writes are safe to replay. External creates stay outside this path.
-                match result {
-                    Ok(saved) => Created::Local(saved?),
+                let saved = match result {
+                    Ok(saved) => saved?,
                     Err(error) => return Ok(Completion::Rollback(Err(error))),
+                };
+                if let Some(request) = &input.workbench_link {
+                    wegent_project_coordination::cloud_projects::link_created_issue(
+                        tx, actor, project_id, &saved.id, saved.creation == Creation::Inserted, request,
+                    ).await?;
                 }
+                Created::Local(saved)
             };
             // Commit the selected rule and its immutable inputs with the Issue.
             // The pending-event worker can recover even if we never build the response.

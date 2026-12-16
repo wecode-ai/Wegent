@@ -586,7 +586,7 @@ export function createSharedWorkspaceHttpApi(
           ? await transport.get<object>(
               `${endpoint}&project_id=${encoded(options.projectId)}`,
             )
-          : await get<object>(endpoint);
+          : await get<object>(options?.discovery ? endpoint + "&include_activity=true" : endpoint);
         return mapCollaborationPlatformResourcesDto(data);
       },
       async listIssueGroups(projectId, groupId) {

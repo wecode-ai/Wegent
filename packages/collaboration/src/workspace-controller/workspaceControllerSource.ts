@@ -96,7 +96,19 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
       getNavigationRevision: () => locationRevision,
       dispatch(action) {
         if (!isCurrent()) return
+        const previous = state
         state = collaborationWorkspaceControllerReducer(state, action)
+        // Navigation may remount the board with the parent's cached project.
+        if (
+          action.type === 'replace-project' &&
+          state !== previous &&
+          (previous.project?.id !== action.project.id ||
+            previous.project.version !== action.project.version ||
+            previous.project.access_role !== action.project.access_role) &&
+          action.project.id === observation.location.projectId
+        ) {
+          observation.onProjectChange?.(action.project)
+        }
         listeners.forEach(listener => listener())
       },
       getProjects: () => state.projects,

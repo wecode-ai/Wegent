@@ -623,6 +623,8 @@ class RealCloudEnvironment {
         RS_DATABASE_URL_COLLATION: 'utf8mb4_0900_ai_ci',
         WEGENT_RS_LISTEN_HOST: '127.0.0.1',
         WEGENT_RS_LISTEN_PORT: String(this.backendPort),
+        WEGENT_WORKBENCH_API_ORIGIN: this.backendUrl,
+        WEGENT_WORKBENCH_ASSET_ORIGIN: `http://{instance}.localhost:${this.backendPort}`,
         WEGENT_PYTHON_UPSTREAM_URL: `http://127.0.0.1:${this.pythonBackendPort}`,
         WEGENT_RS_ROUTES_FILE: join(repoDir, 'backend-rs', 'config', 'routes.toml'),
         WEGENT_BACKEND_RS_ENV_FILE: join(repoDir, 'backend', '.env.example'),

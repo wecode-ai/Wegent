@@ -1,4 +1,10 @@
 {
+  "projectWorkbench": {
+    "issue": "Issue 详情",
+    "settings": "工作台",
+    "action": "管理工作台",
+    "members": "选择项目成员"
+  },
   "workbench": {
     "git_access_credentials_required": "仓库 {{domain}} 需要目标设备上的 Git 凭据。请在设置 → 集成 → Git 账户中配置对应域后重新准备。",
     "git_access_ssh_authentication_failed": "{{domain}} 的 SSH 认证被拒绝，请配置目标设备的 SSH 密钥后重试；云端 Git 令牌不能替代 SSH 密钥。",
