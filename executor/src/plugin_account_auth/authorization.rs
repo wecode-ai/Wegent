@@ -572,11 +572,11 @@ fn new_generation() -> Result<String, AuthError> {
 
 // A first automatic enrollment may have no explicit login. Share its generation
 // with a concurrent logout, whichever starts first.
-fn current_generation(lock: &FileLease) -> Result<String, AuthError> {
-    let mut generation = read_generation(lock)?;
+fn current_generation(lease: &FileLease) -> Result<String, AuthError> {
+    let mut generation = read_generation(lease)?;
     if generation.is_empty() {
         generation = new_generation()?;
-        write_generation(lock, &generation)?;
+        write_generation(lease, &generation)?;
     }
     Ok(generation)
 }
