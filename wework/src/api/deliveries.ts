@@ -337,6 +337,7 @@ export interface ProjectTaskAttachment extends CloudLoopItemAttachment {
 }
 
 export interface CloudProject {
+  leader_agent_id?: string | null
   board_views?: import('@wegent/collaboration').ProjectBoardViews | null
   id: CloudProjectId
   workspace_id?: string | null
@@ -764,6 +765,7 @@ export function createDeliveryApi(client: HttpClient) {
         default_issue_security?: 'open' | 'related'
         card_display?: CloudProject['card_display']
         board_config?: CloudProject['board_config']
+        leader_agent_id?: string | null
         board_views?: CloudProject['board_views']
         pull_request_automation?: CloudProject['pull_request_automation']
         workflow_definition?: CloudProject['workflow_definition']
@@ -801,6 +803,9 @@ export function createDeliveryApi(client: HttpClient) {
         version: number
       }
     ): Promise<CloudProject> {
+      if (data.leader_agent_id !== undefined) {
+        return client.put(`/v1/cloud-projects/${projectId}/leader-agent`, data)
+      }
       return client.patch(`/v1/cloud-projects/${projectId}`, data)
     },
     archiveCloudProject(projectId: CloudProjectIdInput, version: number): Promise<void> {

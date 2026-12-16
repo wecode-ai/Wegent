@@ -249,3 +249,21 @@ fn cloud_file_access_route_is_deferred_and_registered() {
         .any(|(path, methods)| path == PATH && methods & GET != 0);
     assert!(registered, "GET {PATH} must be registered by the router");
 }
+
+#[test]
+fn project_leader_write_is_selected_and_registered() {
+    const PATH: &str = "/api/v1/cloud-projects/:project_id/leader-agent";
+    const PUT: u16 = 1 << 6;
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+    let config = crate::hybrid::load_routes_config(&file).unwrap();
+    let table = crate::RouteTable::compile(config).unwrap();
+    assert!(table.matches(
+        &http::Method::PUT,
+        "/api/v1/cloud-projects/1001/leader-agent"
+    ));
+    assert!(
+        wegent_project_coordination::registered_routes()
+            .into_iter()
+            .any(|(path, methods)| path == PATH && methods & PUT != 0)
+    );
+}

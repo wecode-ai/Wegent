@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 from urllib.parse import quote
 
 import httpx
@@ -1303,6 +1303,7 @@ class ExternalLoopItemProvider:
         *,
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        on_agent_enqueued: Callable[[Session], None] | None = None,
     ) -> dict[str, object]:
         """Assign an issue to a project member or robot.
 
@@ -1552,6 +1553,8 @@ class ExternalLoopItemProvider:
                 },
                 instruction=instruction,
             )
+            if on_agent_enqueued:
+                on_agent_enqueued(db)
         elif team is not None and assignment_created:
             loop_item_execution_service.create_for_team_assignment(
                 db,

@@ -323,6 +323,7 @@ const PERSONAL_COORDINATION_METHODS: &[&str] = &[
 #[derive(Clone)]
 pub struct AppIpcServer {
     device_id: String,
+    device_name: Option<String>,
     runtime_instance_id: Option<String>,
     device_route_id: Option<Arc<std::sync::Mutex<Option<String>>>>,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
@@ -346,6 +347,7 @@ impl Default for AppIpcServer {
         let event_hub = ExecutorEventHub::new(event_tx.clone());
         Self {
             device_id: DEFAULT_DEVICE_ID.to_owned(),
+            device_name: None,
             runtime_instance_id: None,
             device_route_id: None,
             runtime_work_handler: None,
@@ -396,6 +398,11 @@ impl AppIpcServer {
         } else {
             device_id
         };
+        self
+    }
+
+    pub fn with_device_name(mut self, device_name: impl Into<String>) -> Self {
+        self.device_name = Some(device_name.into());
         self
     }
 
@@ -1261,6 +1268,8 @@ impl AppIpcServer {
                 json!(read_requests::cancellable_read_methods()
                     .filter(|method| methods.contains(method))
                     .collect::<Vec<_>>());
+        } else if let Some(device_name) = &self.device_name {
+            description["device_name"] = Value::String(device_name.clone());
         }
         description
     }
@@ -2837,12 +2846,18 @@ async fn handle_task_runtime_request(
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
-            serialize_task_value(
-                runtime
-                    .get_task(project_id, task_id)
-                    .await
-                    .map_err(task_runtime_error)?,
-            )
+            let task = runtime
+                .get_task(project_id, task_id)
+                .await
+                .map_err(task_runtime_error)?;
+            let mut value = serialize_task_value(&task)?;
+            if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
+                value["comment_model"] = runtime
+                    .comment_model(&task, agent)
+                    .map_err(task_runtime_error)?
+                    .unwrap_or(Value::Null);
+            }
+            Ok(value)
         }
         "todos.assignment_receipts" => serialize_task_value(
             runtime

@@ -1466,6 +1466,7 @@ async function main() {
         await cloudHistorySearch.prepareCloud(cloudEnvironment)
       }
       await desktopScenario?.prepareCloud?.({
+        modelServerUrl: cloudEnvironment.modelServerUrl,
         authToken: cloudEnvironment.authToken,
         backendUrl: cloudEnvironment.backendUrl,
         executeDatabase: (sql, params) => cloudEnvironment.executeDatabase(sql, params),

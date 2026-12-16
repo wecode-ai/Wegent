@@ -183,6 +183,9 @@ struct PreparedCreate {
     model_type: Option<String>,
     project_id: i64,
     device_id: Option<String>,
+    /// `pipeline:confirm` switched to a stage with a different bot, so the
+    /// dispatched turn starts a new session.
+    new_session: bool,
     setup: ChatSessionSetup,
 }
 
@@ -197,28 +200,47 @@ async fn resolve_create_scope(
     model: &crate::responses::create::model::ModelString,
     transaction: &mut brz_mysql::MysqlTransactionService,
     api_key_name: Option<&str>,
-    input_text: &str,
+    input_text: &mut String,
     row_timestamp: &str,
     crd_timestamp: &str,
     auto_delete_executor: Option<&str>,
+    pipeline_confirm: bool,
 ) -> Result<PreparedCreate, FastApiError> {
     let user_id = i64::from(user.id);
     // `openapi_responses.py:522-547`: a `previous_response_id` follow-up
     // resolves the recorded Task on the request session before the team and
     // model reads (`:565`), so the lookup precedes `resolve_team_on`.
-    let continuation = match input.previous_response_id.as_deref() {
+    let mut continuation = match input.previous_response_id.as_deref() {
         Some(previous) => {
-            super::continuation::resolve(
+            let resolved = super::continuation::resolve(
                 state.task_store.as_ref(),
                 &mut *transaction,
                 previous,
                 user.id,
                 crd_timestamp,
             )
-            .await?
+            .await;
+            match resolved {
+                Ok(value) => value,
+                // A confirmation must name a resolvable pipeline Task; the
+                // ordinary follow-up's `404` becomes this action's `400`.
+                Err(error) if pipeline_confirm && error.status() == StatusCode::NOT_FOUND => {
+                    return Err(FastApiError::detail(
+                        StatusCode::BAD_REQUEST,
+                        "Pipeline task not found",
+                    ));
+                }
+                Err(error) => return Err(error),
+            }
         }
         None => None,
     };
+    if pipeline_confirm && continuation.is_none() {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "previous_response_id must reference a pipeline task",
+        ));
+    }
     let kinds_cache = KindCacheStore::new(
         &state.mysql,
         state.redis.as_ref(),
@@ -277,6 +299,37 @@ async fn resolve_create_scope(
         )
         .await
         .map_err(|error| FastApiError::detail(StatusCode::BAD_REQUEST, error.to_string()))?;
+    }
+
+    // `pipeline:confirm`: advance the recorded Task one stage before the turn
+    // is prepared, so session setup and dispatch target the next stage's
+    // member. The transition, its `PENDING_CONFIRMATION` gate and the handoff
+    // prompt mirror the Socket.IO confirmation (`chat_send.rs`).
+    let mut new_session = false;
+    if pipeline_confirm {
+        let continuation = continuation
+            .as_mut()
+            .expect("pipeline:confirm requires a resolved continuation");
+        // Run the managed-task authorization before the stage is committed, so
+        // a rejected turn never leaves `currentStage` advanced. The later
+        // `build_execution_request` check still covers permission changes.
+        super::request::authorize_pipeline(
+            state,
+            user_id,
+            &team,
+            Some((continuation.task_id, &continuation.task_json)),
+        )
+        .await?;
+        new_session = super::pipeline_confirm::advance(
+            state,
+            transaction,
+            continuation,
+            &team.json.0,
+            user_id,
+            input_text,
+            row_timestamp,
+        )
+        .await?;
     }
 
     // `create_response`'s model selection (`openapi_responses.py:594-672`)
@@ -367,7 +420,7 @@ async fn resolve_create_scope(
             create_assistant: true,
             model_override_type: None,
             model_options: None,
-            input_text,
+            input_text: input_text.as_str(),
             user_result: None,
             additional_skills: &[],
             crd: TaskCrdInput {
@@ -376,7 +429,7 @@ async fn resolve_create_scope(
                 team_name: &team.name,
                 team_namespace: &team.namespace,
                 team_user_id: team.user_id,
-                message: input_text,
+                message: input_text.as_str(),
                 title: None,
                 task_type,
                 source: "chat_shell",
@@ -427,6 +480,7 @@ async fn resolve_create_scope(
         model_type,
         project_id,
         device_id,
+        new_session,
         setup,
     })
 }
@@ -454,7 +508,7 @@ async fn create_response_flow(
     observation: &mut wegent_execution_completion::chat_metrics::RequestObservation,
 ) -> Result<CreateResponse, FastApiError> {
     // `setup_chat_session`: task + workspace + paired subtasks.
-    let input_text = extract_input_text(&input.input);
+    let mut input_text = extract_input_text(&input.input);
     let now = chrono::Local::now().naive_local();
     let row_timestamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
     let crd_timestamp = now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
@@ -483,6 +537,16 @@ async fn create_response_flow(
                 !rate_limit::hit(state.redis.as_ref(), limit, limit_key, "/api/v1/responses").await;
             let auto_delete_executor =
                 endpoint_gate(rate_limited, limit, raw_auto_delete_executor)?;
+            // `wegent_options.action`: absent keeps the ordinary flow; an
+            // unsupported value or a confirm without `previous_response_id`
+            // is this endpoint's `400`.
+            let pipeline_confirm = super::pipeline_confirm::requested(
+                input
+                    .wegent_options
+                    .as_ref()
+                    .and_then(|options| options.action.as_deref()),
+                input.previous_response_id.as_deref(),
+            )?;
             let model = parse_model_string(&input.model)?;
             // `openapi_responses.py:513`: `parse_wegent_tools` runs after the
             // limiter (`:440`), the header normalization (`:504`) and the model
@@ -496,10 +560,11 @@ async fn create_response_flow(
                 &model,
                 &mut *sql,
                 api_key_name.as_deref(),
-                &input_text,
+                &mut input_text,
                 &row_timestamp,
                 &crd_timestamp,
                 auto_delete_executor.as_deref(),
+                pipeline_confirm,
             )
             .await
             {
@@ -508,6 +573,7 @@ async fn create_response_flow(
                     model,
                     auto_delete_executor,
                     tool_settings,
+                    pipeline_confirm,
                 ))),
                 Err(error) => Err(error),
             }
@@ -526,11 +592,13 @@ async fn create_response_flow(
             bot_ids,
             device_id,
             setup,
+            new_session,
             ..
         },
         _model,
         _auto_delete_executor,
         tool_settings,
+        pipeline_confirm,
     ) = prepared;
     // `chat_session.py:104`: the memory-context guard's `enable_chat_bot`
     // (`openapi_responses.py` passes `enable_deep_thinking = enable_chat_bot`).
@@ -684,6 +752,8 @@ async fn create_response_flow(
         stream: input.stream,
         background: input.background,
         previous_response_id: input.previous_response_id.clone(),
+        new_session,
+        pipeline_confirm,
         model_string: &input.model,
         task_project_id,
         device_id,

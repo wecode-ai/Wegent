@@ -43,7 +43,10 @@ import {
 } from '@/lib/worktree-availability'
 import { notifyMainRuntimeWorkChanged } from '@/desktop/runtimeWorkSync'
 import type { AppPreferences } from '@/desktop/appPreferences'
-import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
+import {
+  isPersistentModeEnabled,
+  useAppPreferencesState,
+} from '@/features/app-preferences/useAppPreferencesState'
 import {
   findWorkbenchDevice,
   getActiveWorkbenchDeviceId,
@@ -107,7 +110,10 @@ import {
 } from './runtimeConversationCache'
 import { findFileChangesBySubtaskId } from './runtimePaneMessages'
 import { isRuntimeTaskBusyError } from './runtimePaneStatus'
-import { prepareRuntimeContinuationModel } from './runtimeContinuationModel'
+import {
+  applyPersistentModePreference,
+  prepareRuntimeContinuationModel,
+} from './runtimeContinuationModel'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import {
   inferRuntimeName,
@@ -593,6 +599,7 @@ export function useWorkbenchRuntimeMessaging({
   const sendAttemptsRef = useRef(new Map<string, number>())
   const appPreferences = useAppPreferencesState()
   const preferences = appPreferences?.preferences
+  const persistentModeEnabled = isPersistentModeEnabled(appPreferences)
   const reportError = useCallback(
     (error: string, options?: RuntimePaneActionOptions) => {
       if (options?.onError) {
@@ -671,7 +678,8 @@ export function useWorkbenchRuntimeMessaging({
             : input
         ),
         state.runtimeWork,
-        () => executorClient.runtime.listRuntimeWork()
+        () => executorClient.runtime.listRuntimeWork(),
+        persistentModeEnabled
       )
       if (!request.attachments?.length) return request
       const prepared = await prepareRuntimeAttachmentsForDevice(
@@ -690,6 +698,7 @@ export function useWorkbenchRuntimeMessaging({
     [
       applyReadyRuntimeTaskModel,
       executorClient,
+      persistentModeEnabled,
       services.attachmentApi,
       state.devices,
       state.runtimeWork,
@@ -1101,7 +1110,8 @@ export function useWorkbenchRuntimeMessaging({
         const continuation = await prepareRuntimeContinuationModel(
           { address, message: '' },
           state.runtimeWork,
-          () => executorClient.runtime.listRuntimeWork()
+          () => executorClient.runtime.listRuntimeWork(),
+          persistentModeEnabled
         )
         const response = await executorClient.runtime.compactRuntimeTask({
           address,
@@ -1135,7 +1145,14 @@ export function useWorkbenchRuntimeMessaging({
         return false
       }
     },
-    [executorClient, lifecycleStore, refreshWorkLists, reportError, state.runtimeWork]
+    [
+      executorClient,
+      lifecycleStore,
+      persistentModeEnabled,
+      refreshWorkLists,
+      reportError,
+      state.runtimeWork,
+    ]
   )
 
   const cancelRuntimePaneTask = useCallback(
@@ -1642,7 +1659,7 @@ export function useWorkbenchRuntimeMessaging({
         (sequence?.steps[0]?.attachmentIds?.length
           ? i18n.t('workbench.message_sequence_attached_files')
           : '')
-      const createRequest: RuntimeTaskCreateRequest = {
+      const draftRequest: RuntimeTaskCreateRequest = {
         schemaVersion: 2,
         ...(options?.taskCreateRequest
           ? withoutRuntimeTaskWorkspaceBinding(options.taskCreateRequest)
@@ -1714,6 +1731,7 @@ export function useWorkbenchRuntimeMessaging({
             ? { additionalContext: options.additionalContext }
             : {}),
       }
+      const createRequest = applyPersistentModePreference(draftRequest, persistentModeEnabled)
       debugRuntimeCreateFlow('create-request-built', {
         taskId,
         runtime,
@@ -2129,6 +2147,7 @@ export function useWorkbenchRuntimeMessaging({
     [
       attachmentSelection,
       preferences,
+      persistentModeEnabled,
       dispatch,
       executorClient,
       lifecycleStore,

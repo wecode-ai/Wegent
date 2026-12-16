@@ -166,7 +166,23 @@ export function resolveStandaloneDeviceIdForRefresh(
 }
 
 export function localDeviceSnapshot(devices: DeviceInfo[]): DeviceInfo[] {
-  return devices.filter(device => !isRemoteTaskDevice(device))
+  const local: DeviceInfo[] = []
+  for (const device of devices) {
+    if (isRemoteTaskDevice(device)) continue
+    if (device.device_type !== 'local' || device.id !== 0 || !device.runtime_routes?.length) {
+      local.push(device)
+      continue
+    }
+    // The native executor has no registration. Rebuild routes and relay aliases
+    // from the incoming inventory so a removed App record cannot survive a refresh.
+    const native = { ...device }
+    delete native.runtime_routes
+    delete native.app_device_id
+    delete native.socket_device_id
+    delete native.execution_target_id
+    local.push(native)
+  }
+  return local
 }
 
 export function createCloudRuntimeStateWithCache(

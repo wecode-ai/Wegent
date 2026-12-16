@@ -18,6 +18,7 @@ import {
 } from 'react'
 import { BoardLayoutEditor } from './BoardLayoutEditor'
 import { ProjectProviderSection, ProjectTagsSection } from './ProjectManageSections'
+import { ProjectProfileFields } from './ProjectProfileFields'
 import { ProjectMembersSection } from './ProjectMembersSection'
 import {
   projectSettingsContentClassName,
@@ -249,7 +250,9 @@ export function ProjectManageView<
     setError(cause instanceof Error ? cause.message : fallback)
   }, [])
 
-  const canManageMembers = project.access_role === 'Owner' || project.access_role === 'Maintainer'
+  const canManageMembers =
+    project.project_store !== 'local' &&
+    (project.access_role === 'Owner' || project.access_role === 'Maintainer')
   const memberController = useProjectMembers({
     api,
     host,
@@ -267,8 +270,7 @@ export function ProjectManageView<
   const tagLoadFailed = host.translate('todo.load_tag_catalog_failed', '加载标签目录失败')
   const tagLoadState = {
     loading: tagSnapshot.status === 'idle' || tagSnapshot.status === 'loading',
-    error:
-      tagSnapshot.status === 'error' ? tagLoadFailed : null,
+    error: tagSnapshot.status === 'error' ? tagLoadFailed : null,
   }
 
   const allTags = useMemo(
@@ -586,7 +588,7 @@ export function ProjectManageView<
   return (
     <div className={embedded ? 'min-h-0' : projectSettingsPageClassName}>
       <div className={embedded ? '' : projectSettingsContentClassName}>
-        {!embedded && section !== 'members' ? (
+        {!embedded && section !== 'members' && section !== 'overview' ? (
           <header className="pb-6">
             <h1 className="heading-base text-text-primary">
               {section === 'agents'
@@ -615,34 +617,12 @@ export function ProjectManageView<
         ) : null}
 
         {(section === 'all' || section === 'overview') && (
-          <section className="pb-6">
-            <h2 className="text-base font-medium">
-              {host.translate('todo.project_information', '项目信息')}
-            </h2>
-            <dl className="mt-4 grid gap-4 rounded-xl bg-muted px-4 py-4 sm:grid-cols-2">
-              <div>
-                <dt className="text-xs text-text-muted">
-                  {host.translate('todo.project_name', '项目名称')}
-                </dt>
-                <dd className="mt-1 text-sm font-medium">{project.name}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-text-muted">
-                  {host.translate('todo.project_identifier', '项目标识')}
-                </dt>
-                <dd className="mt-1 text-sm font-medium">{project.project_key}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-xs text-text-muted">
-                  {host.translate('todo.project_description', '项目说明')}
-                </dt>
-                <dd className="mt-1 text-sm">
-                  {project.description ||
-                    host.translate('todo.project_description_empty', '暂无说明')}
-                </dd>
-              </div>
-            </dl>
-          </section>
+          <ProjectProfileFields
+            key={`profile-${project.id}`}
+            project={project}
+            translate={host.translate}
+            onSave={patch => updateProject(patch, projectScope)}
+          />
         )}
 
         {(section === 'all' || section === 'overview') && (
@@ -660,7 +640,7 @@ export function ProjectManageView<
               role="group"
               aria-label={host.translate('todo.project_access', '项目访问范围')}
               className={classNames(
-                'mt-4 grid gap-1 rounded-lg bg-muted p-1',
+                'mt-4 grid gap-0.5 rounded-lg border border-border bg-muted p-0.5',
                 'max-w-md grid-cols-2'
               )}
             >
@@ -712,7 +692,7 @@ export function ProjectManageView<
             )}
             {project.task_provider !== 'dingtalk_aitable' && (
               <label className="mt-4 flex items-center justify-between gap-3 text-sm">
-                <span>{host.translate('todo.default_issue_security', '新任务默认可见范围')}</span>
+                <span>{host.translate('todo.default_issue_security', '新事项默认可见范围')}</span>
                 <SelectRoot
                   disabled={visibilityBusy}
                   value={String(defaultIssueSecurity)}
@@ -746,6 +726,7 @@ export function ProjectManageView<
             project={project}
             host={host}
             controller={memberController}
+            inRoster={embedded && section === 'members'}
             canManage={canManageMembers}
             membershipModeBusy={visibilityBusy}
             onMembershipModeChange={mode => void saveAccessSettings({ membership_mode: mode })}
@@ -763,10 +744,10 @@ export function ProjectManageView<
             }}
           >
             <CollapsibleTrigger
-              className="cursor-pointer text-heading-md font-semibold"
+              className="cursor-pointer text-base font-medium"
               data-testid="cloud-project-manage-tags-toggle"
             >
-              <h2 className="inline text-heading-md font-semibold">
+              <h2 className="inline text-base font-medium">
                 {host.translate('todo.project_tags', '标签')}
               </h2>
             </CollapsibleTrigger>
@@ -831,13 +812,13 @@ export function ProjectManageView<
 
         {(section === 'all' || section === 'overview') && externalProvider && (
           <section className="border-t border-border py-6">
-            <h2 className="text-heading-md font-semibold">
+            <h2 className="text-base font-medium">
               {host.translate('todo.task_source', '任务来源')}
             </h2>
             <p className="mt-1 text-sm text-text-muted">
               {host.translate('todo.task_source_description', '连接并同步外部 Issue 仓库。')}
             </p>
-            <div className="mt-4 grid gap-2 rounded-xl bg-muted p-3 sm:grid-cols-[1fr_1fr_auto]">
+            <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
               <label className="flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-3">
                 <GitBranch className="h-4 w-4 text-text-muted" />
                 <ControlInput

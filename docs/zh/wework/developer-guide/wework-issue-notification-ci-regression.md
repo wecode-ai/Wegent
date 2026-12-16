@@ -67,11 +67,8 @@ PR #3947 的 Core 分片 8 在评论落点等待完成后读取到 `animation-na
 
 ### 本地门禁资源隔离
 
-低内存主机可设置 `WEWORK_PRE_PUSH_RENDERER_SHARD_CONCURRENCY=1`，串行执行
-原来的 `1/2`、`2/2` 两个完整 renderer 分片；默认仍并发两个分片。
-`WEWORK_PRE_PUSH_TEST_WORKERS` 仍控制每个分片的 worker 数。串行模式保留所有
-文件、原有超时和失败传播，首个分片失败也会执行第二个；无效并发值明确阻止推送。
-门禁回归检查分片不重叠、覆盖完整及失败不被吞掉。
+本地 pre-push 在静态检查结束后按改动选择渲染层测试。配置变更不会触发全量测试。
+`WEWORK_PRE_PUSH_TEST_WORKERS` 控制并发数。CI 继续运行完整测试集。
 
 可见活动游标单测先等评论加载，再用受控动画帧驱动真实滚动读取 hook，避免依赖
 宿主及时调度 `requestAnimationFrame`。帧执行前不得读，执行后仍必须只确认可见的

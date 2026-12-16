@@ -978,7 +978,8 @@ guards. Embedded panes have no backdrop of their own.
 
 ### 6.7 Cards and empty states
 
-项目看板卡片按短编号/标签、两行标题、进展摘要、负责人/日期排列。
+项目看板卡片按短编号/标签、标题、进展摘要、负责人/日期排列。
+协作工作台的项目卡片和拖动预览最多显示三行标题，其他看板保留两行。
 只突出高和紧急优先级，完整编号和标签通过提示保留；卡片日期固定展示创建时间，
 不随更新时间或截止日期变化，提示明确标注“创建时间”。
 点击卡片打开 Issue 详情与动态，点击“查看进展”打开可回复的
@@ -986,10 +987,12 @@ guards. Embedded panes have no backdrop of their own.
 桌面端还保留未关闭 PR/MR 的任务入口。无绑定或无详情权限时隐藏，拖拽或已打开
 Issue 侧栏时禁用预览。已完成且无活动任务、未关闭 PR/MR 的卡片不显示入口。
 
-Project-board cards order short reference/tags, a two-line title, progress summary,
-and an assignee/date row. Highlight only high and urgent priorities; retain
-full references and tags in tooltips. Always show the creation date with a Created
-tooltip and accessible label; updates and deadlines must not change that date.
+Project-board cards show a short reference and tags, title, progress summary,
+then assignee and date. Titles can span three lines on Collaboration project
+cards and their drag previews, and two lines on other boards.
+Highlight only high and urgent priorities. Keep full references and tags in
+tooltips. Show the creation date with a Created tooltip and accessible label.
+Updates and deadlines must not change that date.
 Card clicks open Issue details and activity; View progress
 opens the existing task conversation with its reply composer. The progress action
 requires a bound task that is running, an active execution, or an Issue in review;

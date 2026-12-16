@@ -124,35 +124,45 @@ export function PersonalHomeIssueActivity({
           aria-haspopup={tasks.length > 1 ? 'dialog' : undefined}
           aria-expanded={tasks.length > 1 ? Boolean(taskAnchor) : undefined}
           title={tasks.map(task => `${task.title} · ${statusLabel(task.status)}`).join('\n')}
-          className="mt-1.5 inline-flex min-h-11 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface/70 px-2 py-0.5 text-xs text-text-secondary transition-colors hover:border-border hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] md:min-h-6"
+          className="mt-1.5 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface/70 px-2 py-0.5 text-xs text-text-secondary transition-colors hover:border-border hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] md:min-h-6"
           onClick={event => {
             event.stopPropagation()
             if (tasks.length === 1) onOpenTask?.(tasks[0].binding)
             else setTaskAnchor(event.currentTarget)
           }}
         >
-          <SquareTerminal aria-hidden="true" className="h-4 w-4 shrink-0 text-text-muted" />
-          <span className="collaboration-issue-task-names min-w-0 max-w-sm truncate">{names}</span>
-          <span className="shrink-0">{countLabel}</span>
-          {counts
-            .filter(([status]) => status !== 'unknown')
-            .slice(0, 2)
-            .map(([status, count]) => (
-              <span
-                key={status}
-                className={`inline-flex shrink-0 items-center gap-1 text-xs ${status === 'failed' ? 'text-error' : 'text-text-secondary'}`}
-              >
-                {status === 'running' ? (
-                  <LoaderCircle aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin" />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 rounded-full ${status === 'succeeded' ? 'bg-emerald-500' : 'bg-current'}`}
-                  />
-                )}
-                {statusLabel(status)} {count}
-              </span>
-            ))}
+          <SquareTerminal
+            aria-hidden="true"
+            className="collaboration-issue-task-label h-4 w-4 shrink-0 text-text-muted"
+          />
+          <span className="collaboration-issue-task-label min-w-0 max-w-sm flex-1 truncate">
+            {names}
+          </span>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left">
+            <span>{countLabel}</span>
+            {counts
+              .filter(([status]) => status !== 'unknown')
+              .slice(0, 2)
+              .map(([status, count]) => (
+                <span
+                  key={status}
+                  className={`inline-flex min-w-0 items-center gap-1 text-xs ${status === 'failed' ? 'text-error' : 'text-text-secondary'}`}
+                >
+                  {status === 'running' ? (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="h-3 w-3 shrink-0 motion-safe:animate-spin"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${status === 'succeeded' ? 'bg-emerald-500' : 'bg-current'}`}
+                    />
+                  )}
+                  {statusLabel(status)} {count}
+                </span>
+              ))}
+          </span>
           <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
         </ControlButton>
       )}

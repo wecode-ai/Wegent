@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -678,6 +679,7 @@ export function createDesktopScenario({
       const sourcePath = `/v1/personal-issues/${issue.id}/source`
       const source = await request(sourcePath)
       assert.ok(source.device_id && source.task_id)
+      await openIssueLinkedTasks(control, target => `${dialog} ${target}`)
       await click(control, selector('issue-link-existing-task'))
       await control.command('fill', selector('issue-existing-task-search'), {
         value: source.task_id,

@@ -22,7 +22,36 @@ export {
 } from '@wegent/chat-core/runtime-device-identity'
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
-const deviceAliasIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number | null>>()
+type DeviceIndex = ReadonlyMap<string, number | null>
+const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+
+function indexDevice(index: Map<string, number | null>, key: string, position: number) {
+  const previous = index.get(key)
+  index.set(key, previous === undefined || previous === position ? position : null)
+}
+
+/** Fixed policies identify a registration, never a runtime alias. */
+export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) {
+  let index = registrationIndexes.get(devices)
+  if (!index) {
+    const positions = new Map<string, number | null>()
+    const register = (id: number | undefined, position: number) => {
+      if (id !== undefined && id > 0 && Number.isSafeInteger(id)) {
+        indexDevice(positions, String(id), position)
+      }
+    }
+    devices.forEach((device, position) => {
+      register(device.id, position)
+      // The preferred local executor has id 0 even when its App route is registered.
+      for (const route of device.runtime_routes ?? []) register(route.record_id, position)
+    })
+    registrationIndexes.set(devices, positions)
+    index = positions
+  }
+  const position = index.get(id)
+  return position == null ? undefined : devices[position]
+}
 
 export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   const existing = deviceAliasIndexes.get(devices)
@@ -31,8 +60,7 @@ export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   const index = new Map<string, number | null>()
   devices.forEach((device, position) => {
     for (const alias of getWorkbenchDeviceIds(device)) {
-      const previous = index.get(alias)
-      index.set(alias, previous === undefined || previous === position ? position : null)
+      indexDevice(index, alias, position)
     }
   })
   deviceAliasIndexes.set(devices, index)
@@ -47,11 +75,14 @@ export function mapWorkbenchDeviceMetadata(
   const next = devices.map(update)
   const index = deviceAliasIndexes.get(devices)
   if (index) deviceAliasIndexes.set(next, index)
+  const registrations = registrationIndexes.get(devices)
+  if (registrations) registrationIndexes.set(next, registrations)
   return next
 }
 
 /** Logical alias used by CLI open and local IPC routing before the real executor id is known. */
 export const LOCAL_WORKBENCH_DEVICE_ALIAS = 'local-device'
+export const LOCAL_EXECUTOR_PLACEHOLDER = 'Local Executor'
 
 export function getProjectDeviceId(project: ProjectWithTasks | null | undefined) {
   return project?.config?.execution?.deviceId ?? project?.config?.device_id
@@ -162,17 +193,20 @@ export function getWorkbenchDeviceDisplayName(
   deviceId: string | null | undefined,
   currentDeviceLabel?: string
 ) {
-  if (currentDeviceLabel && isSyntheticLocalDeviceName(device)) {
-    const registeredName = device?.runtime_routes?.find(
+  if (currentDeviceLabel && device && isLocalExecutor(device)) {
+    const registeredName = device.runtime_routes?.find(
       route => route.device_type === 'app' && route.name?.trim()
     )?.name
-    return registeredName?.trim() || currentDeviceLabel
+    return (
+      registeredName?.trim() ||
+      (device.name === LOCAL_EXECUTOR_PLACEHOLDER ? currentDeviceLabel : device.name)
+    )
   }
   return device?.name || deviceId || ''
 }
 
-function isSyntheticLocalDeviceName(device: DeviceInfo | null): boolean {
-  return device?.id === 0 && device.device_type === 'local' && device.name === 'Local Executor'
+function isLocalExecutor(device: DeviceInfo): boolean {
+  return device.id === 0 && device.device_type === 'local'
 }
 
 export function workbenchDeviceMatchesId(device: DeviceInfo, deviceId: string): boolean {
@@ -234,9 +268,9 @@ export function getIssueExecutionDeviceNames(
   for (const device of devices) {
     const name = getWorkbenchDeviceDisplayName(device, null, currentDeviceLabel)
     if (!name) continue
-    const syntheticLocalName = isSyntheticLocalDeviceName(device)
+    const local = isLocalExecutor(device)
     for (const id of getWorkbenchDeviceIds(device)) {
-      if (!names[id] || (syntheticLocalName && names[id] === device.name)) names[id] = name
+      if (!names[id] || (local && names[id] === LOCAL_EXECUTOR_PLACEHOLDER)) names[id] = name
     }
   }
   return names

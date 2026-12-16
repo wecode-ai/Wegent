@@ -180,6 +180,8 @@ function WorkspaceTabButton({
       className={cn(
         'group relative flex h-12 w-36 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
         pendingCount !== null && 'w-40',
+        tab.fixed &&
+          'max-md:w-[clamp(7rem,calc((var(--workspace-tab-viewport-width,18rem)-0.125rem)/2),9rem)]',
         tab.contentRoute.startsWith('/app/harness-') && 'smart-app-workspace-tab-enter',
         active
           ? 'border border-border/70 bg-surface text-text-primary shadow-sm wework:bg-white wework:dark:bg-white/[0.09]'
@@ -243,20 +245,16 @@ function WorkspaceTabButton({
         {tabKindIcon(tab, unavailable)}
         <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
           <span className="truncate">{label}</span>
-          {pendingCount !== null ? (
+          {(pendingCount ?? issueAssignmentCount) !== null && (
             <span
-              data-testid={`workspace-tab-pending-count-${tab.id}`}
-              className="shrink-0 whitespace-pre tabular-nums"
-            >
-              {t('interactions.tab_pending_count', '（{{count}}）', { count: pendingCount })}
-            </span>
-          ) : null}
-          {issueAssignmentCount !== null && (
-            <span
-              data-testid="workspace-tab-issue-assignment-count"
+              data-testid={
+                pendingCount !== null
+                  ? `workspace-tab-pending-count-${tab.id}`
+                  : 'workspace-tab-issue-assignment-count'
+              }
               className="ml-1.5 shrink-0 rounded-full bg-text-primary/[0.07] px-1.5 text-xs font-normal tabular-nums text-text-secondary"
             >
-              {issueAssignmentCount}
+              {pendingCount ?? issueAssignmentCount}
             </span>
           )}
         </span>
@@ -583,7 +581,10 @@ export function WorkspaceTabStrip({
             id={WORKSPACE_TAB_LIST_ID}
             data-testid="workspace-tab-strip"
             aria-label={t('workbench.workspace_tabs', '工作区标签页')}
-            className="workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]"
+            className={cn(
+              'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
+              visibleTabs.length > 1 && 'max-md:w-full'
+            )}
             onFocusCapture={event => {
               if (
                 event.target instanceof HTMLElement &&

@@ -1,7 +1,9 @@
 // @vitest-environment node
 
 import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
 import { test } from 'vitest'
+import { openCollaborationCatalog } from '../e2e/desktop/modules/collaboration-sidebar-navigation.mjs'
 import { createAndAssignCloudIssue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
 import {
   openDirectProjectCreation,
@@ -279,25 +281,39 @@ test('reveals offscreen navigation controls before testing visibility or clickin
   assert.ok(visible)
 })
 
-test('expands collapsed collaboration management before revealing a resource destination', async () => {
-  let expanded = false
-  const calls = []
+test.each([
+  ['agents', 'collaboration-agents-page', 'devices', 'collaboration-devices-page'],
+  ['projects', 'collaboration-projects-view', 'templates', 'collaboration-template-page'],
+])('opens the %s catalog link inside its owning page', async (owner, page, link, destination) => {
+  const dom = new JSDOM(`<section data-workspace-tab-content aria-hidden="false">
+    <aside data-testid="collaboration-platform-sidebar">
+      <button data-testid="collaboration-primary-${owner}"></button>
+    </aside>
+    <main></main>
+  </section>`)
+  const { document } = dom.window
+  const main = document.querySelector('main')
+  document.querySelector('aside button').onclick = () => {
+    main.dataset.testid = page
+    main.innerHTML = `<button data-testid="collaboration-primary-${link}"></button>`
+    main.firstChild.onclick = () => {
+      main.replaceChildren()
+      main.dataset.testid = destination
+    }
+  }
   const control = {
     async command(action, selector) {
-      calls.push({ action, selector })
-      if (action === 'getAttribute') return expanded ? 'true' : 'false'
-      if (action === 'click') expanded = true
-      if (selector.includes('collaboration-primary-agents')) assert.ok(expanded)
+      const target = document.querySelector(selector)
+      assert.ok(target, `No matching control on the active page for ${selector}`)
+      if (action === 'clickWhenEnabled') target.click()
     },
   }
-  await revealCollaborationSidebarElement(
-    control,
-    '[data-testid="collaboration-platform-sidebar"] [data-testid="collaboration-primary-agents"]'
-  )
-  assert.equal(calls[0].action, 'waitFor')
-  assert.equal(calls[1].action, 'getAttribute')
-  assert.equal(calls[2].action, 'click')
-  assert.ok(calls[2].selector.endsWith('[data-testid="collaboration-management-toggle"]'))
+  try {
+    await openCollaborationCatalog(control, link)
+    assert.equal(main.dataset.testid, destination)
+  } finally {
+    dom.window.close()
+  }
 })
 
 test('reveals a workspace identity independently of its section toggle position', async () => {

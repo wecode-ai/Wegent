@@ -55,7 +55,7 @@ export function AgentEnvironmentPicker({
       .filter(
         item =>
           (group === 'shared' ? isShared(item) : !isShared(item) && item.owner_type === 'user') &&
-          (showOffline || item.status === 'online')
+          (showOffline || item.status === 'online' || (selectionOnly && item.status === 'unknown'))
       )
       .sort((left, right) => Number(right.status === 'online') - Number(left.status === 'online'))
       .map(item => ({

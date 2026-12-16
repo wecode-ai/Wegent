@@ -541,7 +541,7 @@ async fn resolve_first_available_bot<M: brz_mysql::Mysql, R: brz_redis::Redis>(
     Ok(None)
 }
 
-async fn pipeline_handoff(
+pub(crate) async fn pipeline_handoff(
     state: &AppState,
     sql: &mut dyn RequestSql,
     task_id: i64,
@@ -566,33 +566,39 @@ async fn pipeline_handoff(
         )
         .await;
     }
-    fn column<T: brz_mysql::FromMysqlCol>(row: &brz_mysql::MysqlRow, name: &str) -> Option<T> {
-        row.get_at(crate::task_store_statements::subtask_column_index(name)?)
-            .ok()
-            .flatten()
-    }
-    let listing = state
-        .task_store
-        .list_subtasks_by_task_ordered_on(sql, task_id, user_id)
+    let subtasks = state.task_store.table_templates().subtasks;
+    // Two bounded reads, matching the automatic pipeline handoff
+    // (`task_store_pipeline.rs`): the newest completed assistant turn, then the
+    // first user message preceding it. This replaces loading every subtask
+    // (including result JSON) and scanning them in memory.
+    let completed = sql
+        .fetch_optional_row(
+            RouteKey::Task(task_id as u64),
+            &format!(
+                "SELECT message_id, result FROM {subtasks} WHERE task_id = ? AND `role` = 'ASSISTANT' AND status = 'COMPLETED' ORDER BY message_id DESC, id DESC LIMIT 1"
+            ),
+            vec![StatementArg::Int(task_id)],
+        )
         .await?;
-    let Some(completed) = listing.rows.iter().rev().find(|row| {
-        column::<String>(row, "role").as_deref() == Some("ASSISTANT")
-            && column::<String>(row, "status").as_deref() == Some("COMPLETED")
-    }) else {
+    let Some(completed) = completed else {
         return Ok(String::new());
     };
-    let before = column::<i64>(completed, "message_id").unwrap_or_default();
-    let prompt = listing
-        .rows
-        .iter()
-        .find(|row| {
-            column::<String>(row, "role").as_deref() == Some("USER")
-                && column::<i64>(row, "message_id").is_some_and(|id| id < before)
-        })
-        .and_then(|row| column::<String>(row, "prompt"));
+    let before = completed.get_at::<Option<i64>>(0)?.unwrap_or_default();
+    let result = completed
+        .get_at::<Option<Json<Value>>>(1)?
+        .map_or(Value::Null, |value| value.0);
+    let prompt = sql
+        .fetch_optional_row(
+            RouteKey::Task(task_id as u64),
+            &format!(
+                "SELECT prompt FROM {subtasks} WHERE task_id = ? AND `role` = 'USER' AND message_id < ? ORDER BY message_id ASC, id ASC LIMIT 1"
+            ),
+            vec![StatementArg::Int(task_id), StatementArg::Int(before)],
+        )
+        .await?
+        .and_then(|row| row.get_at::<Option<String>>(0).ok().flatten());
     let original =
         wegent_task_store::prompt::extract_display_prompt(prompt.as_deref()).unwrap_or_default();
-    let result = column::<Json<Value>>(completed, "result").map_or(Value::Null, |value| value.0);
     Ok(crate::task_store::handoff_message(mode, &original, &result))
 }
 

@@ -183,9 +183,7 @@ projectTest(
     await page.getByTestId('collaboration-issue-table-batch-apply').click()
     const error = page.getByTestId('collaboration-issue-table-batch-error')
     await expect(error).toContainText('Rejected bulk Issue')
-    await expect(error).toContainText(
-      /项目设置 → 执行环境|Project settings → Execution environments/
-    )
+    await expect(error).toContainText(/项目设置 → 运行安排|Project settings → Run settings/)
     await expect(page.getByTestId(`collaboration-issue-table-select-${issueId}`)).not.toBeChecked()
     await expect(page.getByTestId(`collaboration-issue-table-select-${rejected.id}`)).toBeChecked()
     const persisted = await webApi<Resource & { status: string }>(

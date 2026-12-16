@@ -11,7 +11,7 @@ import type {
 } from '@/types/api'
 
 export interface UseProjectRuntimeTaskComposerOptions {
-  resolveDeviceId?: () => Promise<string>
+  resolveDeviceId?: () => Promise<string | undefined>
   resolveTaskInput?: (message: string) => Promise<{ message: string; wegentTeamId?: number }>
   project: ProjectWithTasks | null
   deviceWorkspaceId?: number | null

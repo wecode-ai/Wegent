@@ -16,6 +16,12 @@ export function localCodexModelSource(model: {
   defaultReasoningEffort?: string | null
   supportedReasoningEfforts?: string[]
 }) {
+  // The infinity button is an explicit opt-in, never a slider stop.
+  const reasoningEfforts = model.supportedReasoningEfforts?.filter(
+    effort => effort !== 'persistent'
+  )
+  const supportsPersistentMode =
+    reasoningEfforts?.length !== model.supportedReasoningEfforts?.length
   return {
     provider: 'local',
     config: {
@@ -33,14 +39,8 @@ export function localCodexModelSource(model: {
         ...(model.defaultReasoningEffort && model.defaultReasoningEffort !== 'persistent'
           ? { defaultReasoningEffort: model.defaultReasoningEffort }
           : {}),
-        // Persistent mode needs its own execution and recovery support in Wework.
-        ...(model.supportedReasoningEfforts
-          ? {
-              reasoningEfforts: model.supportedReasoningEfforts.filter(
-                effort => effort !== 'persistent'
-              ),
-            }
-          : {}),
+        ...(supportsPersistentMode ? { supportsPersistentMode } : {}),
+        ...(reasoningEfforts ? { reasoningEfforts } : {}),
       },
     },
   } satisfies Pick<UnifiedModel, 'provider' | 'config'>

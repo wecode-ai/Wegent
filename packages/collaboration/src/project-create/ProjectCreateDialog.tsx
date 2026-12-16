@@ -16,7 +16,7 @@ import { ProjectCreateDiscardView } from './ProjectCreateDiscardView'
 
 import { type ComposerInputHandle } from '../composer'
 import { createCollaborationTranslator } from '../i18n'
-import type { CollaborationWorkspaceMember } from '../types'
+import type { CollaborationGroupMember, CollaborationWorkspaceMember } from '../types'
 import {
   changeCollaborationGroupLeader,
   IncompleteCollaborationGroupGenerationError,
@@ -36,12 +36,35 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
     targets,
     allowDingTalkAITable,
     labels,
-    resourceSetup,
+    resourceSetup: setup,
     testIds,
     host,
     onClose,
     workspaceContext,
   } = props
+  // A saved roster may use a Wegent agent id, while creation binds workspace resource ids.
+  const groups = useMemo(() => {
+    if (!setup?.groups.length) return []
+    const ids = new Map<string, string>()
+    for (const agent of setup.agents) {
+      if (agent.team_id != null) ids.set(String(agent.team_id), agent.id)
+    }
+    for (const agent of setup.agents) ids.set(agent.id, agent.id)
+    const bind = (participant: CollaborationGroupMember) => {
+      const id = participant.kind === 'agent' && ids.get(participant.id)
+      return id && id !== participant.id ? { ...participant, id } : participant
+    }
+    return setup.groups.map(group => ({
+      ...group,
+      leader: bind(group.leader),
+      members: group.members.map(bind),
+      stages: group.stages.map(stage => ({
+        ...stage,
+        assignee: stage.assignee && bind(stage.assignee),
+      })),
+    }))
+  }, [setup?.groups, setup?.agents])
+  const resourceSetup = setup && { ...setup, groups }
   const { state, commands } = useProjectCreateController(props)
   const nameInput = useRef<HTMLInputElement>(null)
   const repositoryInput = useRef<HTMLInputElement>(null)
