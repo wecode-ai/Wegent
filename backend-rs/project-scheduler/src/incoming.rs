@@ -19,12 +19,17 @@ const MAX_ATTEMPTS: i64 = 5;
 
 const PROCESSING_LEASE_SECONDS: i64 = 300;
 
+struct ClaimedEvent {
+    event: Node,
+    internal_id: Option<String>,
+}
+
 async fn claim(
     tx: &mut impl MysqlTransaction,
-    event: &Node,
+    mut event: Node,
     now: NaiveDateTime,
-) -> MysqlResult<bool> {
-    let Some(metadata) = claim_metadata(event, now) else {
+) -> MysqlResult<Option<ClaimedEvent>> {
+    let Some(metadata) = claim_metadata(&event, now) else {
         if event.metadata.0["attempt_count"].as_i64().unwrap_or(0) >= MAX_ATTEMPTS
             && !matches!(event.status.as_str(), "processed" | "ignored")
         {
@@ -34,15 +39,26 @@ async fn claim(
             )
             .await?;
         }
-        return Ok(false);
+        return Ok(None);
     };
-    if metadata["collection_mode"] == "internal" {
+    event.metadata = Json(metadata);
+    event.status = "processing".into();
+    event.version += 1;
+    let internal_id = if event.metadata.0["collection_mode"] == "internal" {
         let expires = now + Duration::seconds(PROCESSING_LEASE_SECONDS);
-        tx.execute("UPDATE loop_items SET status='processing', due_at=?, metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (expires,Json(metadata),event.id.as_str())).await?;
+        event.due_at = Some(expires);
+        tx.execute("UPDATE loop_items SET status='processing', due_at=?, metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (expires,Json(&event.metadata.0),event.id.as_str())).await?;
+        // The hook and event can both have been created in the Issue transaction.
+        let row: Option<(String,)> = tx.fetch_optional(
+            format!("SELECT public_id FROM loop_items WHERE id=? AND resource_type='incoming_event' AND parent_id IN (SELECT id FROM loop_items WHERE id=? AND resource_type='incoming_hook' AND {LIVE})"),
+            (event.id.as_str(), event.parent_id.as_str()),
+        ).await?;
+        row.map(|(id,)| id)
     } else {
-        tx.execute("UPDATE loop_items SET status='processing', metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (Json(metadata), event.id.as_str())).await?;
-    }
-    Ok(true)
+        tx.execute("UPDATE loop_items SET status='processing', metadata=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?", (Json(&event.metadata.0),event.id.as_str())).await?;
+        None
+    };
+    Ok(Some(ClaimedEvent { event, internal_id }))
 }
 
 fn claim_metadata(event: &Node, now: NaiveDateTime) -> Option<Value> {
@@ -67,7 +83,7 @@ pub async fn process(state: &Scheduler<'_>, event_id: &str) -> Result<usize> {
         .mysql
         .with_transaction(async |tx| {
             let Some(event) = store::locked(tx, "incoming_event", event_id).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             let now = Utc::now().naive_utc();
             if event.status == "processing"
@@ -76,13 +92,13 @@ pub async fn process(state: &Scheduler<'_>, event_id: &str) -> Result<usize> {
                         .due_at
                         .is_some_and(|at| at.and_utc().timestamp() > 1 && at <= now))
             {
-                return Ok(false);
+                return Ok(None);
             }
-            claim(tx, &event, now).await
+            claim(tx, event, now).await
         })
         .await?;
-    if claimed {
-        process_claimed(state, event_id).await
+    if let Some(event) = claimed {
+        process_claimed(state, event).await
     } else {
         Ok(0)
     }
@@ -95,26 +111,20 @@ pub async fn pending(state: &Scheduler<'_>) -> Result<usize> {
         let claimed = state.mysql.with_transaction(async |tx| {
             let event: Option<Node> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='incoming_event' AND (status='received' OR (status='failed' AND due_at>'1970-01-02' AND due_at<=?) OR (status='processing' AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.collection_mode'))='internal' AND due_at>'1970-01-02' AND due_at<=?)) AND {LIVE} ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED"), (now,now)).await?;
             let Some(event) = event else { return Ok(None) };
-            if !claim(tx,&event,now).await?{return Ok(Some(String::new()))}
-            Ok(Some(event.id))
+            claim(tx,event,now).await.map(Some)
         }).await?;
-        let Some(id) = claimed else { break };
-        if id.is_empty() {
-            continue;
+        let Some(event) = claimed else { break };
+        if let Some(event) = event {
+            processed += process_claimed(state, event).await?;
         }
-        processed += process_claimed(state, &id).await?;
     }
     Ok(processed)
 }
 
-async fn process_claimed(state: &Scheduler<'_>, id: &str) -> Result<usize> {
-    let Some(event) = store::get(state.mysql, "incoming_event", id).await? else {
-        return Ok(0);
-    };
-    if event.status != "processing" {
-        return Ok(0);
-    }
-    match apply(state, &event).await {
+async fn process_claimed(state: &Scheduler<'_>, claimed: ClaimedEvent) -> Result<usize> {
+    let ClaimedEvent { event, internal_id } = claimed;
+    let id = event.id.as_str();
+    match apply(state, &event, internal_id).await {
         Ok((count, observed)) => {
             if observed {
                 health(state, event.parent_id.as_str(), None).await?;
@@ -139,18 +149,26 @@ async fn process_claimed(state: &Scheduler<'_>, id: &str) -> Result<usize> {
     }
 }
 
-async fn apply(state: &Scheduler<'_>, event: &Node) -> Result<(usize, bool)> {
-    let hook: Option<Node> = state.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='incoming_hook' AND {LIVE}"), (event.parent_id.as_str(),)).await?;
-    let hook = hook.ok_or_else(|| anyhow::anyhow!("Event subscription is unavailable"))?;
+async fn apply(
+    state: &Scheduler<'_>,
+    event: &Node,
+    internal_id: Option<String>,
+) -> Result<(usize, bool)> {
     let metadata = event.meta();
     if !metadata["payload"].is_object() {
         bail!("Incoming event payload is unavailable")
     }
     if metadata["collection_mode"] == "internal" {
-        return internal(state, event, &hook)
-            .await
-            .map(|count| (count, false));
+        return internal(
+            state,
+            event,
+            internal_id.ok_or_else(|| anyhow::anyhow!("Event subscription is unavailable"))?,
+        )
+        .await
+        .map(|count| (count, false));
     }
+    let hook: Option<Node> = state.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='incoming_hook' AND {LIVE}"), (event.parent_id.as_str(),)).await?;
+    let hook = hook.ok_or_else(|| anyhow::anyhow!("Event subscription is unavailable"))?;
     let source = hook.metadata.0["source_type"]
         .as_str()
         .unwrap_or(&hook.source);
@@ -231,7 +249,7 @@ async fn apply(state: &Scheduler<'_>, event: &Node) -> Result<(usize, bool)> {
     Ok((ids.len(), true))
 }
 
-async fn internal(state: &Scheduler<'_>, row: &Node, hook: &Node) -> Result<usize> {
+async fn internal(state: &Scheduler<'_>, row: &Node, public_id: String) -> Result<usize> {
     let metadata = &row.metadata.0;
     let normalized = metadata["normalized_events"]
         .as_array()
@@ -240,13 +258,6 @@ async fn internal(state: &Scheduler<'_>, row: &Node, hook: &Node) -> Result<usiz
         .first()
         .ok_or_else(|| anyhow::anyhow!("Missing normalized event"))?;
     let subject = &item["subject"];
-    let (public_id,): (String,) = state
-        .mysql
-        .fetch_one(
-            "SELECT public_id FROM loop_items WHERE id=? AND resource_type='incoming_event'",
-            (row.id.as_str(),),
-        )
-        .await?;
     let event = events::AutomationEvent {
         project_id: row.cloud_project_id.clone(),
         event_type: item["event_type"]
@@ -257,7 +268,7 @@ async fn internal(state: &Scheduler<'_>, row: &Node, hook: &Node) -> Result<usiz
         subject_type: subject["type"].as_str().unwrap_or("task").into(),
         source: "wework".into(),
         actor_user_id: metadata["actor_user_id"].as_i64().unwrap_or_default(),
-        subscription_id: hook.id.clone(),
+        subscription_id: row.parent_id.clone(),
         payload: metadata["payload"].clone(),
         event_id: public_id,
     };

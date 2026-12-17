@@ -35,9 +35,12 @@ import {
 } from './agentAccessDraft'
 import { agentAccessMessages } from './agentAccessMessages'
 import { navigationMessages } from './navigationMessages'
+import { InvitationPolicy } from './AgreementTerms'
 import styles from './AgentAccessPanel.module.css'
 
 interface AccessProps {
+  onPolicyDirty?(dirty: boolean): void
+  onPolicySaving?(saving: boolean): void
   invitedProject?: { id: string; name: string }
   grants?: ReturnType<typeof createGrantResource>
   teamId?: number
@@ -366,6 +369,8 @@ export function AgentAccessPanel(props: AccessProps) {
 type Status = 'idle' | 'saving' | 'saved' | 'error'
 
 function AccessEditor({
+  onPolicyDirty,
+  onPolicySaving,
   invitedProject,
   teamId,
   namespace = 'default',
@@ -419,7 +424,9 @@ function AccessEditor({
       signal => load(teamId, signal, draftNamespace)
     )
   }, [access, teamId, ownerId, draftNamespace])
-  const needCatalog = Boolean(draft.Maintainer.entries.size || draft.Developer.entries.size)
+  const needCatalog = Boolean(
+    draft.Maintainer.entries.size || draft.Developer.entries.size || (teamId && access.agreements)
+  )
   const options = useSyncExternalStore(
     needCatalog && catalog ? catalog.subscribe : subscribeIdleResource,
     catalog?.getSnapshot ?? getIdleResourceSnapshot,
@@ -662,6 +669,16 @@ function AccessEditor({
         </p>
         {draft.selected !== false && recipients('Developer')}
       </AccessSection>
+      {teamId && access.agreements && onPolicyDirty && onPolicySaving ? (
+        <InvitationPolicy
+          api={access.agreements}
+          team={teamId}
+          zh={locale === 'zh-CN'}
+          choices={options.data}
+          onDirty={onPolicyDirty}
+          onSaving={onPolicySaving}
+        />
+      ) : null}
       <div className={styles.note}>
         {draft.selected === false &&
           (saved.Developer.entries.size > 0 || !!saved.Developer.cursor) && (

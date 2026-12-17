@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementBadge } from './AgreementCenter'
 import {
   Bot,
   ChevronRight,
@@ -56,16 +57,18 @@ export function ProjectWorkbench({
   host: { capabilities, navigate },
   domain,
   projectsLabel,
+  projectSurface = false,
   children,
 }: {
   host: Pick<CollaborationPlatformHostAdapter, 'capabilities' | 'navigate'>
   domain: CollaborationDomain
   projectsLabel: string
+  projectSurface?: boolean
   children: React.ReactNode
 }) {
   const enabled =
     capabilities.projectNavigation === 'projects' &&
-    capabilities.workspaceLocations?.includes('local')
+    (projectSurface || capabilities.workspaceLocations?.includes('local'))
   const navigation = useMemo(
     () =>
       enabled
@@ -112,6 +115,7 @@ function NavigationLink({
     >
       <Icon aria-hidden="true" />
       <span className="truncate">{label}</span>
+      {view === 'agents' && <AgreementBadge />}
     </Button>
   )
 }

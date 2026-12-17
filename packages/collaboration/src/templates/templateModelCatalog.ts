@@ -9,11 +9,12 @@ import type { TemplateModelConfiguration } from './TemplateModelSelection'
 
 export function createTemplateModelSources(
   runtime: TemplateAgent['runtime'],
-  { host, projectId, environmentId, location }: TemplateModelConfiguration
+  { host, projectId, environmentId, location, workspaceEnvironment }: TemplateModelConfiguration
 ) {
   const native = createAsyncResource('template-native-models', () =>
     environmentId
       ? host.listTemplateAgentModels!(runtime, {
+          ...(workspaceEnvironment ? { workspaceEnvironment } : {}),
           projectId,
           environmentId,
           location,

@@ -59,6 +59,35 @@ async function prepareRecipientStory({ request, createAgent, token, recipient, m
     supplied,
     name,
     recipient,
+    async verifyInvitation(control, click, wait, project) {
+      const root = '/api/v1/agent-project-agreements'
+      await click(control, 'collaboration-agent-profile-invite-' + supplied)
+      const option = 'agent-invite-project-option-' + project.id
+      await wait(control, byId(option), { visible: true })
+      await click(control, option)
+      await click(control, 'agent-invite-submit')
+      await wait(control, byId('agreement-review'), { visible: true, text: project.name })
+      assert.equal(
+        Number(await control.command('getElementCount', byId('agreement-request-model'))),
+        0,
+        'A personal model offer must not be available to the project'
+      )
+      await click(control, 'agreement-submit')
+      await wait(control, byId('agreement-sent'), { visible: true })
+      await click(control, 'agreement-submit')
+      const { items } = await request(root + '?view=team&team=' + supplied, 'GET', undefined, token)
+      const invitation = items.find(item => item.project === String(project.id))
+      assert.ok(invitation)
+      assert.equal(invitation.model, null)
+      await request(root, 'POST', { action: 'withdraw', team: supplied, id: invitation.id })
+      await request(
+        root,
+        'POST',
+        { action: 'accept', team: supplied, id: invitation.id },
+        token,
+        409
+      )
+    },
     startPeer: async environment => {
       const device = await startProviderDevice(environment, request, token)
       await grant(supplied, { device_id: String(device.id), model_id: model.id })
@@ -245,7 +274,7 @@ async function verifyRecipientRuns(control, actions) {
 
 export async function verifyRecipientStory(
   control,
-  { story, click, wait, capture, request, deviceEnvironment }
+  { story, click, wait, capture, request, deviceEnvironment, project }
 ) {
   const { definition, supplied, name } = story
   const visible = (id, text) => wait(control, byId(id), { visible: true, ...(text && { text }) })
@@ -284,6 +313,7 @@ export async function verifyRecipientStory(
   await visible('collaboration-agent-profile-delegate-' + supplied)
   await absent('collaboration-agent-profile-manage-' + supplied)
   await capture('recipient-details')
+  await story.verifyInvitation(control, click, wait, project)
   await click(control, 'collaboration-agent-profile-delegate-' + supplied)
   await visible('issue-run-model-readonly', name)
   await visible('issue-run-device')
@@ -421,6 +451,25 @@ export async function prepareIssueActors(request, cloud) {
     agent,
     owner,
     recipientStory,
+    async createDeviceAgent(device) {
+      const name = `personal-device-reviewer-${process.pid}`
+      const worker = await request(
+        '/api/bots',
+        'POST',
+        {
+          name,
+          shell_name: 'Codex',
+          namespace: 'default',
+          execution_policy: { mode: 'fixed', environment_id: String(device.id) },
+          model_policy: { mode: 'user_select' },
+          agent_config: {},
+          system_prompt: 'Review a task on the selected device.',
+        },
+        cloud.authToken,
+        201
+      )
+      return createAgent(name, worker.id)
+    },
     leader,
   }
 }

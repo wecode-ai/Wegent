@@ -229,31 +229,31 @@ pub(super) async fn reserve(
     prepared: &ClaimPreparation,
     canonical_device: &str,
 ) -> MysqlResult<bool> {
-    app.mysql.with_transaction(async |tx| {
+    let blocker = app.mysql.with_transaction(async |tx| {
         crate::device_records::lock_device_owner(tx, command.owner_user_id).await?;
         let Some(issue) = store::locked(tx, "task", &candidate.loop_item_id).await? else {
-            return Ok(false);
+            return Ok(Some("issue_missing"));
         };
         let row: Option<QueueExecutionRow> = tx.fetch_optional(
             format!("SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),
             (candidate.id,),
         ).await?;
         let Some(row) = row.filter(|row| row.version == candidate.version && row.status == "queued") else {
-            return Ok(false);
+            return Ok(Some("stale_execution"));
         };
         let execution = row.execution();
         if execution.assignment_pending() {
-            return Ok(false);
+            return Ok(Some("assignment_pending"));
         }
         let mut query = &mut *tx;
         let runner = resolve_claim_runner_on(
             &mut query, &execution, command.owner_user_id, command.execution_target_id,
         ).await?;
         let Some(runner) = runner.filter(|runner| Some(runner.id) == prepared.runner) else {
-            return Ok(false);
+            return Ok(Some("runner_changed"));
         };
         if runner.json["spec"]["runtimeInstanceId"].as_str() != Some(command.runtime_instance_id) {
-            return Ok(false);
+            return Ok(Some("instance_changed"));
         }
         if !robot_authority::authorized_for_claim_on(
             app,
@@ -263,16 +263,16 @@ pub(super) async fn reserve(
             None,
             robot_authority::ClaimingDevice { owner_id: command.owner_user_id, record: &runner },
         ).await.map_err(claim_error)? {
-            return Ok(false);
+            return Ok(Some("authorization"));
         }
         if !runner_recovery::session_matches_on(&mut query, &execution, runner.id).await.map_err(claim_error)? {
-            return Ok(false);
+            return Ok(Some("session"));
         }
         let runner_id = runner.id.to_string();
         let binding = match routing::issue_binding_on(&mut query, &issue).await {
             Ok(binding) => binding,
             Err(error) if robot_authority::infrastructure(&error) => return Err(claim_error(error)),
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(Some("binding_unavailable")),
         };
         if let Some(bound) = binding.as_ref()
             && bound != &runner_id
@@ -280,7 +280,7 @@ pub(super) async fn reserve(
             && !runner_recovery::permits_on(&mut query, &execution, bound).await.map_err(claim_error)?
             && !runner_failover::permits_on(app, &mut query, &execution, bound).await.map_err(claim_error)?
         {
-            return Ok(false);
+            return Ok(Some("issue_binding"));
         }
         if execution.routed() {
             for (agent, snapshot) in model::runner_routes(&row.agent_id, &execution.selection()) {
@@ -288,7 +288,7 @@ pub(super) async fn reserve(
                     &mut query, &row.cloud_project_id, agent, snapshot,
                     execution.assigner_user_id, execution.automatic(), (command.owner_user_id, &runner),
                 ).await.map_err(claim_error)? {
-                    return Ok(false);
+                    return Ok(Some("route_mismatch"));
                 }
             }
         }
@@ -301,7 +301,7 @@ pub(super) async fn reserve(
             ).await?,
             Ok(true)
         ) {
-            return Ok(false);
+            return Ok(Some("workday"));
         }
         if !row.execution_scope.is_empty() {
             let occupied: Option<(i64,)> = tx.fetch_optional(
@@ -309,7 +309,7 @@ pub(super) async fn reserve(
                 (row.execution_scope.as_str(),),
             ).await?;
             if occupied.is_some() {
-                return Ok(false);
+                return Ok(Some("scope_busy"));
             }
         }
         let updated = tx.execute(
@@ -326,7 +326,7 @@ pub(super) async fn reserve(
              row.id, row.version),
         ).await?;
         if updated.rows_affected != 1 {
-            return Ok(false);
+            return Ok(Some("concurrent_update"));
         }
         if !runner_recovery::original_session(&execution)
             && binding.as_ref() != Some(&runner_id)
@@ -340,8 +340,17 @@ pub(super) async fn reserve(
             ).await?;
         }
         bind_issue_task(tx, command, &issue, &row, prepared, canonical_device).await?;
-        Ok(true)
-    }).await
+        Ok(None)
+    }).await?;
+    if let Some(reason) = blocker {
+        tracing::info!(
+            execution_id = candidate.id,
+            device_id = prepared.runner,
+            reason,
+            "Runtime reservation skipped"
+        );
+    }
+    Ok(blocker.is_none())
 }
 
 fn binding_metadata(intent: &Value, workspace_device_id: &str) -> Value {
@@ -581,6 +590,9 @@ fn queue_sql(placeholders: &str) -> String {
     )
 }
 
+mod eligibility;
+pub(crate) use eligibility::claim_blocker;
+
 #[derive(Clone, Copy)]
 pub(crate) enum CandidateSource {
     ReadyIndex,
@@ -608,145 +620,41 @@ pub(super) async fn select_claimable(
     let mut project_reads = HashMap::<_, authority::ProjectReads>::new();
     for row in rows {
         if occupied.contains(&row.execution_scope) {
+            tracing::debug!(
+                execution_id = row.id,
+                device_id = runner.id,
+                reason = "scope_busy",
+                "Runtime pull skipped"
+            );
             continue;
         }
         let reads = project_reads
             .entry(row.cloud_project_id.clone())
             .or_default();
-        if claimable_by_device(
+        let execution = row.execution();
+        let blocker = claim_blocker(
             app,
             owner_user_id,
             execution_target_id,
             runner,
-            &row,
+            &execution,
             reads,
             source,
         )
-        .await?
-            && super::device_pull::workday::eligible(app, &row.execution()).await?
-        {
-            return Ok(Some(row));
-        }
+        .await?;
+        let reason = match blocker {
+            Some(reason) => reason,
+            None if !super::device_pull::workday::eligible(app, &execution).await? => "workday",
+            None => return Ok(Some(row)),
+        };
+        tracing::debug!(
+            execution_id = row.id,
+            device_id = runner.id,
+            reason,
+            "Runtime pull skipped"
+        );
     }
     Ok(None)
-}
-
-/// `_execution_is_claimable_by_device` (`service.py:473-525`): current
-/// execution authority, the project/environment device set, and then either
-/// the Runner route or the Issue's device affinity.
-pub(crate) async fn claimable_by_device(
-    app: &AppState,
-    owner_user_id: i64,
-    execution_target_id: &str,
-    runner: &DeviceKindRow,
-    row: &QueueExecutionRow,
-    project_reads: &authority::ProjectReads,
-    source: CandidateSource,
-) -> anyhow::Result<bool> {
-    let execution = row.execution();
-    if execution.assignment_pending()
-        || !matches!(execution.execution_environment.as_str(), "local" | "cloud")
-    {
-        return Ok(false);
-    }
-    if !robot_authority::authorized_for_claim_on(
-        app,
-        &mut &app.mysql,
-        &execution,
-        None,
-        Some(project_reads),
-        robot_authority::ClaimingDevice {
-            owner_id: owner_user_id,
-            record: runner,
-        },
-    )
-    .await?
-    {
-        return Ok(false);
-    }
-    if execution.routed() {
-        return eligible_runner(app, &execution, owner_user_id, runner, source).await;
-    }
-    matches_issue_device_affinity(app, owner_user_id, execution_target_id, runner, &execution).await
-}
-
-/// `runner_routing.eligible_runner` (`runner_routing.py:492-528`): the bound
-/// Runner wins, then every route's candidate set and cloud model must accept
-/// this device.
-async fn eligible_runner(
-    app: &AppState,
-    execution: &model::Execution,
-    owner_user_id: i64,
-    runner: &DeviceKindRow,
-    source: CandidateSource,
-) -> anyhow::Result<bool> {
-    if !runner_recovery::session_matches_on(&mut &app.mysql, execution, runner.id).await? {
-        return Ok(false);
-    }
-    let selection = execution.selection();
-    // The projector checked affinity. The reservation checks it again
-    // under the Issue lock before changing the binding.
-    if matches!(source, CandidateSource::Queue) {
-        let bound = match load_issue_binding(app, &execution.loop_item_id).await {
-            Ok(bound) => bound,
-            Err(error) if robot_authority::infrastructure(&error) => return Err(error),
-            Err(_) => return Ok(false),
-        };
-        if let Some(bound) = bound
-            && bound != runner.id.to_string()
-            && !runner_recovery::original_session(execution)
-            && !runner_recovery::permits_on(&mut &app.mysql, execution, &bound).await?
-            && !runner_failover::permits_on(app, &mut &app.mysql, execution, &bound).await?
-        {
-            return Ok(false);
-        }
-    }
-    if let Some(resolved) = selection["resolved_environment_id"].as_str()
-        && resolved != runner.id.to_string()
-    {
-        return Ok(false);
-    }
-    for (agent_id, route) in model::runner_routes(&execution.agent_id, &selection) {
-        match routing::runner_matches_snapshot_on(
-            &mut &app.mysql,
-            &execution.cloud_project_id,
-            agent_id,
-            route,
-            execution.assigner_user_id,
-            execution.automatic(),
-            (owner_user_id, runner),
-        )
-        .await
-        {
-            Ok(true) => {}
-            Err(error) if robot_authority::infrastructure(&error) => return Err(error),
-            Ok(false) | Err(_) => return Ok(false),
-        }
-        let Some(offer) = crate::loop_item_executions::agent_offer::checked_on(
-            &mut &app.mysql,
-            &execution.cloud_project_id,
-            agent_id,
-            route,
-        )
-        .await?
-        else {
-            return Ok(false);
-        };
-        match routing::runner_model_selection(
-            app,
-            execution.assigner_user_id,
-            &runner.json,
-            &route["model"],
-            offer.model.as_ref(),
-        )
-        .await
-        {
-            Ok(Some(_)) => {}
-            Err(error) if robot_authority::infrastructure(&error) => return Err(error),
-            Ok(None) | Err(_) => return Ok(false),
-        }
-    }
-    Ok(true)
 }
 
 /// `_matches_issue_device_affinity` (`service.py:436-470`): an Issue keeps

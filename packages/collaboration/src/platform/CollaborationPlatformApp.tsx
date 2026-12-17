@@ -1,3 +1,4 @@
+import { AgreementCenter } from './AgreementCenter'
 import { Button as ControlButton } from '../markdown/Button'
 import { PlatformInvitedIssueAccess } from './PlatformInvitedIssueAccess'
 import { useInvitedIssueRoute } from './useInvitedIssueRoute'
@@ -57,7 +58,12 @@ export function CollaborationPlatformApp(
       key={props.host.accountScope}
       value={props.host.templateStore ?? null}
     >
-      <CollaborationPlatformAppContent {...props} />
+      <AgreementCenter
+        api={props.host.currentUser?.id ? props.api.resources?.agentAccess?.agreements : undefined}
+        locale={props.locale ?? 'zh-CN'}
+      >
+        <CollaborationPlatformAppContent {...props} />
+      </AgreementCenter>
     </CollaborationTemplateContext.Provider>
   )
 }
@@ -272,12 +278,15 @@ function CollaborationPlatformAppContent({
   }
   const openMyWorkItem = (item: WorkspaceMyWorkItem) => {
     const project = state.projects.find(candidate => candidate.id === item.cloud_project_id)
-    if (!project) return
+    if (!project && !(item.invited_only && item.cloud_project_id)) {
+      host.notify?.(messages.loadFailed, 'error')
+      return
+    }
     navigateWithin(host, {
-      collaborationDomain: project.project_store === 'local' ? 'local' : 'cloud',
-      workspaceId: project.workspace_id ?? null,
+      collaborationDomain: project?.project_store === 'local' ? 'local' : 'cloud',
+      workspaceId: project?.workspace_id ?? null,
       workspaceView: 'projects',
-      projectId: project.id,
+      projectId: item.cloud_project_id,
       projectView: 'board',
       issueId: item.id,
     })
@@ -428,6 +437,7 @@ function CollaborationPlatformAppContent({
           showProjectBack={false}
           host={{
             settingsPages: host.settingsPages,
+            workbenchSettings: selectedProject ? host.workbenchSettings?.(selectedProject) : undefined,
             onInvitedIssueViewed: host.onInvitedIssueViewed,
             capabilities: {
               automation: host.capabilities.automation,
@@ -445,6 +455,9 @@ function CollaborationPlatformAppContent({
                 projectId: location.projectId,
                 issueId: location.issueId,
                 projectView: location.view,
+                ...(host.renderProjectWorkbench && location.view === 'board' && !location.issueId
+                  ? { explicitBoard: true }
+                  : {}),
                 projectSettingsSection: location.projectSettingsSection,
                 workspaceView: 'projects',
               }),
@@ -464,6 +477,25 @@ function CollaborationPlatformAppContent({
           onCreateTask={onCreateTask}
         />
       )
+    if (
+      selectedProject?.project_store === 'backend' &&
+      host.renderProjectWorkbench &&
+      !renderProject &&
+      !isIssuePage &&
+      !invitedRouteMatches
+    ) {
+      content = host.renderProjectWorkbench(
+        selectedProject,
+        <ProjectWorkbench
+          host={host}
+          domain={collaborationDomain}
+          projectsLabel={messages.projects}
+          projectSurface
+        >
+          {content}
+        </ProjectWorkbench>
+      )
+    }
   } else if (host.location.projectId) {
     // Opening one project holds the frame instead of painting the workspace
     // home while the project's workspace is still on its way.
@@ -549,8 +581,11 @@ function CollaborationPlatformAppContent({
           agents={rootView === 'teams' ? (teamAgents.data?.agents ?? []) : state.resources.agents}
           teamAgents={rootView === 'teams' ? teamAgents : undefined}
           unavailableSource={state.resources.unavailableSource}
+          agentScope={state.agentScope}
+          marketPending={state.marketPending}
+          onAgentScopeChange={commands.selectAgentScope}
           loadError={isMarketPage ? state.error : null}
-          onRetry={commands.reload}
+          onRetry={commands.retryMarket}
           groups={state.collaborationGroups}
           environments={
             rootView === 'devices' ? deviceCatalog.items : state.resources.execution_environments

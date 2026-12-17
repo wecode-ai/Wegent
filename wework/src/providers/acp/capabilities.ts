@@ -13,7 +13,6 @@ export const acpCapabilities: RuntimeProviderCapabilities = {
   requiresModelCatalogReady: false,
   usesProxyResolution: false,
   isInstanceBound: true,
-  showsAccountSources: false,
   supportsCloudModels: false,
   supportsBackgroundReview: false,
   supportsNativeCliFallback: false,

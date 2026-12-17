@@ -32,6 +32,7 @@ interface PickerProps {
   onCreate?: () => void
   onCreateExternal?: () => void
   onClose(): void
+  reviewLabel?: string
   onAdd(): void
 }
 
@@ -120,6 +121,7 @@ export function InvitationPicker({
   onCreate,
   onCreateExternal,
   onClose,
+  reviewLabel,
   onAdd,
 }: PickerProps & {
   choices: InvitationChoice[]
@@ -425,7 +427,7 @@ export function InvitationPicker({
         </p>
       ) : null}
       <footer className="shrink-0 border-t border-border px-5 pb-4 pt-3">
-        {hint && (
+        {hint && !reviewLabel && (
           <p className="mb-4 flex items-start gap-2 text-xs leading-5 text-text-secondary">
             <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{hint}</span>
@@ -485,9 +487,10 @@ export function InvitationPicker({
           >
             {busy
               ? t('todo.agent_picker_adding', '添加中…')
-              : workspace
-                ? t('todo.add_to_workspace', '加入分组')
-                : t('todo.add_to_project', '加入项目')}
+              : (reviewLabel ??
+                (workspace
+                  ? t('todo.add_to_workspace', '加入分组')
+                  : t('todo.add_to_project', '加入项目')))}
           </Button>
         </div>
       </footer>

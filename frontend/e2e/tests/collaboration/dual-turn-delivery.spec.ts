@@ -16,6 +16,7 @@ import {
   createIssueDispatchMockModel,
   initializeProjectExecutionEnvironment,
   createProjectAgent,
+  confirmDispatchRunner,
   deleteIssueDispatchMockModel,
 } from '../../utils/issue-dispatch-test-support'
 import {
@@ -77,8 +78,8 @@ test('preserves one dispatched model answer across the Issue, device event strea
     }
     await page.goto(fixture.projectPath, { waitUntil: 'domcontentloaded' })
     await expect(page.getByTestId('collaboration-board')).toBeVisible({ timeout: 35_000 })
-    await initializeProjectExecutionEnvironment(page)
-    const agent = await createProjectAgent(page, 'Release reviewer', model.modelName)
+    const deviceId = await initializeProjectExecutionEnvironment(page)
+    const agent = await createProjectAgent(page, 'Release reviewer')
     const match = 'task_id: ' + fixture.issueId
     const answer = 'Release checklist verified ' + suffix
     clear = await configureIssueDispatchModelScenario(request, match, [
@@ -91,6 +92,7 @@ test('preserves one dispatched model answer across the Issue, device event strea
     await page.goto(fixture.projectPath + '/issues/' + fixture.issueId)
     await page.getByTestId('cloud-todo-detail-assignee').click()
     await page.getByTestId('cloud-todo-detail-assignee-option-agent:' + agent.id).click()
+    await confirmDispatchRunner(page, deviceId, model.modelName)
     const executions = async () => {
       const response = await request.get(
         PROVIDER_NATIVE_API_URL +

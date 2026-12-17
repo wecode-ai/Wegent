@@ -7,10 +7,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
 CONTRACT = ROOT / "docs/zh/wegent/developer-guide/collaboration-permissions.md"
-# CP07/CP14 approval: all current invitees, including explicit Viewers, manage only
-# their invited Issue. Children remain separately authorized; execution stays denied.
+# CP07/CP14: explicit participants across providers manage one Issue only.
+# Only native assignments grant access. Project and execution rights stay separate.
 APPROVED_CONTRACT_SHA256 = (
-    "e5fce7840e7302315c426789788c5ab78bc39211121828a23a68fa2f6d994593"
+    "f13bda2e86a09b9e8ed128b9d1a393bc48744924cf40aad35f7efdb0dfb0157c"
 )
 
 
