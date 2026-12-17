@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
 import { build } from '../../../../packages/smart-app-sdk/build.mjs'
 
 const source = fileURLToPath(
@@ -72,6 +73,26 @@ export async function verifyProjectWorkbench(
   await click(selector('project-workbench-manage'))
   await wait(selector('project-workbench-settings'))
   await click(selector('workbench-add'))
+  await click(selector('workbench-add-ai'))
+  const builder =
+    ACTIVE_COMPOSER_SELECTOR + ' ' + selector('composer-plugin-chip-smart-app-builder')
+  await wait(builder)
+  assert.equal(
+    await control.command('getAttribute', builder, { value: 'data-composer-plugin-marketplace' }),
+    'wework-personal'
+  )
+  await selectE2EModel(control, undefined, undefined, ACTIVE_WORKBENCH_SELECTOR)
+  await click(ACTIVE_WORKBENCH_SELECTOR + ' ' + selector('composer-plugin-picker-button'))
+  await wait(selector('composer-plugin-picker'))
+  await control.command('press', selector('composer-plugin-picker-search'), { key: 'Escape' })
+  await wait(selector('composer-plugin-picker'), false)
+  await wait(builder)
+  const draft = await control.command('getText', ACTIVE_COMPOSER_SELECTOR, { visible: true })
+  assert.ok(
+    draft.includes(project.name) && draft.includes('ZIP'),
+    'The unsent builder draft should identify the project and deliverable'
+  )
+  await click(selector('workspace-tab-select-fixed-board'))
   await click(selector('workbench-install-' + release.id))
   await click(selector('workbench-save'))
   await wait(selector('workbench-save'), false)

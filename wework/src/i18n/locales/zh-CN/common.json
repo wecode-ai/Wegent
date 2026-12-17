@@ -2651,6 +2651,7 @@
     "smart_apps_installed_title": "已安装智能工作台",
     "smart_apps_marketplace_coming": "智能工作台市场即将上线",
     "smart_apps_marketplace_coming_hint": "市场内容接入前，可以使用智能工作台开发助手创建，或导入本地智能工作台发布包；已安装工作台仍可正常管理和运行。",
+    "project_workbench_task_prompt": "请为项目「{{project}}」创建一个可导入的 Web 项目工作台。验证后生成 ZIP 包，不要发布或安装。我的需求是：",
     "smart_apps_builder_name": "智能工作台开发助手",
     "smart_apps_builder_installing": "正在准备创作助手...",
     "smart_apps_builder_install_failed": "智能工作台开发助手安装失败，请重试。",

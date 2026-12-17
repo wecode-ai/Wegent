@@ -72,7 +72,7 @@ The service determines app identity. Pages, menus, layouts and business types st
 
 ## 4. Distribution and management
 
-In Web or Wework, project administrators open Project settings → Workbenches → Add workbench to create with AI, import a folder or ZIP containing project-app.json and dist/, or select a marketplace release. AI creation sends the description to the configured model. Omit private customer data and secrets. The model returns HTML, CSS, JavaScript and requested capabilities. The server adds the official SDK and scans the draft. Each server process accepts four concurrent generations and returns HTTP 429 when busy.
+On the Web, choose **Create with AI → Open project in Wework**. Project administrators can then follow these steps. Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it. You can also import a folder or ZIP containing project-app.json and dist/, or select a marketplace release.
 
 Preview runs against sample data discarded on close. Publishing and granting to this project creates a new private app owned by the administrator, publishes the Web release and grants distribution only to this project. Choose a different name on conflict. Review capabilities and install and open the app, or install later from the market. Publishing alone leaves installed apps and the default view unchanged.
 
@@ -208,7 +208,7 @@ The cutover leaves deployed tables intact and does not import existing workbench
 | --- | --- |
 | `WEGENT_WORKBENCH_ASSET_ORIGIN` | Use an isolated site with wildcard DNS and TLS, e.g. `https://{instance}.apps.example.net`. Each session gets a separate subdomain. Proxy only the workbench asset route, preserve Host, and exclude primary site cookies. Local testing uses `http://{instance}.localhost:port` |
 | `WEGENT_WORKBENCH_API_ORIGIN` | Trusted gateway root using HTTPS or loopback. Project requests run as the current member |
-| `WEGENT_WORKBENCH_MODEL_ORIGIN`, `WEGENT_WORKBENCH_MODEL` | AI creation and the sample use a loopback OpenAI-compatible service with `/v1/chat/completions`. Keep the optional `WEGENT_WORKBENCH_MODEL_KEY` on the server |
+| `WEGENT_WORKBENCH_MODEL_ORIGIN`, `WEGENT_WORKBENCH_MODEL` | Runtime agents.invoke calls without an agentId use a loopback OpenAI-compatible service with `/v1/chat/completions`. Keep the optional `WEGENT_WORKBENCH_MODEL_KEY` on the server |
 
 Omitting agentId selects local model inference. Providing it requires an administrator binding and Issue creation permission and returns a collaboration record. Connectors require administrator mapping and member authorization.
 
