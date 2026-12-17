@@ -31,15 +31,43 @@ const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND_DONE'
 const CHUNK_COUNT = 48
 const CHUNK_INTERVAL_MS = 30
 
-// A rendered measurement, for example "48 tok/s · 缓存 0%". The compact
-// summary and the popover use the same plain format. The fixture streams 48
-// chunks at 30ms, so a real sample is always positive: the pattern rejects
-// the "0 tok/s" idle state and requires a non-zero numeric speed.
-const MEASURED_SPEED = /(?:[1-9]\d*|0?\.\d*[1-9]) tok\/s/
-// The fixture reports 4,096 input tokens with no cached tokens, so the cache
-// rate must be exactly 0%. The label precedes the value in Chinese and
-// follows it in the English compact summary.
-const COLD_CACHE = /(?:缓存\s*0%|0%\s*cache)/i
+// A rendered measurement, for example "48 tok/s · 缓存 0%". The fixture
+// streams 48 chunks at 30ms and reports 4,096 input tokens with no cached
+// tokens, so every measured summary must have a strictly positive speed and
+// a cache rate of exactly zero. Parse the numbers and assert the values
+// instead of pattern-matching: substrings like "50% cache" must not satisfy
+// the cold-cache expectation, and positive values like "5.0" are valid.
+function parseMeasuredMetrics(text) {
+  const speed = /([0-9]+(?:\.[0-9]+)?) tok\/s/.exec(text ?? '')
+  const zhCache = /缓存\s*([0-9]+(?:\.[0-9]+)?)%/.exec(text ?? '')
+  const enCache = /([0-9]+(?:\.[0-9]+)?)%\s*cache/i.exec(text ?? '')
+  return {
+    speed: speed ? Number(speed[1]) : null,
+    cachePercent: zhCache ? Number(zhCache[1]) : enCache ? Number(enCache[1]) : null,
+  }
+}
+
+const assertMeasuredMetrics = (text, label) => {
+  const { speed, cachePercent } = parseMeasuredMetrics(text)
+  assert.ok(
+    speed !== null && Number.isFinite(speed),
+    label + ': no numeric speed in ' + JSON.stringify(text)
+  )
+  assert.ok(
+    speed > 0,
+    label + ': speed must be positive, got ' + speed + ' in ' + JSON.stringify(text)
+  )
+  assert.ok(
+    cachePercent !== null && Number.isFinite(cachePercent),
+    label + ': no numeric cache rate in ' + JSON.stringify(text)
+  )
+  assert.strictEqual(
+    cachePercent,
+    0,
+    label + ': cache rate must be exactly 0%, got ' + cachePercent + ' in ' + JSON.stringify(text)
+  )
+  return { speed, cachePercent }
+}
 
 const TRIGGER = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-token-metrics-trigger"]`
 const SUMMARY = `${TRIGGER} [data-testid^="runtime-token-summary"]`
@@ -73,7 +101,10 @@ export function createRuntimeTokenMetricsChecks({
   const waitForMeasuredSummary = (control, message) =>
     waitForValue(
       () => control.command('getText', SUMMARY),
-      text => MEASURED_SPEED.test(text) && COLD_CACHE.test(text),
+      text => {
+        const { speed, cachePercent } = parseMeasuredMetrics(text)
+        return speed !== null && speed > 0 && cachePercent === 0
+      },
       message,
       uiTimeoutMs
     )
@@ -118,8 +149,7 @@ export function createRuntimeTokenMetricsChecks({
         control,
         'The runtime metrics indicator never rendered a measured speed and cache rate'
       )
-      assert.match(summary, MEASURED_SPEED)
-      assert.match(summary, COLD_CACHE, 'The reported cache rate was not the expected 0%')
+      assertMeasuredMetrics(summary, 'streaming summary')
 
       await control.command('click', TRIGGER)
       await waitForSnapshot(
@@ -130,7 +160,10 @@ export function createRuntimeTokenMetricsChecks({
       )
       const popover = await waitForValue(
         () => control.command('getText', POPOVER),
-        text => MEASURED_SPEED.test(text),
+        text => {
+          const { speed } = parseMeasuredMetrics(text)
+          return speed !== null && speed > 0
+        },
         'The popover did not show a measured output speed',
         uiTimeoutMs
       )
@@ -148,8 +181,7 @@ export function createRuntimeTokenMetricsChecks({
         control,
         'The settled summary lost its speed or cache rate'
       )
-      assert.match(settled, MEASURED_SPEED)
-      assert.match(settled, COLD_CACHE)
+      assertMeasuredMetrics(settled, 'settled summary')
 
       // The metric is the lowest-priority composer chrome: it hides in a
       // genuinely narrow composer and comes back once the window widens again.
@@ -239,8 +271,7 @@ export function createRuntimeTokenMetricsChecks({
         control,
         'The indicators did not measure again after the preference was re-enabled'
       )
-      assert.match(restored, MEASURED_SPEED)
-      assert.match(restored, COLD_CACHE)
+      assertMeasuredMetrics(restored, 'restored summary')
     },
   }
 }
