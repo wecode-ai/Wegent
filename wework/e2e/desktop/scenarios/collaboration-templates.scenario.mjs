@@ -402,6 +402,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('fill', testId('collaboration-project-name-input'), {
         value: projectName,
       })
+      // Exercise deferred setup explicitly. The current device is preselected by default.
+      await click(control, 'template-environment-selection-toggle')
+      const device = scoped('[data-testid^="template-authorize-environment-"][aria-checked="true"]')
+      await control.command('waitFor', device, { timeoutMs: uiTimeoutMs })
+      await control.command('click', device)
+      await control.command('waitFor', device, { visible: false, timeoutMs: uiTimeoutMs })
+      await click(control, 'template-environment-selection-toggle')
       await capture(control, '03-create-bindings')
       await control.command('clickWhenEnabled', testId('collaboration-project-create-confirm'), {
         timeoutMs: uiTimeoutMs,

@@ -59,7 +59,8 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
   }
   const projectBase = `${workspaceBase}/projects/${encodeURIComponent(location.projectId)}`
   const params = new URLSearchParams()
-  if (location.projectView !== 'board') params.set('view', location.projectView)
+  if (location.projectView !== 'board' || location.explicitBoard)
+    params.set('view', location.projectView)
   if (location.projectView === 'manage' && location.projectSettingsSection) {
     params.set('section', location.projectSettingsSection)
   }
@@ -68,4 +69,29 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
   return location.issueId
     ? `${projectBase}/issues/${encodeURIComponent(location.issueId)}${query}`
     : `${projectBase}${query}`
+}
+
+interface WorkbenchLocation {
+  installationId?: string
+  native?: boolean
+  loc?: string
+}
+
+export function parseWorkbenchLocation(query: Pick<URLSearchParams, 'get'>): WorkbenchLocation {
+  if (query.get('view') || query.get('surface') || query.get('mode')) return { native: true }
+  const installationId = query.get('workbench')
+  if (!installationId) return {}
+  const loc = query.get('loc')
+  return {
+    installationId,
+    ...(loc && loc.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(loc) ? { loc } : {}),
+  }
+}
+
+export function workbenchPath(pathname: string, target: WorkbenchLocation) {
+  if (target.native) return pathname + '?view=board'
+  if (!target.installationId) return pathname
+  const params = new URLSearchParams({ workbench: target.installationId })
+  if (target.loc) params.set('loc', target.loc)
+  return pathname + '?' + params.toString()
 }

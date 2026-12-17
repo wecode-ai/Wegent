@@ -260,38 +260,31 @@ fn runtime_reader_uses_the_desktop_socket_route_only_for_the_same_backend() {
     );
 }
 
-#[test]
-fn role_task_status_uses_short_relay_timeout_under_full_reconciliation_budget() {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let captured = std::sync::Arc::new(std::sync::Mutex::new(None::<(u64, Duration)>));
-            let captured_relay = std::sync::Arc::clone(&captured);
-            let relay: std::sync::Arc<DeviceRoleRelay> =
-                std::sync::Arc::new(move |request: Value, timeout: Duration| {
-                    let captured_relay = std::sync::Arc::clone(&captured_relay);
-                    Box::pin(async move {
-                        *captured_relay.lock().unwrap() =
-                            Some((request["timeout_seconds"].as_u64().unwrap(), timeout));
-                        Ok(json!([{"id": request["id"], "ok": true, "result": {"status": "running"}}]))
-                    })
-                });
-            let reader = RuntimeReader::on_device(
-                DeviceRoleConnection {
-                    backend: "https://api.example.com".into(),
-                    relay: std::sync::Arc::downgrade(&relay),
-                },
-                ReadBudget::new(Duration::from_secs(45)),
-            );
-            let result = reader
-                .role_task_status("target-device", json!({"taskId": "role-task-1"}))
-                .await
-                .unwrap();
-            assert_eq!(result["status"], "running");
-            let (relay_seconds, call_timeout) = captured.lock().unwrap().unwrap();
-            assert_eq!(relay_seconds, 5);
-            assert!(call_timeout <= Duration::from_secs(15));
-        });
+#[tokio::test(start_paused = true)]
+async fn disconnected_role_target_leaves_time_for_the_next_result() {
+    use std::sync::Arc;
+
+    let relay: Arc<DeviceRoleRelay> = Arc::new(|request, timeout| {
+        Box::pin(async move {
+            if request["device_id"] == "disconnected" {
+                tokio::time::sleep(timeout).await;
+                return Err("device timed out".into());
+            }
+            Ok(json!({"id": request["id"], "ok": true, "result": {"status": "done"}}))
+        })
+    });
+    let reader = RuntimeReader::on_device(
+        DeviceRoleConnection {
+            backend: "https://example.com".into(),
+            relay: Arc::downgrade(&relay),
+        },
+        ReadBudget::new(Duration::from_secs(45)),
+    );
+    let error = reader
+        .role_task_status("disconnected", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "device_timeout");
+    let next = reader.role_task_status("online", json!({})).await.unwrap();
+    assert_eq!(next["status"], "done");
 }

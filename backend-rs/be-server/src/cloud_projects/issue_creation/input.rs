@@ -13,6 +13,7 @@ pub(super) struct Input {
     #[serde(default)]
     pub(super) description: String,
     pub(super) request_id: Option<String>,
+    pub(super) workbench_link: Option<Value>,
     pub(super) parent_id: Option<String>,
     pub(super) status: Option<String>,
     pub(super) milestone_id: Option<String>,

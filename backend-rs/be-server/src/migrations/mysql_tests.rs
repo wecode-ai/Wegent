@@ -1,9 +1,11 @@
 //! Real MySQL migration checks use a newly created schema, never a developer DB.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use anyhow::{Result, ensure};
 use brz_mysql::{FromMysqlRow, MysqlService, MysqlTransaction};
-use wegent_database_migrations::test_support::{VERSION_TABLE, migrate};
+use wegent_database_migrations::test_support::{VERSION_TABLE, expected_tables, migrate};
 
 #[derive(FromMysqlRow)]
 struct Name {
@@ -200,26 +202,25 @@ pub(crate) async fn isolated(test: impl AsyncFnOnce(&MysqlService) -> Result<()>
     outcome
 }
 
+async fn verify_tables(mysql: &MysqlService) -> Result<()> {
+    let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
+    let tables: BTreeSet<_> = tables.into_iter().map(|row| row.name).collect();
+    assert_eq!(tables, expected_tables()?);
+    assert!(!tables.contains("plugin_local_sync_operations"));
+    assert!(!tables.contains("plugin_sync_outbox"));
+    Ok(())
+}
+
 async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
-    let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    assert_eq!(tables.len(), 50);
-    assert!(
-        !tables
-            .iter()
-            .any(|table| table.name == "plugin_local_sync_operations")
-    );
-    assert!(
-        !tables
-            .iter()
-            .any(|table| table.name == "plugin_sync_outbox")
-    );
+    verify_tables(mysql).await?;
     upgrade(mysql).await?;
     // Exercise JSON/permission, plugin-publication, merge, notification and transcript migrations.
     downgrade(mysql, "d47dd270f4b6").await?;
     upgrade(mysql).await?;
     check(mysql).await?;
+    verify_tables(mysql).await?;
     verify_initialization(mysql).await?;
     verify_permission_data(mysql).await?;
     crate::socketio::issue_timestamp_tests::verify(mysql).await?;

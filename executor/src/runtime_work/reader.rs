@@ -218,9 +218,9 @@ impl RuntimeReader {
     ) -> Result<Value, AppIpcError> {
         let id = format!("runtime-relay-{}", uuid::Uuid::new_v4());
         // Match the desktop's operation budgets, bounded by this read's deadline.
-        // Keep periodic remote role status polls bounded like transcript reads so a
-        // disconnecting peer cannot stall remote result reconciliation for 35-45s.
         let timeout = Duration::from_secs(match method {
+            // Role status reads a bounded transcript. A disconnected target must not
+            // consume the shared reconciliation budget and stall other results.
             "runtime.tasks.transcript" | "runtime.stand_in.role_task.status" => 15,
             "runtime.tasks.transcript.search" => 130,
             _ => 75,

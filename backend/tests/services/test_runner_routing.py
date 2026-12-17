@@ -639,6 +639,28 @@ def test_group_routes_require_one_runner_for_every_member(test_db, routing_setup
     )
     assert not eligible_runner(test_db, run, devices[0])
     assert eligible_runner(test_db, run, devices[1])
+    original = agents[1].metadata_json
+    agents[1].metadata_json = {
+        **original,
+        "runtime": "claude_code",
+        "model_policy": {"mode": "user_select"},
+    }
+    test_db.flush()
+    with pytest.raises(HTTPException) as mismatch:
+        resolve_group_routing(
+            test_db,
+            group=group,
+            project_id="1000000000001",
+            issue_id=issue.id,
+            user_id=user.id,
+            selection={"model": MODEL},
+        )
+    detail = mismatch.value.detail
+    assert detail["error_code"] == "RUNNER_RUNTIME_MISMATCH"
+    assert detail["routing_context"]["agent_id"] == agents[1].id
+    assert "codex" in detail["message"] and "claude_code" in detail["message"]
+    agents[1].metadata_json = original
+    test_db.flush()
     issue.metadata_json = {"runner_binding": {"environment_id": str(devices[0].id)}}
     with pytest.raises(HTTPException) as error:
         resolve_group_routing(

@@ -107,8 +107,18 @@ impl LocalTaskStore {
     /// Drain one batch of an explicit retry request, preserving original intent IDs.
     pub fn retry_failed_stand_in_routing(&self, user: i64) -> Result<usize, TaskRuntimeError> {
         let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let state_id = format!("stand-in-processing:{user}");
+        // Re-read under the writer lock only when there is an explicit retry.
+        if !guard
+            .prepare_cached(
+                "SELECT 1 FROM loop_items WHERE id=?1 AND resource_type=?2
+             AND json_type(metadata,'$.routingRetry')='object'",
+            )?
+            .exists(params![state_id, super::stand_in_processing::STATE])?
+        {
+            return Ok(0);
+        }
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let Some(mut state) =
             get_item_from(&connection, &state_id, super::stand_in_processing::STATE)?
                 .map(|row| row.metadata)

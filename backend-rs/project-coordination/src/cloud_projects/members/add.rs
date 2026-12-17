@@ -324,6 +324,7 @@ async fn add_project_member(
         FastApiError::internal,
     )
     .await?;
+    crate::cloud_projects::workbenches::invalidate_project(state, id).await;
     pending.publish(state).await.map_err(internal_error)?;
     let (view, lease) = transaction_outcome::run_until_response(
         &state.mysql,

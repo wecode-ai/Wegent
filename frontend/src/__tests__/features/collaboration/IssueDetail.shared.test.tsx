@@ -1375,7 +1375,13 @@ describe('shared IssueDetail', () => {
     }
   })
 
-  it.each(['participants', 'assignee'] as const)(
+  it.each([
+    'participants',
+    'gitlab participants',
+    'github participants',
+    'dingtalk_aitable participants',
+    'assignee',
+  ] as const)(
     'prioritizes project members and matches roster-only email in the %s search',
     async picker => {
       const outsider = { id: 7, user_name: '王五', email: 'directory-outsider@example.com' }
@@ -1391,8 +1397,12 @@ describe('shared IssueDetail', () => {
       const api = createApi({
         members: { list: jest.fn().mockResolvedValue([rosterMember]), searchUsers },
       })
-      renderDetail(api, { members: [rosterMember] })
-      const participants = picker === 'participants'
+      const provider = picker.includes(' ') ? picker.split(' ')[0] : project.task_provider
+      renderDetail(api, {
+        project: { ...project, task_provider: provider },
+        members: [rosterMember],
+      })
+      const participants = picker !== 'assignee'
       if (participants) await openParticipants()
       await userEvent.click(
         screen.getByTestId(

@@ -102,6 +102,14 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         'The execution environment must expose the APP alias independently of its route key'
       )
 
+      await environment.waitForRunnerCatalog(appDevice.id)
+      const catalog = await request(
+        `/api/v1/resources/execution-environments?device_id=${appDevice.id}`
+      )
+      const native = catalog
+        .find(item => item.id === String(appDevice.id))
+        ?.models.find(model => model.runtime === 'codex' && model.is_default)
+      assert.ok(native, 'The destination APP must publish its actual Codex model')
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('waitFor', scoped('[data-testid="collaboration-platform-root"]'), {
@@ -137,6 +145,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         timeoutMs: uiTimeoutMs,
       })
 
+      await control.command('waitFor', scoped('[data-testid="template-model-codex"]'), {
+        text: native.label || native.model_id,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command(
         'clickWhenEnabled',
         scoped('[data-testid="collaboration-project-create-confirm"]'),
@@ -177,10 +189,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         assert.equal(created[0].systemPrompt ?? created[0].system_prompt, definition.systemPrompt)
         const execution = created[0].executionPolicy ?? created[0].execution_policy
         const model = created[0].modelPolicy ?? created[0].model_policy
-        assert.equal(execution.mode, 'user_select')
-        assert.equal(execution.environment_id ?? null, null)
-        assert.equal(model.mode, 'user_select')
-        assert.equal(model.model ?? null, null)
+        assert.equal(execution.mode, 'fixed')
+        assert.equal(execution.environment_id, String(appDevice.id))
+        assert.equal(model.mode, 'fixed')
+        assert.equal(model.model.model_id, native.model_id)
       }
 
       const groups = (await request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`))
@@ -201,44 +213,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         'The APP device must be authorized on the created project'
       )
       const rules = await request(`/api/v1/cloud-projects/${project.id}/automations`)
-      assert.ok(rules.length > 0 && rules.every(rule => !rule.enabled))
-      // The fixture's execution/recovery stories configure a real authorized target explicitly.
-      await environment.waitForRunnerCatalog(appDevice.id)
-      const catalog = await request(
-        `/api/v1/resources/execution-environments?project_id=${project.id}`
-      )
-      const native = catalog
-        .find(item => item.id === String(appDevice.id))
-        ?.models.find(model => model.runtime === 'codex' && model.is_default)
-      assert.ok(native, 'The destination APP must publish its actual Codex model')
-      for (const agent of agents) {
-        Object.assign(
-          agent,
-          await request(`/api/v1/cloud-projects/${project.id}/chat-agents/${agent.id}`, {
-            method: 'PATCH',
-            body: {
-              version: agent.version,
-              execution_policy: { mode: 'fixed', environment_id: String(appDevice.id) },
-              model_policy: {
-                mode: 'fixed',
-                model: {
-                  runtime: native.runtime,
-                  provider: native.provider,
-                  model_id: native.model_id,
-                  source: native.source,
-                },
-              },
-            },
-          })
-        )
-        assert.equal(agent.executionPolicy.environment_id, String(appDevice.id))
-        assert.equal(agent.modelPolicy.model.model_id, native.model_id)
-      }
-      for (const rule of rules)
-        await request(`/api/v1/cloud-projects/${project.id}/automations/${rule.id}`, {
-          method: 'PATCH',
-          body: { version: rule.version, enabled: true },
-        })
+      assert.equal(rules.length, 1)
+      assert.equal(rules[0].enabled, true)
+      const issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+        method: 'POST',
+        body: { title: 'Route newly created Issue to the template lead' },
+      })
+      assert.equal(String(issue.assignee_group_id), String(group.id))
       await captureScreenshot(control, 'template-app-device-routing-created.png', CONTENT)
       await verifyProjectAgentEditing(control, CONTENT, project, agents[0], request)
     },

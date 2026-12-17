@@ -105,6 +105,7 @@ from app.services.loop_item_unread import (
 from app.services.loop_items.access import (
     can_view_item,
     default_issue_security,
+    invited_project_issue_filter,
     issue_participation_filter,
     item_security,
     related_item_filter,
@@ -118,7 +119,10 @@ from app.services.loop_items.ordering import (
     position_siblings,
     sibling_items,
 )
-from app.services.loop_items.participation import participating_item_filter
+from app.services.loop_items.participation import (
+    invited_issue_summary,
+    participating_item_filter,
+)
 from app.services.loop_items.read_context import LoopItemReadContext
 from app.services.loop_items.task_bindings import (
     active_task_binding_query,
@@ -290,10 +294,7 @@ class LoopItemService:
             **item.__dict__,
             "created_at": database_datetime_as_utc(db, item.created_at),
             "updated_at": database_datetime_as_utc(db, item.updated_at),
-            "invited_only": any(
-                source.get("kind") == "issue_invitation"
-                for source in (access.sources if access else ())
-            ),
+            "invited_only": bool(access and access.invited_only),
             "can_view_detail": can_view_detail,
             "can_edit": permissions.edit_content,
             "security_level": (
@@ -610,10 +611,13 @@ class LoopItemService:
             if item.cloud_project_id
             else None
         )
-        if project is not None and project.task_provider != "local":
-            require_cloud_project_role(
-                db, item.cloud_project_id, collaborator_user_id, BaseRole.Viewer
+        if project is not None and project.task_provider in {"github", "gitlab"}:
+            from app.services.loop_items.external_provider import (
+                external_loop_item_provider,
             )
+
+            if external_loop_item_provider._item_number(project, item.id) is None:
+                raise HTTPException(404, "TODO not found")
         collaborator = (
             db.query(LoopItemCollaborator)
             .filter(
@@ -633,6 +637,11 @@ class LoopItemService:
             db.add(collaborator)
         promoted = (
             not item.cloud_project_id and collaborator.source == "team_invitation"
+        ) or (
+            project is not None
+            and project.task_provider != "local"
+            and source == "manual"
+            and collaborator.source != "manual"
         )
         if promoted:
             collaborator.source = source
@@ -640,7 +649,7 @@ class LoopItemService:
             item.version += 1
             item.updated_at = self._now()
         if (
-            created
+            (created or (promoted and project is not None))
             and source == "manual"
             and collaborator_user_id
             not in (
@@ -662,16 +671,109 @@ class LoopItemService:
                     else PersonalIssueInvitationTarget(item.id, item.title)
                 ),
             )
-        if (created or promoted) and commit:
+        # The provider index may have been restored even for an existing invitation.
+        if commit:
             db.commit()
             db.refresh(collaborator)
         return collaborator
 
+    @staticmethod
+    def _index_snapshot(item: LoopItem | None) -> tuple[object, ...] | None:
+        if item is None:
+            return None
+        return (
+            item.title,
+            item.status,
+            item.priority,
+            item.completed_at,
+            item.deleted_at,
+        )
+
+    def _participant_issue(
+        self,
+        db: Session,
+        item_id: str,
+        user_id: int,
+        project_id: str | None,
+        *,
+        edit: bool,
+    ) -> LoopItem | None:
+        from app.services.loop_items.external_provider import (
+            external_loop_item_provider,
+        )
+
+        resolved = external_loop_item_provider.find_project(db, item_id)
+        if resolved:
+            project, number = resolved
+            if item_id != f"{project.project_key}-{number}" or (
+                project_id is not None and str(project.id) != str(project_id)
+            ):
+                raise HTTPException(404, "TODO not found")
+            # Avoid holding a row lock across the provider request.
+            item = db.get(LoopItem, item_id)
+            snapshot = self._index_snapshot(item)
+            detail = external_loop_item_provider.participant_detail(
+                db, project, number, user_id
+            )
+            if edit and not detail["can_edit"]:
+                raise HTTPException(403, "Insufficient permission")
+            if edit:
+                if item is None:
+                    # Serialize first invitations before taking a missing-row gap lock.
+                    db.get(CloudProject, project.id, with_for_update=True)
+                item = db.get(
+                    LoopItem, item_id, with_for_update=True, populate_existing=True
+                )
+            unchanged = snapshot == self._index_snapshot(item)
+            if item is not None and item.cloud_project_id != project.id:
+                raise HTTPException(404, "TODO not found")
+            if item is not None and not loop_datetime_value_is_unset(item.deleted_at):
+                if not (item.metadata_json or {}).get("external_index"):
+                    raise HTTPException(404, "TODO not found")
+                if not edit:
+                    return None
+                if detail["invited_only"] or not unchanged:
+                    raise HTTPException(404, "TODO not found")
+                item.deleted_at = None
+                external_loop_item_provider.clear_index_assignment(item)
+                item.assignee_user_id = detail["assignee_user_id"] or 0
+            if edit and item is not None and unchanged:
+                item.title = detail["title"]
+                item.status = detail["status"]
+                item.priority = detail["priority"]
+                item.completed_at = external_loop_item_provider._completion_time(
+                    detail, item.status
+                )
+            if edit and detail["invited_only"]:
+                invitation = (
+                    db.query(LoopItemCollaborator.id)
+                    .filter_by(loop_item_id=item_id, user_id=user_id, source="manual")
+                    .with_for_update()
+                    .first()
+                )
+                if item is None or invitation is None:
+                    raise HTTPException(404, "TODO not found")
+            if edit and item is None:
+                item = external_loop_item_provider.shadow_row(detail)
+                db.add(item)
+                db.flush()
+            return item
+        item = self._get_item_row(db, item_id, project_id=project_id, for_update=edit)
+        self._require_issue_access(
+            db,
+            item,
+            user_id,
+            allow_no_project=True,
+            action=IssueAction.EDIT_CONTENT if edit else None,
+        )
+        return item
+
     def list_collaborators(
         self, db: Session, item_id: str, user_id: int, *, project_id: str | None = None
     ) -> list[dict[str, object]]:
-        item = self._get_item_row(db, item_id, project_id=project_id)
-        self._require_issue_access(db, item, user_id, allow_no_project=True)
+        item = self._participant_issue(db, item_id, user_id, project_id, edit=False)
+        if item is None:
+            return []
         rows = (
             db.query(LoopItemCollaborator, User)
             .join(User, User.id == LoopItemCollaborator.user_id)
@@ -700,10 +802,8 @@ class LoopItemService:
         *,
         project_id: str | None = None,
     ) -> dict[str, object]:
-        item = self._get_item_row(db, item_id, project_id=project_id, for_update=True)
-        self._require_issue_access(
-            db, item, user_id, allow_no_project=True, action=IssueAction.EDIT_CONTENT
-        )
+        item = self._participant_issue(db, item_id, user_id, project_id, edit=True)
+        assert item is not None
         if not item.cloud_project_id and item.created_by_user_id != user_id:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN, "Only the creator can manage invitations"
@@ -3917,7 +4017,8 @@ class LoopItemService:
             if unlinked
             else collaboration_permission_service.filter(db, user_id).all()
         )
-        if not project_roles and not unlinked:
+        participating = not (assigned_only or created_only or unlinked)
+        if not project_roles and not unlinked and not participating:
             return [], None
         access_by_project = {
             project.id: CloudProjectAccess(project, ROLES_BY_PRIORITY[priority])
@@ -3927,6 +4028,9 @@ class LoopItemService:
             project_id: access.project
             for project_id, access in access_by_project.items()
         }
+        invitation = (
+            invited_project_issue_filter(user_id) if participating else literal(False)
+        )
         my_work_filters = [loop_datetime_is_unset(LoopItem.deleted_at)]
         if unlinked:
             my_work_filters.extend(
@@ -3943,12 +4047,12 @@ class LoopItemService:
                 ]
             )
         else:
-            my_work_filters.extend(
-                [
-                    LoopItem.cloud_project_id.in_(project_by_id),
-                    related_item_filter(user_id),
-                ]
-            )
+            visible = LoopItem.cloud_project_id.in_(
+                project_by_id
+            ) & related_item_filter(user_id)
+            if participating:
+                visible = or_(visible, invitation)
+            my_work_filters.append(visible)
         if created_only:
             my_work_filters.append(LoopItem.created_by_user_id == user_id)
         if assigned_only:
@@ -3984,6 +4088,7 @@ class LoopItemService:
                 activity.label("cursor_updated_at"),
                 rank.label("attention_rank"),
                 priority.label("attention_priority"),
+                invitation.label("explicit_invitation"),
             )
             .filter(*my_work_filters)
             .order_by(
@@ -4011,6 +4116,21 @@ class LoopItemService:
             if has_more
             else None
         )
+        # Keep guest summaries out of project-level projections and provider fan-out.
+        page_items = items
+        summary_ids = set()
+        for row in rows:
+            item = row[0]
+            if not item.cloud_project_id:
+                continue
+            access = access_by_project.get(item.cloud_project_id)
+            if access is None or (
+                row.explicit_invitation
+                and access.is_viewer
+                and access.project.task_provider in {"gitlab", "github"}
+            ):
+                summary_ids.add(item.id)
+        items = [item for item in page_items if item.id not in summary_ids]
         result: list[dict[str, object]] = []
         item_ids = [item.id for item in items]
         binding_rows = (
@@ -4165,7 +4285,10 @@ class LoopItemService:
                     }
                 )
 
-        for item in items:
+        for item in page_items:
+            if item.id in summary_ids:
+                result.append(invited_issue_summary(item))
+                continue
             execution = executions_by_item.get(item.id)
             metadata = (
                 item.metadata_json if isinstance(item.metadata_json, dict) else {}

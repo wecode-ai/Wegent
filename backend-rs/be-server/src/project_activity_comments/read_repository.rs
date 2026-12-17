@@ -29,60 +29,6 @@ pub(super) struct IssueScope {
     pub(super) metadata: Option<Json<Value>>,
 }
 
-/// The caller has already loaded this issue under its parent project and
-/// authenticated the active viewer in the same request transaction.
-pub(super) async fn viewer_invited(
-    query: &mut impl MysqlQuery,
-    project_id: &str,
-    item_id: &str,
-    user_id: i32,
-) -> MysqlResult<bool> {
-    let project: Option<MysqlRow> = query
-        .fetch_optional(invitation_project(project_id), ())
-        .await?;
-    if project.is_none() {
-        return Ok(false);
-    }
-    let invitation: Option<MysqlRow> = query
-        .fetch_optional(invitation_issue(item_id, user_id), ())
-        .await?;
-    Ok(invitation.is_some())
-}
-
-fn invitation_project(project_id: &str) -> String {
-    use wegent_project_coordination::cloud_projects::{LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN};
-    let project = mysql_literal(project_id);
-    format!(
-        "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \n\
-         FROM loop_items INNER JOIN (SELECT resource_members.resource_id AS project_id, \
-         CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \n\
-         FROM resource_members \nWHERE resource_members.resource_type = 'CloudProject' \
-         AND resource_members.entity_type = 'workspace' AND resource_members.status = 'approved' \
-         AND resource_members.resource_id = CAST({project} AS SIGNED INTEGER) GROUP BY resource_members.resource_id \n\
-         HAVING count(distinct(resource_members.entity_id)) = 1) AS anon_3 ON anon_3.project_id = CAST(loop_items.id AS SIGNED INTEGER) \
-         INNER JOIN kinds ON kinds.id = anon_3.workspace_id \n\
-         WHERE loop_items.id = {project} AND loop_items.status = 'active' AND {LIVE_ITEM} \
-         AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true \
-         AND coalesce(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"task_provider\\\"') WHEN 'null' THEN NULL \
-         ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"task_provider\\\"')) END, 'local') = 'local' \
-         AND loop_items.resource_type IN ('project') \n LIMIT 1"
-    )
-}
-
-const LIVE_ITEM: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
-    ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
-
-fn invitation_issue(item_id: &str, user_id: i32) -> String {
-    format!(
-        "SELECT loop_items.id AS loop_items_id \nFROM loop_items \n\
-         WHERE loop_items.id = {} AND {LIVE_ITEM} AND (loop_items.assignee_user_id = {user_id} \
-         OR loop_items.id IN (SELECT loop_items.loop_item_id \nFROM loop_items \n\
-         WHERE loop_items.user_id = {user_id} AND loop_items.resource_type IN ('collaborator'))) \
-         AND loop_items.resource_type IN ('task') \n LIMIT 1",
-        mysql_literal(item_id)
-    )
-}
-
 pub(super) async fn issue_scope(
     query: &mut impl MysqlQuery,
     item_id: &str,

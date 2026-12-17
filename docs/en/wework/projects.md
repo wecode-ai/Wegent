@@ -55,11 +55,16 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 <!-- ui-source: ../packages/collaboration/src/project-agent-config/AgentInvitationPage.tsx -->
 
-1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared with you, your Wegent groups or everyone. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
+1. Open **Collaboration → Agents → Discover** and browse cloud agents you can access or search by name, public description or maintainer. Each category previews up to four agents, ranked by distinct tasks successfully executed in the last 30 days. Repeat runs count once. Counts may lag by about an hour. Select **View all** beside a category heading to see the rest. To manage local agents, switch to **I maintain**. **Shared with me** lists agents shared with you, your Wegent groups or everyone. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
 
-Use access lets you delegate work. Project invitations check your project permissions and the agent’s sharing scope separately. An invitation shares the definition with the selected project only. It does not transfer your device or model grants.
+#### Manage project invitations
+
+- **Owners** configure each cloud agent under **Access and sharing → Project invitations**. Approval is required by default. Choose the model and environment to offer independently. Clearing **Require my approval for each invitation** allows project managers with shared access to join under those terms. Offered resources consume the provider’s quota. Personal, group and everyone grants do not transfer.
+- **Project managers** can start from project members or an agent profile. Choose **Review invitation** for a shared agent. Check the project, agent, model and environment. The project supplies unchecked resources. Pending invitations do not allow assignment. Withdraw them in project members or revise and resend a declined request.
+- **Owners** review requests under **Agents → I maintain**. The badge counts unread invitations. Opening one marks it read. Accept the whole agreement or decline and ask the requester to revise it. Accepting gives the owner no project membership.
+- Under **Manage → Projects and versions**, join a project, review invitations, inspect current resources or leave. Managers can also remove the agent from project members. Leaving revokes that project’s binding and offers, requests cancellation of running work and preserves history. The next invitation from that project requires approval. Other projects retain their rules.
 
 ### Create and manage an agent
 
@@ -173,6 +178,8 @@ Credentials are shown only this time. Do not put their values in chat, documents
 
 <a id="collaboration-template-models"></a>
 
+When creating a cloud project from a template that routes new issues, select one available device and confirm or change the agent model. Wework preselects a unique default model when available. Once the group’s agents have execution environments and models, the rule starts enabled. The project lead can start work on new issues without manual reassignment.
+
 In **Confirm collaboration setup**, choose **Apply template** directly or expand **Runtime (optional)** to select an environment and models. Agents of the same runtime share the selected model, without changing device defaults. Incomplete options are requested when execution starts. Template automation remains disabled until its execution policies are configured; enable it in project settings afterwards. Failed catalog loads can be refreshed without losing names or member choices.
 
 <a id="template-controls"></a>
@@ -262,11 +269,11 @@ Open a milestone to see the priority of each linked Issue. Use the dropdown arro
 
 ## Members, discussion assignment and archival
 
-In a native cloud project Issue, open **Participants → +**, search by name or email, select multiple people across searches, then click **Add**. Results outside the project explain that access is limited to this Issue and require confirmation. Canceling creates no invitations. The assignee picker uses the same search and confirmation flow and saves after confirmation. GitHub/GitLab and other external Issues retain their source provider membership and access policies.
+In any cloud project, including GitLab and GitHub projects, open **Participants → +** on an Issue. Search by username or email, select one or more people and click **Add**. Confirm invitations to people outside the project. Canceling sends no invitations. Native Issues also support assigning people outside the project. External assignments follow the provider’s rules.
 
 Ask your personal assistant to find people by username or email, list participants, or invite or remove someone from a single cloud project Issue. If access is unavailable, the shared link suggests asking the sender to check the link or invite you.
 
-An outside participant manages only the invited Issue: reading, commenting, editing, inviting people and assigning to people. This grants no project membership, access to the project or other Issues, project administration, or project execution resources. The Issue link opens its details directly. Removing a participant revokes access unless they remain the current assignee; past assignments grant no continuing access. Multi-selection adds participants individually; errors remain visible and successful additions are retained.
+Guests can open the invited Issue from **Participating** or a direct link, read and edit content, change status, comment, invite others and use supported attachments. Invitations grant no access to the project, other Issues, repositories, project settings or execution resources. Removal revokes access immediately unless another grant applies, such as being the current assignee of a native Issue. Multiple invitations are processed individually. Errors remain visible and successful invitations are retained.
 
 
 | Feature                            | Steps                                                                                                                       | Conditions and result                                                                                              |
@@ -833,3 +840,15 @@ In the Issue comment composer toolbar, use the **Assignment mode** branch icon a
 In Issue details, the action row beneath each top-level comment places **Create child Issue** beside **Reply**; replies within a thread retain their own **Create child Issue** action. Use the action on any existing visible comment, including comments with or without mentions. The popover pre-fills an editable title from the comment and lets you choose an assignee before clicking **Create** (or **Cancel** to dismiss); confirming also adds a discussion reply linking to the new child. Current Issue edit and comment permissions apply; mentions grant no additional access. Children retain the stricter of parent visibility and the project default so copied comments do not become project-public.
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
+
+<a id="project-workbenches"></a>
+
+## Project workbenches
+
+In **Collaboration**, open a cloud project. Use **Workbench** above the project content to switch between **Native collaboration** and enabled apps. Native collaboration keeps the board, files and project settings available. Each app controls its own layout and may request native Issue details, a member picker or the project assistant when authorized. Local projects and personal tasks do not show the switcher.
+
+Project administrators can use **Manage workbenches** beside the switcher or open **Native collaboration → Project settings → Workbenches → Manage workbenches**. Install an available release, review capabilities and configuration, then choose the default. Publishers can import a build directory, publish and grant access to this project. Project members need no personal installation. External accounts still require individual authorization.
+
+Administrators can configure, reorder, change versions, roll back, disable or uninstall apps. Opening a project uses its default workbench. Direct Issue links keep native details available. Switching workbenches does not change the project default. If an app fails to load, retry or switch back to native collaboration.
+
+Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.

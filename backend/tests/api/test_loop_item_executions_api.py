@@ -1038,6 +1038,20 @@ def test_human_leader_submits_and_finishes_round_from_issue(
     receipt = loop_item_executions.enqueue_execution_batch(
         project.id, values, test_db, test_user, request
     )
+    with pytest.raises(HTTPException) as changed:
+        loop_item_executions.enqueue_execution_batch(
+            project.id,
+            LoopItemExecutionBatchCreate.model_validate(
+                {
+                    **values.model_dump(),
+                    "runner_selection": {"execution_policy": {"mode": "project_pool"}},
+                }
+            ),
+            test_db,
+            test_user,
+            request,
+        )
+    assert changed.value.status_code == 409
     execution = test_db.get(
         LoopItemExecution, receipt["agent_assignments"][0]["execution_id"]
     )

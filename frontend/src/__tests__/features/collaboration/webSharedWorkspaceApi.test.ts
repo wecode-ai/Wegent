@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { registerRunnerSelectionHandler } from '@wegent/collaboration/runner-selection'
 import {
   createWebSharedWorkspaceApi,
   WEB_SHARED_WORKSPACE_CAPABILITIES,
@@ -20,6 +21,51 @@ function createClient() {
 }
 
 describe('createWebSharedWorkspaceApi', () => {
+  it('resubmits a challenged assignment once with the confirmed selection and original version', async () => {
+    const client = createClient()
+    const challenge = { detail: { runner_selection_request: { runtime: 'codex' } } }
+    const selection = { execution_policy: { mode: 'fixed', environment_id: '42' } } as const
+    const unregister = registerRunnerSelectionHandler(async () => selection)
+    try {
+      client.patch.mockRejectedValue(challenge)
+      const api = createWebSharedWorkspaceApi(client)
+      const input = { version: 3, assigneeAgentId: 'reviewer' }
+      await expect(api.issues.update('issue-1', input)).rejects.toBe(challenge)
+      expect(client.patch).toHaveBeenCalledTimes(2)
+      expect(client.patch).toHaveBeenLastCalledWith('/v1/loop-items/issue-1', {
+        version: 3,
+        assignee_agent_id: 'reviewer',
+        runner_selection: selection,
+      })
+    } finally {
+      unregister()
+    }
+  })
+
+  it.each(['challenge', 'confirmation'])('aborts on account change during %s', async phase => {
+    let account = 'first'
+    const client = { ...createClient(), getCacheScope: () => account }
+    const select = jest.fn(async () => {
+      account = 'second'
+      return {}
+    })
+    const unregister = registerRunnerSelectionHandler(select)
+    try {
+      client.patch.mockImplementationOnce(async () => {
+        if (phase === 'challenge') account = 'second'
+        throw { detail: { runner_selection_request: { runtime: 'codex' } } }
+      })
+      const api = createWebSharedWorkspaceApi(client)
+      await expect(
+        api.issues.update('issue-1', { version: 3, assigneeAgentId: 'reviewer' })
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(select).toHaveBeenCalledTimes(phase === 'challenge' ? 0 : 1)
+      expect(client.patch).toHaveBeenCalledTimes(1)
+    } finally {
+      unregister()
+    }
+  })
+
   it('exposes milestone capability and preserves versioned CRUD at the web boundary', async () => {
     const client = createClient()
     const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
