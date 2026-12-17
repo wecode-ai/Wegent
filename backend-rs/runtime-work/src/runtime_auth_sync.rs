@@ -2,23 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{
-    DEFAULT_COMMAND_TIMEOUT_SECONDS, RuntimeRequestServices, call_device_command, command_payload,
-    runtime_rpc,
-};
-use crate::http_compat::FastApiError;
 use crate::{
-    device_commands::replace_codex_auth_command,
+    RuntimeRequestServices, call_runtime_method_envelope,
     device_identity::{DeviceKindRow, KINDS_DEVICE_QUERY, identity_from_device},
-    runtime_rpc_policy,
-    runtime_work::call_runtime_method,
+    http_compat::FastApiError,
+    runtime_rpc, runtime_rpc_policy,
 };
 use brz_http_server::StatusCode;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+const REPLACE: &str = "runtime.codex.auth.replace";
 
-const RESTART: &str = "runtime.codex.app_server.restart";
-
-/// Pin both operations to the confirmed installation and socket. Never re-resolve an alias.
 pub async fn replace_codex_auth(
     app: &RuntimeRequestServices<'_>,
     user_id: i64,
@@ -44,75 +37,35 @@ pub async fn replace_codex_auth(
     let route = runtime_rpc::online_route(app, user_id, identity)
         .await
         .map_err(|_| unavailable())?;
-    runtime_rpc_policy::authorize(&route, RESTART, false).ok_or_else(unavailable)?;
-    write_auth(app, user_id, &route, content, digest).await?;
-    let restart = call_runtime_method(
-        app.transport,
-        user_id,
-        &route.socket_id,
-        RESTART,
-        json!({"ifIdle":true}),
-        30,
-    )
-    .await;
-    Ok(match restart {
-        Ok(result) if result["restarted"] == true => "restarted",
-        Ok(result) if result["requiresConfirmation"] == true => "busy",
-        _ => "unconfirmed",
-    })
+    runtime_rpc_policy::authorize(&route, REPLACE, false).ok_or_else(unavailable)?;
+    // Only the backend can set envelope fields outside caller-controlled payloads.
+    let request = json!({"method":REPLACE,"savedCodexAuth":content,"payload":{"userId":user_id}});
+    let reply =
+        call_runtime_method_envelope(app.transport, user_id, &route.socket_id, request, 30).await;
+    reply
+        .ok()
+        .and_then(|result| receipt(&result, digest))
+        .ok_or_else(|| {
+            FastApiError::detail(
+                StatusCode::BAD_GATEWAY,
+                "Device did not confirm authentication replacement",
+            )
+        })
 }
 
-async fn write_auth(
-    app: &RuntimeRequestServices<'_>,
-    user_id: i64,
-    route: &runtime_rpc::Route,
-    content: String,
-    digest: &str,
-) -> Result<(), FastApiError> {
-    let params = Map::from_iter([(
-        "env".into(),
-        json!({"WEGENT_RUNTIME_CONFIG_RUNTIME":"codex","WEGENT_RUNTIME_CONFIG_CONTENT":content}),
-    )]);
-    let payload = command_payload(
-        "replace_codex_auth",
-        &replace_codex_auth_command(),
-        &params,
-        DEFAULT_COMMAND_TIMEOUT_SECONDS,
-        1024,
-    )
-    .map_err(|_| FastApiError::unhandled())?;
-    let ack = call_device_command(
-        app,
-        user_id,
-        &route.runtime_device_id,
-        &route.socket_id,
-        payload,
-        DEFAULT_COMMAND_TIMEOUT_SECONDS,
-    )
-    .await;
-    if ack.is_ok_and(|result| confirmed(&result, digest)) {
-        Ok(())
-    } else {
-        Err(FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
-            "Device did not confirm authentication replacement",
-        ))
+fn receipt(result: &Value, digest: &str) -> Option<&'static str> {
+    match result["status"].as_str()? {
+        "busy" => Some("busy"),
+        "updated" if result["sha256"] == digest => Some("updated"),
+        _ => None,
     }
-}
-
-fn confirmed(ack: &Value, digest: &str) -> bool {
-    let Ok(result) = serde_json::from_str::<Value>(ack["stdout"].as_str().unwrap_or_default())
-    else {
-        return false;
-    };
-    ack["success"] == true && result["status"] == "replaced" && result["sha256"] == digest
 }
 
 #[test]
 fn replacement_requires_a_matching_device_receipt() {
-    let receipt = |status: &str| json!({"success":true,"stdout":json!({"status":status,"sha256":"saved"}).to_string()});
-    assert!(confirmed(&receipt("replaced"), "saved"));
-    assert!(!confirmed(&receipt("skipped_existing"), "saved"));
-    assert!(!confirmed(&receipt("replaced"), "changed"));
-    assert!(!confirmed(&json!({"success":true}), "saved"));
+    let updated = json!({"status":"updated","sha256":"saved"});
+    assert_eq!(receipt(&updated, "saved"), Some("updated"));
+    assert_eq!(receipt(&updated, "changed"), None);
+    assert_eq!(receipt(&json!({"status":"busy"}), "saved"), Some("busy"));
+    assert_eq!(receipt(&json!({"success":true}), "saved"), None);
 }

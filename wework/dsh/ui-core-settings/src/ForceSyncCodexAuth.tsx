@@ -62,13 +62,13 @@ export function ForceSyncCodexAuth({
     try {
       const result = await sync(target.id, id, digest)
       if (result.device_id !== id) throw new Error('Unexpected target')
-      const key =
-        result.restart === 'restarted'
-          ? 'workbench.runtime_force_restarted'
-          : result.restart === 'busy'
-            ? 'workbench.runtime_force_busy'
-            : 'workbench.runtime_force_unconfirmed'
-      setNotice(t(key, { name }))
+      if (result.status === 'busy') {
+        setError(t('workbench.runtime_force_busy', { name }))
+      } else if (result.status === 'updated') {
+        setNotice(t('workbench.runtime_force_updated', { name }))
+      } else {
+        throw new Error('Unexpected sync receipt')
+      }
     } catch {
       setError(t('workbench.runtime_force_failed', { name }))
     } finally {

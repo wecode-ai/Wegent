@@ -49,7 +49,7 @@ async fn force_sync_codex_auth(
         &body.auth_json_sha256,
     )
     .await?;
-    Ok(json!({"device_id":device,"restart":status}))
+    Ok(json!({"device_id":device,"status":status}))
 }
 
 #[test]

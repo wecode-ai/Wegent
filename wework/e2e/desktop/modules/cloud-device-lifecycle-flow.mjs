@@ -585,15 +585,22 @@ async function verifyCodexAuthReplacement(control, cloud, primary, sibling, nonO
   await control.command('waitFor', '[data-testid="runtime-config-notice"]')
   assert.match(
     await control.command('getText', '[data-testid="runtime-config-notice"]'),
-    /并重启 Codex|Codex restarted/i
+    /已更新.*认证|Credentials updated/i
   )
   assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), JSON.parse(saved))
   assert.equal((await stat(target)).mode & 0o777, 0o600)
-  if (previous === null) await assert.rejects(readFile(other), { code: 'ENOENT' })
-  else
-    assert.ok((await readFile(other, 'utf8')) === previous, 'Unselected device credentials changed')
+  async function assertOtherUnchanged() {
+    if (previous === null) await assert.rejects(readFile(other), { code: 'ENOENT' })
+    else
+      assert.ok(
+        (await readFile(other, 'utf8')) === previous,
+        'Unselected device credentials changed'
+      )
+  }
+  await assertOtherUnchanged()
   const busy = await fetchJson(url, jsonPost(cloud.authToken, request(sibling)))
-  assert.equal(busy.restart, 'busy')
+  assert.equal(busy.status, 'busy')
+  await assertOtherUnchanged()
   assert.ok((await runtimeSettings(cloud, sibling.device_id)).active_tasks > 0)
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', '[data-testid="connection-device-' + primary.device_id + '"]')

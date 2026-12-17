@@ -68,7 +68,7 @@ export function createUserApi(client: HttpClient) {
       recordId: number,
       deviceId: string,
       digest: string
-    ): Promise<{ device_id: string; restart: 'restarted' | 'busy' | 'unconfirmed' }> {
+    ): Promise<{ device_id: string; status: 'updated' | 'busy' }> {
       return client.post(`${runtimeConfigPath('codex')}/force-sync`, {
         device_id: deviceId,
         record_id: recordId,

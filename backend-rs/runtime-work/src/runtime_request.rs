@@ -779,9 +779,6 @@ fn project_session_denied(error: FastApiError) -> CallFailure {
     })
 }
 
-#[path = "runtime_auth_sync.rs"]
-pub(crate) mod runtime_auth_sync;
-
 /// Sync the saved auth file through the same owner-scoped device command path.
 pub async fn sync_runtime_auth_file(
     app: &RuntimeRequestServices<'_>,

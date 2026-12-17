@@ -19,6 +19,7 @@ use wegent_socket_events::{socketio_emit, socketio_rpc};
 use wegent_backend_test_support::{self as json_contract_tests, self as sql_test_support};
 
 mod mcp_app_ownership;
+mod runtime_auth_sync;
 mod runtime_request;
 mod runtime_rpc;
 mod runtime_rpc_policy;
@@ -36,7 +37,7 @@ mod runtime_work_transcript_response;
 mod runtime_work_transcript_transfer;
 
 pub use mcp_app_ownership::Ownership;
-pub use runtime_request::runtime_auth_sync::replace_codex_auth;
+pub use runtime_auth_sync::replace_codex_auth;
 pub use runtime_request::{
     RuntimeRequestIdentity, handle as handle_runtime_request, handle_device_role_request,
     sync_runtime_auth_file,

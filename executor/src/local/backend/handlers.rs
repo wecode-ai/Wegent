@@ -372,6 +372,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || method == "runtime.codex.auth.replace"
                         || control
                         || compiled
                         || payload.get("modelBinding").is_some()

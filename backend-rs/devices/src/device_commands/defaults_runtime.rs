@@ -2,13 +2,19 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{CommandDefinition, DeviceCommandSpec};
+//! Default local device commands ported verbatim from
+//! `app/services/device/command_registry.py::DEFAULT_LOCAL_DEVICE_COMMANDS`.
+//!
+//! The `command` text is embedded byte-for-byte: the device receives it in the
+//! `device:execute_command` payload, so quoting and embedded scripts must match
+//! the source exactly.
 
-// The replacement command is deliberately absent from the public command registry.
-macro_rules! auth_writer {
-    ($body:literal) => {
-        concat!(
-            r#"python3 -c 'import json
+use super::DeviceCommandSpec;
+
+pub(super) fn lookup(key: &str) -> Option<DeviceCommandSpec> {
+    match key {
+        "sync_runtime_auth_file" => Some(DeviceCommandSpec {
+            command: r#"python3 -c 'import json
 import os
 import sys
 from pathlib import Path
@@ -58,45 +64,7 @@ if not isinstance(parsed, dict):
 target = runtime_auth_file(runtime)
 target_path = str(target)
 
-"#,
-            $body
-        )
-    };
-}
-
-pub fn replace_codex_auth_command() -> CommandDefinition {
-    CommandDefinition {
-        command: auth_writer!(
-            r#"import hashlib
-import tempfile
-
-if not (parsed.get("tokens") or parsed.get("OPENAI_API_KEY")):
-    fail("missing Codex credentials")
-target.parent.mkdir(parents=True, exist_ok=True)
-data = content.encode("utf-8")
-fd, staging = tempfile.mkstemp(dir=target.parent)
-try:
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(staging, target)
-finally:
-    Path(staging).unlink(missing_ok=True)
-print(json.dumps({"status": "replaced", "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}))
-'"#
-        )
-        .into(),
-        post_processor: None,
-        native_git: false,
-    }
-}
-
-pub(super) fn lookup(key: &str) -> Option<DeviceCommandSpec> {
-    match key {
-        "sync_runtime_auth_file" => Some(DeviceCommandSpec {
-            command: auth_writer!(
-                r#"if target.exists():
+if target.exists():
     print(
         json.dumps(
             {"status": "skipped_existing", "runtime": runtime, "path": target_path},
@@ -126,8 +94,7 @@ print(
         {"status": "written", "runtime": runtime, "path": target_path},
         ensure_ascii=False,
     )
-)'"#
-            ),
+)'"#,
             post_processor: Some("json"),
         }),
         "read_runtime_auth_file" => Some(DeviceCommandSpec {
