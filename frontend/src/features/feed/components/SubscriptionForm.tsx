@@ -67,6 +67,7 @@ import {
 import {
   bindingEventDisposition,
   bindingScopeForChannel,
+  getChannelBindingConflictSnapshot,
   isSubscriptionEventForForm,
   shouldApplyBindingCancellation,
   waitForPendingBindingOperations,
@@ -371,6 +372,7 @@ export function SubscriptionForm({
   const channelBindingConfigsByChannelRef = useRef<Map<number, NotificationChannelBindingConfig>>(
     new Map()
   )
+  const channelBindingRevisionRef = useRef<number | undefined>(undefined)
   const pendingBindingOperationsRef = useRef<Set<Promise<unknown>>>(new Set())
   const bindingSessionScopesRef = useRef<Map<number, number | null>>(new Map())
   const bindingSessionTokensRef = useRef<Map<number, symbol>>(new Map())
@@ -441,6 +443,9 @@ export function SubscriptionForm({
 
   const applyGroupConfirmation = useCallback(
     (payload: SubscriptionGroupInfoPayload) => {
+      if (payload.channel_binding_revision !== undefined) {
+        channelBindingRevisionRef.current = payload.channel_binding_revision
+      }
       updateChannelBinding(payload.channel_id, current => {
         if (!current) {
           return {
@@ -481,6 +486,9 @@ export function SubscriptionForm({
           toast.success(t('notification_settings.binding_success'))
         }
       }
+      if (payload.channel_binding_revision !== undefined) {
+        channelBindingRevisionRef.current = payload.channel_binding_revision
+      }
     },
     [clearBindingAttemptRefs, t]
   )
@@ -494,14 +502,17 @@ export function SubscriptionForm({
       try {
         if (isEditing && subscription) {
           const response = await subscriptionApis.getDeveloperNotificationSettings(subscription.id)
+          const loadedBindings = response.channel_binding_configs || []
           setDevNotificationLevel(response.notification_level)
           setDevNotificationChannels(response.notification_channel_ids || [])
           setDevAvailableChannels(response.available_channels || [])
-          setChannelBindingConfigs(response.channel_binding_configs || [])
+          setChannelBindingConfigs(loadedBindings)
+          channelBindingRevisionRef.current = response.channel_binding_revision
         } else {
           setDevNotificationLevel('notify')
           setDevNotificationChannels([])
           setChannelBindingConfigs([])
+          channelBindingRevisionRef.current = undefined
           try {
             // Use the new API to get available channels without requiring a subscription
             const availableChannels = await userApis.getAvailableChannels()
@@ -911,11 +922,11 @@ export function SubscriptionForm({
       }
 
       const marketWhitelistUserIds = Array.from(new Set(marketWhitelistUsers.map(user => user.id)))
+      const subscriptionToUpdate = subscription ?? createdSubscriptionRef.current
       const currentChannelBindingConfigs = channelBindingConfigsRef.current
 
-      const subscriptionToUpdate = subscription ?? createdSubscriptionRef.current
-
       if (subscriptionToUpdate) {
+        const expectedChannelBindingRevision = channelBindingRevisionRef.current
         const updateData: SubscriptionUpdateRequest = {
           display_name: displayName,
           description: description || undefined,
@@ -963,11 +974,16 @@ export function SubscriptionForm({
         await subscriptionApis.updateSubscription(subscriptionToUpdate.id, updateData)
 
         if (!isRental) {
-          await subscriptionApis.updateDeveloperNotificationSettings(subscriptionToUpdate.id, {
-            notification_level: devNotificationLevel,
-            notification_channel_ids: devNotificationChannels,
-            channel_binding_configs: currentChannelBindingConfigs,
-          })
+          const savedSettings = await subscriptionApis.updateDeveloperNotificationSettings(
+            subscriptionToUpdate.id,
+            {
+              notification_level: devNotificationLevel,
+              notification_channel_ids: devNotificationChannels,
+              channel_binding_configs: currentChannelBindingConfigs,
+              expected_channel_binding_revision: expectedChannelBindingRevision,
+            }
+          )
+          channelBindingRevisionRef.current = savedSettings.channel_binding_revision
         }
 
         toast.success(isEditing ? t('update_success') : t('create_success'))
@@ -1012,11 +1028,15 @@ export function SubscriptionForm({
         const createdSubscription = await subscriptionApis.createSubscription(createData)
         createdSubscriptionRef.current = createdSubscription
 
-        await subscriptionApis.updateDeveloperNotificationSettings(createdSubscription.id, {
-          notification_level: devNotificationLevel,
-          notification_channel_ids: devNotificationChannels,
-          channel_binding_configs: currentChannelBindingConfigs,
-        })
+        const createdSettings = await subscriptionApis.updateDeveloperNotificationSettings(
+          createdSubscription.id,
+          {
+            notification_level: devNotificationLevel,
+            notification_channel_ids: devNotificationChannels,
+            channel_binding_configs: currentChannelBindingConfigs,
+          }
+        )
+        channelBindingRevisionRef.current = createdSettings.channel_binding_revision
 
         toast.success(t('create_success'))
       }
@@ -1024,6 +1044,13 @@ export function SubscriptionForm({
       onOpenChange(false)
     } catch (error: unknown) {
       console.error('Failed to save subscription:', error)
+      const conflict = getChannelBindingConflictSnapshot(error)
+      if (conflict?.channel_binding_configs) {
+        setChannelBindingConfigs(conflict.channel_binding_configs)
+      }
+      if (conflict?.channel_binding_revision !== undefined) {
+        channelBindingRevisionRef.current = conflict.channel_binding_revision
+      }
       toast.error(t('save_failed'))
     } finally {
       setSubmitting(false)
@@ -1063,6 +1090,7 @@ export function SubscriptionForm({
     expirationType,
     expirationDate,
     durationDays,
+    setChannelBindingConfigs,
   ])
 
   const startBindingSession = useCallback(
@@ -1091,6 +1119,9 @@ export function SubscriptionForm({
           }
           if (response.session_id) {
             bindingSessionIdsRef.current.set(channelId, response.session_id)
+          }
+          if (response.channel_binding_revision !== undefined) {
+            channelBindingRevisionRef.current = response.channel_binding_revision
           }
 
           const bufferedGroup = response.session_id
@@ -1166,9 +1197,14 @@ export function SubscriptionForm({
         const stillCurrent = shouldApplyBindingCancellation(
           bindingSessionTokensRef.current.get(channelId),
           sessionToken,
-          response.applied
+          response.applied,
+          clearGroupBinding
         )
         if (!stillCurrent) return false
+
+        if (response.channel_binding_revision !== undefined) {
+          channelBindingRevisionRef.current = response.channel_binding_revision
+        }
 
         if (clearGroupBinding) {
           updateChannelBinding(channelId, current =>

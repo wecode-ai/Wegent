@@ -1017,6 +1017,10 @@ class DeveloperNotificationSettingsResponse(BaseModel):
         default_factory=list,
         description="Per-channel binding preferences for private/group delivery",
     )
+    channel_binding_revision: int = Field(
+        0,
+        description="Revision of the channel binding snapshot",
+    )
 
 
 class DeveloperNotificationSettingsUpdateRequest(BaseModel):
@@ -1029,6 +1033,10 @@ class DeveloperNotificationSettingsUpdateRequest(BaseModel):
     channel_binding_configs: Optional[List[NotificationChannelBindingConfig]] = Field(
         default=None,
         description="Per-channel binding preferences for private/group delivery",
+    )
+    expected_channel_binding_revision: Optional[int] = Field(
+        default=None,
+        description="Channel binding revision used to detect stale form snapshots",
     )
 
 
@@ -1076,6 +1084,9 @@ class DeveloperBindingSessionResponse(BaseModel):
     )
     applied: Optional[bool] = Field(
         None, description="Whether a cancellation controlled the current attempt"
+    )
+    channel_binding_revision: Optional[int] = Field(
+        None, description="Current channel binding revision after the operation"
     )
 
 

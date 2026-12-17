@@ -487,8 +487,7 @@ export function NotificationSection({
         onStart={() => {
           if (privateBindingDialogChannel) {
             setPrivateBindingState('waiting')
-            const config = getBindingConfig(privateBindingDialogChannel)
-            void startBindingSession(privateBindingDialogChannel, true, config.bind_group, () =>
+            void startBindingSession(privateBindingDialogChannel, true, false, () =>
               setPrivateBindingState('idle')
             )
           }

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  getChannelBindingConflictSnapshot,
   bindingEventDisposition,
   bindingScopeForChannel,
   isSubscriptionEventForForm,
@@ -10,6 +11,7 @@ import {
   shouldShowPrivateBindingSuccessToast,
   waitForPendingBindingOperations,
 } from '@/features/feed/components/subscription-form/binding-feedback'
+import { ApiError } from '@/apis/client'
 
 describe('shouldShowPrivateBindingSuccessToast', () => {
   test('returns true when private binding completes while waiting', () => {
@@ -85,6 +87,16 @@ describe('binding event generation routing', () => {
     expect(shouldApplyBindingCancellation(replacementToken, operationToken, true)).toBe(false)
     expect(shouldApplyBindingCancellation(operationToken, operationToken, false)).toBe(false)
   })
+
+  test('allows an explicit group unbind after the pending session was cleared', () => {
+    const operationToken = Symbol('operation')
+    const replacementToken = Symbol('replacement')
+
+    expect(shouldApplyBindingCancellation(operationToken, operationToken, false, true)).toBe(true)
+    expect(shouldApplyBindingCancellation(replacementToken, operationToken, false, true)).toBe(
+      false
+    )
+  })
 })
 
 describe('binding operation coordination', () => {
@@ -117,5 +129,34 @@ describe('binding operation coordination', () => {
 
     expect(bindingScopeForChannel(scopes, 410, 9001)).toBeNull()
     expect(bindingScopeForChannel(new Map([[410, 9001]]), 410, undefined)).toBe(9001)
+  })
+})
+
+describe('getChannelBindingConflictSnapshot', () => {
+  test('extracts the latest binding state from a 409 conflict', () => {
+    const detail = {
+      message: 'Notification binding settings changed',
+      channel_binding_revision: 7,
+      channel_binding_configs: [
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'latest-group',
+          group_name: 'Latest Group',
+        },
+      ],
+    }
+
+    expect(
+      getChannelBindingConflictSnapshot(new ApiError('conflict', 409, undefined, detail))
+    ).toEqual({
+      channel_binding_configs: detail.channel_binding_configs,
+      channel_binding_revision: 7,
+    })
+  })
+
+  test('ignores non-conflict errors', () => {
+    expect(getChannelBindingConflictSnapshot(new ApiError('failed', 500))).toBeNull()
   })
 })

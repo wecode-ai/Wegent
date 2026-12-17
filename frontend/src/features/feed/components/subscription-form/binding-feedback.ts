@@ -2,7 +2,35 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SubscriptionBindingUpdatePayload } from '@/types/subscription'
+import { ApiError } from '@/apis/client'
+import type {
+  NotificationChannelBindingConfig,
+  SubscriptionBindingUpdatePayload,
+} from '@/types/subscription'
+
+export interface ChannelBindingConflictSnapshot {
+  channel_binding_configs?: NotificationChannelBindingConfig[]
+  channel_binding_revision?: number
+}
+
+export function getChannelBindingConflictSnapshot(
+  error: unknown
+): ChannelBindingConflictSnapshot | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const detail =
+    error.detail && typeof error.detail === 'object'
+      ? (error.detail as Record<string, unknown>)
+      : undefined
+  return {
+    channel_binding_configs: Array.isArray(detail?.channel_binding_configs)
+      ? (detail.channel_binding_configs as NotificationChannelBindingConfig[])
+      : undefined,
+    channel_binding_revision:
+      typeof detail?.channel_binding_revision === 'number'
+        ? detail.channel_binding_revision
+        : undefined,
+  }
+}
 
 export function shouldShowPrivateBindingSuccessToast(
   payload: SubscriptionBindingUpdatePayload,
@@ -45,9 +73,10 @@ export function bindingEventDisposition(
 export function shouldApplyBindingCancellation(
   currentToken: symbol | undefined,
   operationToken: symbol | undefined,
-  applied: boolean | undefined
+  applied: boolean | undefined,
+  clearGroupBinding = false
 ): boolean {
-  if (applied === false) return false
+  if (!clearGroupBinding && applied === false) return false
   if (operationToken === undefined) return currentToken === undefined
   return currentToken === operationToken
 }

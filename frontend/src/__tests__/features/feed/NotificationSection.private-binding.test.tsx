@@ -202,6 +202,42 @@ describe('NotificationSection private binding dialog', () => {
     expect(await screen.findByText('绑定成功')).toBeInTheDocument()
   })
 
+  test('keeps an existing group binding when rebinding private chat', async () => {
+    const user = userEvent.setup()
+    const onStartBinding = jest.fn().mockResolvedValue(undefined)
+
+    render(
+      <NotificationSectionHarness
+        availableChannels={[
+          {
+            id: 410,
+            name: '钉钉',
+            channel_type: 'dingtalk',
+            is_bound: false,
+          },
+        ]}
+        onStartBinding={onStartBinding}
+        onCancelBinding={jest.fn().mockResolvedValue(undefined)}
+        initialBindingConfigs={[
+          {
+            channel_id: 410,
+            bind_private: false,
+            bind_group: true,
+            group_conversation_id: 'group-123',
+            group_name: '测试机器人',
+          },
+        ]}
+      />
+    )
+
+    await user.click(screen.getByRole('switch', { name: '未启用私聊' }))
+    await user.click(screen.getByTestId('private-binding-start-button'))
+
+    await waitFor(() => {
+      expect(onStartBinding).toHaveBeenCalledWith(410, true, false)
+    })
+  })
+
   test('stops waiting and allows retry when starting the binding fails', async () => {
     const user = userEvent.setup()
     const onStartBinding = jest.fn().mockRejectedValue(new Error('binding start failed'))

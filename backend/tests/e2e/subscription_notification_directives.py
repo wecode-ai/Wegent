@@ -34,6 +34,9 @@ from app.models.subscription_follow import InvitationStatus, SubscriptionFollow
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
+from app.services.subscription.notification_service import (
+    subscription_notification_service,
+)
 from shared.utils.crypto import encrypt_sensitive_data
 
 COMMAND = "uv run --no-sync python tests/e2e/subscription_notification_directives.py"
@@ -424,6 +427,127 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
         self.assertEqual(len(group), 1)
         self.assertNotIn("atUserIds", group[0]["imGroupOpenDeliverModel"])
         self.assertNotIn("stale-user", json.dumps(group[0]))
+
+    def _channel_binding(self, channel_id: int) -> dict:
+        with SessionLocal() as db:
+            subscription = db.get(Kind, self.subscription_id)
+            self.assertIsNotNone(subscription)
+            return dict(
+                (subscription.json or {})
+                .get("_internal", {})
+                .get("notification_channel_bindings", {})
+                .get(str(channel_id), {})
+            )
+
+    def test_rebind_wait_uses_neither_group_then_switches_immediately(self) -> None:
+        suffix = self.marker.removeprefix("directives-e2e-")
+        old_group = f"cid-e2e-{suffix}"
+        new_group = f"new-group-{self.marker}"
+        self.assertEqual(
+            self._channel_binding(self.channel_id)["group_conversation_id"], old_group
+        )
+
+        with SessionLocal() as db:
+            started = subscription_notification_service.start_developer_binding_session(
+                db,
+                subscription_id=self.subscription_id,
+                user_id=self.user_id,
+                channel_id=self.channel_id,
+                bind_private=True,
+                bind_group=True,
+            )
+        waiting_binding = self._channel_binding(self.channel_id)
+        self.assertFalse(waiting_binding["bind_group"])
+        self.assertNotIn("group_conversation_id", waiting_binding)
+        self.assertEqual(waiting_binding["binding_session_id"], started["session_id"])
+
+        waiting = self._run_completion("Completion while rebinding")
+        self.assertEqual(_card_payloads(waiting["requests"], "IM_GROUP"), [])
+
+        with SessionLocal() as db:
+            completed = (
+                subscription_notification_service.handle_dingtalk_binding_from_message(
+                    db,
+                    user_id=self.user_id,
+                    channel_id=self.channel_id,
+                    conversation_type="group",
+                    conversation_id=new_group,
+                    sender_id="900101",
+                    sender_staff_id="900101",
+                    group_name="New E2E group",
+                )
+            )
+            self.assertTrue(completed["matched"])
+            self.assertTrue(completed["completed"])
+
+        confirmed_binding = self._channel_binding(self.channel_id)
+        self.assertTrue(confirmed_binding["bind_group"])
+        self.assertEqual(confirmed_binding["group_conversation_id"], new_group)
+
+        confirmed = self._run_completion("Completion after confirmation")
+        groups = _card_payloads(confirmed["requests"], "IM_GROUP")
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["openSpaceId"], f"dtv1.card//IM_GROUP.{new_group}")
+        self.assertFalse(
+            any(old_group in json.dumps(payload) for payload in groups),
+            "the old group must not receive a card after rebinding",
+        )
+
+        with SessionLocal() as db:
+            cancelled = (
+                subscription_notification_service.cancel_developer_binding_session(
+                    db,
+                    subscription_id=self.subscription_id,
+                    user_id=self.user_id,
+                    channel_id=self.channel_id,
+                    clear_group_binding=True,
+                )
+            )
+            self.assertTrue(cancelled["applied"])
+
+        unbound_binding = self._channel_binding(self.channel_id)
+        self.assertFalse(unbound_binding["bind_group"])
+        self.assertNotIn("group_conversation_id", unbound_binding)
+        unbound = self._run_completion("Completion after unbind")
+        self.assertEqual(_card_payloads(unbound["requests"], "IM_GROUP"), [])
+
+    def test_private_rebind_preserves_the_existing_group(self) -> None:
+        suffix = self.marker.removeprefix("directives-e2e-")
+        original_group = f"cid-e2e-{suffix}"
+        with SessionLocal() as db:
+            subscription_notification_service.start_developer_binding_session(
+                db,
+                subscription_id=self.subscription_id,
+                user_id=self.user_id,
+                channel_id=self.channel_id,
+                bind_private=True,
+                bind_group=False,
+            )
+        with SessionLocal() as db:
+            completed = (
+                subscription_notification_service.handle_dingtalk_binding_from_message(
+                    db,
+                    user_id=self.user_id,
+                    channel_id=self.channel_id,
+                    conversation_type="private",
+                    conversation_id=f"private-{self.user_id}",
+                    sender_id="900101",
+                    sender_staff_id="900101",
+                )
+            )
+            self.assertTrue(completed["completed"])
+
+        binding = self._channel_binding(self.channel_id)
+        self.assertTrue(binding["bind_private"])
+        self.assertTrue(binding["bind_group"])
+        self.assertEqual(binding["group_conversation_id"], original_group)
+
+        evidence = self._run_completion("Private binding preserved the group")
+        groups = _card_payloads(evidence["requests"], "IM_GROUP")
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(
+            groups[0]["openSpaceId"], f"dtv1.card//IM_GROUP.{original_group}"
+        )
 
     def test_plain_message_delivers_without_mentions(self) -> None:
         evidence = self._run_completion("All good")

@@ -501,6 +501,7 @@ export interface DeveloperNotificationSettingsResponse {
   notification_channel_ids: number[]
   available_channels: NotificationChannelInfo[]
   channel_binding_configs: NotificationChannelBindingConfig[]
+  channel_binding_revision: number
 }
 
 // Update developer notification settings request
@@ -508,6 +509,7 @@ export interface DeveloperNotificationSettingsUpdateRequest {
   notification_level: NotificationLevel
   notification_channel_ids?: number[]
   channel_binding_configs?: NotificationChannelBindingConfig[]
+  expected_channel_binding_revision?: number
 }
 
 export interface NotificationChannelBindingConfig {
@@ -538,6 +540,8 @@ export interface DeveloperBindingSessionResponse {
   bind_group?: boolean
   session_id?: string
   applied?: boolean
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }
 
 /**
@@ -549,6 +553,7 @@ export interface SubscriptionGroupInfoPayload {
   group_conversation_id: string
   subscription_id?: number
   session_id?: string
+  channel_binding_revision?: number
 }
 
 /**
@@ -563,4 +568,5 @@ export interface SubscriptionBindingUpdatePayload {
   status: 'partial' | 'success'
   subscription_id?: number
   session_id?: string
+  channel_binding_revision?: number
 }

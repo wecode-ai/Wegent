@@ -38,6 +38,7 @@ from app.schemas.subscription import (
 )
 from app.services.subscription.follow_service import subscription_follow_service
 from app.services.subscription.notification_service import (
+    NotificationBindingConflictError,
     subscription_notification_service,
 )
 
@@ -237,6 +238,20 @@ def update_developer_notification_settings(
             notification_level=request.notification_level,
             notification_channel_ids=request.notification_channel_ids,
             channel_binding_configs=request.channel_binding_configs,
+            expected_channel_binding_revision=(
+                request.expected_channel_binding_revision
+            ),
+        )
+    except NotificationBindingConflictError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(e),
+                "channel_binding_revision": e.current_revision,
+                "channel_binding_configs": e.channel_binding_configs,
+            },
         )
     except ValueError as e:
         from fastapi import HTTPException

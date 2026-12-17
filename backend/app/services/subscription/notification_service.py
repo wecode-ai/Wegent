@@ -53,6 +53,7 @@ SUBSCRIPTION_KIND = "Subscription"
 BINDING_PENDING_TTL_SECONDS = 600
 BINDING_PENDING_PREFIX = "subscription:binding:pending:"
 BINDING_PENDING_INDEX_PREFIX = "subscription:binding:pending:index:"
+BINDING_REVISION_KEY = "notification_channel_binding_revision"
 
 _CONDITIONAL_DELETE_BINDING_SESSION = """
 local raw = redis.call('GET', KEYS[1])
@@ -103,6 +104,60 @@ else
 end
 return 1
 """
+
+
+class NotificationBindingConflictError(ValueError):
+    """Raised when a client writes a stale channel binding snapshot."""
+
+    def __init__(
+        self,
+        *,
+        current_revision: int,
+        channel_binding_configs: List[Dict[str, Any]],
+    ) -> None:
+        super().__init__("Notification binding settings changed")
+        self.current_revision = current_revision
+        self.channel_binding_configs = channel_binding_configs
+
+
+def _get_channel_binding_revision(json_data: Dict[str, Any]) -> int:
+    """Return the persisted channel binding revision."""
+    internal = json_data.get("_internal", {})
+    value = internal.get(BINDING_REVISION_KEY, 0)
+    try:
+        revision = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(revision, 0)
+
+
+def _advance_channel_binding_revision(internal: Dict[str, Any]) -> int:
+    """Advance a channel binding revision inside an owned transaction."""
+    try:
+        current = int(internal.get(BINDING_REVISION_KEY, 0))
+    except (TypeError, ValueError):
+        current = 0
+    revision = max(current, 0) + 1
+    internal[BINDING_REVISION_KEY] = revision
+    return revision
+
+
+def _pending_session_belongs_to_subscription(
+    pending: Dict[str, Any],
+    subscription_id: int,
+    binding_session_id: Optional[str] = None,
+) -> bool:
+    """Check whether an existing subscription may cancel this pending attempt."""
+    pending_subscription_id = pending.get("subscription_id")
+    if pending_subscription_id is None:
+        return (
+            binding_session_id is not None
+            and pending.get("session_id") == binding_session_id
+        )
+    try:
+        return int(pending_subscription_id) == subscription_id
+    except (TypeError, ValueError):
+        return False
 
 
 def _normalize_channel_binding_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -322,6 +377,10 @@ class SubscriptionNotificationService:
         if subscription.user_id != user_id:
             raise ValueError("Only subscription owner can access developer settings")
 
+        channel_binding_revision = _get_channel_binding_revision(
+            subscription.json or {}
+        )
+
         # Get developer follow record (follower_user_id matches subscription owner)
         follow = (
             db.query(SubscriptionFollow)
@@ -343,6 +402,7 @@ class SubscriptionNotificationService:
                 notification_channel_ids=config.notification_channel_ids or [],
                 available_channels=self.get_available_channels(db, user_id),
                 channel_binding_configs=channel_binding_configs,
+                channel_binding_revision=channel_binding_revision,
             )
 
         # No developer follow record yet, return defaults (NOTIFY level)
@@ -353,6 +413,7 @@ class SubscriptionNotificationService:
             channel_binding_configs=self._get_subscription_channel_binding_configs(
                 subscription
             ),
+            channel_binding_revision=channel_binding_revision,
         )
 
     def update_developer_settings(
@@ -364,6 +425,7 @@ class SubscriptionNotificationService:
         notification_level: SchemaNotificationLevel,
         notification_channel_ids: Optional[List[int]] = None,
         channel_binding_configs: Optional[List[Any]] = None,
+        expected_channel_binding_revision: Optional[int] = None,
     ) -> "DeveloperNotificationSettingsResponse":
         """
         Update notification settings for the subscription developer.
@@ -400,6 +462,21 @@ class SubscriptionNotificationService:
 
         if subscription.user_id != user_id:
             raise ValueError("Only subscription owner can update developer settings")
+
+        current_binding_revision = _get_channel_binding_revision(
+            subscription.json or {}
+        )
+        if (
+            channel_binding_configs is not None
+            and expected_channel_binding_revision is not None
+            and expected_channel_binding_revision != current_binding_revision
+        ):
+            raise NotificationBindingConflictError(
+                current_revision=current_binding_revision,
+                channel_binding_configs=(
+                    self._get_subscription_channel_binding_configs(subscription)
+                ),
+            )
 
         # Get or create developer follow record
         follow = (
@@ -454,6 +531,7 @@ class SubscriptionNotificationService:
                     updated_binding["binding_session_id"] = existing_session_id
                 channel_binding_map[channel_id] = updated_binding
             internal["notification_channel_bindings"] = channel_binding_map
+            _advance_channel_binding_revision(internal)
             json_data["_internal"] = internal
             subscription.json = json_data
             subscription.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -475,6 +553,9 @@ class SubscriptionNotificationService:
                 else self._get_subscription_for_owner(
                     db, subscription_id=subscription_id, user_id=user_id
                 )
+            ),
+            channel_binding_revision=_get_channel_binding_revision(
+                subscription.json or {}
             ),
         )
 
@@ -831,16 +912,28 @@ class SubscriptionNotificationService:
         self, redis_client, *, key: str, index_key: str
     ) -> Optional[str]:
         """Return the indexed pending generation, ignoring stale channel keys."""
+        payload = self._get_current_binding_session_payload(
+            redis_client, key=key, index_key=index_key
+        )
+        if payload is None:
+            return None
+        value = payload.get("session_id")
+        return value if isinstance(value, str) else None
+
+    def _get_current_binding_session_payload(
+        self, redis_client, *, key: str, index_key: str
+    ) -> Optional[Dict[str, Any]]:
+        """Return the indexed pending payload, ignoring stale channel keys."""
         if redis_client.get(index_key) != key:
             return None
         raw = redis_client.get(key)
         if not raw:
             return None
         try:
-            value = json.loads(raw).get("session_id")
+            value = json.loads(raw)
         except (TypeError, ValueError):
             return None
-        return value if isinstance(value, str) else None
+        return value if isinstance(value, dict) else None
 
     def _restore_binding_session_if_current(
         self,
@@ -980,6 +1073,7 @@ class SubscriptionNotificationService:
             updated["binding_session_id"] = persisted_session_id
         binding_map[str(channel_id)] = updated
         internal["notification_channel_bindings"] = binding_map
+        _advance_channel_binding_revision(internal)
         json_data["_internal"] = internal
         subscription.json = json_data
         subscription.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1033,6 +1127,7 @@ class SubscriptionNotificationService:
         redis_client = None
         previous_payload: Optional[str] = None
         previous_index: Optional[str] = None
+        subscription: Optional[Kind] = None
         try:
             self._lock_binding_user(db, user_id=user_id)
             if subscription_id is not None:
@@ -1120,6 +1215,10 @@ class SubscriptionNotificationService:
         }
         if subscription_id is not None:
             result["subscription_id"] = subscription_id
+        if subscription is not None:
+            result["channel_binding_revision"] = _get_channel_binding_revision(
+                subscription.json or {}
+            )
         return result
 
     def cancel_developer_binding_session(
@@ -1135,23 +1234,40 @@ class SubscriptionNotificationService:
         """Cancel a pending binding session."""
         key = self._get_binding_pending_key(user_id=user_id, channel_id=channel_id)
         index_key = self._get_binding_pending_index_key(user_id=user_id)
-        expected_session_id = binding_session_id
+        expected_session_id: Optional[str] = None
         applied = True
+        binding_revision: Optional[int] = None
 
         self._lock_binding_user(db, user_id=user_id)
 
+        # All binding writers hold the user-level lock first. Reading the
+        # pending generation here keeps Redis network I/O outside the
+        # subscription row lock while still preventing concurrent replacement.
+        redis_client = self._get_redis_client()
+        try:
+            pending = self._get_current_binding_session_payload(
+                redis_client, key=key, index_key=index_key
+            )
+        finally:
+            redis_client.close()
+
         if subscription_id is None:
-            if expected_session_id is None:
-                redis_client = self._get_redis_client()
-                try:
-                    expected_session_id = self._get_current_binding_session_id(
-                        redis_client, key=key, index_key=index_key
-                    )
-                finally:
-                    redis_client.close()
-            if expected_session_id is None:
+            current_session_id = (
+                pending.get("session_id") if isinstance(pending, dict) else None
+            )
+            owns_current_session = bool(
+                isinstance(current_session_id, str)
+                and pending is not None
+                and pending.get("subscription_id") is None
+            )
+            if not owns_current_session:
                 applied = False
             else:
+                expected_session_id = binding_session_id or current_session_id
+                if expected_session_id != current_session_id:
+                    applied = False
+                    expected_session_id = None
+            if expected_session_id is not None:
                 redis_client = self._get_redis_client()
                 try:
                     deleted = self._delete_binding_session_if_current(
@@ -1171,10 +1287,9 @@ class SubscriptionNotificationService:
                 user_id=user_id,
                 for_update=True,
             )
-            # A replacement can publish its Redis generation while this request
-            # is waiting for the subscription row lock. Re-read under the lock so
-            # this cancel cannot mistake the replacement for the attempt it read
-            # before acquiring the lock.
+            # The persisted generation under the row lock is authoritative. The
+            # pending generation was read earlier while holding the user-level
+            # serialization lock, so no Redis I/O is required under this row lock.
             binding_map = (
                 (subscription.json or {})
                 .get("_internal", {})
@@ -1182,30 +1297,54 @@ class SubscriptionNotificationService:
             )
             existing = binding_map.get(str(channel_id), {})
             persisted_session_id = existing.get("binding_session_id")
-            if binding_session_id is not None:
-                applied = persisted_session_id == binding_session_id
+            owns_current_session = bool(
+                pending is not None
+                and _pending_session_belongs_to_subscription(
+                    pending,
+                    subscription_id,
+                    binding_session_id,
+                )
+            )
+            current_session_id = (
+                pending.get("session_id")
+                if owns_current_session and pending is not None
+                else None
+            )
+            if pending is not None and not owns_current_session:
+                applied = False
+            elif binding_session_id is not None:
+                # The persisted generation is authoritative whenever one exists.
+                # This detects a replacement that committed while a stale Redis
+                # snapshot had already been read under the user-level lock.
+                applied = (
+                    persisted_session_id == binding_session_id
+                    if persisted_session_id is not None
+                    else current_session_id == binding_session_id
+                )
+                if applied and current_session_id == binding_session_id:
+                    expected_session_id = binding_session_id
             else:
-                redis_client = self._get_redis_client()
-                try:
-                    current_session_id = self._get_current_binding_session_id(
-                        redis_client, key=key, index_key=index_key
-                    )
-                finally:
-                    redis_client.close()
                 expected_session_id = current_session_id
                 applied = not (
                     persisted_session_id is not None
                     and current_session_id is not None
                     and persisted_session_id != current_session_id
                 )
-            if applied and (existing or clear_group_binding):
+            # Explicit unbind without a session ID must still clear this
+            # subscription's persisted group. A stale cancellation that names an
+            # earlier attempt must not remove a newer confirmed target.
+            should_clear_group = clear_group_binding and (
+                binding_session_id is None or applied
+            )
+            if should_clear_group or (applied and existing):
                 self._upsert_subscription_channel_binding(
                     db,
                     subscription=subscription,
                     channel_id=channel_id,
-                    clear_group_binding=clear_group_binding,
-                    clear_binding_session=True,
+                    clear_group_binding=should_clear_group,
+                    clear_binding_session=applied,
                 )
+            binding_revision = _get_channel_binding_revision(subscription.json or {})
 
         deleted = 0
         if subscription_id is not None and applied and expected_session_id is not None:
@@ -1246,6 +1385,8 @@ class SubscriptionNotificationService:
         }
         if subscription_id is not None:
             result["subscription_id"] = subscription_id
+        if binding_revision is not None:
+            result["channel_binding_revision"] = binding_revision
         return result
 
     def handle_dingtalk_binding_from_message(
@@ -1521,6 +1662,10 @@ class SubscriptionNotificationService:
             pending_subscription_id = pending.get("subscription_id")
             if pending_subscription_id is not None:
                 payload["subscription_id"] = int(pending_subscription_id)
+            if subscription is not None:
+                payload["channel_binding_revision"] = _get_channel_binding_revision(
+                    subscription.json or {}
+                )
             emit_subscription_binding_update(user_id=user_id, payload=payload)
             logger.info(
                 "[SubscriptionNotification] Emitted binding update event: user_id=%s, payload=%s",
