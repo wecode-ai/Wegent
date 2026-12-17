@@ -26,6 +26,7 @@ interface ContentFindBarProps {
   inputLabel: string
   placeholder: string
   testIdPrefix: string
+  ownerLabel?: string
   statusLabel?: string | null
   isLoading?: boolean
   focusRequest?: number
@@ -44,6 +45,7 @@ export function ContentFindBar({
   inputLabel,
   placeholder,
   testIdPrefix,
+  ownerLabel,
   statusLabel,
   isLoading = false,
   focusRequest,
@@ -95,6 +97,7 @@ export function ContentFindBar({
   return createPortal(
     <div
       data-testid={`${testIdPrefix}-bar`}
+      data-browser-find-owner={ownerLabel}
       className="electron-titlebar-interactive-region pointer-events-none fixed right-4 top-7 z-system-popover flex justify-end text-text-primary"
     >
       <div className="pointer-events-auto grid w-[340px] max-w-[70vw] grid-cols-[minmax(0,1fr)_auto] overflow-hidden rounded-[20px] border-[0.5px] border-border bg-popover shadow-[0px_8px_16px_-4px_rgba(0,0,0,0.12)]">

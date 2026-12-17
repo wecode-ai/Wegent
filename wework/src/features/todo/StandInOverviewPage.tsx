@@ -921,6 +921,14 @@ export function StandInOverviewPage({
   const chatAvailable = Boolean(
     conversationAvailable && activeConversationDevice && !stoppedConversation
   )
+  const guideVisible = Boolean(
+    guideOpen &&
+    !(
+      saved?.executionDeviceId === deviceId &&
+      saved?.userId === props.userId &&
+      saved.lifecycle?.status
+    )
+  )
   const transferredDraft =
     pendingStarter && !roleId && !team && !shared && conversationDevice === pendingStarter.deviceId
       ? pendingStarter
@@ -1214,7 +1222,7 @@ export function StandInOverviewPage({
                   profile === null &&
                   review === null &&
                   !viewedProposalId &&
-                  !guideOpen &&
+                  !guideVisible &&
                   !detailsAnchor &&
                   !delegationAnchor
                 }

@@ -40,8 +40,8 @@ mod retry;
 use merge_flush::flush_merged_sync_state;
 use retry::wait_on_metadata_conflict;
 pub(super) use retry::{
-    WRITE_BUDGET, retry_plugin_receipt, retry_reconciliation_receipt, retry_sync_write,
-    with_sync_write_budget,
+    WRITE_BUDGET, plugin_receipt_retry_delay, retry_plugin_receipt, retry_reconciliation_receipt,
+    retry_sync_write, with_sync_write_budget,
 };
 
 /// `_sync_state`'s optimistic read over one active account state row.

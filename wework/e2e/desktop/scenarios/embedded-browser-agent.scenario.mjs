@@ -556,6 +556,13 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     { value: 'data-embedded-browser-label', visible: true }
   )
   const host = `[data-wework-browser-webview="${label}"]`
+  const webview = `webview[data-wework-browser-label="${label}"]`
+  const focusGuest = async () => {
+    await control.command('waitFor', webview, { visible: true, timeoutMs })
+    await control.command('focusMainWindow', 'body')
+    await control.command('focus', webview)
+    await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  }
   const motionHost = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-motion-host"]`
   const motion = `${shell} [data-testid="right-workspace-panel-motion"]`
   const nativeMotion = `[data-wework-browser-motion="${label}"]`
@@ -568,6 +575,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     })
     let sample
     try {
+      await focusGuest()
       await control.command('pressWindowKey', 'body', { key, value: label })
       await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
       await control.command('waitFor', host, { visible: false, timeoutMs })
@@ -634,6 +642,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       'Toggling the panel lost the browser URL'
     )
     const sidePanelKey = process.platform === 'win32' ? 'Control+Alt+B' : 'Meta+Alt+B'
+    await focusGuest()
     await control.command('pressWindowKey', 'body', { key: sidePanelKey, value: label })
     await control.command('waitFor', `${shell}[aria-hidden="true"]`, { timeoutMs })
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
@@ -654,6 +663,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     const conversationFindBar = '[data-testid="conversation-find-bar"]'
     const conversationFindInput = '[data-testid="conversation-find-input"]'
 
+    await focusGuest()
     await control.command('pressWindowKey', 'body', { key: findKey, value: label })
     await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
     await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
@@ -672,6 +682,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       'Expected multiple browser matches for navigation, got ' + initialFindCount
     )
 
+    await focusGuest()
     await control.command('pressWindowKey', 'body', { key: nextMatchKey, value: label })
     await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
     await control.command('pressWindowKey', 'body', { key: previousMatchKey, value: label })
@@ -698,6 +709,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       'Searching the conversation must keep the right browser panel open'
     )
 
+    await focusGuest()
     await control.command('pressWindowKey', 'body', { key: findKey, value: label })
     await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
     await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })

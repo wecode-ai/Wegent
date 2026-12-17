@@ -8,11 +8,12 @@
 //! commits in a short READ COMMITTED transaction so a contended or row-locked
 //! installation never holds unrelated plugins' leases or shared account state.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
+use std::future::Future;
 use std::sync::Arc;
 
 use brz_mysql::{FromMysqlRow, MysqlIsolationLevel, MysqlResult, MysqlTransactionOptions};
-use futures_util::stream::{self, StreamExt};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
@@ -20,7 +21,7 @@ use crate::PluginState;
 use crate::device_identity::{DeviceBinding, DeviceIdentitySnapshot};
 
 use super::super::catalog_reconcile::reconcile_installed_catalog_refs;
-use super::super::plugin_sync_protocol::retry_plugin_receipt;
+use super::super::plugin_sync_protocol::plugin_receipt_retry_delay;
 use super::super::record_sync_result::{
     SyncResult, record_device_sync_result_for_installs_with_devices,
 };
@@ -35,16 +36,128 @@ use super::ensure_pending_for_installs;
 /// Redis/MySQL lock bursts while preserving per-plugin isolation.
 pub(super) const MAX_CONCURRENT_INSTALLATION_WRITES: usize = 8;
 
-pub(super) async fn run_bounded_installation_writes<F, T>(
-    writes: impl IntoIterator<Item = F>,
-) -> Vec<T>
+const INITIAL_RECEIPT_RETRY_BACKOFF_MS: u64 = 10;
+
+struct InstallationWrite<C, F> {
+    context: C,
+    attempt: F,
+    backoff_ms: u64,
+    ready_at: Instant,
+}
+
+async fn run_installation_write<C, F, Fut, T>(
+    mut write: InstallationWrite<C, F>,
+) -> (InstallationWrite<C, F>, MysqlResult<T>)
 where
-    F: std::future::Future<Output = T>,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = MysqlResult<T>>,
 {
-    stream::iter(writes)
-        .buffer_unordered(MAX_CONCURRENT_INSTALLATION_WRITES)
-        .collect()
-        .await
+    let outcome = (write.attempt)().await;
+    (write, outcome)
+}
+
+/// Run independent installation writes with at most
+/// `MAX_CONCURRENT_INSTALLATION_WRITES` attempts in flight. Retryable failures
+/// release their slot before the backoff sleep so a busy installation cannot
+/// starve a free one; each attempt keeps its slot until lease cleanup finishes.
+pub(super) async fn run_bounded_installation_writes<C, F, Fut, T>(
+    writes: impl IntoIterator<Item = (C, F)>,
+    deadline: Instant,
+    retry_busy: bool,
+) -> Vec<(C, MysqlResult<T>)>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = MysqlResult<T>>,
+{
+    let mut ready: VecDeque<InstallationWrite<C, F>> = writes
+        .into_iter()
+        .map(|(context, attempt)| InstallationWrite {
+            context,
+            attempt,
+            backoff_ms: INITIAL_RECEIPT_RETRY_BACKOFF_MS,
+            ready_at: Instant::now(),
+        })
+        .collect();
+    let mut delayed: Vec<InstallationWrite<C, F>> = Vec::new();
+    let mut in_flight = FuturesUnordered::new();
+    let mut outcomes = Vec::with_capacity(ready.len());
+    loop {
+        while in_flight.len() < MAX_CONCURRENT_INSTALLATION_WRITES {
+            let Some(write) = ready.pop_front() else {
+                break;
+            };
+            if retry_busy && Instant::now() >= deadline {
+                outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
+                continue;
+            }
+            in_flight.push(run_installation_write(write));
+        }
+        if in_flight.is_empty() {
+            let Some(next_ready) = delayed.iter().map(|write| write.ready_at).min() else {
+                break;
+            };
+            if next_ready >= deadline || Instant::now() >= deadline {
+                for write in delayed.drain(..) {
+                    outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
+                }
+                break;
+            }
+            tokio::time::sleep_until(next_ready).await;
+            release_due_writes(&mut ready, &mut delayed);
+            continue;
+        }
+        let next_ready = if in_flight.len() < MAX_CONCURRENT_INSTALLATION_WRITES {
+            delayed.iter().map(|write| write.ready_at).min()
+        } else {
+            None
+        };
+        let settled = if let Some(next_ready) = next_ready
+            && next_ready < deadline
+            && Instant::now() < deadline
+        {
+            tokio::select! {
+                settled = in_flight.next() => settled,
+                () = tokio::time::sleep_until(next_ready) => {
+                    release_due_writes(&mut ready, &mut delayed);
+                    continue;
+                }
+            }
+        } else {
+            in_flight.next().await
+        };
+        let Some((mut write, outcome)) = settled else {
+            continue;
+        };
+        if retry_busy
+            && let Some(delay) = plugin_receipt_retry_delay(&outcome, true, &mut write.backoff_ms)
+        {
+            let ready_at = Instant::now() + delay;
+            if ready_at < deadline {
+                write.ready_at = ready_at;
+                delayed.push(write);
+            } else {
+                outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
+            }
+        } else {
+            outcomes.push((write.context, outcome));
+        }
+    }
+    outcomes
+}
+
+fn release_due_writes<C, F>(
+    ready: &mut VecDeque<InstallationWrite<C, F>>,
+    delayed: &mut Vec<InstallationWrite<C, F>>,
+) {
+    let now = Instant::now();
+    let mut index = 0;
+    while index < delayed.len() {
+        if delayed[index].ready_at <= now {
+            ready.push_back(delayed.swap_remove(index));
+        } else {
+            index += 1;
+        }
+    }
 }
 
 /// Candidate `InstalledPlugin` rows for account-wide sync preparation.
@@ -272,37 +385,25 @@ async fn prepare_device_plugins_for_target_until(
     let devices = Arc::new(devices);
     let writes = groups.into_iter().map(|group| {
         let devices = Arc::clone(&devices);
-        async move {
-            if retry_busy {
-                retry_plugin_receipt(deadline, || {
-                    prepare_installation_group(
-                        state,
-                        user_id,
-                        device_id,
-                        &group,
-                        Arc::clone(&devices),
-                        deadline,
-                        binding,
-                    )
-                })
-                .await
-            } else {
-                prepare_installation_group(
-                    state,
-                    user_id,
-                    device_id,
-                    &group,
-                    Arc::clone(&devices),
-                    deadline,
-                    binding,
-                )
-                .await
-            }
-        }
+        let state = state.clone();
+        let device_id = device_id.to_owned();
+        let binding = binding.cloned();
+        let group = Arc::new(group);
+        ((), move || {
+            prepare_installation_group(
+                state.clone(),
+                user_id,
+                device_id.clone(),
+                Arc::clone(&group),
+                Arc::clone(&devices),
+                deadline,
+                binding.clone(),
+            )
+        })
     });
     let mut pending_count = 0usize;
     let mut failure = None;
-    for outcome in run_bounded_installation_writes(writes).await {
+    for (_, outcome) in run_bounded_installation_writes(writes, deadline, retry_busy).await {
         match outcome {
             Ok(changed) => pending_count += changed,
             Err(error) => failure = Some(error),
@@ -315,19 +416,15 @@ async fn prepare_device_plugins_for_target_until(
 }
 
 async fn prepare_installation_group(
-    state: &PluginState,
+    state: PluginState,
     user_id: i64,
-    device_id: &str,
-    group_ids: &[i64],
+    device_id: String,
+    group_ids: Arc<Vec<i64>>,
     devices: Arc<DeviceIdentitySnapshot>,
     deadline: Instant,
-    binding: Option<&DeviceBinding>,
+    binding: Option<DeviceBinding>,
 ) -> MysqlResult<usize> {
     let tracker = Arc::clone(&state.write_tracker);
-    let state = state.clone();
-    let device_id = device_id.to_owned();
-    let group_ids = group_ids.to_vec();
-    let binding = binding.cloned();
     // Cancellation (including graceful shutdown) must not drop an acquired
     // Redis write lease before its short transaction commits or rolls back and
     // releases the lease.
@@ -336,7 +433,7 @@ async fn prepare_installation_group(
             &state.mysql,
             state.redis.as_ref(),
             user_id,
-            Some(&group_ids),
+            Some(group_ids.as_slice()),
             deadline,
         )
         .await?;
@@ -451,23 +548,20 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
     let writes = target_ids.into_iter().map(|installed_id| {
         let devices = Arc::clone(&devices);
         let shared_result = Arc::clone(&shared_result);
-        async move {
-            let outcome = retry_plugin_receipt(deadline, || {
-                persist_installation_sync_result(
-                    state,
-                    user_id,
-                    Arc::clone(&shared_result),
-                    installed_id,
-                    Arc::clone(&devices),
-                    deadline,
-                )
-            })
-            .await;
-            (installed_id, outcome)
-        }
+        let state = state.clone();
+        (installed_id, move || {
+            persist_installation_sync_result(
+                state.clone(),
+                user_id,
+                Arc::clone(&shared_result),
+                installed_id,
+                Arc::clone(&devices),
+                deadline,
+            )
+        })
     });
     let mut failure = None;
-    for (installed_id, outcome) in run_bounded_installation_writes(writes).await {
+    for (installed_id, outcome) in run_bounded_installation_writes(writes, deadline, true).await {
         if let Err(error) = outcome {
             tracing::error!(
                 %error,
@@ -483,7 +577,7 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
 }
 
 async fn persist_installation_sync_result(
-    state: &PluginState,
+    state: PluginState,
     user_id: i64,
     result: Arc<SyncResult>,
     installed_id: i64,
@@ -491,7 +585,6 @@ async fn persist_installation_sync_result(
     deadline: Instant,
 ) -> MysqlResult<()> {
     let tracker = Arc::clone(&state.write_tracker);
-    let state = state.clone();
     // A complete ACK still commits one installation at a time. Other plugins
     // stay writable while this one waits for a foreground writer. Each retry
     // revalidates current state without replaying the executed device RPC.

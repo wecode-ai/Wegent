@@ -31,6 +31,7 @@ use brz_mysql::{
 };
 use request::Input;
 use serde_json::{Value, json};
+use std::future::Future;
 use std::sync::Arc;
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as quote,
@@ -109,30 +110,21 @@ async fn write(
     principal: TransactionSessionUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
-    const MAX_DEADLOCK_ATTEMPTS: usize = 3;
     let project_id = parse_project_id(project_id)?;
     let create = agent_id.is_none();
-    let mut attempt = 0;
-    let (user, id, pending) = loop {
-        attempt += 1;
-        match write_once(state, mysql, project_id, agent_id, &principal, body.clone()).await {
-            Ok(outcome) => break outcome,
-            Err(WriteError::Deadlock(error)) if attempt < MAX_DEADLOCK_ATTEMPTS => {
-                tracing::warn!(
-                    project_id,
-                    create,
-                    attempt,
-                    %error,
-                    "Restarting project chat Agent write after MySQL deadlock"
-                );
+    let principal = &principal;
+    let (user, id) = write_with_deadlock_retry(
+        project_id,
+        create,
+        move || write_once(state, mysql, project_id, agent_id, principal, body.clone()),
+        |pending| async move {
+            if let Some(pending) = pending {
+                pending.publish(state).await.map_err(internal_error)?;
             }
-            Err(WriteError::Deadlock(error)) => return Err(internal_error(error)),
-            Err(WriteError::Response(error)) => return Err(error),
-        }
-    };
-    if let Some(pending) = pending {
-        pending.publish(state).await.map_err(internal_error)?;
-    }
+            Ok(())
+        },
+    )
+    .await?;
     let owned = Arc::clone(state);
     let (body, lease) = transaction_outcome::run_until_response(
         &state.mysql,
@@ -165,6 +157,44 @@ async fn write(
     Ok(Response::owned_bytes(status, lease.hold(body?)).content_type("application/json"))
 }
 
+const MAX_DEADLOCK_ATTEMPTS: usize = 3;
+
+/// Retry a whole Agent write transaction after InnoDB deadlocks. Only the
+/// successful attempt's outcome reaches the cancellation publisher.
+async fn write_with_deadlock_retry<T, F, Fut, P, PFut>(
+    project_id: i64,
+    create: bool,
+    mut attempt: F,
+    publish: P,
+) -> Result<T, FastApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(T, Option<PendingCancellations>), WriteError>>,
+    P: FnOnce(Option<PendingCancellations>) -> PFut,
+    PFut: Future<Output = Result<(), FastApiError>>,
+{
+    let mut attempt_number = 0;
+    let (outcome, pending) = loop {
+        attempt_number += 1;
+        match attempt().await {
+            Ok((outcome, pending)) => break (outcome, pending),
+            Err(WriteError::Deadlock(error)) if attempt_number < MAX_DEADLOCK_ATTEMPTS => {
+                tracing::warn!(
+                    project_id,
+                    create,
+                    attempt = attempt_number,
+                    %error,
+                    "Restarting project chat Agent write after MySQL deadlock"
+                );
+            }
+            Err(WriteError::Deadlock(error)) => return Err(internal_error(error)),
+            Err(WriteError::Response(error)) => return Err(error),
+        }
+    };
+    publish(pending).await?;
+    Ok(outcome)
+}
+
 async fn write_once(
     state: &Arc<ProjectState>,
     mysql: &RequestMysql<'_>,
@@ -172,7 +202,7 @@ async fn write_once(
     agent_id: Option<&str>,
     principal: &TransactionSessionUser,
     body: Value,
-) -> Result<(UserRow, String, Option<PendingCancellations>), WriteError> {
+) -> Result<((UserRow, String), Option<PendingCancellations>), WriteError> {
     let create = agent_id.is_none();
     transaction_outcome::run(
         mysql,
@@ -318,7 +348,7 @@ async fn write_once(
                     .map_err(write_mysql_error)?,
                 )
             };
-            Ok(Completion::Commit((user, agent.id, pending)))
+            Ok(Completion::Commit(((user, agent.id), pending)))
         },
         write_transaction_error,
     )
@@ -343,4 +373,342 @@ pub(super) async fn create_project_binding(mysql: &brz_mysql::MysqlService, body
         .await
         .unwrap();
     agent.id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brz_mysql::{
+        FromMysqlRow, Mysql, MysqlArgs, MysqlError, MysqlExecution, MysqlResult, MysqlRouteKey,
+        MysqlRouting, MysqlService, MysqlTransaction,
+    };
+    use std::collections::VecDeque;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn deadlock() -> MysqlError {
+        MysqlError::Database {
+            code: Some(1213),
+            sql_state: Some("40001".to_owned()),
+            message: "Deadlock found when trying to get lock".to_owned(),
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct DeadlockMysql {
+        executions: Arc<AtomicUsize>,
+        failures: Arc<Mutex<VecDeque<MysqlError>>>,
+        committed: Arc<Mutex<Vec<usize>>>,
+    }
+
+    struct DeadlockTransaction {
+        staged: Vec<usize>,
+        executions: Arc<AtomicUsize>,
+        failures: Arc<Mutex<VecDeque<MysqlError>>>,
+    }
+
+    impl Mysql for DeadlockMysql {
+        type Transaction = DeadlockTransaction;
+
+        fn with_route<R: MysqlRouting + 'static>(&self, _: R) -> MysqlService {
+            panic!("the unit test has no pool")
+        }
+
+        fn route<K: MysqlRouteKey>(&self, _: K) -> Self {
+            self.clone()
+        }
+
+        async fn execute<S, A>(&self, _: S, _: A) -> MysqlResult<MysqlExecution>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+        {
+            panic!("unexpected direct write")
+        }
+
+        async fn fetch_optional<S, A, T>(&self, _: S, _: A) -> MysqlResult<Option<T>>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+            T: FromMysqlRow + Send,
+        {
+            Ok(None)
+        }
+
+        async fn fetch_one<S, A, T>(&self, _: S, _: A) -> MysqlResult<T>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+            T: FromMysqlRow + Send,
+        {
+            Err(MysqlError::RowNotFound)
+        }
+
+        fn fetch<'service, S, A, T>(
+            &'service self,
+            _: S,
+            _: A,
+        ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'service
+        where
+            S: AsRef<str> + Send + 'service,
+            A: MysqlArgs + Send + 'service,
+            T: FromMysqlRow + Send + 'service,
+        {
+            futures_util::stream::empty()
+        }
+
+        async fn fetch_all<S, A, T>(&self, _: S, _: A) -> MysqlResult<Vec<T>>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+            T: FromMysqlRow + Send,
+        {
+            Ok(Vec::new())
+        }
+
+        async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
+        where
+            T: Send,
+            F: for<'transaction> AsyncFnOnce(&'transaction mut Self::Transaction) -> MysqlResult<T>
+                + Send,
+        {
+            let mut transaction = DeadlockTransaction {
+                staged: Vec::new(),
+                executions: Arc::clone(&self.executions),
+                failures: Arc::clone(&self.failures),
+            };
+            let result = operation(&mut transaction).await;
+            if result.is_ok() {
+                self.committed.lock().unwrap().extend(transaction.staged);
+            }
+            result
+        }
+    }
+
+    impl MysqlTransaction for DeadlockTransaction {
+        async fn execute<S, A>(&mut self, _: S, _: A) -> MysqlResult<MysqlExecution>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+        {
+            let staged = self.executions.fetch_add(1, Ordering::AcqRel) + 1;
+            self.staged.push(staged);
+            if let Some(error) = self.failures.lock().unwrap().pop_front() {
+                return Err(error);
+            }
+            Ok(MysqlExecution {
+                rows_affected: 1,
+                last_insert_id: 0,
+            })
+        }
+
+        async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Option<T>>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+            T: FromMysqlRow + Send,
+        {
+            Ok(None)
+        }
+
+        async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+            T: FromMysqlRow + Send,
+        {
+            Err(MysqlError::RowNotFound)
+        }
+
+        fn fetch<'transaction, S, A, T>(
+            &'transaction mut self,
+            _: S,
+            _: A,
+        ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'transaction
+        where
+            S: AsRef<str> + Send + 'transaction,
+            A: MysqlArgs + Send + 'transaction,
+            T: FromMysqlRow + Send + 'transaction,
+        {
+            futures_util::stream::empty()
+        }
+
+        async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
+        where
+            S: AsRef<str> + Send,
+            A: MysqlArgs + Send,
+            T: FromMysqlRow + Send,
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct WriteAttempt {
+        mysql: DeadlockMysql,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl WriteAttempt {
+        fn new(mysql: DeadlockMysql) -> Self {
+            Self {
+                mysql,
+                attempts: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn next(
+            &self,
+        ) -> impl Future<Output = Result<((), Option<PendingCancellations>), WriteError>> + 'static
+        {
+            let mysql = self.mysql.clone();
+            let attempts = Arc::clone(&self.attempts);
+            async move {
+                attempts.fetch_add(1, Ordering::AcqRel);
+                transaction_outcome::run(
+                    &mysql,
+                    async |tx| {
+                        tx.execute("INSERT INTO kinds VALUES (1)", ())
+                            .await
+                            .map_err(write_mysql_error)?;
+                        Ok(Completion::Commit((
+                            (),
+                            Some(PendingCancellations::default()),
+                        )))
+                    },
+                    write_transaction_error,
+                )
+                .await
+            }
+        }
+    }
+
+    struct CountingPublisher {
+        publishes: Arc<AtomicUsize>,
+        attempts: Arc<AtomicUsize>,
+        published_at: Arc<AtomicUsize>,
+    }
+
+    impl CountingPublisher {
+        fn publish(
+            &self,
+            _: Option<PendingCancellations>,
+        ) -> impl Future<Output = Result<(), FastApiError>> + 'static {
+            let publishes = Arc::clone(&self.publishes);
+            let attempts = Arc::clone(&self.attempts);
+            let published_at = Arc::clone(&self.published_at);
+            async move {
+                published_at.store(attempts.load(Ordering::Acquire), Ordering::Release);
+                publishes.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn write_retries_a_deadlock_and_publishes_only_the_committed_attempt() {
+        let mysql = DeadlockMysql::default();
+        mysql.failures.lock().unwrap().push_back(deadlock());
+        let attempt = WriteAttempt::new(mysql.clone());
+        let publishes = Arc::new(AtomicUsize::new(0));
+        let published_at = Arc::new(AtomicUsize::new(0));
+        let publisher = CountingPublisher {
+            publishes: Arc::clone(&publishes),
+            attempts: Arc::clone(&attempt.attempts),
+            published_at: Arc::clone(&published_at),
+        };
+
+        write_with_deadlock_retry(
+            1001,
+            true,
+            || attempt.next(),
+            |pending| publisher.publish(pending),
+        )
+        .await
+        .expect("the retried write commits");
+
+        assert_eq!(attempt.attempts.load(Ordering::Acquire), 2);
+        assert_eq!(publishes.load(Ordering::Acquire), 1);
+        assert_eq!(
+            published_at.load(Ordering::Acquire),
+            2,
+            "only the committed attempt may publish cancellations"
+        );
+        assert_eq!(
+            *mysql.committed.lock().unwrap(),
+            [2],
+            "the deadlocked attempt's staged write must roll back"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_deadlock_retries_are_bounded() {
+        let mysql = DeadlockMysql::default();
+        for _ in 0..MAX_DEADLOCK_ATTEMPTS {
+            mysql.failures.lock().unwrap().push_back(deadlock());
+        }
+        let attempt = WriteAttempt::new(mysql.clone());
+        let publishes = Arc::new(AtomicUsize::new(0));
+        let published_at = Arc::new(AtomicUsize::new(0));
+        let publisher = CountingPublisher {
+            publishes: Arc::clone(&publishes),
+            attempts: Arc::clone(&attempt.attempts),
+            published_at: Arc::clone(&published_at),
+        };
+
+        let error = write_with_deadlock_retry(
+            1001,
+            true,
+            || attempt.next(),
+            |pending| publisher.publish(pending),
+        )
+        .await
+        .expect_err("deadlocks beyond the retry budget fail");
+
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            attempt.attempts.load(Ordering::Acquire),
+            MAX_DEADLOCK_ATTEMPTS
+        );
+        assert_eq!(publishes.load(Ordering::Acquire), 0);
+        assert!(mysql.committed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_ordinary_mysql_errors_are_not_retried() {
+        let mysql = DeadlockMysql::default();
+        mysql
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(MysqlError::Database {
+                code: Some(1146),
+                sql_state: Some("42S02".to_owned()),
+                message: "Table missing".to_owned(),
+            });
+        let attempt = WriteAttempt::new(mysql.clone());
+        let publishes = Arc::new(AtomicUsize::new(0));
+        let published_at = Arc::new(AtomicUsize::new(0));
+        let publisher = CountingPublisher {
+            publishes: Arc::clone(&publishes),
+            attempts: Arc::clone(&attempt.attempts),
+            published_at: Arc::clone(&published_at),
+        };
+
+        let error = write_with_deadlock_retry(
+            1001,
+            true,
+            || attempt.next(),
+            |pending| publisher.publish(pending),
+        )
+        .await
+        .expect_err("non-deadlock failures fail immediately");
+
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(attempt.attempts.load(Ordering::Acquire), 1);
+        assert_eq!(publishes.load(Ordering::Acquire), 0);
+        assert!(mysql.committed.lock().unwrap().is_empty());
+    }
 }

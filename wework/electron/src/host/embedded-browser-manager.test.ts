@@ -1189,10 +1189,20 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       const previousKey = { ...nextKey, shift: true }
       const findEvents = () => events.filter(event => event.type === 'find-request')
 
+      // Match navigation stays available to the page while page find is closed.
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
+      if (!isMac) {
+        expect(
+          emitBeforeInput(contents, { key: 'F3', code: 'F3' }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+
       expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
       expect(
         emitBeforeInput(contents, { ...findKey, isAutoRepeat: true }).preventDefault
       ).toHaveBeenCalledOnce()
+      manager.setFindOpen(input.label, true)
       expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
       expect(
         emitBeforeInput(contents, { ...nextKey, isAutoRepeat: true }).preventDefault
@@ -1321,6 +1331,8 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
       manager.setRightPanelShortcut('main', null)
       expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      manager.setFindOpen(input.label, true)
       expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
       expect(findEvents().map(event => event.payload)).toEqual([
         { label: input.label, nativeLabel: state.nativeLabel, action: 'open' },

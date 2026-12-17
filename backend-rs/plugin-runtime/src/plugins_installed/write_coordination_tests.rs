@@ -113,6 +113,7 @@ struct LeaseRedis {
     policy_get_delay: Duration,
     block_set_reply: Option<Arc<RedisReplyGate>>,
     block_promotion_reply: Option<Arc<RedisReplyGate>>,
+    block_release_reply: Option<Arc<RedisReplyGate>>,
     released: Arc<tokio::sync::Notify>,
 }
 
@@ -136,11 +137,13 @@ async fn native_admission_distinguishes_occupied_from_expired_without_polling() 
         23,
         "busy".into(),
         now + Duration::from_millis(200),
+        None,
     )
     .await;
     assert!(matches!(occupied, Err(NativeAdmissionError::Occupied)));
     assert_eq!(Instant::now(), now);
-    let expired = PluginWriteLease::acquire_native_named(&redis, 23, "other".into(), now).await;
+    let expired =
+        PluginWriteLease::acquire_native_named(&redis, 23, "other".into(), now, None).await;
     assert!(matches!(expired, Err(NativeAdmissionError::Deadline)));
     assert_eq!(redis.commands.lock().unwrap().len(), 1);
     assert_eq!(
@@ -162,6 +165,7 @@ async fn native_admission_times_out_once_and_unlocks_a_late_set_success() {
             23,
             "delayed".into(),
             start + Duration::from_millis(200),
+            None,
         )
         .await;
         assert_eq!(start.elapsed(), Duration::from_millis(200));
@@ -202,6 +206,7 @@ async fn native_admission_sends_no_set_when_late_cleanup_slots_are_full() {
         "delayed".into(),
         Instant::now() + Duration::from_millis(200),
         &CLEANUP_SLOTS,
+        None,
     )
     .await;
     assert!(matches!(
@@ -222,6 +227,7 @@ async fn native_admission_sends_no_set_when_late_cleanup_slots_are_full() {
         "another".into(),
         Instant::now() + Duration::from_millis(200),
         &CLEANUP_SLOTS,
+        None,
     )
     .await;
     assert!(matches!(
@@ -252,6 +258,7 @@ async fn native_admission_keeps_the_unobserved_set_on_the_provisional_ttl() {
         "unobserved".into(),
         Instant::now() + Duration::from_millis(200),
         &CLEANUP_SLOTS,
+        None,
     )
     .await;
     assert!(matches!(
@@ -286,6 +293,7 @@ async fn native_admission_cleans_up_an_acknowledged_set_after_a_promotion_timeou
         23,
         "unconfirmed-promotion".into(),
         start + Duration::from_millis(200),
+        None,
     )
     .await;
     assert!(matches!(
@@ -321,16 +329,18 @@ async fn cancelling_native_response_during_set_keeps_cleanup_owned() {
     let request = tokio::spawn({
         let tracker = Arc::clone(&tracker);
         async move {
-            complete_native_write(&tracker, move |liveness| async move {
+            complete_native_write(&tracker, move |liveness, guard| async move {
                 let admission = NativeWriteAdmission {
                     deadline: Instant::now() + Duration::from_millis(200),
                     is_cancelled: &|| liveness.is_closed(),
+                    guard: Some(&guard),
                 };
                 let lease = PluginWriteLease::acquire_native_named(
                     &service,
                     23,
                     "example".into(),
                     admission.deadline,
+                    admission.guard,
                 )
                 .await
                 .unwrap_or_else(|_| panic!("the applied SET should return its lease"));
@@ -359,6 +369,64 @@ async fn cancelling_native_response_during_set_keeps_cleanup_owned() {
         .expect("the Native write must complete lease cleanup")
         .unwrap();
     assert!(matches!(result, Err(NativeAdmissionError::Cancelled)));
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn detached_native_cleanup_keeps_shutdown_drain_waiting() {
+    let promotion_gate = Arc::new(RedisReplyGate::default());
+    let release_gate = Arc::new(RedisReplyGate::default());
+    let redis = LeaseRedis {
+        block_promotion_reply: Some(promotion_gate),
+        block_release_reply: Some(release_gate.clone()),
+        ..LeaseRedis::default()
+    };
+    let service = redis.clone();
+    let tracker = Arc::new(PluginWriteTracker::new());
+    let request = {
+        let tracker = Arc::clone(&tracker);
+        tokio::spawn(async move {
+            complete_native_write(&tracker, move |_liveness, guard| async move {
+                let admission = NativeWriteAdmission {
+                    deadline: Instant::now() + Duration::from_millis(200),
+                    is_cancelled: &|| false,
+                    guard: Some(&guard),
+                };
+                let result = PluginWriteLease::acquire_native_named(
+                    &service,
+                    23,
+                    "detached-cleanup".into(),
+                    admission.deadline,
+                    admission.guard,
+                )
+                .await;
+                assert!(matches!(
+                    result,
+                    Err(NativeAdmissionError::RedisPromotionNotConfirmed)
+                ));
+            })
+            .await
+        })
+    };
+    assert!(request.await.unwrap().is_ok());
+    release_gate.applied.notified().await;
+
+    let drain = {
+        let tracker = Arc::clone(&tracker);
+        tokio::spawn(async move { tracker.close_and_drain(Duration::from_secs(1)).await })
+    };
+    tokio::task::yield_now().await;
+    assert!(
+        !drain.is_finished(),
+        "shutdown drain must wait for a detached lease cleanup"
+    );
+    release_gate.respond.notify_one();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), drain)
+            .await
+            .unwrap()
+            .unwrap()
+    );
     assert!(redis.owners.lock().unwrap().is_empty());
 }
 
@@ -457,7 +525,7 @@ async fn close_and_drain_waits_for_cancelled_write_and_rejects_new_writes() {
         plugin_write_error_code(&rejected),
         Some("plugin_write_unavailable")
     );
-    let native_rejected = complete_native_write(&tracker, |_liveness| async move {
+    let native_rejected = complete_native_write(&tracker, |_liveness, _guard| async move {
         panic!("closed tracker must reject before invoking operation");
     })
     .await;
@@ -641,6 +709,10 @@ impl Redis for LeaseRedis {
         keys.encode_args(&mut command)?;
         arguments.encode_args(&mut command)?;
         let result = self.run(command);
+        if let Some(gate) = &self.block_release_reply {
+            gate.applied.notify_one();
+            gate.respond.notified().await;
+        }
         self.released.notify_one();
         result
     }

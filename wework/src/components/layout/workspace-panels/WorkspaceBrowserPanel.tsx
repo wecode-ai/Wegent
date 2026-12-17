@@ -459,6 +459,7 @@ function WorkspaceBrowserSession({
       )}
       {active && findOpen && (!annotationMode || internalExtensionPage) ? (
         <BrowserFindBar
+          ownerLabel={label}
           query={findQuery}
           result={findResult}
           unavailable={findUnavailable}

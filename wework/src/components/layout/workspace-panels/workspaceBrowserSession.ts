@@ -4,6 +4,7 @@ import {
   canUseEmbeddedBrowser,
   consumeEmbeddedBrowserLabelTransfer,
   setEmbeddedBrowserAnnotationOriginalView,
+  setEmbeddedBrowserFindOpen,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
   EMBEDDED_BROWSER_OCCLUSION_EVENT,
   type EmbeddedBrowserOcclusionChange,
@@ -253,6 +254,11 @@ export function createWorkspaceBrowserSession(
     ) {
       callbacks.onAgentActiveChange(
         state.agentState?.status === 'running' || Boolean(state.agentCursor?.visible)
+      )
+    }
+    if (before?.findOpen !== state.findOpen) {
+      void setEmbeddedBrowserFindOpen(state.findOpen, model.options.label).catch(error =>
+        console.error('Failed to synchronize browser find state:', error)
       )
     }
     if (activeChanged) {

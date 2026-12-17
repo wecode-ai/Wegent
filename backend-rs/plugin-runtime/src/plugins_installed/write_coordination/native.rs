@@ -25,7 +25,7 @@ pub(crate) enum NativeWriteSpawnError {
 
 pub(crate) fn complete_native_write<T, F>(
     tracker: &Arc<PluginWriteTracker>,
-    operation: impl FnOnce(oneshot::Sender<()>) -> F + Send + 'static,
+    operation: impl FnOnce(oneshot::Sender<()>, ActivePluginWriteGuard) -> F + Send + 'static,
 ) -> impl Future<Output = Result<T, NativeWriteSpawnError>> + Send + 'static
 where
     T: Send + 'static,
@@ -37,7 +37,7 @@ where
         let guard = tracker.try_enter().ok_or(NativeWriteSpawnError::Closing)?;
         let (liveness, response) = oneshot::channel();
         let guarded = GuardedFuture {
-            future: Box::pin(operation(liveness)),
+            future: Box::pin(operation(liveness, guard.clone())),
             _guard: guard,
         };
         let result = tokio::spawn(guarded.in_current_span())
@@ -69,6 +69,10 @@ pub(crate) enum NativeAdmissionError {
 pub(crate) struct NativeWriteAdmission<'a> {
     pub deadline: Instant,
     pub is_cancelled: &'a (dyn Fn() -> bool + Sync),
+    /// Shared admission guard retained by any detached lease cleanup task, so
+    /// shutdown drain waits for cleanup to finish without re-entering the
+    /// closed tracker.
+    pub guard: Option<&'a ActivePluginWriteGuard>,
 }
 
 impl NativeWriteAdmission<'_> {
@@ -134,7 +138,14 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         for name in names {
             let attempt = match admission.check() {
                 Ok(()) => {
-                    Self::acquire_native_named(redis, user_id, name, admission.deadline).await
+                    Self::acquire_native_named(
+                        redis,
+                        user_id,
+                        name,
+                        admission.deadline,
+                        admission.guard,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
@@ -194,6 +205,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
                         self.user_id,
                         "@account-policy".to_owned(),
                         admission.deadline,
+                        admission.guard,
                     ),
                 )
                 .await?,
@@ -259,6 +271,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         user_id: i64,
         name: String,
         deadline: Instant,
+        guard: Option<&ActivePluginWriteGuard>,
     ) -> Result<Self, NativeAdmissionError> {
         Self::acquire_native_named_with_cleanup_slots(
             redis,
@@ -266,6 +279,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
             name,
             deadline,
             &PENDING_ADMISSION_CLEANUPS,
+            guard,
         )
         .await
     }
@@ -276,6 +290,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         name: String,
         deadline: Instant,
         cleanup_slots: &'static Semaphore,
+        guard: Option<&ActivePluginWriteGuard>,
     ) -> Result<Self, NativeAdmissionError> {
         if Instant::now() >= deadline {
             return Err(NativeAdmissionError::Deadline);
@@ -316,14 +331,18 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
                     verify_timing: None,
                     deadline: operation_deadline,
                 };
-                lease.promote_native_set(deadline, permit).await
+                lease
+                    .promote_native_set(deadline, permit, guard.cloned())
+                    .await
             }
             Ok(Ok(false)) => Err(NativeAdmissionError::Occupied),
             Ok(Err(_)) => Err(NativeAdmissionError::RedisUnavailable),
             Err(_) => {
                 let redis = R::clone(redis);
+                let guard = guard.cloned();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let _guard = guard;
                     if matches!(
                         tokio::time::timeout(PENDING_SET_BUDGET, pending).await,
                         Ok(Ok(true))
@@ -341,6 +360,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         self,
         deadline: Instant,
         permit: SemaphorePermit<'static>,
+        guard: Option<ActivePluginWriteGuard>,
     ) -> Result<Self, NativeAdmissionError> {
         let failure = if Instant::now() >= deadline {
             NativeAdmissionError::RedisReplyLate
@@ -377,6 +397,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         let token = token.expect("a native admission owns its token");
         tokio::spawn(async move {
             let _permit = permit;
+            let _guard = guard;
             // If cleanup reaches Redis before a pending promotion, the token
             // check also prevents that promotion from restoring the lease.
             PluginWriteLease::<'static, R>::release_key(&redis, user_id, &key, &token).await;

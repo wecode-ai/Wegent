@@ -172,7 +172,9 @@ impl PluginWriteTracker {
             ) {
                 Ok(_) => {
                     return Some(ActivePluginWriteGuard {
-                        tracker: Arc::clone(self),
+                        _inner: Arc::new(ActivePluginWriteGuardInner {
+                            tracker: Arc::clone(self),
+                        }),
                     });
                 }
                 Err(observed) => current = observed,
@@ -200,11 +202,19 @@ impl PluginWriteTracker {
     }
 }
 
-pub(super) struct ActivePluginWriteGuard {
+/// Shared admission lease owned by an in-flight plugin write. Clones keep the
+/// same admitted lifetime alive for detached cleanup tasks without re-entering
+/// the tracker after shutdown has closed new admission.
+#[derive(Clone)]
+pub(crate) struct ActivePluginWriteGuard {
+    _inner: Arc<ActivePluginWriteGuardInner>,
+}
+
+struct ActivePluginWriteGuardInner {
     tracker: Arc<PluginWriteTracker>,
 }
 
-impl Drop for ActivePluginWriteGuard {
+impl Drop for ActivePluginWriteGuardInner {
     fn drop(&mut self) {
         let prev = self.tracker.state.fetch_sub(1, Ordering::AcqRel);
         if (prev & !TRACKER_CLOSED_BIT) == 1 {

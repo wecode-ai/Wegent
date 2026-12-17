@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import {
   CONVERSATION_FIND_OPENED_EVENT,
   EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+  type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
 import { createBrowserActions } from '@/components/layout/workspace-panels/workspaceBrowserActions'
 import {
@@ -20,9 +21,15 @@ vi.mock('@/lib/runtime-environment', () => ({
   isDesktopRuntime: () => true,
   getDesktopWindowLabel: () => 'main',
 }))
+const desktopHost = vi.hoisted(() => ({
+  invoke: vi.fn<(command: string, payload?: unknown) => Promise<unknown>>(
+    () => new Promise(() => {})
+  ),
+  subscribe: vi.fn(() => () => {}),
+}))
 vi.mock('@/api/dsh/desktopHost', () => ({
-  invokeDesktopHost: vi.fn(() => new Promise(() => {})),
-  subscribeDesktopHostEvents: vi.fn(() => () => {}),
+  invokeDesktopHost: desktopHost.invoke,
+  subscribeDesktopHostEvents: desktopHost.subscribe,
 }))
 const props = { conversationKey: 'a', messages: [], loading: false }
 function inputIn(tag = 'div') {
@@ -342,7 +349,38 @@ test('background navigation and panel reactivation do not steal Cmd+F from the c
   document.body.append(browserPanel)
   const conversationInput = document.createElement('input')
   conversationInput.dataset.keyboardFixture = ''
+  browserHost.getBoundingClientRect = () =>
+    ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      toJSON: () => ({}),
+    }) as DOMRect
   document.body.append(conversationInput)
+  const requestedPage: EmbeddedBrowserPageState = {
+    nativeLabel: 'browser-focus-regression',
+    title: 'Next',
+    url: 'https://example.com/next',
+    isLoading: false,
+  }
+  let browserOpenResolved = false
+  let resolveBrowserOpen: ((page: EmbeddedBrowserPageState) => void) | undefined
+  desktopHost.invoke.mockImplementation((command: string) => {
+    if (command === 'browser.open') {
+      return new Promise(resolve => {
+        resolveBrowserOpen = resolve as (page: EmbeddedBrowserPageState) => void
+      })
+    }
+    if (command === 'browser.navigate') return Promise.resolve(undefined)
+    if (command === 'browser.pageState' && browserOpenResolved)
+      return Promise.resolve(requestedPage)
+    return new Promise(() => {})
+  })
 
   const options: BrowserSessionOptions = {
     active: true,
@@ -435,6 +473,16 @@ test('background navigation and panel reactivation do not steal Cmd+F from the c
     unsubscribe()
     unsubscribe = requestUnsubscribe
     await flush()
+    expect(resolveBrowserOpen).toBeTypeOf('function')
+    browserOpenResolved = true
+    await act(async () => {
+      resolveBrowserOpen!(requestedPage)
+    })
+    await flush()
+    await flush()
+    expect(session.getSnapshot().currentUrl).toBe('https://example.com/next')
+    expect(session.getSnapshot().pageUrl).toBe('https://example.com/next')
+    expect(session.getSnapshot().status).toBe('ready')
     expect(conversationInput).toHaveFocus()
     fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
     expect(session.getSnapshot().findOpen).toBe(false)

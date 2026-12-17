@@ -1192,9 +1192,6 @@ export function TemporaryChatPanel({
       : busy
   const messageCount =
     presentation.messages.length + Number(showReplyWaitingIndicator) + Number(Boolean(timelineItem))
-  const showStarter = Boolean(
-    renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
-  )
   const findActive = Boolean(active && searchActive)
   const conversationSearch = useTemporaryChatSearch({
     active: findActive,
@@ -1204,6 +1201,11 @@ export function TemporaryChatPanel({
     searchRuntimeTranscript: searchRuntimeTranscriptForPane,
     loadRuntimeTranscript: loadRuntimeTranscriptForPane,
   })
+  const hasVisibleContent =
+    messageCount > 0 || Boolean(conversationSearch.searchPage?.messages.length)
+  const showStarter = Boolean(
+    renderStarter && (starterOpen ?? (!hasVisibleContent && !historyLoading && !historyError))
+  )
   const conversationSurfaceRef = useRef<HTMLDivElement>(null)
   const conversationFind = useConversationFind(
     {
@@ -1233,7 +1235,7 @@ export function TemporaryChatPanel({
     : DESKTOP_MESSAGE_LIST_CLASS
   const layout = (
     <TemporaryConversationLayout
-      messageCount={messageCount}
+      messageCount={hasVisibleContent ? Math.max(messageCount, 1) : 0}
       bodyOverride={renderStarter?.(starterTarget, showStarter)}
       bodyOverrideVisible={showStarter}
       loading={historyLoading}
@@ -1569,7 +1571,7 @@ export function TemporaryChatPanel({
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
       <div ref={conversationSurfaceRef} data-conversation-find-surface className="contents">
         {layout}
-        {messageCount === 0 ? <ConversationFindBar find={conversationFind} /> : null}
+        {!hasVisibleContent ? <ConversationFindBar find={conversationFind} /> : null}
       </div>
     </ImageEditProvider>
   )

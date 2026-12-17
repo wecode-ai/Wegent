@@ -86,7 +86,14 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       model.set('deviceVisualRect', current => (current === null ? current : null))
       if (!isCurrent()) return false
       if (bounds) {
-        await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
+        try {
+          await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
+        } catch (error) {
+          if (!deviceState.isEnabled && isCurrent()) {
+            await setEmbeddedBrowserDeviceMetrics(null, model.options.label).catch(() => undefined)
+          }
+          throw error
+        }
         if (!isCurrent()) return false
       }
       if (!deviceState.isEnabled) {

@@ -93,6 +93,7 @@ interface BrowserEntry {
   visible: boolean
   rightWorkspacePanel: boolean
   pageFindEnabled: boolean
+  findOpen: boolean
   requestedUrl: string | null
   requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
@@ -539,6 +540,7 @@ export class EmbeddedBrowserManager {
       visible: input.visible,
       rightWorkspacePanel: input.rightWorkspacePanel ?? false,
       pageFindEnabled: input.pageFindEnabled ?? false,
+      findOpen: false,
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
@@ -599,11 +601,13 @@ export class EmbeddedBrowserManager {
           let findAction: 'open' | 'next' | 'previous' | null = null
           if (primary && !input.alt) {
             if (!input.shift && key === (isMac ? 'Command+F' : 'Control+F')) findAction = 'open'
-            else if (!input.shift && key === (isMac ? 'Command+G' : 'Control+G'))
-              findAction = 'next'
-            else if (input.shift && key === (isMac ? 'Shift+Command+G' : 'Control+Shift+G'))
-              findAction = 'previous'
+            else if (entry.findOpen) {
+              if (!input.shift && key === (isMac ? 'Command+G' : 'Control+G')) findAction = 'next'
+              else if (input.shift && key === (isMac ? 'Shift+Command+G' : 'Control+Shift+G'))
+                findAction = 'previous'
+            }
           } else if (
+            entry.findOpen &&
             !isMac &&
             !input.meta &&
             !input.control &&
@@ -778,6 +782,11 @@ export class EmbeddedBrowserManager {
     const entry = this.required(label)
     entry.bounds = validBounds(bounds)
     entry.visible = visible
+  }
+
+  setFindOpen(label: string, open: boolean): void {
+    const entry = this.entries.get(requiredLabel(label))
+    if (entry) entry.findOpen = open
   }
 
   guestIdentity(label: string): number | null {

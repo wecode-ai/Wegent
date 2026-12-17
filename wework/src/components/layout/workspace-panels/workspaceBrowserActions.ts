@@ -41,12 +41,17 @@ import {
 } from './workspaceBrowserSessionTypes'
 function isEventInBrowserSurface(
   target: EventTarget | null,
-  panel: HTMLDivElement | null
+  panel: HTMLDivElement | null,
+  ownerLabel: string
 ): boolean {
   if (!(target instanceof Node)) return false
   if (panel?.contains(target)) return true
   if (!(target instanceof Element)) return false
-  if (target.closest('[data-testid="workspace-browser-find-bar"]')) return true
+  const findBar = target.closest<HTMLElement>('[data-testid="workspace-browser-find-bar"]')
+  if (findBar) {
+    const owner = findBar.dataset.browserFindOwner
+    return !owner || owner === ownerLabel
+  }
   const collaborationHost = panel?.closest('[data-testid="collaboration-embedded-browser-panel"]')
   if (collaborationHost?.contains(target)) return true
   return false
@@ -280,7 +285,11 @@ export function createBrowserActions(model: BrowserSessionModel) {
   }
   const handleDocumentPointerOrFocus = (event: Event): void => {
     if (!model.observed || !model.options.active) return
-    model.runtime.findFocusOwned = isEventInBrowserSurface(event.target, model.dom.panel)
+    model.runtime.findFocusOwned = isEventInBrowserSurface(
+      event.target,
+      model.dom.panel,
+      model.options.label
+    )
   }
   const handleConversationFindOpened = (): void => {
     model.runtime.findFocusOwned = false
@@ -313,10 +322,15 @@ export function createBrowserActions(model: BrowserSessionModel) {
       )
     )
       return
-    const ownPane = model.dom.panel?.closest('[data-active-workbench-pane]')
-    if (ownPane && ownPane.getAttribute('data-active-workbench-pane') !== 'true') return
-    const workbench = target?.closest('[data-active-workbench-pane]')
-    if (workbench && workbench.getAttribute('data-active-workbench-pane') !== 'true') return
+    const ownsFocusedFindBar =
+      target?.closest<HTMLElement>('[data-testid="workspace-browser-find-bar"]')?.dataset
+        .browserFindOwner === model.options.label
+    if (!ownsFocusedFindBar) {
+      const ownPane = model.dom.panel?.closest('[data-active-workbench-pane]')
+      if (ownPane && ownPane.getAttribute('data-active-workbench-pane') !== 'true') return
+      const workbench = target?.closest('[data-active-workbench-pane]')
+      if (workbench && workbench.getAttribute('data-active-workbench-pane') !== 'true') return
+    }
     const configuredPanelShortcut = getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND)
     if (configuredPanelShortcut && keybindingFromKeyboardEvent(event) === configuredPanelShortcut)
       return
@@ -327,8 +341,8 @@ export function createBrowserActions(model: BrowserSessionModel) {
       const ownsFind =
         Boolean(model.options.expanded) ||
         model.runtime.findFocusOwned ||
-        isEventInBrowserSurface(event.target, model.dom.panel) ||
-        isEventInBrowserSurface(document.activeElement, model.dom.panel)
+        isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) ||
+        isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
       if (!ownsFind) return
       event.preventDefault()
       event.stopPropagation()
@@ -349,6 +363,12 @@ export function createBrowserActions(model: BrowserSessionModel) {
       model.actions.stepFind(event.shiftKey ? -1 : 1)
     } else if (event.key === 'Escape') {
       if (target?.closest('[role="menu"], [role="listbox"]')) return
+      const ownsBrowser = Boolean(
+        model.runtime.findFocusOwned ||
+        isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) ||
+        isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
+      )
+      if (!ownsBrowser) return
       event.preventDefault()
       event.stopPropagation()
       model.actions.closeFindBar()
