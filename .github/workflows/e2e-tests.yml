@@ -2424,6 +2424,19 @@ jobs:
           ALGORITHM: HS256
         run: uv run --no-sync python -m tests.e2e.cloud_gateway_goal_recovery
 
+      - name: Run Codex task token refresh E2E
+        if: matrix.name == 'device-conversations'
+        working-directory: ./backend
+        env:
+          E2E_API_URL: http://127.0.0.1:8000
+          E2E_MODEL_URL: http://127.0.0.1:9999
+          E2E_EXECUTOR_BINARY: ${{ github.workspace }}/executor/target/release/wegent-executor
+          E2E_REAL_CODEX_BINARY: ${{ github.workspace }}/wework/resources/binaries/codex/x86_64-unknown-linux-gnu/vendor/x86_64-unknown-linux-musl/bin/codex
+          CODEX_BINARY_PATH: ${{ github.workspace }}/wework/resources/binaries/codex/x86_64-unknown-linux-gnu/vendor/x86_64-unknown-linux-musl/bin/codex
+          SECRET_KEY: test-secret-key-for-ci-testing
+          ALGORITHM: HS256
+        run: uv run --no-sync python -m tests.e2e.codex_task_token_refresh
+
       # Keep normal executor coverage on production thresholds. Replace only the
       # Backend after that suite, retaining its binaries, ports and dependencies.
       - name: Restart Backend for stalled Chat SSE regression

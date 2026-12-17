@@ -87,10 +87,11 @@ impl CodexAppServerClient {
                     _control_context: launch.control_mcp_execution.clone(),
                 }),
         );
-        let response = self
-            .request_for_launch_config("thread/resume", params, &launch)
+        let (response, request_restarted) = self
+            .request_for_model_action_launch_config("thread/resume", params, &launch, None)
             .await?;
-        let process_restarted = self.current_process_generation().await != process_generation;
+        let process_restarted =
+            request_restarted || self.current_process_generation().await != process_generation;
         let resumed =
             thread_id_from_response("thread/resume", &response, launch.model_provider.as_deref())?;
         bind_local_proxy_thread(&launch, &resumed)?;
