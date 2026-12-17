@@ -426,6 +426,8 @@ fn the_registration_ack_carries_the_canonical_route_id() {
         success: true,
         device_id: "reported-device",
         device_route_id: "canonical-route",
+        device_type: "cloud",
+        device_record_id: Some(42),
     })
     .expect("the acknowledgement serializes");
     assert_eq!(
@@ -434,6 +436,8 @@ fn the_registration_ack_carries_the_canonical_route_id() {
             "success": true,
             "device_id": "reported-device",
             "device_route_id": "canonical-route",
+            "device_type": "cloud",
+            "device_record_id": 42,
         })
     );
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 import {
   holdInstalledPluginRow,
@@ -8,7 +8,15 @@ import {
   observePausedPluginWrites,
 } from './plugin-write-lease.mjs'
 import { managedRoot } from './managed-plugin-root.mjs'
-import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import { expectPluginLog, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import { seedHistoricalAccountAuth } from './plugin-account-auth-fixture.mjs'
+import { assertLocalLoginComplete } from './plugin-auth-conversation-checks.mjs'
+import {
+  captureNativeExchange,
+  captureNativeLogout,
+  holdEnrollmentUntilLogout,
+  mailLifecycle,
+} from './plugin-native-exchange.mjs'
 
 const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
 const sourceAction = '[data-testid="plugin-connector-source-continue"]'
@@ -147,62 +155,6 @@ function assertNativeLogoutContentionStatus(attempts) {
     attempts.map(() => 'http_status=200'),
     'Confirmed Native logout contention must use the negotiated HTTP 200 response'
   )
-}
-
-function captureNativeLogout(proxy, installedId, faults) {
-  assert.equal(proxy.jsonRule, null)
-  const attempts = faults.map(fault => ({ fault, ...Promise.withResolvers() }))
-  const captured = new Set()
-  let cursor = 0
-  const rule = {
-    matches: ({ method, path }) =>
-      method === 'POST' && path === '/api/plugins/native-auth/exchange',
-    select: ({ operation, data }) => {
-      if (
-        operation !== 'plugin.auth.local_lifecycle' ||
-        data?.action !== 'logout' ||
-        data.installed_plugin_id !== installedId ||
-        data.connector_slug !== 'mail'
-      )
-        return null
-      const attempt = attempts[cursor++]
-      if (!attempt) return null
-      return {
-        fault: attempt.fault,
-        ready: entry => {
-          if (proxy.jsonRule !== rule) {
-            entry.cancel()
-            return
-          }
-          captured.add(entry)
-          attempt.resolve(entry)
-        },
-      }
-    },
-  }
-  proxy.jsonRule = rule
-  return {
-    async wait(attempt, event) {
-      let timeout
-      const deadline = new Promise((_, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error(`Native logout request ${attempt} did not ${event}`)),
-          logoutStepMs
-        )
-      })
-      try {
-        return await Promise.race([attempts[attempt - 1].promise, deadline])
-      } finally {
-        clearTimeout(timeout)
-      }
-    },
-    stop() {
-      proxy.jsonRule = null
-      for (const entry of captured) {
-        if (!entry.released) entry.cancel()
-      }
-    },
-  }
 }
 
 function assertRetryableLogoutResponse(entry, code) {
@@ -344,6 +296,213 @@ async function readNativeGrantCount(cloud, connectionId) {
   return row.grants
 }
 
+async function verifyLegacyNativeOAuth({
+  cloud,
+  control,
+  proxy,
+  homePath,
+  resultDir,
+  connectionFor,
+  signalAutomaticRetry,
+}) {
+  const startedAt = Date.now()
+  const baseline = await connectionFor('native')
+  assert.ok(baseline?.id, 'The existing native runtime isolation fixture must own its connection')
+  const target = {
+    pluginKey: 'desktop-account-auth',
+    connectorSlug: 'native',
+    purpose: 'managed_recovery',
+    actionScope: 'managed',
+    accountId: 'native@example.test',
+    connectionId: baseline.id,
+  }
+  const auth = async (action, fields = {}) =>
+    JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({ ...target, ...fields, action }),
+      })
+    )
+  const start = async (expectedStatus = 'ok') => {
+    const initial = await auth('start')
+    const pending = new Set(['preparing', 'waiting_browser', 'verifying'])
+    const result = pending.has(initial.status)
+      ? await until(
+          () => auth('poll', { sessionId: initial.sessionId }),
+          value => !pending.has(value.status),
+          'The real Native OAuth registration did not complete',
+          10_000
+        )
+      : initial
+    assert.equal(result.status, expectedStatus, JSON.stringify(result))
+    if (expectedStatus === 'ok') {
+      assert.equal(result.managedState, 'ready')
+      assert.equal(result.accountId, target.accountId)
+      assert.equal(result.connectionId, target.connectionId)
+    } else {
+      assert.equal(result.localAvailable, true)
+      assert.equal(result.actionScope, 'managed')
+      assert.equal(result.retryable, true)
+    }
+    return result
+  }
+  const snapshot = async () => {
+    const [row] = await cloud.queryDatabase(
+      `SELECT id, CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.credentialGeneration')) AS SIGNED) AS generation,
+       JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.oauthRefresh.state')) AS refresh_state,
+       JSON_CONTAINS_PATH(json, 'one', '$.spec.credentialExpiresAt') AS has_expiry
+       FROM kinds WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+      [baseline.id]
+    )
+    assert.ok(row, 'The Native OAuth connection disappeared')
+    return row
+  }
+  const readMarkers = async name => {
+    try {
+      return (await readFile(join(homePath, name), 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line))
+    } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+  }
+  const beforeMarkers = await readMarkers('native-account-authorize.jsonl')
+  await writeFile(
+    join(homePath, 'native-account-source.json'),
+    JSON.stringify({
+      account: target.accountId,
+      access_token: 'synthetic-local-native-access',
+      refresh_token: 'synthetic-local-native-refresh',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    { mode: 0o600 }
+  )
+  assert.equal(
+    (await auth('health', { purpose: 'local', actionScope: 'local' })).localAvailable,
+    true
+  )
+  // A completed ordinary local login exports its credentials once. It must not
+  // ask the provider for a second grant just to register this Native principal.
+  await start()
+  assert.equal(
+    (await readMarkers('native-account-authorize.jsonl')).length,
+    beforeMarkers.length,
+    'Ordinary legacy login repeated provider authorization'
+  )
+  const before = await snapshot()
+  await seedHistoricalAccountAuth(cloud, 'native-expired', Number(before.id))
+  const expired = await auth('health')
+  assert.equal(expired.managedState, 'refresh_required')
+  assert.equal(expired.credentialExpiresAt, 1)
+  assert.equal(Number((await snapshot()).has_expiry), 0, 'A health read rewrote the historical row')
+  assert.equal(
+    (await auth('health', { purpose: 'local', actionScope: 'local' })).localAvailable,
+    true
+  )
+  await cloud.queryDatabase(
+    `UPDATE kinds SET json=JSON_SET(json, '$.spec.oauthRefresh', JSON_OBJECT('id', %s, 'state', 'uncertain', 'expiresAt', 1))
+     WHERE id=%s AND user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+    ['7'.repeat(64), before.id, baseline.id]
+  )
+  const uncertain = await auth('health')
+  assert.equal(uncertain.managedState, 'needs_auth')
+  assert.equal(uncertain.localAvailable, true)
+  // The automatic retry can consume the intent before the UI polls the failed login.
+  // Inspect it after commit, while the real rejection is still in transit.
+  const enrollment = captureNativeExchange(
+    proxy,
+    ({ operation, data }) =>
+      operation === 'plugin.auth.enroll' && data?.account_id === target.accountId,
+    ['hold-response']
+  )
+  const verifyRecoveryIntent = async () => {
+    const reply = await enrollment.wait(1, 'return the Native OAuth recovery rejection')
+    const response = reply.readHeldResponse()
+    assert.equal(response.status, 409)
+    assert.equal(JSON.parse(response.body).detail, 'plugin_auth_reconnect_required')
+    const [row] = await cloud.queryDatabase(
+      `SELECT JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.operation')) AS operation
+         FROM kinds WHERE user_id=1 AND kind='ConnectorMigration' AND namespace='plugin-auth'
+         AND is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.expected_account_id'))=%s
+         AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.connector_slug'))='native'`,
+      [target.accountId]
+    )
+    assert.equal(
+      row?.operation,
+      'authorize',
+      'The uncertain account did not rotate its export into a fenced recovery intent'
+    )
+    assert.ok(await reply.release(), 'The Native OAuth recovery rejection was not delivered')
+  }
+  try {
+    await Promise.all([verifyRecoveryIntent(), start('error')])
+  } finally {
+    enrollment.stop()
+  }
+  // Reuse the checkpoint's retry clock signal instead of waiting for the
+  // production backoff; the Rust contract verifies its 30- and 300-second bounds.
+  await signalAutomaticRetry()
+  await until(
+    () => auth('health'),
+    value => value.status === 'ok' && value.managedState === 'ready',
+    'The legacy Native client did not recover through its existing registration retry'
+  )
+  const after = await snapshot()
+  assert.ok(
+    Number(after.generation) > Number(before.generation),
+    'Native Authorize did not replace the failed credential generation'
+  )
+  assert.ok(
+    after.refresh_state === null || after.refresh_state === 'null',
+    'Native Authorize retained the uncertain refresh operation'
+  )
+  const providerMarkers = await readMarkers('native-account-authorize.jsonl')
+  const hostMarkers = await readMarkers('native-account-authorize-host.jsonl')
+  assert.equal(
+    providerMarkers.length,
+    beforeMarkers.length + 1,
+    'Legacy recovery did not invoke exactly one new provider authorization'
+  )
+  assert.equal(hostMarkers.length, providerMarkers.length)
+  const { executorPid } = JSON.parse(await control.command('getDesktopRuntimeDiagnostics', 'body'))
+  assert.ok(Number.isSafeInteger(executorPid) && executorPid > 0)
+  for (let index = beforeMarkers.length; index < providerMarkers.length; index += 1) {
+    assert.equal(
+      hostMarkers[index].executorPid,
+      executorPid,
+      'Authorize ran outside the actual source Executor'
+    )
+    assert.equal(providerMarkers[index].adapterPid, hostMarkers[index].adapterPid)
+    assert.equal(providerMarkers[index].accountId, target.accountId)
+    assert.ok(
+      Number.isSafeInteger(providerMarkers[index].providerPid) &&
+        providerMarkers[index].providerPid > 0
+    )
+  }
+  assert.equal((await auth('health')).managedState, 'ready')
+  await writeFile(
+    join(resultDir, 'plugin-native-legacy-oauth.json'),
+    JSON.stringify(
+      {
+        sourceExecutorPid: executorPid,
+        accountId: target.accountId,
+        legacyExpiryWithoutMetadata: true,
+        localCredentialRemainedAvailable: true,
+        actualProviderAuthorize: true,
+        ordinaryLoginDidNotReauthorize: true,
+        incompleteManagedLoginWasRetryable: true,
+        generationBefore: Number(before.generation),
+        generationAfter: Number(after.generation),
+        durationMs: Date.now() - startedAt,
+      },
+      null,
+      2
+    )
+  )
+}
+
 async function verifyContendedNativeLogout({
   cloud,
   control,
@@ -460,8 +619,128 @@ async function verifyNativeLogoutAfterLeaseTimeout({
   await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
 }
 
+async function assertMailLoginComplete(control) {
+  await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
+    text: '已连接 · git.one.example',
+    timeoutMs: 5_000,
+  })
+  await control.command('waitFor', `${manageSites}[aria-busy="false"]`, {
+    enabled: true,
+    timeoutMs: 3_000,
+  })
+  await assertLocalLoginComplete(control)
+}
+
+async function verifyLostLogin(context) {
+  const {
+    control,
+    installedId,
+    proxy,
+    connectionFor,
+    signalAutomaticRetry,
+    executorLog,
+    health,
+    clickLogin,
+    enrollment,
+  } = context
+  await assertLoggedOutMailSource(control)
+  const delivery = captureNativeExchange(proxy, mailLifecycle(installedId, 'login'), [
+    'pause-request',
+    'pause-request',
+  ])
+  try {
+    const [first] = await Promise.all([
+      delivery.wait(1, 'submit the local login', 5_000),
+      clickLogin(),
+    ])
+    await assertMailLoginComplete(control)
+    assert.equal((await context.localAuth('health', { purpose: 'local' })).status, 'ok')
+    await expectPluginLog(
+      executorLog,
+      'plugin auth background login failed code=plugin_auth_backend_unavailable',
+      () => assert.ok(first.cancel(), 'The lost login must not reach Backend'),
+      3_000
+    )
+    await assertMailLoginComplete(control)
+    const pending = await health()
+    assert.equal(pending.localAvailable, true)
+    assert.equal(pending.localSyncPending, true)
+    assert.equal((await connectionFor('mail')).status, 'disconnected')
+    const [retry] = await Promise.all([
+      delivery.wait(2, 'retry without a second click', 5_000),
+      signalAutomaticRetry(),
+    ])
+    await expectPluginLog(executorLog, enrollment, () =>
+      assert.ok(retry.release(), 'The background login retry did not reach Backend')
+    )
+  } finally {
+    delivery.stop()
+  }
+}
+
+async function verifyReconnectAndLogout(context) {
+  const {
+    control,
+    installedId,
+    proxy,
+    connectionFor,
+    executorLog,
+    health,
+    clickLogin,
+    enrollment,
+    mailWithDeviceGrants,
+    api,
+    sourceAuth,
+    localAuth,
+  } = context
+  const connected = await mailWithDeviceGrants()
+  assert.equal(connected.status, 'connected')
+  await assertMailLoginComplete(control)
+  const localLogin = join(dirname(sourceAuth), 'account-auth-login-attempted')
+  await rm(localLogin)
+  await api(`/plugin-connections/${connected.id}`, 'DELETE', {
+    expected_revision: connected.revision,
+  })
+  const disconnected = await health()
+  assert.equal(disconnected.reasonCode, 'plugin_auth_disconnected')
+  assert.equal(disconnected.localAvailable, true)
+  await openNativePluginDetail(control, installedId)
+  await assertLoggedOutMailSource(control)
+
+  // Delay activation until logout has captured its cleanup generation.
+  const exchanges = holdEnrollmentUntilLogout(proxy, installedId)
+  try {
+    const [held] = await Promise.all([
+      exchanges.wait(1, 'enroll the existing local credential', 10_000),
+      clickLogin(),
+    ])
+    assert.equal(held.readHeldResponse().status, 200)
+    assert.equal((await connectionFor('mail')).status, 'connected')
+    await assertMailLoginComplete(control)
+    await assert.rejects(stat(localLogin), { code: 'ENOENT' }, 'Reconnect ran local login again')
+    const activate = async () => {
+      const request = await exchanges.wait(2, 'begin logout before local activation')
+      await expectPluginLog(
+        executorLog,
+        enrollment,
+        async () => assert.ok(await held.release(), 'The committed enrollment response was lost'),
+        5_000
+      )
+      assert.ok(request.release(), 'The paused logout was not forwarded')
+    }
+    const [, result] = await Promise.all([activate(), localAuth('logout')])
+    assert.equal(result.status, 'ok')
+    await assert.rejects(stat(sourceAuth), { code: 'ENOENT' })
+    assert.equal((await localAuth('health', { purpose: 'local' })).status, 'need_login')
+    assert.equal((await connectionFor('mail')).status, 'disconnected')
+  } finally {
+    exchanges.stop()
+  }
+}
+
 /** Extend the CI-covered password checkpoint using its real authorized host. */
 export async function verifyPluginNativeAuth({
+  api,
   cloud,
   control,
   proxy,
@@ -506,10 +785,17 @@ export async function verifyPluginNativeAuth({
       runtime_auth_token: runtimeToken,
       device_type: 'app',
     })
-  const localAuth = action =>
-    control.command('localConnectorAuth', 'body', {
-      value: JSON.stringify({ pluginKey: 'desktop-account-auth', connectorSlug: 'mail', action }),
-    })
+  const localAuth = async (action, target) =>
+    JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({
+          pluginKey: 'desktop-account-auth',
+          connectorSlug: 'mail',
+          action,
+          ...target,
+        }),
+      })
+    )
   const grantMailLocally = async () => {
     await localAuth('start')
     await signalAutomaticRetry()
@@ -558,6 +844,15 @@ export async function verifyPluginNativeAuth({
       (await requestPluginExecutor(control, 'executor.backend.status')).payload.result.connected,
       false
     )
+    await verifyLegacyNativeOAuth({
+      cloud,
+      control,
+      proxy,
+      homePath,
+      resultDir,
+      connectionFor,
+      signalAutomaticRetry,
+    })
 
     // The independent row-lock scenario can intentionally leave an uncertain
     // write fenced until its Redis lease expires. Exercise logout first.
@@ -579,6 +874,23 @@ export async function verifyPluginNativeAuth({
       mailWithDeviceGrants,
       resultDir,
     })
+    const recovery = {
+      api,
+      control,
+      proxy,
+      installedId,
+      sourceAuth,
+      connectionFor,
+      mailWithDeviceGrants,
+      signalAutomaticRetry,
+      localAuth,
+      executorLog: join(resultDir, 'executor.log'),
+      health: () => localAuth('health', { purpose: 'managed_recovery', actionScope: 'managed' }),
+      clickLogin: () => control.command('clickWhenEnabled', sourceAction, { timeoutMs: 3_000 }),
+      enrollment: `plugin auth automatic enrollment finished installed_plugin_id=${installedId} connector_slug=mail ok=true`,
+    }
+    await verifyLostLogin(recovery)
+    await verifyReconnectAndLogout(recovery)
     await grantMailLocally()
 
     // Installation uses the existing unified installer independently of both
@@ -644,6 +956,9 @@ export async function verifyPluginNativeAuth({
           logout: true,
           logoutRecoveredFromRedisContention: true,
           logoutRecoveredFromRedisLeaseTimeout: true,
+          lostLoginRecoveredInBackground: true,
+          reconnectReusedLocalCredential: true,
+          logoutClearedLateActivation: true,
           logoutBusyFeedbackPreservedGrants: true,
           deviceStatusRemainsDisconnected: true,
           backgroundAuthDoesNotBlockDifferentPlugin: true,

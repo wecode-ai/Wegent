@@ -16,13 +16,18 @@ import {
 } from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
-import type { ModelSelectorCloseReason, ParallelModelSelection } from '../controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '../controls/model-selector-types'
 
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import {
   PermissionModeSelector,
@@ -33,6 +38,8 @@ import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 export interface ComposerToolbarProps {
   translate: CollaborationTranslate
   hideFeatureActions?: boolean
+  showActionHints?: boolean
+  showPermissionSummary?: boolean
   renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
   renderTrailingActions?: (compact: boolean) => ReactNode
   contextUsageIndicator?: ReactNode
@@ -92,6 +99,8 @@ export function ComposerToolbar({
   renderFeatureMenus,
   renderTrailingActions,
   hideFeatureActions = false,
+  showActionHints = false,
+  showPermissionSummary = showActionHints,
   contextUsageIndicator,
   workspaceMenu,
   renderModelSelector,
@@ -171,6 +180,9 @@ export function ComposerToolbar({
     return () => observer.disconnect()
   }, [])
 
+  const permissionModel = selectedModel ?? activeModel
+  const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -195,9 +207,17 @@ export function ComposerToolbar({
     showExecutionTools && selectedPermissionControls ? (
       <PermissionModeSelector
         translate={t}
-        iconOnly
+        iconOnly={!showPermissionSummary}
+        showSummary={showPermissionSummary}
         density="dense"
         {...selectedPermissionControls}
+        supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
+        supportedCommandApprovals={commandApprovals}
+        onCommandApprovalChange={
+          commandApprovals?.length === 0
+            ? undefined
+            : selectedPermissionControls.onCommandApprovalChange
+        }
         disabled={disabled || selectedPermissionControls.disabled}
       />
     ) : null
@@ -206,6 +226,7 @@ export function ComposerToolbar({
     <div
       ref={toolbarRef}
       data-testid="composer-toolbar"
+      data-action-hints={showActionHints || undefined}
       data-compact={compact ? 'true' : 'false'}
       className={cn(
         'mt-auto flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 max-md:min-h-11 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11',
@@ -219,6 +240,7 @@ export function ComposerToolbar({
         {!hideFeatureActions && (
           <AddContextMenu
             translate={t}
+            showCommandHints={showActionHints}
             disabled={disabled}
             onFileSelect={onFileSelect}
             onDraw={showAttachmentActions ? onDraw : undefined}
@@ -308,7 +330,7 @@ export function ComposerToolbar({
                 <span className="h-3.5 w-3.5 rounded-sm bg-current" aria-hidden="true" />
               </ControlButton>
             </Tooltip>
-          ) : isStreaming && canSend ? (
+          ) : isStreaming && canSend && followUpBehavior !== 'send-only' ? (
             <ComposerSendGroup>
               <ComposerSendButton
                 label={primaryBusyLabel}

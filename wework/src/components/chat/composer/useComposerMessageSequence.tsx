@@ -1,10 +1,8 @@
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { getNativeFilePath } from '@/desktop/nativeFilePaths'
-import { useCallback, useId, useState, useSyncExternalStore } from 'react'
-import { ListOrdered } from 'lucide-react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
-import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import {
   normalizeQuickPhraseStep,
   type QuickPhrase,
@@ -14,6 +12,7 @@ import {
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import { useTranslation } from '@/hooks/useTranslation'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   admitSequence,
@@ -41,6 +40,7 @@ import { pickComposerWorkspacePaths } from './desktopComposerServices'
 export interface ComposerMessageSequenceTarget {
   scope: string
   draftOwner: ScopedDraftStore
+  normalOnly?: boolean
   queue?: ComposerMessageSequenceQueueState
   prepare?: (
     batch: RuntimeMessageSequenceBatch,
@@ -197,6 +197,13 @@ export function useComposerMessageSequence({
     },
     [admissionScope, setDraft]
   )
+  const openSequence = useStableEvent(toggle, readSequenceDraft)
+  const selectGroup = useStableEvent(onSelectGroup, readSequenceDraft)
+  const hasDraft = Boolean(visible?.steps.length)
+  const menu = useMemo(
+    () => ({ hasDraft, onOpen: openSequence, onSelectGroup: selectGroup }),
+    [hasDraft, openSequence, selectGroup]
+  )
   if (!target) return null
   const { scope, draftOwner } = target
   const admission = readSequenceAdmission(draftOwner, scope)
@@ -241,13 +248,22 @@ export function useComposerMessageSequence({
     })
   }
 
+  const hasUnsupportedMode = (steps: ComposerMessageStep[]) =>
+    target.normalOnly === true && steps.some(step => step.mode !== 'normal')
+
   const resolveDraftSteps = (steps: ComposerMessageStep[]) =>
     Promise.all(steps.map(resolveSequenceStepTransfers)).catch(() => {
       throw new Error(t('workbench.message_sequence_attachment_reselect'))
     })
 
   function submit(next: SequenceDraft) {
-    if (!target || !next.steps.length || !next.steps.every(hasMessage)) return
+    if (
+      !target ||
+      !next.steps.length ||
+      !next.steps.every(hasMessage) ||
+      hasUnsupportedMode(next.steps)
+    )
+      return
     const batch = {
       id: next.id,
       steps: next.steps.map(({ id, content, mode: stepMode, attachments: stepAttachments }) => ({
@@ -337,23 +353,7 @@ export function useComposerMessageSequence({
     start()
   }
 
-  const label = t('workbench.message_sequence_action')
   const valid = visible && visible.steps.length > 0 && visible.steps.every(hasMessage)
-  const action = (
-    <Button
-      type="button"
-      variant="unstyled"
-      className={`${composerIconActionDensity} inline-flex items-center justify-center rounded-full hover:bg-muted aria-expanded:bg-muted`}
-      aria-label={label}
-      aria-expanded={Boolean(visible?.open)}
-      aria-controls={visible?.open ? panelId : undefined}
-      data-testid="composer-message-sequence"
-      disabled={disabled || busy}
-      onClick={toggle}
-    >
-      <ListOrdered className="size-4" aria-hidden="true" />
-    </Button>
-  )
   const panel = visible?.open ? (
     <>
       <ComposerMessageSequenceEditor
@@ -362,6 +362,8 @@ export function useComposerMessageSequence({
         readStep={readStep}
         getStepEditors={getStepEditors}
         allowFiles={Boolean(target.prepare)}
+        normalOnly={target.normalOnly}
+        hasUnsupportedMode={hasUnsupportedMode(visible.steps)}
         disabled={disabled}
         busy={busy}
         valid={Boolean(valid)}
@@ -448,12 +450,11 @@ export function useComposerMessageSequence({
       </Button>
     ) : null
   return {
-    action,
+    menu: busy ? undefined : menu,
     panel,
     pending,
     cancelFailedAdmission,
     draftOpen: Boolean(visible?.open),
-    onSelectGroup,
   }
 }
 

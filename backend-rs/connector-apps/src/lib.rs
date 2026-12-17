@@ -8,7 +8,7 @@
 
 use std::{future::Future, sync::Arc};
 use wegent_backend_config as config;
-use wegent_http_compat as http_compat;
+use wegent_http_compat::{self as http_compat, log_safe_request_id};
 use wegent_identity::{auth, jwt_compat, sensitive_data, task_token};
 use wegent_python_compat::json_compat;
 
@@ -16,11 +16,13 @@ use wegent_python_compat::json_compat;
 use wegent_backend_test_support as sql_test_support;
 
 mod admin_connector_apps;
+mod apps_catalog;
 mod apps_installed;
 mod connector_runtime;
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
+mod oauth;
 
 tokio::task_local! {
     static REQUEST_ID: Option<String>;
@@ -49,15 +51,6 @@ async fn with_request_id<T>(
             future,
         )
         .await
-}
-
-fn log_safe_request_id(value: &str) -> Option<&str> {
-    (!value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
-    .then_some(value)
 }
 
 fn request_id() -> Option<String> {
@@ -104,17 +97,19 @@ pub struct ConnectorState {
     pub tasks_table: &'static str,
     pub mysql: brz_mysql::MysqlService,
     pub auth: config::AuthConfig,
+    pub redis: Option<brz_redis::RedisService>,
 }
 
 brz_http_server::registry!(
-    dependencies(state: Arc<ConnectorState>),
+    dependencies(mysql: brz_mysql::MysqlService, state: Arc<ConnectorState>),
     auth = auth::AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<ConnectorState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state)
+    let mysql = state.mysql.clone();
+    brz_http_server::handlers!(mysql = mysql, state = state)
 }
 
 pub fn registered_routes() -> Vec<(&'static str, u16)> {

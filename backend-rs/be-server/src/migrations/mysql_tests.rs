@@ -1,9 +1,11 @@
 //! Real MySQL migration checks use a newly created schema, never a developer DB.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use anyhow::{Result, ensure};
 use brz_mysql::{FromMysqlRow, MysqlService, MysqlTransaction};
-use wegent_database_migrations::test_support::{VERSION_TABLE, migrate};
+use wegent_database_migrations::test_support::{VERSION_TABLE, expected_tables, migrate};
 
 #[derive(FromMysqlRow)]
 struct Name {
@@ -17,9 +19,39 @@ mod historical;
 mod task_continuation;
 
 #[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn issue_reply_projection_reauthorizes_the_exact_late_completion() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        // The projection rejects grants on query errors. Exercise the actual
+        // permission SQL separately so a collation error cannot be mistaken
+        // for a revoked grant, especially after the final scenario.
+        let statement =
+            wegent_project_coordination::cloud_projects::project_permission_statement(8, 1001);
+        let access: Option<(i64, i64)> = mysql.fetch_optional(&statement, ()).await?;
+        assert_eq!(access, Some((2001, 2)), "approved Developer");
+        wegent_runtime_execution::runtime_projection::verify_public_reply(mysql).await?;
+        let revoked: Option<(i64, i64)> = mysql.fetch_optional(&statement, ()).await?;
+        assert_eq!(revoked, None, "revoked Developer");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates and drops an isolated migration_test_* schema"]
 async fn fresh_schema_and_historical_upgrade_round_trip() -> Result<()> {
     isolated(verify).await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn personal_assistant_native_models_respect_account_device_bindings() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::stand_in_account::verify_concurrent_initialization(mysql).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -28,6 +60,16 @@ async fn assistant_shares_preserve_cross_account_boundaries() -> Result<()> {
     isolated(async |mysql| {
         upgrade(mysql).await?;
         crate::assistant_shares::mysql_tests::verify(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn collaboration_agent_access_is_scoped_to_the_active_owner() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        crate::collaboration_agent_access::tests::verify(mysql).await
     })
     .await
 }
@@ -68,6 +110,52 @@ async fn connector_authorization_resolves_an_alternate_published_slug() -> Resul
             connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
             ConnectorAppAvailability::Missing
         ));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates an isolated migration_test_* schema"]
+async fn production_migration_check_reports_missing_stale_and_current_revisions() -> Result<()> {
+    isolated(async |mysql| {
+        let missing = check(mysql).await.unwrap_err();
+        assert!(missing.to_string().contains("current={}"));
+
+        mysql.execute(VERSION_TABLE, ()).await?;
+        mysql
+            .execute("INSERT INTO alembic_version VALUES ('stale_revision')", ())
+            .await?;
+        let stale = check(mysql).await.unwrap_err();
+        assert!(stale.to_string().contains("stale_revision"));
+
+        let head = graph::Graph::load()?.head;
+        mysql
+            .execute(
+                "UPDATE alembic_version SET version_num = ?",
+                (head.as_str(),),
+            )
+            .await?;
+        check(mysql).await?;
+
+        mysql.execute("DROP TABLE alembic_version", ()).await?;
+        mysql
+            .execute("CREATE TABLE revision_data (version_num VARCHAR(32))", ())
+            .await?;
+        mysql
+            .execute(
+                "CREATE VIEW alembic_version AS SELECT version_num FROM revision_data",
+                (),
+            )
+            .await?;
+        mysql.execute("DROP TABLE revision_data", ()).await?;
+        let invalid_view = check(mysql).await.unwrap_err();
+        assert_eq!(
+            invalid_view
+                .downcast_ref::<brz_mysql::MysqlError>()
+                .and_then(brz_mysql::MysqlError::database_code),
+            Some(1356)
+        );
         Ok(())
     })
     .await
@@ -114,26 +202,25 @@ pub(crate) async fn isolated(test: impl AsyncFnOnce(&MysqlService) -> Result<()>
     outcome
 }
 
+async fn verify_tables(mysql: &MysqlService) -> Result<()> {
+    let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
+    let tables: BTreeSet<_> = tables.into_iter().map(|row| row.name).collect();
+    assert_eq!(tables, expected_tables()?);
+    assert!(!tables.contains("plugin_local_sync_operations"));
+    assert!(!tables.contains("plugin_sync_outbox"));
+    Ok(())
+}
+
 async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
-    let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    assert_eq!(tables.len(), 50);
-    assert!(
-        !tables
-            .iter()
-            .any(|table| table.name == "plugin_local_sync_operations")
-    );
-    assert!(
-        !tables
-            .iter()
-            .any(|table| table.name == "plugin_sync_outbox")
-    );
+    verify_tables(mysql).await?;
     upgrade(mysql).await?;
     // Exercise JSON/permission, plugin-publication, merge, notification and transcript migrations.
     downgrade(mysql, "d47dd270f4b6").await?;
     upgrade(mysql).await?;
     check(mysql).await?;
+    verify_tables(mysql).await?;
     verify_initialization(mysql).await?;
     verify_permission_data(mysql).await?;
     crate::socketio::issue_timestamp_tests::verify(mysql).await?;
@@ -142,6 +229,7 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     crate::socketio::verify_reconnect_projection(mysql).await?;
     crate::socketio::verify_late_human_reply_projection(mysql).await?;
     crate::stand_in_issue_events::verify_mentions(mysql).await?;
+    crate::assistant_messages::verify_mysql(mysql).await?;
     crate::stand_in_account::verify_concurrent_initialization(mysql).await?;
     Ok(())
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openMessageSequence } from '../modules/message-sequence.mjs'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -27,6 +28,7 @@ import {
   CLOUD_ONLY,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { waitForSettledRuntimeSequence } from '../modules/runtime-task-evidence.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
@@ -292,12 +294,7 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
       snapshot => snapshot.pane?.status?.isBusy === false,
       'The final queued message did not settle'
     )
-    const complete = await waitForValue(
-      get,
-      snapshot => snapshot.steps.length === 0,
-      'The executor did not commit the final message queue settlement',
-      6_000
-    )
+    const complete = await waitForSettledRuntimeSequence(get, address.taskId, 6_000)
     assert.equal(complete.stopReason, null)
     assert.deepEqual(complete.steps, [])
     assert.equal(lastSentBeforeGoal, false)
@@ -343,10 +340,7 @@ async function verifyListPrefillsSequence(control) {
   await control.command('waitFor', `${ACTIVE_COMPOSER_SELECTOR} > ${listTag} > li:nth-child(2)`, {
     text: 'Summarize the findings',
   })
-  await control.command(
-    'clickWhenEnabled',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="composer-message-sequence"]`
-  )
+  await openMessageSequence(control)
   assert.equal(
     await control.command('getValueWhenReady', '[data-testid="sequence-content-1"]'),
     '**Review** the input\n\n- Record the result'
@@ -427,7 +421,7 @@ async function verifyNewConversationWithQuickPhrase({
   const composerAction = testId => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${testId}"]`
   await openConversation()
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: NEW_FIRST })
-  await control.command('clickWhenEnabled', composerAction('composer-message-sequence'))
+  await openMessageSequence(control)
   await verifySequenceEditorTools(control, previousDevice, previousTask, captureScreenshot)
   await control.command('clickWhenEnabled', '[data-testid="sequence-mode-1"]')
   await control.command('clickWhenEnabled', '[data-testid="sequence-mode-1-option-goal"]')

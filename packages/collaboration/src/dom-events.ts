@@ -747,22 +747,70 @@ function sameGeometry(
   );
 }
 
+function quantizeSize(size: number) {
+  return Math.round(size * 64) / 64;
+}
+
 /** Width-only consumers have no dependency on scrolling or subtree layout. */
-export function useElementWidth<T extends HTMLElement>(enabled = true) {
-  const [width, setWidth] = useState(0);
+export function useElementWidth<T extends HTMLElement>(
+  enabled = true,
+  {
+    initialMeasure = true,
+    resetKey,
+  }: { initialMeasure?: boolean; resetKey?: unknown } = {},
+) {
+  const [measurement, setMeasurement] = useState<{
+    key: unknown;
+    width: number;
+  }>({ key: resetKey, width: 0 });
   const attach = useCallback(
     (element: T | null) => {
       if (!enabled || !element) return;
-      setWidth(element.getBoundingClientRect().width);
+      const update = (raw: number) => {
+        const next = quantizeSize(raw);
+        setMeasurement((current) =>
+          current.key === resetKey && current.width === next
+            ? current
+            : { key: resetKey, width: next },
+        );
+      };
+      if (typeof ResizeObserver === "undefined") {
+        if (initialMeasure) update(element.getBoundingClientRect().width);
+        return;
+      }
+      if (initialMeasure) update(element.getBoundingClientRect().width);
       const observer = new ResizeObserver(([entry]) => {
-        setWidth(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width);
+        if (!entry) return;
+        update(entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width);
+      });
+      observer.observe(element, { box: "border-box" });
+      return () => observer.disconnect();
+    },
+    [enabled, initialMeasure, resetKey],
+  );
+  const width = enabled && measurement.key === resetKey ? measurement.width : 0;
+  return [width, attach] as const;
+}
+
+/** Height-only observer using ResizeObserver without forcing synchronous layout on mount. */
+export function useElementHeight<T extends HTMLElement>(enabled = true) {
+  const [height, setHeight] = useState(0);
+  const attach = useCallback(
+    (element: T | null) => {
+      if (!enabled || !element || typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(([entry]) => {
+        if (!entry) return;
+        const next = quantizeSize(
+          entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height,
+        );
+        setHeight((current) => (current === next ? current : next));
       });
       observer.observe(element, { box: "border-box" });
       return () => observer.disconnect();
     },
     [enabled],
   );
-  return [enabled ? width : 0, attach] as const;
+  return [enabled ? height : 0, attach] as const;
 }
 
 function observeElementGeometry(
@@ -1089,15 +1137,11 @@ export function useReadableScrollRequest(
     enabled = true,
     ready = true,
     contentVersion,
-    matchAttribute,
-    matchValue,
     occlusionSelector,
   }: {
     enabled?: boolean;
     ready?: boolean;
     contentVersion?: unknown;
-    matchAttribute?: string;
-    matchValue?: string;
     occlusionSelector?: string;
   } = {},
 ): { request: unknown; locatedAt: number } | null {
@@ -1124,7 +1168,7 @@ export function useReadableScrollRequest(
     if (memory.current.position.cancelled) return;
     return observeReadableScrollRequest(
       node,
-      { selector, matchAttribute, matchValue, occlusionSelector, ready },
+      { selector, occlusionSelector, ready },
       memory.current.position,
       () => setReceipt({ request, locatedAt: Date.now() }),
     );
@@ -1135,8 +1179,6 @@ export function useReadableScrollRequest(
     enabled,
     ready,
     contentVersion,
-    matchAttribute,
-    matchValue,
     occlusionSelector,
   ]);
   return receipt;

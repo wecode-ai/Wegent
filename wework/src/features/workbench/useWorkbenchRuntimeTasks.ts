@@ -61,7 +61,12 @@ import {
   beginRuntimeConversationHydration,
   completeRuntimeConversationHydration,
 } from './runtimeConversationCache'
-import { archiveRuntimeTaskAddresses, findFailedRuntimeTaskArchive } from './runtimeTaskArchive'
+import {
+  archiveRuntimeTaskAddresses,
+  findFailedRuntimeTaskArchive,
+  archivedReceiptItems,
+} from './runtimeTaskArchive'
+import { publishRuntimeArchives } from './workbenchCloudDataEvents'
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { projectRuntimePaneTranscript } from './runtimeTaskLifecycle/projection'
@@ -156,7 +161,7 @@ export function useWorkbenchRuntimeTasks({
       address: RuntimeTaskAddress,
       options: RuntimePaneTranscriptLoadOptions = {}
     ): Promise<RuntimePaneTranscript> => {
-      const { threadOnly, isolated, ...requestOptions } = options
+      const { threadOnly, isolated, refreshAfterTurnId, ...requestOptions } = options
       const read = (request: RuntimeTranscriptRequest, readOptions?: { signal?: AbortSignal }) =>
         readOptions
           ? executorClient.runtime.getRuntimeTranscript(request, readOptions)
@@ -166,6 +171,7 @@ export function useWorkbenchRuntimeTasks({
         : synchronizeRuntimeConversation(read, address, {
             ...requestOptions,
             isolated,
+            refreshAfterTurnId,
             authorityScope: lifecycleStore.notificationScope,
           })
     },
@@ -326,11 +332,14 @@ export function useWorkbenchRuntimeTasks({
           failed: !result.response,
         })
       )
-      const archivedAddresses = [
-        ...localFailedTargets,
-        ...archiveResults.flatMap(result => (result.response?.accepted ? [result.address] : [])),
-      ]
+      const acceptedAddresses = archiveResults.flatMap(result =>
+        result.response?.accepted ? [result.address] : []
+      )
+      const archivedAddresses = [...localFailedTargets, ...acceptedAddresses]
       if (archivedAddresses.length > 0) {
+        publishRuntimeArchives(services.runtimeWorkApi, () =>
+          archivedReceiptItems(archiveResults, state.runtimeWork, lifecycleStore)
+        )
         archivedAddresses.forEach(archiveRuntimeConversation)
         archivedAddresses.forEach(address => logRuntimeQueueStage(address, 'queue-archive-evicted'))
         markRuntimeTasksArchived(archivedAddresses)
@@ -366,8 +375,10 @@ export function useWorkbenchRuntimeTasks({
       clearCurrentRuntimeTaskIfArchived,
       dispatch,
       executorClient,
+      lifecycleStore,
       markRuntimeTasksArchived,
       refreshWorkLists,
+      services.runtimeWorkApi,
       state.runtimeWork,
       t,
     ]

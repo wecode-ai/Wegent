@@ -147,6 +147,7 @@ function item(overrides: Partial<SmartAppMarketplaceItem> = {}): SmartAppMarketp
 
 function api(items: SmartAppMarketplaceItem[] = [item()]): SmartAppsApi {
   return {
+    requestProjectReleases: vi.fn(),
     listMarketplace: vi.fn().mockResolvedValue({ items }),
     listOwned: vi.fn().mockResolvedValue({ items }),
     listTags: vi.fn().mockResolvedValue({ version: 1, items: [] }),
@@ -609,6 +610,27 @@ describe('SmartAppsMarketplacePage', () => {
       }
     }
   )
+
+  test('shows the model network region in Smart app model controls', async () => {
+    const intranetModel: UnifiedModel = {
+      name: 'deepseek-v4',
+      type: 'public',
+      displayName: 'DeepSeek-V4',
+      namespace: 'default',
+      resourceUserId: 1,
+      config: { ui: { region: 'intranet' } },
+    }
+    workbenchModels.current = [intranetModel]
+    const modelKey = localHarnessModelOptionKey(intranetModel)
+    listInstalled.mockResolvedValue([{ ...importedInstallation, modelKey }])
+
+    render(<SmartAppsMarketplacePage api={api()} mode="owned" />)
+
+    const selector = await screen.findByTestId('harness-app-model-research-desk')
+    expect(selector).toHaveTextContent('内网:DeepSeek-V4')
+    fireEvent.click(selector)
+    expect(await screen.findByRole('option', { name: '内网:DeepSeek-V4' })).toBeInTheDocument()
+  })
 
   test.each(['pending', 'failed'])(
     'keeps marketplace discovery visible but blocks installation until %s local discovery recovers',
@@ -1114,8 +1136,19 @@ describe('SmartAppsMarketplacePage', () => {
     })
     fireEvent.click(advancedToggle)
     expect(advancedToggle).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.change(screen.getByTestId('smart-app-development-name'), {
-      target: { value: 'blank-workbench' },
+    const nameInput = screen.getByTestId('smart-app-development-name')
+    fireEvent.change(nameInput, {
+      target: { value: 'blank-' },
+    })
+    expect(nameInput).toHaveValue('blank-')
+    fireEvent.change(nameInput, {
+      target: { value: '-blank.workbench-' },
+    })
+    expect(nameInput).toHaveValue('blank-workbench-')
+    fireEvent.blur(nameInput)
+    expect(nameInput).toHaveValue('blank-workbench')
+    fireEvent.change(nameInput, {
+      target: { value: 'blank-workbench-' },
     })
     fireEvent.change(screen.getByTestId('smart-app-development-parent-path'), {
       target: { value: '/tmp' },
@@ -1146,7 +1179,11 @@ describe('SmartAppsMarketplacePage', () => {
       })
     )
     expect(createDirectory).toHaveBeenCalledWith(
-      expect.objectContaining({ description: '持续开发', template: 'web-host-remote' })
+      expect.objectContaining({
+        name: 'blank-workbench',
+        description: '持续开发',
+        template: 'web-host-remote',
+      })
     )
     expect(navigateTo).toHaveBeenCalledWith('/')
   })

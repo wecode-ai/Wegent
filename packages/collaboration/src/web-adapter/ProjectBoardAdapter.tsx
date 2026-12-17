@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import type { CollaborationTranslate } from '../i18n'
 import { BrowserIssueBoardCard } from '../issue-card/BrowserIssueBoardCard'
@@ -635,10 +636,12 @@ export function ProjectBoardAdapter({
                 variant="unstyled"
                 type="button"
                 data-testid={`cloud-todo-column-add-${column.key}`}
-                className="flex min-h-11 items-center rounded-md px-2 text-xs text-text-muted hover:bg-background hover:text-text-primary md:h-6 md:min-h-0"
+                className="flex size-11 items-center justify-center rounded-md text-text-muted hover:bg-background hover:text-text-primary md:size-6"
+                aria-label={translate('todo.board_view_create_unmatched')}
+                title={translate('todo.board_view_create_unmatched')}
                 onClick={() => onCreateUnmatchedIssue(defaults)}
               >
-                {translate('todo.board_view_create_unmatched')}
+                <Plus aria-hidden className="size-3.5" />
               </ControlButton>
             ) : null
           }
@@ -732,7 +735,12 @@ export function ProjectBoardAdapter({
               {...cardProps}
               runtime={runtime}
               work={runtimeWork?.work ?? null}
-              taskBindings={taskBindings.filter(binding => binding.issueId === issue.id)}
+              taskBindings={taskBindings.filter(
+                binding =>
+                  binding.issueId === issue.id &&
+                  (project.project_store !== 'backend' ||
+                    (binding.taskUserId > 0 && binding.taskUserId === project.current_user_id))
+              )}
               focused={focused}
               previewDisabled={previewDisabled}
               childrenAction={childrenAction}
@@ -742,7 +750,6 @@ export function ProjectBoardAdapter({
           )
         }}
         renderSkeleton={() => null}
-        rootLabel="Issue"
         rootUnitLabel={translate(
           layerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
         )}

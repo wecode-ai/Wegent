@@ -13,7 +13,7 @@
       "expected": 11666,
       "max": 17499
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. The existing headroom covers remote personal catalog reads and one cross-device creation through the existing Executor fixture."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. This checkpoint now adds one cross-device model and project catalog pair and one local project registration. Keep observe mode until a calibrated run measures the added relay and cloud-model requests."
   },
   "order": 51000,
   "scenario": "./scenarios/stand-in-cloud.scenario.mjs",

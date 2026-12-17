@@ -43,10 +43,19 @@ export function useRuntimeTaskLifecycleResolver(explicitStore?: RuntimeTaskLifec
   )
 }
 
-export function useRuntimeTaskSidebarSnapshot() {
+export function useRuntimeTaskLifecycleReadStore() {
   const store = useContext(RuntimeTaskLifecycleContext)
   if (!store) throw new Error('RuntimeTaskLifecycleProvider is required')
-  return useSyncExternalStore(store.subscribe, store.getSidebarSnapshot, store.getSidebarSnapshot)
+  return store
+}
+
+export function useRuntimeTaskSidebarSnapshot(enabled = true) {
+  const store = useRuntimeTaskLifecycleReadStore()
+  return useSyncExternalStore(
+    enabled ? store.subscribe : subscribeIdleResource,
+    store.getSidebarSnapshot,
+    store.getSidebarSnapshot
+  )
 }
 
 export function useRuntimeTaskLifecycle(

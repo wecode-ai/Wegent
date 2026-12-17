@@ -250,9 +250,9 @@ function IssueCardHeading({
       {statusLabel || display.showReference !== false || tags.length > 0 || showPriority ? (
         <span
           data-testid={`cloud-todo-card-header-${itemId}`}
-          className="mb-1.5 flex min-w-0 items-center gap-2 pr-5 text-xs text-text-secondary"
+          className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pr-5 text-xs text-text-secondary"
         >
-          <span className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
             {display.showReference !== false ? (
               <span
                 data-testid={`cloud-todo-card-reference-${itemId}`}
@@ -266,7 +266,7 @@ function IssueCardHeading({
               <span
                 data-testid={`cloud-todo-card-status-${itemId}`}
                 title={statusLabel}
-                className="max-w-[40%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5"
+                className="max-w-full break-words rounded bg-muted px-1.5 py-0.5"
               >
                 {statusLabel}
               </span>
@@ -280,7 +280,7 @@ function IssueCardHeading({
           </span>
           <span
             data-testid={`cloud-todo-card-header-actors-${itemId}`}
-            className="ml-auto inline-flex min-w-0 max-w-[50%] shrink-0 items-center gap-2"
+            className="ml-auto inline-flex min-w-0 max-w-full items-center gap-2"
           >
             {showPriority ? (
               <span
@@ -297,7 +297,7 @@ function IssueCardHeading({
           </span>
         </span>
       ) : null}
-      <span className="flex min-w-0 items-start gap-2 pr-5 text-base font-medium leading-5 text-text-primary">
+      <span className="collaboration-issue-card-title flex min-w-0 items-start gap-2 pr-5 text-base font-medium leading-5 text-text-primary">
         {(unread ?? model.unread) ? (
           <span
             data-testid={`cloud-todo-card-unread-${itemId}`}
@@ -350,7 +350,9 @@ function IssueCardMetadata({
       data-testid={`cloud-todo-card-metadata-${itemId}`}
       className={classNames(
         'min-w-0 items-center gap-3 text-xs text-text-secondary',
-        variant === 'list' ? 'flex flex-wrap' : 'mt-3 grid grid-cols-[minmax(0,1fr)_auto]'
+        variant === 'list'
+          ? 'flex flex-wrap'
+          : 'collaboration-issue-card-meta mt-3 grid grid-cols-[minmax(0,1fr)_auto]'
       )}
     >
       {showAssignee ? (

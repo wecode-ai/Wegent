@@ -22,6 +22,8 @@ from app.services.llm_proxy_service import (
 )
 from tests.services.test_llm_proxy_service import _model_kind
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.mark.parametrize(
     ("model_name", "expected"),

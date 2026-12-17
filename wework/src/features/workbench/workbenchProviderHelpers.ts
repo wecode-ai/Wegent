@@ -1,4 +1,5 @@
 import i18n from '@/i18n'
+import { withoutPersistentMode } from '@/lib/model-ui'
 import type { ProjectWithTasks, RuntimeWorkListResponse } from '@/types/api'
 import { findSelectableProject } from './workbenchRuntimeHelpers'
 import type {
@@ -54,7 +55,9 @@ export function getUpgradeStatusMessage(payload: DeviceUpgradeStatusPayload): st
 }
 
 export function getNewChatModelSelection(user: User | null): ModelSelectionConfig | null {
-  return user?.preferences?.wework_new_chat_model_selection ?? null
+  const selection = user?.preferences?.wework_new_chat_model_selection
+  if (selection?.options?.reasoning !== 'persistent') return selection ?? null
+  return { ...selection, options: withoutPersistentMode(selection.options) }
 }
 
 export function getRuntimeTaskChatScopeKey(address: RuntimeTaskAddress): string {

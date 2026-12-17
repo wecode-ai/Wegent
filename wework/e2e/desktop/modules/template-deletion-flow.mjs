@@ -1,4 +1,4 @@
-import { revealCollaborationSidebarElement } from './collaboration-sidebar-navigation.mjs'
+import { openCollaborationCatalog } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { reloadMainWindow, waitForNativeCollaborationPlatform } from './workspace-flows.mjs'
@@ -29,14 +29,15 @@ export async function verifyTemplateDeletion(control, { request, captureScreensh
   )
   const document = structuredClone(definitions[0])
   document.spec.displayName = `待删除的导入模板-${process.pid}`
-  await revealCollaborationSidebarElement(control, selector('collaboration-primary-templates'))
-  await control.command('click', selector('collaboration-primary-templates'))
+  await openCollaborationCatalog(control, 'templates')
   await control.command('click', selector('template-import-open'))
   await control.command('selectFile', selector('template-import-file'), {
     filename: 'imported.yaml',
     mimeType: 'application/yaml',
     value: Buffer.from(JSON.stringify(document)).toString('base64'),
   })
+  await control.command('waitFor', selector('collaboration-template-preview'), { visible: true })
+  await captureScreenshot(control, 'template-import-yaml.png')
   await control.command('clickWhenEnabled', selector('template-import-save'))
   await control.command('waitFor', selector('collaboration-template-dialog'), { visible: false })
   const mine = await request('/api/v1/collaboration-templates')
@@ -49,13 +50,19 @@ export async function verifyTemplateDeletion(control, { request, captureScreensh
   await control.command('waitFor', selector('collaboration-template-dialog'), {
     text: document.spec.displayName,
   })
+  await captureScreenshot(control, 'template-delete-before-cancel.png')
   await control.command('click', selector('template-delete-cancel'))
+  await control.command('waitFor', selector('collaboration-template-dialog'), { visible: false })
   await control.command('waitFor', cardSelector)
+  await captureScreenshot(control, 'template-delete-cancelled.png')
   assert.ok(
     (await request('/api/v1/collaboration-templates')).items.some(item => item.id === imported.id)
   )
   await control.command('click', deleteSelector)
-  await captureScreenshot(control, 'template-delete-confirm.png', CONTENT)
+  await control.command('waitFor', selector('collaboration-template-dialog'), {
+    text: document.spec.displayName,
+  })
+  await captureScreenshot(control, 'template-delete-confirm.png')
   await control.command('clickWhenEnabled', selector('template-delete-confirm'))
   await control.command('waitFor', cardSelector, { visible: false })
   assert.ok(
@@ -65,16 +72,15 @@ export async function verifyTemplateDeletion(control, { request, captureScreensh
   await request(`/api/v1/collaboration-templates/${imported.id}`, 'DELETE')
   await reloadMainWindow(control, 'Deleted template must stay deleted after reload')
   await waitForNativeCollaborationPlatform(control, CONTENT)
-  await revealCollaborationSidebarElement(control, selector('collaboration-primary-templates'))
-  await control.command('click', selector('collaboration-primary-templates'))
-  await control.command('waitFor', selector('collaboration-template-page'))
+  await openCollaborationCatalog(control, 'templates')
   await control.command('click', selector('template-tab-mine'))
   assert.equal(Number(await control.command('getElementCount', cardSelector)), 0)
+  await captureScreenshot(control, 'template-delete-persisted.png')
   await control.command('click', selector('template-tab-discover'))
   await control.command('waitFor', selector('template-card-product-lifecycle'))
   assert.equal(
     Number(await control.command('getElementCount', selector('template-delete-product-lifecycle'))),
     0
   )
-  await captureScreenshot(control, 'template-delete-persisted.png', CONTENT)
+  await captureScreenshot(control, 'template-builtin-preserved.png')
 }

@@ -6,7 +6,6 @@ import type { RuntimeMcpAppsApi } from '@/api/mcpApps'
 import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { appDisplayModes } from './hostContext'
 import { record } from './mcpAppDocument'
 import { createMcpAppState } from './mcpAppState'
@@ -84,7 +83,6 @@ export function McpAppHost({
     },
     [resource]
   )
-  useWindowEvent('message', resource.wheel)
   if (!app) return null
   const availableModes = appDisplayModes(descriptor)
   const resultTitle = [block.toolOutput, descriptor?.result]

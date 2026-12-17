@@ -1,3 +1,4 @@
+import type { RuntimeTaskSnapshotIndex } from './RuntimeTaskSnapshotIndex'
 import type {
   RuntimeGoalStatus,
   RuntimeTaskAddress,
@@ -108,7 +109,7 @@ export type RuntimeTaskLifecycleEvent =
 
 export interface RuntimeTaskLifecycleStoreSnapshot {
   version: number
-  tasks: ReadonlyMap<string, RuntimeTaskLifecycleSnapshot>
+  tasks: RuntimeTaskSnapshotIndex<RuntimeTaskLifecycleSnapshot>
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>

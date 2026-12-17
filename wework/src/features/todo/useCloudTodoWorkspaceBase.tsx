@@ -33,12 +33,11 @@ import { useAppPreferencesState } from '@/features/app-preferences/useAppPrefere
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useDshSlotAvailable } from '@/features/dsh-runtime/useDshSlotAvailable'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getRuntimeWorkDeviceNamesById } from '@/lib/workbench-device'
+import { getIssueExecutionDeviceNames } from '@/lib/workbench-device'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { getChangeRequestMonitor } from '@/features/workbench/changeRequestMonitor'
 import { type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
 import { waitForDwsAuthentication } from './dwsAuth'
-import { runtimeTaskConversationStatusesByAddress } from './runtimeTaskConversationStatus'
 import {
   projectSpaceKey,
   projectSpaceRef,
@@ -132,10 +131,14 @@ export function useCloudTodoWorkspaceBase({
       : null
   const changeRequestMonitor = changeRequestStatusEnabled ? issueChangeRequestMonitor : null
   const cloudWorkspaceApi = services.sharedWorkspaceApi
-  const deviceNamesById = useMemo(() => getRuntimeWorkDeviceNamesById(runtimeWork), [runtimeWork])
-  const runtimeTaskExecutionStatusByAddress = useMemo(
-    () => runtimeTaskConversationStatusesByAddress(runtimeWork, runtimeTaskLifecycle),
-    [runtimeTaskLifecycle, runtimeWork]
+  const deviceNamesById = useMemo(
+    () =>
+      getIssueExecutionDeviceNames(
+        workbenchDevices,
+        runtimeWork,
+        t('workbench.runtime_config_current_device_source')
+      ),
+    [workbenchDevices, runtimeWork, t]
   )
   const projectAgentConfigurationHost = useMemo(
     () =>
@@ -225,31 +228,13 @@ export function useCloudTodoWorkspaceBase({
       user.user_name,
     ]
   )
-  const availableProjectSpaceApis = useMemo(() => {
-    const available: ProjectCreateTarget[] = []
-    if (localProjectManageApi) {
-      available.push({
-        location: 'local',
-        create: localProjectManageApi.projects.create,
-      })
-    }
-    if (cloudWorkspaceApi) {
-      available.push({
-        location: 'cloud',
-        create: async input => {
-          const project = await cloudWorkspace.commands.createProject(input)
-          if (!project) throw new Error(cloudWorkspaceMessages.saveFailed)
-          return project
-        },
-      })
-    }
-    return available
-  }, [
-    cloudWorkspace.commands,
-    cloudWorkspaceApi,
-    cloudWorkspaceMessages.saveFailed,
-    localProjectManageApi,
-  ])
+  const createCloudProject: ProjectCreateTarget['create'] | undefined = cloudWorkspaceApi
+    ? async input => {
+        const project = await cloudWorkspace.commands.createProject(input)
+        if (!project) throw new Error(cloudWorkspaceMessages.saveFailed)
+        return project
+      }
+    : undefined
   const cloudProjectSpaces = useMemo(
     () =>
       cloudWorkspace.state.projects.map(project => ({
@@ -452,14 +437,12 @@ export function useCloudTodoWorkspaceBase({
     selectedLocalProject,
     runtimeProjectIdByTask,
     runtimeTasksByKey,
-    runtimeTaskKeys,
     runtimeAddressesByWorkItem,
     runtimeTaskRunningByAddress,
     runtimeTaskByAddress,
     selectedProjectKey,
     activeAssigneeQuickAddRequest,
     activeItemTaskBindings,
-    taskExecutionStatesByBindingId,
     boardTaskBindings,
     loadBoardTaskRuntimeGoal,
     localProjectIdForItem,
@@ -471,7 +454,6 @@ export function useCloudTodoWorkspaceBase({
     services,
     workbenchDevices,
     selectedProject,
-    selectedIssueId: selectedItem?.id,
     selectedProjectRef,
     localProjectFilter,
     cloudWorkspace,
@@ -479,7 +461,6 @@ export function useCloudTodoWorkspaceBase({
     itemTaskBindingsProjectKey,
     assigneeQuickAddRequest,
     taskOwnerUserId,
-    runtimeTaskExecutionStatusByAddress,
   })
   const personalGroupKey = selectedProject
     ? `wework-board-group:${user.id}:${selectedProject.id}`
@@ -567,7 +548,6 @@ export function useCloudTodoWorkspaceBase({
     cloudWorkspaceApi,
     globalSearchScope,
     deviceNamesById,
-    runtimeTaskExecutionStatusByAddress,
     projectAgentConfigurationHost,
     requestedProjectRef,
     activeProjectKey,
@@ -575,7 +555,7 @@ export function useCloudTodoWorkspaceBase({
     cloudWorkspace,
     projectSpaceApis,
     localProjectManageApi,
-    availableProjectSpaceApis,
+    createCloudProject,
     cloudProjectSpaces,
     projects,
     defaultProject,
@@ -604,14 +584,12 @@ export function useCloudTodoWorkspaceBase({
     selectedLocalProject,
     runtimeProjectIdByTask,
     runtimeTasksByKey,
-    runtimeTaskKeys,
     runtimeAddressesByWorkItem,
     runtimeTaskRunningByAddress,
     runtimeTaskByAddress,
     selectedProjectKey,
     activeAssigneeQuickAddRequest,
     activeItemTaskBindings,
-    taskExecutionStatesByBindingId,
     boardTaskBindings,
     loadBoardTaskRuntimeGoal,
     localProjectIdForItem,

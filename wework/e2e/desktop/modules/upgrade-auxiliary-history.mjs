@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile, readdir, utimes, writeFile } from 'node:fs/promises'
+import { readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
@@ -60,6 +60,7 @@ export function createUpgradeAuxiliaryHistory(pair, control, options) {
       home,
       workspace: options.workspacePath,
       timeoutMs,
+      traceCompression: true,
       config: [
         `model_provider="${selectedProvider}"`,
         `model_providers.${provider}=${definition()}`,
@@ -178,6 +179,24 @@ export function createUpgradeAuxiliaryHistory(pair, control, options) {
       assert.ok(archived.includes('archived_sessions'))
       const cold = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
       await utimes(archived, cold, cold)
+      const compressionState = async stage => {
+        const metadata = async path => {
+          try {
+            const value = await stat(path)
+            return { bytes: value.size, modifiedAt: value.mtime.toISOString() }
+          } catch (error) {
+            return { error: error.code }
+          }
+        }
+        console.info('[upgrade-native-compression-state]', {
+          stage,
+          threadId: forkId,
+          plain: await metadata(archived),
+          compressed: await metadata(`${archived}.zst`),
+          marker: await metadata(join(home, '.tmp/rollout-compression.lock')),
+        })
+      }
+      await compressionState('before-start')
       native = await start(pair.from.codex, true)
       try {
         await waitForValue(
@@ -190,6 +209,9 @@ export function createUpgradeAuxiliaryHistory(pair, control, options) {
         assert.equal(thread.id, forkId)
         assert.equal(thread.forkedFromId, parentId)
         await capture()
+      } catch (error) {
+        await compressionState('failed')
+        throw error
       } finally {
         await native.stop()
       }

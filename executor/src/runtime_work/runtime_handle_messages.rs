@@ -23,15 +23,9 @@ fn completed_transcript_handle(link: &RuntimeTaskLink) -> Option<&Value> {
         .map(|_| &link.runtime_handle)
 }
 
-pub(super) fn count_background_terminals(link: &RuntimeTaskLink) -> usize {
-    if link.runtime != "codex" {
-        return 0;
-    }
-    completed_transcript_handle(link).map_or(0, background_terminal_count)
-}
-
 const BACKGROUND_TERMINAL_COUNT: &str = "completedTranscriptBackgroundTerminalCount";
 
+#[cfg(test)]
 pub(super) fn background_terminal_count(handle: &Value) -> usize {
     handle[BACKGROUND_TERMINAL_COUNT].as_u64().map_or_else(
         || {
@@ -46,10 +40,12 @@ pub(super) fn background_terminal_count(handle: &Value) -> usize {
     )
 }
 
+#[cfg(test)]
 pub(super) fn set_background_terminal_count(handle: &mut Value, count: usize) {
     handle[BACKGROUND_TERMINAL_COUNT] = json!(count);
 }
 
+#[cfg(test)]
 pub(super) fn message_background_terminal_count(message: &Value) -> usize {
     message["blocks"]
         .as_array()
@@ -59,6 +55,7 @@ pub(super) fn message_background_terminal_count(message: &Value) -> usize {
         .count()
 }
 
+#[cfg(test)]
 pub(super) fn is_background_terminal(block: &Value) -> bool {
     block["render_payload"]["kind"] == "command_execution"
         && block["render_payload"]["status"] == "inProgress"
@@ -153,6 +150,7 @@ pub(crate) fn append_runtime_handle_message(runtime_handle: &mut Value, message:
     runtime_handle_messages_mut(runtime_handle).push(message);
 }
 
+#[cfg(test)]
 pub(crate) fn append_completed_transcript_messages(
     runtime_handle: &mut Value,
     thread_id: &str,
@@ -386,6 +384,19 @@ pub(crate) fn user_message_presentations(link: &RuntimeTaskLink) -> Vec<Value> {
         .collect()
 }
 
+pub(crate) fn record_runtime_presentation_at(
+    runtime_handle: &mut Value,
+    presentation: Value,
+    index: usize,
+) {
+    let presentations = runtime_handle_user_message_presentations_mut(runtime_handle);
+    if let Some(previous) = presentations.get_mut(index) {
+        *previous = presentation;
+    } else {
+        presentations.push(presentation);
+    }
+}
+
 pub(crate) fn append_runtime_handle_user_message_presentation(
     runtime_handle: &mut Value,
     presentation: Value,
@@ -412,6 +423,7 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
     runtime_handle: &mut Value,
     client_user_message_id: &str,
     turn_id: &str,
+    native_thread: Option<&str>,
 ) {
     let client_user_message_id = client_user_message_id.trim();
     let turn_id = turn_id.trim();
@@ -427,6 +439,9 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
             == Some(client_user_message_id)
     }) {
         presentation["turnId"] = json!(turn_id);
+        if let Some(thread) = native_thread {
+            presentation["sessionThreadId"] = json!(thread);
+        }
     } else {
         // A plain execution can have a send identity without a display overlay.
         // Retain only the explicit turn binding; this must not synthesize user text.
@@ -482,6 +497,7 @@ mod tests {
             &mut handle,
             "client-user",
             "native-turn",
+            None,
         );
         assert_eq!(
             handle["userMessagePresentations"][0]["clientUserMessageId"],

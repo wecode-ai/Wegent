@@ -2,12 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/plugins/marketplace` handler (source
-//! `app/api/endpoints/marketplace.py` + `PluginMarketplaceService`).
-use brz_http_server::HttpResponse;
+//! `GET /api/plugins/marketplace` handlers (source
+//! `app/api/endpoints/installed_plugins.py` + `PluginMarketplaceService`).
+use brz_http_server::{HttpResponse, StatusCode};
 use serde_json::json;
 
-use super::models::MarketplaceListResponse;
+use super::detail::{self, DetailError};
+use super::models::{MarketplaceItem, MarketplaceListResponse, ReleaseListResponse};
 use super::{MarketplaceQuery, auth, list_plugins};
 use crate::CatalogState;
 use crate::http_compat::FastApiError;
@@ -45,22 +46,78 @@ async fn marketplace(
     )
     .await
     {
-        Ok(response) => {
-            let reply = HttpResponse::new(response);
-            let reply = match request_id {
-                Some(request_id) => reply.header("x-request-id", request_id).map_err(|error| {
-                    FastApiError::detail(
-                        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                        error.to_string(),
-                    )
-                })?,
-                None => reply,
-            };
-            Ok(reply)
-        }
+        Ok(response) => attach_request_id(HttpResponse::new(response), request_id),
         Err(error) => {
             tracing::error!(%error, "marketplace listing failed");
             Err(internal_error())
+        }
+    }
+}
+
+/// `GET /api/plugins/marketplace/{plugin_id}`: one marketplace item.
+#[brz_http_server::get("/api/plugins/marketplace/:plugin_id")]
+async fn get_marketplace_plugin(
+    #[inject(state)] state: &CatalogState,
+    #[auth] user: crate::auth::SessionUser,
+    plugin_id: i64,
+    device_id: Option<String>,
+    #[header("x-request-id")] request_id: Option<&str>,
+) -> Result<HttpResponse<MarketplaceItem>, FastApiError> {
+    let item = detail::get_plugin(
+        &state.mysql,
+        state.redis.as_ref(),
+        &state.entity_resolvers,
+        i64::from(user.id),
+        &user.user_name,
+        plugin_id,
+        device_id.as_deref(),
+    )
+    .await
+    .map_err(detail_error)?;
+    attach_request_id(HttpResponse::new(item), request_id)
+}
+
+/// `GET /api/plugins/marketplace/{plugin_id}/releases`: published releases.
+#[brz_http_server::get("/api/plugins/marketplace/:plugin_id/releases")]
+async fn list_marketplace_plugin_releases(
+    #[inject(state)] state: &CatalogState,
+    #[auth] user: crate::auth::SessionUser,
+    plugin_id: i64,
+    #[header("x-request-id")] request_id: Option<&str>,
+) -> Result<HttpResponse<ReleaseListResponse>, FastApiError> {
+    let releases = detail::list_releases(
+        &state.mysql,
+        state.redis.as_ref(),
+        &state.entity_resolvers,
+        i64::from(user.id),
+        plugin_id,
+    )
+    .await
+    .map_err(detail_error)?;
+    attach_request_id(HttpResponse::new(releases), request_id)
+}
+
+/// Echo the gateway's request id on a successful reply.
+fn attach_request_id<T>(
+    reply: HttpResponse<T>,
+    request_id: Option<&str>,
+) -> Result<HttpResponse<T>, FastApiError> {
+    match request_id {
+        Some(request_id) => reply.header("x-request-id", request_id).map_err(|error| {
+            FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        }),
+        None => Ok(reply),
+    }
+}
+
+/// Map a detail service failure to the source's 404 detail or the
+/// application's unhandled-exception 500.
+fn detail_error(error: DetailError) -> FastApiError {
+    match error {
+        DetailError::NotFound(detail) => FastApiError::detail(StatusCode::NOT_FOUND, detail),
+        DetailError::Database(error) => {
+            tracing::error!(%error, "marketplace detail query failed");
+            FastApiError::unhandled()
         }
     }
 }

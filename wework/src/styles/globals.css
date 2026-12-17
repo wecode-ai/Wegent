@@ -39,6 +39,35 @@
   :where(html[data-input-modality='pointer']) :where(input, textarea, select):focus-visible {
     outline-style: none;
   }
+
+  /* Interactive desktop controls should not highlight as selectable prose on click or drag. */
+  button,
+  select,
+  summary,
+  [role='tab'],
+  [role='tablist'],
+  [role='menu'],
+  [role='menubar'],
+  [role='menuitem'],
+  [role='menuitemcheckbox'],
+  [role='menuitemradio'],
+  [role='listbox'],
+  [role='option'],
+  [role='toolbar'],
+  [role='switch'],
+  [role='checkbox'],
+  [role='radio'],
+  [role='separator'],
+  .collaboration-platform-sidebar {
+    user-select: none;
+  }
+
+  /* Keep editable fields selectable even when nested inside non-selectable chrome. */
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']) {
+    user-select: text;
+  }
 }
 
 /* DSH's theme still colors the outline on editable controls during pointer input. */
@@ -79,7 +108,8 @@ input.content-find-input:focus-visible {
 /* Native drag regions intercept clicks even beneath renderer overlays. */
 body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
 body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
+body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
+body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   -webkit-app-region: no-drag;
 }
 
@@ -179,6 +209,8 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --color-reasoning-ultra-start: 37 99 235;
   --color-reasoning-ultra-end: 168 85 247;
   --color-reasoning-ultra-text: 147 51 234;
+  --color-reasoning-persistent-fill: 83 45 141;
+  --color-reasoning-persistent: var(--color-reasoning-persistent-fill);
   --color-reasoning-contrast: 255 255 255;
   --plugin-source-official-bg: 226 230 235;
   --plugin-source-official-fg: 47 52 59;
@@ -661,6 +693,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --color-reasoning-ultra-start: 59 130 246;
   --color-reasoning-ultra-end: 192 132 252;
   --color-reasoning-ultra-text: 192 132 252;
+  --color-reasoning-persistent: 190 149 250;
   --color-reasoning-contrast: 255 255 255;
   --plugin-source-official-bg: 247 247 248;
   --plugin-source-official-fg: 24 24 24;

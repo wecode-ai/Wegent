@@ -2,6 +2,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   AtSign,
+  Bot,
   Check,
   ChevronDown,
   CircleCheck,
@@ -35,7 +36,7 @@ import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { IssueCommentComposer } from './IssueActivityPresentation'
 import { IssueCommentActionPicker } from './IssueCommentActionPicker'
-import { issueAssignmentOptions } from './issueAssignmentShortcuts'
+import { isAgentAssignee, issueAssignmentOptions } from './issueAssignmentShortcuts'
 import type { CommentIssueActions } from './issueCommentActions'
 import type { IssueMentionOption } from './issueCommentMentions'
 import { useCommentAssignment, type CommentAssignment } from './useCommentAssignment'
@@ -181,6 +182,9 @@ export function IssueMainCommentComposer({
   const modeLabel = translate(
     transfer.mode === 'child' ? 'todo.create_child_issue' : 'todo.assign_current_issue'
   )
+  const modeShortLabel = translate(
+    transfer.mode === 'child' ? 'todo.comment_mode_child_short' : 'todo.comment_mode_current_short'
+  )
   const ModeIcon = transfer.mode === 'child' ? GitBranch : ListTodo
   const hasSendOptions = Boolean(issueActions?.canToggle && !issueActions.closed)
   const modeControl = assignment?.createChild ? (
@@ -206,7 +210,8 @@ export function IssueMainCommentComposer({
           appearance="composer"
           className="task-detail-comment-mode max-w-full"
         >
-          <ModeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <ModeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="task-detail-comment-mode-label truncate text-xs">{modeShortLabel}</span>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="current" disabled={assignment.canAssignCurrent === false}>
@@ -219,6 +224,10 @@ export function IssueMainCommentComposer({
       </SelectRoot>
     </span>
   ) : null
+  const assigneeTarget =
+    selectedShortcut?.target ||
+    transfer.target ||
+    (transfer.mode === 'current' ? assignment?.currentTarget : undefined)
   const pendingControls = (
     <>
       {assignment ? (
@@ -227,10 +236,19 @@ export function IssueMainCommentComposer({
           {issueActions ? (
             <IssueCommentActionPicker
               testId={`${testIds.form}-assignee`}
-              icon={assignment.createChild ? UserRound : GitBranch}
+              icon={isAgentAssignee(assigneeTarget) ? Bot : UserRound}
               label={translate('todo.comment_assign_action')}
+              valuePrefix={
+                transfer.mode === 'child' && !transfer.target
+                  ? undefined
+                  : translate('todo.comment_assign_prefix')
+              }
               placeholder={translate('todo.comment_assign_placeholder')}
-              currentLabel={transfer.mode === 'current' ? assignment.currentAssignee : undefined}
+              currentLabel={
+                transfer.mode === 'current'
+                  ? assignment.currentAssignee
+                  : translate('todo.unassigned')
+              }
               unavailableLabel={transfer.invalidTarget ? reselectLabel : undefined}
               value={transfer.target}
               options={assigneeOptions}
@@ -290,6 +308,7 @@ export function IssueMainCommentComposer({
           testId={`${testIds.form}-move`}
           icon={ArrowRightLeft}
           label={translate('todo.comment_move_to')}
+          valuePrefix={translate('todo.comment_move_prefix')}
           placeholder={translate('todo.comment_move_placeholder')}
           value={transfer.moveTarget}
           options={[
@@ -398,7 +417,11 @@ export function IssueMainCommentComposer({
             onSubmit={nextValue => submit(nextValue ?? value)}
             canSend={canSend}
             disabled={blocked}
-            placeholder={labels.placeholder}
+            placeholder={
+              transfer.mode === 'child'
+                ? translate('todo.child_issue_title_placeholder')
+                : labels.placeholder
+            }
             testId={testIds.input}
             translate={translate}
             className="task-detail-comment-editor"

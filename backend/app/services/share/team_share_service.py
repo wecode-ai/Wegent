@@ -9,10 +9,12 @@ Provides Team-specific implementation of the UnifiedShareService.
 """
 
 import logging
-from typing import List, Optional, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session
 
 from app.core.config import settings
 from app.models.kind import Kind
@@ -31,6 +33,10 @@ from shared.telemetry.decorators import trace_sync
 
 logger = logging.getLogger(__name__)
 
+_execution_team: ContextVar[tuple[Session, int, Kind | None] | None] = ContextVar(
+    "execution_team", default=None
+)
+
 
 class TeamShareService(UnifiedShareService):
     """
@@ -42,6 +48,19 @@ class TeamShareService(UnifiedShareService):
     def __init__(self) -> None:
         super().__init__(ResourceType.TEAM)
 
+    @contextmanager
+    def execution_team_lookup(
+        self, db: Session, resource_id: int
+    ) -> Iterator[Kind | None]:
+        """Share the active row across one execution's independent permission checks."""
+        # A previous turn may still hold this Team with an obsolete owner.
+        team = self._active_team_query(db, resource_id).populate_existing().first()
+        token = _execution_team.set((db, resource_id, team))
+        try:
+            yield team
+        finally:
+            _execution_team.reset(token)
+
     def _get_resource(
         self, db: Session, resource_id: int, user_id: int, *, for_use: bool = False
     ) -> Optional[Kind]:
@@ -51,16 +70,7 @@ class TeamShareService(UnifiedShareService):
         Configuration reads require ownership or Reporter access. Execution also
         permits approved group guests without granting configuration access.
         """
-        # First try to find team owned by user
-        team = (
-            db.query(Kind)
-            .filter(
-                Kind.id == resource_id,
-                Kind.kind == "Team",
-                Kind.is_active.is_(True),
-            )
-            .first()
-        )
+        team = self._get_active_team(db, resource_id)
 
         if team and (team.user_id == user_id or team.user_id == 0):
             return team
@@ -120,16 +130,18 @@ class TeamShareService(UnifiedShareService):
         """Return the string value for a role enum or role string."""
         return role.value if hasattr(role, "value") else str(role)
 
-    def _get_active_team(self, db: Session, resource_id: int) -> Optional[Kind]:
-        return (
-            db.query(Kind)
-            .filter(
-                Kind.id == resource_id,
-                Kind.kind == "Team",
-                Kind.is_active.is_(True),
-            )
-            .first()
+    def _active_team_query(self, db: Session, resource_id: int) -> Query[Kind]:
+        return db.query(Kind).filter(
+            Kind.id == resource_id,
+            Kind.kind == "Team",
+            Kind.is_active.is_(True),
         )
+
+    def _get_active_team(self, db: Session, resource_id: int) -> Optional[Kind]:
+        current = _execution_team.get()
+        if current is not None and current[0] is db and current[1] == resource_id:
+            return current[2]
+        return self._active_team_query(db, resource_id).first()
 
     def _ensure_can_manage_members(
         self,

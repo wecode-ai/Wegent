@@ -385,6 +385,10 @@ class LoopItemResponse(BaseModel):
         return value
 
 
+class LoopItemReadResponse(LoopItemResponse):
+    notifications_marked_read: int
+
+
 class IssueDetailParticipant(BaseModel):
     user_id: int
     user_name: str | None
@@ -802,6 +806,9 @@ class DeliveryAssetAccessResponse(BaseModel):
 
 class DeliveryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+    has_notes: bool | None = None
+    message_count: int | None = None
 
     id: str
     title: str = ""

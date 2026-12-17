@@ -26,6 +26,7 @@ import {
   normalizeAppearanceThemeSnapshot,
   type AppearanceThemeSnapshot,
 } from '../../electron/src/host/appearance-theme-contract'
+import { isRetiredWorkspaceTabRoute } from '../../electron/src/host/fixed-workspace-window-restore'
 export type { AppearanceThemeSnapshot } from '../../electron/src/host/appearance-theme-contract'
 export { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
 export const CONTEXT_COMPACTION_THRESHOLD_MIN = 1
@@ -55,6 +56,7 @@ export interface AppPreferences {
   experimentalFeaturesEnabled: boolean
   collaborationExperienceEnabled: boolean
   localCodexSubscriptionEnabled: boolean
+  persistentModeEnabled: boolean
   telemetryConsentAsked: boolean
   telemetryConsentRevision: number
   detailedTelemetryEnabled: boolean
@@ -144,6 +146,7 @@ export interface AppPreferencesPatch {
   experimentalFeaturesEnabled?: boolean
   collaborationExperienceEnabled?: boolean
   localCodexSubscriptionEnabled?: boolean
+  persistentModeEnabled?: boolean
   telemetryConsentAsked?: boolean
   detailedTelemetryEnabled?: boolean
   detailedTelemetryDestination?: { host: string; projectKey: string } | null
@@ -198,6 +201,7 @@ export const defaultAppPreferences: AppPreferences = {
   experimentalFeaturesEnabled: false,
   collaborationExperienceEnabled: false,
   localCodexSubscriptionEnabled: true,
+  persistentModeEnabled: false,
   telemetryConsentAsked: false,
   telemetryConsentRevision: 0,
   detailedTelemetryEnabled: false,
@@ -268,6 +272,7 @@ function normalizeFixedWorkspaceTabs(value: unknown): FixedWorkspaceTabPreferenc
       !id ||
       ids.has(id) ||
       !kind ||
+      isRetiredWorkspaceTabRoute(contentRoute) ||
       (kind === 'smart_app' && !installationId) ||
       (kind === 'auxiliary' && !contentRoute)
     ) {
@@ -365,6 +370,7 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
         ? record.experimentalFeaturesEnabled
         : defaultAppPreferences.experimentalFeaturesEnabled,
     collaborationExperienceEnabled: record.collaborationExperienceEnabled === true,
+    persistentModeEnabled: record.persistentModeEnabled === true,
     localCodexSubscriptionEnabled:
       typeof record.localCodexSubscriptionEnabled === 'boolean'
         ? record.localCodexSubscriptionEnabled

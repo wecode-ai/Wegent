@@ -24,7 +24,7 @@ impl RuntimeWorkRpcHandler {
                 {
                     return None;
                 }
-                unique_pending_call(&active.items, params)
+                unique_pending_call(active.items.values(), params)
             });
         let Some(meta) = message["params"]["_meta"].as_object_mut() else {
             return;
@@ -39,12 +39,15 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-fn unique_pending_call(items: &[Value], params: &Value) -> Option<(String, String)> {
+fn unique_pending_call<'a>(
+    items: impl Iterator<Item = &'a Value>,
+    params: &Value,
+) -> Option<(String, String)> {
     let server = params["serverName"]
         .as_str()
         .filter(|value| !value.is_empty())?;
     let arguments = params["_meta"]["tool_params"].as_object()?;
-    let mut matches = items.iter().filter(|item| {
+    let mut matches = items.filter(|item| {
         item["type"] == "mcpToolCall"
             && item["status"] == "inProgress"
             && item["lifecycleCompleted"] != true

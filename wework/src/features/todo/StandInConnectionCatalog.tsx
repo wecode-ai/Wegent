@@ -1,3 +1,4 @@
+import type { PluginConnectorAuthState } from '@/api/local/localConnectorAuth'
 import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor } from '@/api/standIn'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -19,8 +20,11 @@ import {
 import { useState, type ReactNode } from 'react'
 import { EMAIL_PROVIDER } from './StandInEmailConnections'
 import { GIT_CONNECTION_PREFIX } from './StandInGitConnections'
-import { hasAllDingTalkMessages } from './sourceConnectionsModel'
-import { hasConnectionDraft } from './standInConnectionSettingsModel'
+import { hasAllDingTalkMessages, isManagedCloudAuthInProgress } from './sourceConnectionsModel'
+import {
+  hasConnectionDraft,
+  type PendingConnectionOperation,
+} from './standInConnectionSettingsModel'
 import {
   effectiveProjectSource,
   findStandInProject,
@@ -32,6 +36,9 @@ export function StandInConnectionCatalog({
   savedConfiguration,
   projects,
   providers,
+  pendingOperations,
+  isRemoteDevice = false,
+  managedAuthStateFor,
   loading,
   disabled,
   scheduling,
@@ -42,6 +49,9 @@ export function StandInConnectionCatalog({
   savedConfiguration?: Pick<StandInRole, 'connections' | 'collaboration'>
   projects: CollaborationProject[]
   providers: ConnectionProviderDescriptor[]
+  pendingOperations?: ReadonlyMap<string, PendingConnectionOperation>
+  isRemoteDevice?: boolean
+  managedAuthStateFor?(provider: ConnectionProviderDescriptor): PluginConnectorAuthState | null
   loading: boolean
   disabled: boolean
   scheduling: boolean
@@ -162,23 +172,40 @@ export function StandInConnectionCatalog({
       })
       const prefix = isDingTalk ? 'dingtalk' : id
       const availability = provider?.availability.status
+      const pendingOperation = pendingOperations?.get(id)
+      const managedState =
+        isRemoteDevice && provider && availability === 'auth_required'
+          ? (managedAuthStateFor?.(provider) ?? null)
+          : null
       const ready = availability === 'ready'
       const status =
-        loading && !provider
-          ? t('standIn.loading')
-          : availability === 'auth_required'
-            ? t('standIn.workspace.connection_needs_auth')
-            : ready
-              ? t(
-                  !configured
-                    ? 'standIn.workspace.connection_not_configured'
-                    : 'standIn.workspace.connection_configured'
-                )
-              : provider?.availability.code
-                ? getStandInErrorMessage({ code: provider.availability.code })
-                : t('standIn.workspace.connection_status_' + availability, {
-                    defaultValue: t('standIn.workspace.connection_unavailable'),
-                  })
+        pendingOperation === 'installing'
+          ? t('standIn.workspace.installing_dependencies')
+          : pendingOperation === 'enabling'
+            ? t('standIn.workspace.enabling_plugin')
+            : loading && !provider
+              ? t('standIn.loading')
+              : availability === 'auth_required'
+                ? isRemoteDevice
+                  ? managedState === 'local_only'
+                    ? t('workbench.plugins_auth_local_only')
+                    : managedState === 'disabled'
+                      ? t('standIn.workspace.connection_cloud_auth_disabled')
+                      : isManagedCloudAuthInProgress(managedState)
+                        ? t(`workbench.plugins_auth_${managedState}`)
+                        : t('standIn.workspace.connection_needs_cloud_auth')
+                  : t('standIn.workspace.connection_needs_auth')
+                : ready
+                  ? t(
+                      !configured
+                        ? 'standIn.workspace.connection_not_configured'
+                        : 'standIn.workspace.connection_configured'
+                    )
+                  : provider?.availability.code
+                    ? getStandInErrorMessage({ code: provider.availability.code })
+                    : t('standIn.workspace.connection_status_' + availability, {
+                        defaultValue: t('standIn.workspace.connection_unavailable'),
+                      })
       return {
         id,
         testId: `stand-in-add-${prefix}-connection`,
@@ -198,7 +225,7 @@ export function StandInConnectionCatalog({
         configured,
         pending: hasConnectionDraft(role, savedConfiguration, id),
         active: configured && ready,
-        quietStatus: ready,
+        quietStatus: !pendingOperation && ready,
         summary: configured ? (
           <>
             {summarySources.map((row, index) => (

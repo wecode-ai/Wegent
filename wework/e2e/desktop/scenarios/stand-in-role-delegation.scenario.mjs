@@ -37,6 +37,7 @@ import {
   delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
+  modelMessageText,
   readRequestBody,
   requestContainsToolOutput,
   responseCompleted,
@@ -146,7 +147,7 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
   })
   const ownerFollowup = createOwnerFollowupStory({ reply, tool })
-  const multiRepo = createMultiRepoDelegationStory({ reply, tool })
+  const multiRepo = createMultiRepoDelegationStory({ reply, tool, modelResponseTimeoutMs })
 
   function delegate(body, index) {
     const role = roles[index]
@@ -222,9 +223,8 @@ export function createDesktopScenario({
       ) {
         return false
       }
-      const latest = JSON.stringify(
-        (body.input ?? []).filter(item => item.role === 'user').at(-1) ?? ''
-      )
+      const latestUser = (body.input ?? []).findLast(item => item.role === 'user')
+      const latest = JSON.stringify(latestUser ?? '')
       if (browserChecks.handleModel(body, latest, response)) return true
       if (latest.includes(READ_ONLY_FOLLOW_UP)) {
         const result = accountCommandResult(body.input, READ_ONLY_WRITE_CALL)
@@ -321,7 +321,7 @@ export function createDesktopScenario({
       }
       if (rework.handleRequest(body, response, latest)) return true
       if (ownerFollowup.handleRequest(body, response, latest, url.origin)) return true
-      if (multiRepo.handleRequest(body, response, latest)) return true
+      if (multiRepo.handleRequest(body, response, modelMessageText(latestUser))) return true
       for (const [index, item] of RETRY_WORK.entries()) {
         if (!latest.includes(item.message)) continue
         retryRuns[index] += 1
@@ -775,8 +775,20 @@ export function createDesktopScenario({
         await captureScreenshot(control, '05a-completed-delegation-out-of-details.png')
         await control.command('press', POPOVER, { key: 'Escape' })
         await control.command('waitFor', POPOVER, { visible: false })
+        const [chatBeforeDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
         await control.command('clickWhenEnabled', PANEL_TOGGLE)
-        await control.command('waitFor', PANEL, { text: '已完成 3/3', visible: true })
+        await control.command('waitFor', `${PANEL}[role="dialog"]`, {
+          text: '已完成 3/3',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        const [chatWithDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
+        assert.ok(chatBeforeDelegation?.width > 0, 'The assistant conversation is visible')
+        assert.equal(
+          chatWithDelegation?.width,
+          chatBeforeDelegation.width,
+          'The delegation popover must not resize the assistant conversation'
+        )
         await control.command('waitFor', `${PANEL} [data-testid="stand-in-sidebar-task"]`, {
           text: ORDINARY_TASK,
           visible: true,
@@ -797,8 +809,8 @@ export function createDesktopScenario({
             visible: true,
           }
         )
-        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png', ROOT)
-        await control.command('clickWhenEnabled', PANEL_TOGGLE)
+        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png')
+        await control.command('press', PANEL, { key: 'Escape' })
         await control.command('waitFor', PANEL, { visible: false })
         assert.equal(reported.size, 2)
         for (const [index, role] of roles.entries()) {
@@ -953,7 +965,7 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           }
         )
-        await captureScreenshot(control, '15-open-earlier-delegation.png', ROOT)
+        await captureScreenshot(control, '15-open-earlier-delegation.png')
         await control.command(
           'clickElementWithText',
           `${PANEL} [data-testid="stand-in-sidebar-task"]`,
@@ -1031,7 +1043,15 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
           visible: false,
         })
-        await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
+        await ownerFollowup.verify({
+          control,
+          rpc,
+          send,
+          waitForReply,
+          userId: USER,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
         await grantMultiRepoRoleWritePermission(
           cloud,
           assistantOwnerToken,

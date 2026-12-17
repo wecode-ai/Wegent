@@ -8,6 +8,8 @@ import { runChecked } from '../modules/shared.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
+  importLegacyCollaborationProject,
+  openPersonalProjectCreation,
   inCollaborationSidebar,
   revealCollaborationSidebarElement,
   configureFirstProjectExecutionEnvironment,
@@ -137,7 +139,7 @@ async function createTask(control, label, timeoutMs, executionMode = 'current_wo
 async function addAgent(control, timeoutMs) {
   await selectCollaborationProjectView(control, CONTENT, 'manage')
 
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(control, scoped('[data-testid="project-agent-add"]'), timeoutMs)
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
     value: MARKER,
@@ -212,10 +214,23 @@ export function createDesktopScenario({
           path: workspacePath,
         }),
       })
+      await importLegacyCollaborationProject(control, KEY, 'Worktree policy E2E', workspacePath)
       await ensureExperimentalFeaturesEnabled(control)
       await reloadMainWindow(control, 'The worktree policy renderer did not reconnect')
       await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await openPersonalProjectCreation(control, CONTENT)
+      const dialog = '[data-testid="collaboration-project-create-dialog"]'
+      await control.command(
+        'waitFor',
+        dialog + ' [data-testid="collaboration-project-workspace-select"]',
+        { visible: true, timeoutMs: 5000 }
+      )
+      await control.command(
+        'click',
+        dialog + ' [data-testid="collaboration-project-create-cancel"]'
+      )
+      await control.command('waitFor', dialog, { visible: false, timeoutMs: 5000 })
       await revealCollaborationSidebarElement(
         control,
         inCollaborationSidebar(`[data-testid="collaboration-workspace-project-${PROJECT_ID}"]`)

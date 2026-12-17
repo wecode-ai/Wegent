@@ -9,6 +9,8 @@ export type ComposerReferenceKind =
   | "agent"
   | "group"
   | "issue"
+  | "device"
+  | "project"
   | "conversation";
 
 const referenceSchemes: [string, ComposerReferenceKind][] = [
@@ -21,6 +23,8 @@ const referenceSchemes: [string, ComposerReferenceKind][] = [
   ["wework-agent://", "agent"],
   ["wework-group://", "group"],
   ["wework-issue://", "issue"],
+  ["wework-device://", "device"],
+  ["wework-project://", "project"],
   ["wework-conversation://", "conversation"],
 ];
 
@@ -53,7 +57,10 @@ export interface ComposerReference {
   end: number;
 }
 
-export function parseComposerReferences(value: string): ComposerReference[] {
+export function parseComposerReferences(
+  value: string,
+  acceptHref?: (href: string) => boolean,
+): ComposerReference[] {
   const references: ComposerReference[] = [];
   for (
     let start = value.indexOf("[");
@@ -89,13 +96,16 @@ export function parseComposerReferences(value: string): ComposerReference[] {
       start = end;
       continue;
     }
-    references.push({
-      label: unescapeMarkdownReference(value.slice(start + 1, labelEnd)),
-      href: unescapeReferenceDestination(value.slice(labelEnd + 2, end)),
-      reference: value.slice(start, end + 1),
-      start,
-      end: end + 1,
-    });
+    const href = value.slice(labelEnd + 2, end);
+    if (!acceptHref || acceptHref(href)) {
+      references.push({
+        label: unescapeMarkdownReference(value.slice(start + 1, labelEnd)),
+        href: unescapeReferenceDestination(href),
+        reference: value.slice(start, end + 1),
+        start,
+        end: end + 1,
+      });
+    }
     start = end;
   }
   return references;

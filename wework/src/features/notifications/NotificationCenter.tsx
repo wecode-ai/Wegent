@@ -10,6 +10,7 @@ import type {
 } from '@/api/notifications'
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import { RefreshButton } from '@/components/common/RefreshButton'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -20,15 +21,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import {
-  ArrowLeft,
-  Bell,
-  CheckCircle2,
-  ChevronRight,
-  RefreshCw,
-  Settings2,
-  UsersRound,
-} from 'lucide-react'
+import { ArrowLeft, Bell, CheckCircle2, ChevronRight, Settings2, UsersRound } from 'lucide-react'
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { requestIssueDispatch } from './issueDispatch'
 import { createNotificationCenterFeed } from './notificationCenterFeed'
@@ -43,7 +36,10 @@ import {
 import type { IssueDispatchPersonalTaskAction } from './NotificationTaskSourceContext'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import { formatNotificationTime } from './notificationTime'
-import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import {
+  PendingInteractionCountContext,
+  useRuntimeInteractions,
+} from './RuntimeInteractionsContext'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
 import { StandInNotificationProcessing } from './StandInNotificationProcessing'
@@ -220,6 +216,40 @@ function markInboxRead(inbox: WeworkInbox | null): WeworkInbox | null {
   }
 }
 
+const notificationHeaderAction =
+  'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7'
+const notificationCategoryAction =
+  'flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus'
+
+function PendingInteractionsEntry({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation('common')
+  const interactions = useRuntimeInteractions()
+  if (!interactions) return null
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="wework-notifications-pending"
+      onClick={() => {
+        onClose()
+        interactions.open()
+      }}
+      className={notificationCategoryAction}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{t('interactions.title')}</span>
+        <span className="mt-0.5 block truncate text-xs text-text-secondary">
+          {interactions.pending[0]?.question || t('interactions.empty')}
+        </span>
+      </span>
+      <span data-testid="notification-pending-count" className="text-sm text-text-secondary">
+        {interactions.pending.length}
+      </span>
+      <ChevronRight className="h-4 w-4" />
+    </ControlButton>
+  )
+}
+
 function ConnectedNotificationCenter({
   baseUrl,
   token,
@@ -231,7 +261,7 @@ function ConnectedNotificationCenter({
 }) {
   const { t } = useTranslation('common')
   const taskSource = useNotificationTaskSource()
-  const interactions = useRuntimeInteractions()
+  const pendingInteractionCount = useContext(PendingInteractionCountContext)
   const api = useMemo(
     () =>
       baseUrl && token
@@ -285,7 +315,11 @@ function ConnectedNotificationCenter({
   useDOMEvent('window', 'focus', () => {
     if (!anchor) void refresh()
   })
-  useDOMEvent('window', 'wework-notifications-changed', () => {
+  useDOMEvent('window', 'wework-notifications-changed', event => {
+    if (event instanceof CustomEvent && event.detail?.notificationsMarkedRead === 0) {
+      void feed.reloadAfterIssueRead(event.detail.issueId)
+      return
+    }
     void reload()
   })
   useDOMEvent('window', OPEN_NOTIFICATION_SETTINGS_EVENT, openSettings)
@@ -296,7 +330,8 @@ function ConnectedNotificationCenter({
     accountKey,
     preferences.stand_in.in_app,
     preferences.stand_in.system === true,
-    userId
+    userId,
+    Boolean(anchor)
   )
   const [summary] = useState(createNotificationCenterSummary)
   const subscribeSummary = useCallback(
@@ -565,8 +600,8 @@ function ConnectedNotificationCenter({
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })
-              : interactions?.pending.length
-                ? t('interactions.title_with_count', { count: interactions.pending.length })
+              : pendingInteractionCount
+                ? t('interactions.title_with_count', { count: pendingInteractionCount })
                 : t('notifications.title')
           }
           aria-haspopup="dialog"
@@ -585,7 +620,7 @@ function ConnectedNotificationCenter({
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           )}
-          {unreadCount === 0 && Boolean(interactions?.pending.length) && (
+          {unreadCount === 0 && pendingInteractionCount > 0 && (
             <span
               data-testid="wework-notifications-pending-indicator"
               className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-text-primary"
@@ -605,13 +640,13 @@ function ConnectedNotificationCenter({
           onClose={close}
           wide
           header={
-            <div className="flex h-12 items-center gap-2 border-b border-border/60 px-2 md:px-3">
+            <div className="flex h-12 items-center gap-1 border-b border-border/60 px-2 md:pl-4">
               {(category || settingsOpen) && (
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-back"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
+                  className={notificationHeaderAction}
                   aria-label={t('notifications.back')}
                   onClick={() => {
                     setCategory(null)
@@ -640,7 +675,7 @@ function ConnectedNotificationCenter({
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-read-all"
-                  className="min-h-11 text-xs text-text-secondary hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:min-h-0"
+                  className="min-h-11 shrink-0 rounded-lg px-2 text-xs text-text-secondary enabled:hover:bg-muted enabled:hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:min-h-7"
                   disabled={busy || unreadCount === 0}
                   onClick={readAll}
                 >
@@ -648,24 +683,20 @@ function ConnectedNotificationCenter({
                 </ControlButton>
               )}
               {!settingsOpen && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="wework-notifications-refresh"
-                  aria-label={t('notifications.refresh')}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
+                <RefreshButton
+                  testId="wework-notifications-refresh"
+                  label={t('notifications.refresh')}
+                  className={notificationHeaderAction}
                   disabled={busy || !api}
-                  onClick={() => void reload()}
-                >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                </ControlButton>
+                  onRefresh={reload}
+                />
               )}
               {!category && !settingsOpen && (
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-settings"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
+                  className={notificationHeaderAction}
                   aria-label={t('notifications.settings')}
                   onClick={openSettings}
                 >
@@ -701,33 +732,8 @@ function ConnectedNotificationCenter({
               />
             </>
           ) : !category ? (
-            <div data-testid="wework-notifications-categories">
-              {interactions && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="wework-notifications-pending"
-                  onClick={() => {
-                    close()
-                    interactions.open()
-                  }}
-                  className="flex min-h-11 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{t('interactions.title')}</span>
-                    <span className="mt-0.5 block truncate text-xs text-text-secondary">
-                      {interactions.pending[0]?.question || t('interactions.empty')}
-                    </span>
-                  </span>
-                  <span
-                    data-testid="notification-pending-count"
-                    className="text-sm text-text-secondary"
-                  >
-                    {interactions.pending.length}
-                  </span>
-                  <ChevronRight className="h-4 w-4" />
-                </ControlButton>
-              )}
+            <div data-testid="wework-notifications-categories" className="space-y-0.5 p-1.5">
+              <PendingInteractionsEntry onClose={close} />
               {categoryRows.map(row => {
                 const Icon = row.icon
                 return (
@@ -736,7 +742,7 @@ function ConnectedNotificationCenter({
                     key={row.id}
                     type="button"
                     data-testid={'wework-notifications-category-' + row.id}
-                    className="flex min-h-11 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                    className={notificationCategoryAction}
                     onClick={() => setCategory(row.id)}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">
@@ -767,7 +773,7 @@ function ConnectedNotificationCenter({
               })}
             </div>
           ) : category === 'tasks' ? (
-            <div data-testid="wework-notifications-task-list">
+            <div data-testid="wework-notifications-task-list" className="space-y-0.5 p-1.5">
               {sortedTasks.length === 0 && (
                 <p className="p-3 text-sm text-text-secondary">
                   {t('notifications.empty_category')}
@@ -788,7 +794,10 @@ function ConnectedNotificationCenter({
               ))}
             </div>
           ) : (
-            <div data-testid={'wework-notifications-' + category + '-list'}>
+            <div
+              data-testid={'wework-notifications-' + category + '-list'}
+              className="space-y-0.5 p-1.5"
+            >
               {api && !selectedCloudInbox && !error && (
                 <p role="status" className="p-3 text-sm text-text-secondary">
                   {t('notifications.loading')}
@@ -856,7 +865,7 @@ function ConnectedNotificationCenter({
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-more"
-                  className="w-full p-3 text-sm text-text-secondary hover:bg-muted"
+                  className="w-full rounded-lg p-3 text-sm text-text-secondary hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
                   disabled={busy}
                   onClick={() => loadMore(selectedCloudCategory)}
                 >

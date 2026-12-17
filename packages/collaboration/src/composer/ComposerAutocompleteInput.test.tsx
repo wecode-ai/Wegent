@@ -3,6 +3,8 @@ import { act, createRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComposerAutocompleteInput } from './ComposerAutocompleteInput'
+import { createComposerExecutionMentionCatalog } from './composerExecutionMentions'
+import { parseComposerReferences } from './composerReference'
 import type { ComposerAutocompleteInputProps } from './composerAutocompleteInputTypes'
 import type { ComposerInputHandle } from './composerInputTypes'
 import { createCollaborationTranslator } from '../i18n'
@@ -102,10 +104,13 @@ describe('shared autocomplete controller in a browser host', () => {
     }
   )
 
-  it('keeps native Escape inside a real autocomplete menu before the host can dismiss', async () => {
+  it.each([
+    ['$gmail', 'local-skill-autocomplete'],
+    ['/gmail', 'slash-command-menu'],
+  ])('keeps %s closed after native Escape without dismissing the host', async (draft, menu) => {
     await mount({ onListLocalSkills: listSkills })
-    await type('$gmail')
-    expect(element('local-skill-option-gmail')).not.toBeNull()
+    await type(draft)
+    expect(element(menu)).not.toBeNull()
     const listener = vi.fn()
     document.addEventListener('keydown', listener)
     try {
@@ -115,11 +120,17 @@ describe('shared autocomplete controller in a browser host', () => {
         bubbles: true,
         cancelable: true,
       })
-      act(() => element('editor').dispatchEvent(event))
-      expect(element('local-skill-autocomplete')).toBeNull()
+      await act(async () => {
+        element('editor').dispatchEvent(event)
+      })
+      expect(element(menu)).toBeNull()
       expect(event.defaultPrevented).toBe(true)
       expect(listener).not.toHaveBeenCalled()
-      expect(input.current!.getValue()).toBe('$gmail')
+      await act(async () => {
+        element('editor').dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }))
+      })
+      expect(element(menu)).toBeNull()
+      expect(input.current!.getValue()).toBe(draft)
     } finally {
       document.removeEventListener('keydown', listener)
     }
@@ -206,6 +217,108 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
     await click('conversation-reference-option-release-notes')
     expect(input.current?.getValue()).toContain(reference)
+  })
+  it('restores the parent query after browsing a device without changing the draft', async () => {
+    const local = {
+      id: 'mac',
+      name: 'MacBook',
+      status: 'online',
+      type: 'app',
+    } as const
+    const remote = {
+      id: 'cloud',
+      name: 'Cloud Dev',
+      status: 'online',
+      type: 'cloud',
+    } as const
+    const loadProjects = vi.fn(() => [
+      {
+        id: 'mac-wegent',
+        projectKey: 'mac/workspaces/wegent',
+        name: 'Wegent',
+        device: local,
+      },
+      {
+        id: 'cloud-wegent',
+        projectKey: 'cloud/workspaces/wegent',
+        name: 'Wegent',
+        device: remote,
+      },
+    ])
+    const getExecutionMentionCatalog = vi.fn(() =>
+      createComposerExecutionMentionCatalog([local, remote], loadProjects)
+    )
+    await mount({ getExecutionMentionCatalog })
+    await type('先检查')
+    expect(getExecutionMentionCatalog).not.toHaveBeenCalled()
+    await type('@')
+    const executionOptions = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-testid^="mention-execution-"]'),
+        option => option.dataset.testid
+      )
+    expect(executionOptions()).toEqual(['mention-execution-projects', 'mention-execution-devices'])
+    await type('先检查 @Cloud')
+    expect(executionOptions()).toEqual(['mention-execution-projects', 'mention-execution-devices'])
+    expect(getExecutionMentionCatalog).not.toHaveBeenCalled()
+    await click('mention-execution-devices')
+    expect(getExecutionMentionCatalog).toHaveBeenCalledOnce()
+    expect(loadProjects).not.toHaveBeenCalled()
+    await click('mention-execution-cloud')
+    expect(loadProjects).toHaveBeenCalledOnce()
+    expect(input.current?.getValue()).toBe('先检查 @')
+    expect(element('mention-execution-cloud-wegent')).not.toBeNull()
+    expect(element('mention-execution-mac-wegent')).toBeNull()
+    await act(async () =>
+      element('editor').dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    )
+    expect(input.current?.getValue()).toBe('先检查 @')
+    await click('mention-execution-back')
+    expect(input.current?.getValue()).toBe('先检查 @Cloud')
+    await click('mention-execution-devices')
+    await click('mention-execution-cloud')
+    await click('mention-execution-use-device')
+    const deviceChip = container.querySelector('[data-composer-reference-kind="device"]')
+    expect(deviceChip?.textContent).toBe('Cloud Dev')
+    expect(deviceChip?.getAttribute('contenteditable')).toBe('false')
+    expect(input.current?.getValue()).toBe(
+      `先检查 [$Cloud Dev](wework-device://${encodeURIComponent('{"deviceId":"cloud"}')}) `
+    )
+    expect(getExecutionMentionCatalog).toHaveBeenCalledOnce()
+
+    await type('@')
+    expect(getExecutionMentionCatalog).toHaveBeenCalledOnce()
+    await click('mention-execution-projects')
+    expect(getExecutionMentionCatalog).toHaveBeenCalledTimes(2)
+    await click('mention-execution-cloud-wegent')
+    const draft = input.current!.getValue()
+    const projectReference = parseComposerReferences(draft)[0]
+    expect(projectReference?.label).toBe('$Wegent · Cloud Dev')
+    expect(
+      JSON.parse(decodeURIComponent(projectReference.href.slice('wework-project://'.length)))
+    ).toEqual({ deviceId: 'cloud', projectKey: 'cloud/workspaces/wegent' })
+    expect(container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
+      'Wegent · Cloud Dev'
+    )
+
+    await act(async () => input.current!.setValue(draft.trimEnd()))
+    expect(container.querySelector('[data-composer-reference-kind="project"]')).not.toBeNull()
+    await act(async () =>
+      element('editor').dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Backspace',
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    )
+    expect(input.current!.getValue()).toBe('')
   })
   it('keeps restored plain-text mentions closed until the user edits the draft', async () => {
     const draft = '在指定的钉钉群里，有人 @我时根据已知信息简短回复。'
@@ -412,6 +525,34 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(accepted).not.toHaveBeenCalled()
     expect(input.current!.getValue()).toBe('')
   })
+  it('lets /goal pick a compatible persistent model without silently switching providers', async () => {
+    const selectedModel = { name: 'regular', type: 'user' as const }
+    const supported = {
+      name: 'astra',
+      type: 'runtime' as const,
+      config: { ui: { supportsPersistentMode: true, reasoningEfforts: ['low', 'high'] } },
+    }
+    const blocked = { ...supported, name: 'blocked', compatibilityDisabled: true }
+    const onSelectPersistentModel = vi.fn()
+    const onSetGoal = vi.fn()
+    await mount({
+      models: [selectedModel, supported, blocked],
+      selectedModel,
+      onSetGoal,
+      onSelectPersistentModel,
+    })
+    await type('/goal')
+    await click('slash-command-option-goal')
+    expect(onSetGoal).not.toHaveBeenCalled()
+    expect(onSelectPersistentModel).not.toHaveBeenCalled()
+    expect(element('slash-model-option-regular')).toBeNull()
+    expect(element('slash-model-option-blocked')).toBeNull()
+    await click('slash-model-option-astra')
+    expect(onSelectPersistentModel).toHaveBeenCalledWith(supported)
+    expect(element('slash-model-menu')).toBeNull()
+    expect(input.current!.getValue()).toBe('')
+  })
+
   it('opens the host model selector without rendering a second model menu', async () => {
     const onOpenModelSelector = vi.fn()
     await mount({ onOpenModelSelector })
@@ -533,6 +674,25 @@ describe('shared autocomplete controller in a browser host', () => {
     await click('slash-command-option-review')
     expect(execute).toHaveBeenCalledTimes(2)
     expect(container.textContent).not.toContain('Extension offline')
+  })
+  it('inserts a provider command as editable text without executing it', async () => {
+    const execute = vi.fn()
+    await mount({
+      contributedSlashCommands: [
+        {
+          id: 'native-review',
+          title: '/review',
+          testId: 'native-review',
+          Icon: Package,
+          insertText: '/review ',
+        },
+      ],
+      onExecuteCommand: execute,
+    })
+    await type('/rev')
+    await click('slash-command-option-native-review')
+    expect(input.current!.getValue()).toBe('/review ')
+    expect(execute).not.toHaveBeenCalled()
   })
   it('inserts a path returned by the addressed workspace search', async () => {
     const onPasteFiles = vi.fn()

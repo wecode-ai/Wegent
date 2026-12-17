@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictInt,
     ValidationError,
@@ -189,6 +190,9 @@ class RuntimeFeatures(BaseModel):
     connection_events: Optional[RuntimeProtocolFeatures] = Field(
         default=None, alias="connectionEvents"
     )
+    project_task_close: StrictBool | None = Field(
+        default=None, alias="projectTaskClose"
+    )
     remote_task_access: Optional[RuntimeRemoteTaskAccessFeatures] = Field(
         default=None, alias="remoteTaskAccess"
     )
@@ -200,6 +204,11 @@ class RuntimeFeatures(BaseModel):
             return RuntimeRemoteTaskAccessFeatures.model_validate(value)
         except ValidationError:
             return None
+
+    @field_validator("project_task_close", mode="before")
+    @classmethod
+    def normalize_project_task_close(cls, value: Any) -> bool | None:
+        return value if type(value) is bool else None
 
     @field_validator("plugin_sync", "connection_events", mode="before")
     @classmethod
@@ -230,6 +239,9 @@ class RuntimeFeatures(BaseModel):
         if self.connection_events is None:
             result.pop("connectionEvents", None)
             result.pop("connection_events", None)
+        if self.project_task_close is None:
+            result.pop("projectTaskClose", None)
+            result.pop("project_task_close", None)
         if self.remote_task_access is None:
             result.pop("remoteTaskAccess", None)
             result.pop("remote_task_access", None)
@@ -510,6 +522,9 @@ class PluginSyncMetadata(BaseModel):
 
 class DeviceCapabilitySyncResult(BaseModel):
     """Per-device capability sync result."""
+
+    # Only the server's owned Runtime route may bind a canonical receipt key.
+    _canonical_device_id: Optional[str] = PrivateAttr(default=None)
 
     scope: Optional[str] = None
     plugin_sync: Optional[PluginSyncMetadata] = None

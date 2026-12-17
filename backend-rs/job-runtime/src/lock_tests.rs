@@ -128,7 +128,7 @@ async fn execute(
     )
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn busy_lock_never_polls_business_effects() {
     let (record, locks, polled, _) = execute(true, false).await;
     assert_eq!(record.status, JobStatus::Succeeded);
@@ -137,7 +137,7 @@ async fn busy_lock_never_polls_business_effects() {
     assert_eq!(locks.releases.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lease_loss_drops_the_work_future_and_fails_the_job() {
     let (record, locks, polled, dropped) = execute(false, false).await;
     assert_eq!(record.status, JobStatus::Failed);
@@ -147,7 +147,7 @@ async fn lease_loss_drops_the_work_future_and_fails_the_job() {
     assert_eq!(locks.releases.load(Ordering::Relaxed), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn renewal_transport_failure_does_not_report_success() {
     let (record, _, polled, dropped) = execute(false, true).await;
     assert_eq!(record.status, JobStatus::Failed);

@@ -20,6 +20,10 @@ window.__ModuleLoader__.load({
         snapshot = { ...snapshot, ...patch }
         for (const listener of listeners) listener(snapshot)
       }
+      const readStatus = async method => {
+        const status = await backend.request(method, {})
+        return Number.isInteger(status?.pendingTurns) ? status : null
+      }
       const store = {
         getSnapshot: () => snapshot,
         subscribe(listener) {
@@ -57,7 +61,7 @@ window.__ModuleLoader__.load({
             ...(showPending ? { statusPending: true } : {}),
           })
           try {
-            const status = await backend.request('getStatus', {})
+            const status = await readStatus('getStatus')
             const enabled = status?.enabled === true
             service.configuration.update(CONFIGURATION_ID, { enabled })
             publish({ enabled, status, statusPending: false, statusRefreshing: false })
@@ -73,7 +77,7 @@ window.__ModuleLoader__.load({
           if (snapshot.statusRefreshing) return
           publish({ error: null, statusPending: true, statusRefreshing: true })
           try {
-            const status = await backend.request('flush', {})
+            const status = await readStatus('flush')
             publish({ status, statusPending: false, statusRefreshing: false })
           } catch (error) {
             publish({
@@ -131,6 +135,15 @@ window.__ModuleLoader__.load({
           page: 'connections',
           // Share state with the host renderer across the DSH React boundary.
           store,
+        })
+        ctx.wework.contributions.register(ctx, 'wework.route', {
+          id: 'portable-history',
+          path: '/portable-history',
+          module: 'plugins/wework-ui-portable-history.js',
+          restorePolicy: 'none',
+          telemetryFeature: 'unknown',
+          titleKey: 'workbench.portable_history_title',
+          title: '跨设备历史',
         })
       },
     }

@@ -17,6 +17,7 @@ use tokio::{
     sync::broadcast,
     time::{self, Duration, MissedTickBehavior},
 };
+use wegent_execution_contracts::ipc::RuntimeWorkHandler;
 
 use super::RUNTIME_EVENT_BUFFER_CAPACITY;
 
@@ -33,6 +34,7 @@ pub(crate) struct ExecutorEventHub {
     event_tx: broadcast::Sender<Value>,
     state: Arc<Mutex<EventJournal>>,
     started: Arc<AtomicBool>,
+    runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
 }
 
 pub(crate) struct ExecutorEventSubscription {
@@ -62,12 +64,21 @@ impl ExecutorEventHub {
             event_tx,
             state: Arc::new(Mutex::new(EventJournal::new())),
             started: Arc::new(AtomicBool::new(false)),
+            runtime_work_handler: None,
         }
     }
 
-    pub fn from_receiver(receiver: broadcast::Receiver<Value>) -> Self {
+    pub fn with_runtime_work_handler(mut self, handler: Arc<dyn RuntimeWorkHandler>) -> Self {
+        self.runtime_work_handler = Some(handler);
+        self
+    }
+
+    pub fn from_receiver(
+        receiver: broadcast::Receiver<Value>,
+        handler: Arc<dyn RuntimeWorkHandler>,
+    ) -> Self {
         let (raw_tx, _) = broadcast::channel(1);
-        let hub = Self::new(raw_tx);
+        let hub = Self::new(raw_tx).with_runtime_work_handler(handler);
         hub.start(receiver);
         hub
     }
@@ -224,6 +235,22 @@ impl ExecutorEventHub {
     }
 
     fn publish(&self, raw: Value) {
+        if let Some(handler) = &self.runtime_work_handler {
+            // This is the common entry to the live stream and the replay journal.
+            let payload = &raw["payload"];
+            let addresses = [
+                payload["taskId"].as_str(),
+                payload["task_id"].as_str(),
+                payload["threadId"].as_str(),
+                payload["thread_id"].as_str(),
+                payload["data"]["threadId"].as_str(),
+            ];
+            if addresses.iter().any(Option::is_some)
+                && !handler.runtime_event_addresses_are_public(&addresses)
+            {
+                return;
+            }
+        }
         let event = {
             let mut state = self
                 .state
@@ -511,6 +538,71 @@ mod tests {
     fn event_hub() -> ExecutorEventHub {
         let (raw_tx, _) = broadcast::channel(8);
         ExecutorEventHub::new(raw_tx)
+    }
+
+    struct PublicEventAddresses;
+
+    impl wegent_execution_contracts::ipc::RuntimeWorkHandler for PublicEventAddresses {
+        fn handle_runtime_rpc(
+            &self,
+            _payload: serde_json::Value,
+        ) -> wegent_execution_contracts::ipc::BoxFuture<
+            '_,
+            Result<serde_json::Value, wegent_execution_contracts::ipc::AppIpcError>,
+        > {
+            unreachable!("the event hub never dispatches RPC")
+        }
+
+        fn runtime_event_addresses_are_public(&self, addresses: &[Option<&str>]) -> bool {
+            addresses.iter().flatten().all(|id| {
+                !matches!(
+                    *id,
+                    "restored-task" | "restored-thread" | "ownership-unavailable"
+                )
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_task_events_never_enter_live_or_relay_replay() {
+        let hub = event_hub().with_runtime_work_handler(std::sync::Arc::new(PublicEventAddresses));
+        hub.ensure_started();
+        let mut live = hub.subscribe_from_now();
+        for payload in [
+            json!({"taskId":"restored-task", "data":"account transcript"}),
+            json!({"task_id":"restored-thread"}),
+            json!({"taskId":"public-task", "threadId":"restored-thread"}),
+            json!({"taskId":"public-task", "data":{"threadId":"restored-thread"}}),
+            json!({"taskId":"ownership-unavailable"}),
+        ] {
+            hub.raw_sender()
+                .send(json!({"event":"response.completed", "payload":payload}))
+                .unwrap();
+        }
+        hub.raw_sender()
+            .send(json!({"event":"runtime.work.changed", "payload":{"taskId":"public-task"}}))
+            .unwrap();
+        hub.raw_sender()
+            .send(json!({"event":"executor.ready", "payload":{}}))
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), live.receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(std::time::Duration::from_secs(2), live.receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first["payload"]["taskId"], "public-task");
+        assert_eq!(second["event"], "executor.ready");
+        assert_eq!(
+            hub.subscribe_for_relay(live.resume_after).replay,
+            vec![first.clone(), second.clone()]
+        );
+        assert_eq!(
+            hub.subscribe_after(live.resume_after).replay,
+            vec![first, second]
+        );
     }
 
     #[test]

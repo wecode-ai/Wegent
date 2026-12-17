@@ -36,6 +36,7 @@ import type {
   ProjectDeliveryFile,
   createDeliveryApi,
 } from '@/api/deliveries'
+import { readCloudProject } from '@/api/deliveries'
 import type { HttpClient } from '@/api/http'
 import type { createProjectAutomationApi } from '@/api/projectAutomations'
 import type { createProjectIncomingHookApi } from '@/api/projectIncomingHooks'
@@ -402,11 +403,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
         return (await deliveryApi.listCloudProjects()).items.map(toProject)
       },
       async get(projectId) {
-        const project = (await deliveryApi.listCloudProjects()).items.find(
-          candidate => String(candidate.id) === String(projectId)
-        )
-        if (!project) throw new Error(`Project ${projectId} was not found`)
-        return toProject(project)
+        return toProject(await deliveryApi.getCloudProject(projectId))
       },
       create(input) {
         return deliveryApi
@@ -444,6 +441,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
                 DeliveryApi['updateCloudProject']
               >[1]['provider_config'],
               board_config: input.boardConfig,
+              leader_agent_id: input.leaderAgentId,
               board_views: input.boardViews,
               tag_change: input.tagChange,
               card_display: input.cardDisplay,
@@ -782,6 +780,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
             agent_id: filters?.agentId,
             status: filters?.status,
             include_terminal: filters?.includeTerminal,
+            loop_item_id: filters?.issueId,
           })
         ).items.map(mapCollaborationExecutionDto)
       },
@@ -949,7 +948,7 @@ export function createWeworkSharedWorkspaceApi<
         )
       },
       get(projectId) {
-        return client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+        return readCloudProject(client, projectId)
       },
       async initializeExecutionEnvironment(projectId, input) {
         return toProject(

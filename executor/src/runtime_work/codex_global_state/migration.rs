@@ -55,12 +55,40 @@ fn valid_import_operation(record: &CodexGlobalStateOplogRecord) -> bool {
     }
 }
 
-fn project_state(mut query: ProjectStateQuery) -> Result<Map<String, Value>, String> {
+fn project_state(query: ProjectStateQuery) -> Result<Map<String, Value>, String> {
     if query.protocol_version != 1 {
         return Err("Unsupported project-state query version".into());
     }
+    project_legacy_state(query.state, &query.oplog)
+}
+
+pub(super) fn project_legacy_state(
+    mut state: Map<String, Value>,
+    oplog: &str,
+) -> Result<Map<String, Value>, String> {
+    state.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            SAVED_WORKSPACE_ROOTS_KEY
+                | WORKSPACE_ROOT_LABELS_KEY
+                | LOCAL_PROJECTS_KEY
+                | PROJECT_WRITABLE_ROOTS_KEY
+                | PROJECT_APPEARANCES_KEY
+                | PROJECT_ORDER_KEY
+                | ACTIVE_WORKSPACE_ROOTS_KEY
+                | ACTIVE_REMOTE_PROJECT_ID_KEY
+                | SELECTED_REMOTE_HOST_ID_KEY
+                | PINNED_PROJECT_IDS_KEY
+                | PINNED_THREAD_IDS_KEY
+                | SIDEBAR_PROJECT_THREAD_ORDERS_KEY
+                | THREAD_PROJECT_ASSIGNMENTS_KEY
+                | REMOTE_PROJECTS_KEY
+                | PROJECTLESS_THREAD_IDS_KEY
+                | THREAD_WORKSPACE_ROOT_HINTS_KEY
+        )
+    });
     let mut operations = Vec::new();
-    for (index, line) in query.oplog.lines().enumerate() {
+    for (index, line) in oplog.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
@@ -75,8 +103,8 @@ fn project_state(mut query: ProjectStateQuery) -> Result<Map<String, Value>, Str
             })?;
         operations.push(operation);
     }
-    apply_codex_global_state_ops(&mut query.state, &operations);
-    Ok(query.state)
+    apply_codex_global_state_ops(&mut state, &operations);
+    Ok(state)
 }
 
 // Pure stdin/stdout projection: never resolve a Home, start a runtime, or flush source files.

@@ -16,7 +16,7 @@ function fixture(questions: number, state: string, projects: number | null) {
   if (total != null) {
     const counter = document.createElement('span')
     counter.dataset.testid = counterId
-    counter.textContent = `（${total}）`
+    counter.textContent = String(total)
     tab.append(counter)
   }
   document.body.append(tab)
@@ -125,7 +125,7 @@ describe('pending tab E2E verifier contract', () => {
 
       expect(calls[0]).toContain(gate)
       expect(document.querySelector(`[data-testid="${counterId}"]`)?.textContent).toBe(
-        `（${questions + expectedProjects}）`
+        String(questions + expectedProjects)
       )
     }
   )
@@ -168,9 +168,9 @@ describe('pending tab E2E verifier contract', () => {
     await verifyPendingInteractionsTab(control, 1)
   })
 
-  it('does not accept bare digits instead of the real formatted badge', async () => {
+  it('rejects legacy parentheses in the numeric badge', async () => {
     fixture(1, 'known', 0)
-    document.querySelector(`[data-testid="${counterId}"]`)!.textContent = '1'
+    document.querySelector(`[data-testid="${counterId}"]`)!.textContent = '（1）'
     await expect(verifyPendingInteractionsTab(control, 1)).rejects.toThrow()
   })
 

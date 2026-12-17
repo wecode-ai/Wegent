@@ -29,6 +29,7 @@ import {
 
 export type SequenceEditorContext = Pick<
   ComposerTextareaProps,
+  | 'nativeEmptyCaret'
   | 'onOpenSkillFile'
   | 'workspaceTarget'
   | 'workspaceFileApi'
@@ -61,22 +62,26 @@ export function ComposerMessageSequenceEditor({
   onSave,
   onSubmit,
   valid,
+  hasUnsupportedMode = false,
   disabled = false,
   busy = false,
   editorContext,
   projectPhrases,
   allowFiles = false,
+  normalOnly = false,
 }: {
   id: string
   steps: ComposerMessageStep[]
   readStep: ReadSequenceStep
   getStepEditors: () => SequenceStepEditors | undefined
   valid: boolean
+  hasUnsupportedMode?: boolean
   editorContext?: SequenceEditorContext
   projectPhrases?: QuickPhrase[]
   busy?: boolean
   disabled?: boolean
   allowFiles?: boolean
+  normalOnly?: boolean
   onChange: (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => void
   onReturn: () => void
   onAdd: () => string
@@ -125,6 +130,7 @@ export function ComposerMessageSequenceEditor({
                 last={index === steps.length - 1}
                 disabled={disabled || busy}
                 allowFiles={allowFiles}
+                normalOnly={normalOnly}
                 editorContext={editorContext}
                 projectPhrases={projectPhrases}
                 onChange={onChange}
@@ -137,6 +143,11 @@ export function ComposerMessageSequenceEditor({
           </ol>
         </ComposerPredictionPendingContext.Provider>
       </ComposerPredictionContext.Provider>
+      {hasUnsupportedMode && (
+        <p role="status" className="px-1 text-sm text-text-secondary">
+          {t('workbench.message_sequence_normal_only')}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-1">
         <Button
           type="button"
@@ -166,7 +177,7 @@ export function ComposerMessageSequenceEditor({
           size="sm"
           className={composerActionDensity + ' ml-auto'}
           data-testid="sequence-submit"
-          disabled={!valid || disabled || busy}
+          disabled={!valid || disabled || busy || hasUnsupportedMode}
           onClick={onSubmit}
         >
           {t('workbench.message_sequence_submit')}
@@ -182,6 +193,7 @@ const SequenceStep = memo(function SequenceStep({
   last,
   disabled,
   allowFiles,
+  normalOnly,
   editorContext,
   projectPhrases,
   focusRequested,
@@ -195,6 +207,7 @@ const SequenceStep = memo(function SequenceStep({
   last: boolean
   disabled: boolean
   allowFiles: boolean
+  normalOnly: boolean
   editorContext?: SequenceEditorContext
   projectPhrases?: QuickPhrase[]
   onChange: (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => void
@@ -227,8 +240,12 @@ const SequenceStep = memo(function SequenceStep({
   })
   const stepModes = [
     { value: 'normal', label: t('workbench.quick_phrase_mode_normal', '普通') },
-    { value: 'plan', label: t('workbench.quick_phrase_mode_plan', '计划模式') },
-    { value: 'goal', label: 'Goal' },
+    {
+      value: 'plan',
+      label: t('workbench.quick_phrase_mode_plan', '计划模式'),
+      disabled: normalOnly,
+    },
+    { value: 'goal', label: 'Goal', disabled: normalOnly },
   ] as const
   const update = (patch: (current: ComposerMessageStep) => Partial<ComposerMessageStep>) =>
     onChange(steps => {
@@ -294,6 +311,7 @@ const SequenceStep = memo(function SequenceStep({
           density="dense"
           appearance="composer"
           disabled={disabled}
+          invalid={normalOnly && step.mode !== 'normal'}
           accessibleLabel={t('workbench.message_sequence_step_mode', { number })}
           testId={`sequence-mode-${number}`}
         />
@@ -306,7 +324,7 @@ const SequenceStep = memo(function SequenceStep({
               if (!editor.current) return
               applyQuickPhrase(phrase, editor.current, {})
               update(current => ({
-                mode: phrase.mode,
+                mode: normalOnly ? current.mode : phrase.mode,
                 attachmentPaths: [
                   ...(current.attachmentPaths ?? []),
                   ...(phrase.attachmentPaths ?? []),
@@ -383,9 +401,9 @@ const SequenceStep = memo(function SequenceStep({
           }
           onPasteFiles={allowFiles ? addFiles : undefined}
           onPendingPathTransfer={allowFiles ? trackPathTransfer : undefined}
-          onSetPlanMode={() => update(() => ({ mode: 'plan' }))}
-          onSetGoal={() => update(() => ({ mode: 'goal' }))}
-          planModeActive={step.mode === 'plan'}
+          onSetPlanMode={normalOnly ? undefined : () => update(() => ({ mode: 'plan' }))}
+          onSetGoal={normalOnly ? undefined : () => update(() => ({ mode: 'goal' }))}
+          planModeActive={!normalOnly && step.mode === 'plan'}
           sendKey="cmd_enter"
           canSend={false}
           onSubmit={() => {}}

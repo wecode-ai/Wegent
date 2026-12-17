@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./runner-selection": "./src/runner-selection.ts",
+    "./project-workbench": "./src/project-workbench/index.ts",
     "./weworkLinks": "./src/weworkLinks.ts",
     "./platform-task-continuation": "./src/platform-task-continuation.ts",
     "./workbench-layout": "./src/workbench-layout.ts",
@@ -257,6 +259,10 @@
       "types": "./src/controls/project-work-bar-utils.ts",
       "import": "./src/controls/project-work-bar-utils.ts"
     },
+    "./controls/persistentLoop": {
+      "types": "./src/controls/persistentLoop.ts",
+      "import": "./src/controls/persistentLoop.ts"
+    },
     "./controls/ProjectFolderIcon": {
       "types": "./src/controls/ProjectFolderIcon.tsx",
       "import": "./src/controls/ProjectFolderIcon.tsx"
@@ -416,6 +422,10 @@
     "./issue-detail/IssueActivityTools": {
       "types": "./src/issue-detail/IssueActivityTools.tsx",
       "import": "./src/issue-detail/IssueActivityTools.tsx"
+    },
+    "./issue-detail/activityDisplayBody": {
+      "types": "./src/issue-detail/activityDisplayBody.ts",
+      "import": "./src/issue-detail/activityDisplayBody.ts"
     },
     "./issue-detail/activityApproval": {
       "types": "./src/issue-detail/activityApproval.ts",

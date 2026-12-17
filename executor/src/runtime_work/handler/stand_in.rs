@@ -85,27 +85,9 @@ impl RuntimeWorkRpcHandler {
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "assignments is required"))?;
         let mut links: Vec<RuntimeTaskLink> = self
-            .local_task_links(true)
+            .store
+            .stand_in_assignment_task_summaries(user, assignments)
             .into_iter()
-            .filter(|task| {
-                let origin = &task.runtime_handle["origin"];
-                !self.archived_link_is_deleted(task)
-                    && origin["initiatedBy"] == "stand_in"
-                    && origin["projectStore"] == "cloud"
-                    && origin["userId"] == user
-                    && assignments.iter().any(|assignment| {
-                        ["projectId", "itemId", "humanAssignmentId"]
-                            .iter()
-                            .all(|key| {
-                                assignment[key]
-                                    .as_str()
-                                    .is_some_and(|value| !value.is_empty())
-                            })
-                            && assignment["projectId"] == origin["cloudProjectId"]
-                            && assignment["itemId"] == origin["loopItemId"]
-                            && assignment["humanAssignmentId"] == origin["humanAssignmentId"]
-                    })
-            })
             .collect();
         self.apply_owner_issue_permissions_to_links(&mut links);
         let items: Vec<Value> = links.into_iter().map(local_task_json).collect();
@@ -485,9 +467,12 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                let periodic = tokio::select! {
-                    _ = interval.tick() => true,
-                    _ = handler.remote_role_result_wakeup.notified() => false,
+                // One coalescing signal per executor. Periodic reconciliation
+                // still recovers accepted work after restart or a missed signal.
+                let (periodic, local_dispatch) = tokio::select! {
+                    _ = interval.tick() => (true, false),
+                    _ = handler.remote_role_result_wakeup.notified() => (false, false),
+                    _ = handler.local_role_dispatch_wakeup.notified() => (false, true),
                 };
                 if periodic {
                     if let Err(error) = handler.flush_local_role_cancellations().await {
@@ -496,12 +481,17 @@ impl RuntimeWorkRpcHandler {
                             &[("code", error.code)],
                         );
                     }
+                }
+                if periodic || local_dispatch {
                     if let Err(error) = handler.flush_stand_in_role_dependencies().await {
                         log_executor_event(
                             "Specialist prerequisite dispatch failed",
                             &[("code", error.code)],
                         );
                     }
+                }
+                if local_dispatch {
+                    continue;
                 }
                 if let Err(error) = handler.flush_remote_stand_in_role_requests(periodic).await {
                     log_executor_event(
@@ -543,6 +533,20 @@ impl RuntimeWorkRpcHandler {
                 if let Err(error) = handler.flush_stand_in_dispatches().await {
                     log_executor_event(
                         "Stand-in dispatch reconciliation failed",
+                        &[("code", error.code)],
+                    );
+                }
+            }
+        });
+        let handler = self.clone();
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(issue_poll_interval);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if let Err(error) = handler.collect_assistant_message_inbox().await {
+                    log_executor_event(
+                        "Assistant message inbox collection failed",
                         &[("code", error.code)],
                     );
                 }
@@ -703,7 +707,8 @@ impl RuntimeWorkRpcHandler {
             }
             result
         } else {
-            self.start_cloud_assignment_attempt(configs, issue).await
+            self.start_cloud_assignment_attempt(configs, issue, !intents.is_empty())
+                .await
         };
         self.settle_stand_in_dispatches(&intents, result.as_ref().err());
         result
@@ -713,6 +718,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         configs: &[Value],
         issue: &Value,
+        has_dispatch_intent: bool,
     ) -> Result<(), AppIpcError> {
         let config = &configs[0];
         let gate = self.task_send_gate(&format!(
@@ -751,16 +757,36 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         }
-        let matching = super::personal_stand_in::matching_personal_roles(configs, issue);
-        if matching.is_empty() {
+        let matched = super::personal_stand_in::match_personal_roles(configs, issue);
+        if matched.automatic_role.is_none() {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
-        if matching.iter().all(|role| {
-            self.stand_in_assignment_is_handled(role, &self.stand_in_task_id(role, issue), binding)
-        }) {
+        // A concurrent dispatch can finish while we wait for the issue gate.
+        // Check the actual owner before consulting per-role history and tombstones:
+        // eligibility at assignment time can differ from today's role priority.
+        let handled_role = if matched.roles.len() > 1 {
+            self.store
+                .accepted_matching_role(&matched.roles, issue, binding)
+        } else {
+            matched.automatic_role.filter(|role| {
+                self.stand_in_assignment_is_handled(
+                    role,
+                    &self.stand_in_task_id(role, issue),
+                    binding,
+                )
+            })
+        };
+        if let Some(role) = handled_role {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
-            return Ok(());
+            // A caller that queued intent before waiting must settle its binding.
+            // An already handled notification has no new intent to reconcile.
+            return if has_dispatch_intent {
+                self.reconcile_accepted_stand_in_binding(role, issue, binding)
+                    .await
+            } else {
+                Ok(())
+            };
         }
         let assignments = self
             .runtime_http(
@@ -790,19 +816,29 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         };
-        let eligible_configs: Vec<Value> = matching
-            .into_iter()
-            .filter(|config| issue_after_enable(assignment, config, issue))
-            .cloned()
-            .collect();
-        let eligible =
-            super::personal_stand_in::automatic_assignment_roles(&eligible_configs, issue);
-        if eligible.is_empty() {
+        let Some(eligible_role) = matched
+            .select_automatic_role(issue, |role| issue_after_enable(assignment, role, issue))
+        else {
             self.log_stand_in_decision(config, issue, "assignment_before_role_enabled", json!({
                 "assignedAt":assignment["created_at"],
                 "roleEnableTimes":configs.iter().map(|role|json!({"id":role["id"],"enabledAfter":role["enabledAfter"]})).collect::<Vec<_>>()
             }));
             return Ok(());
+        };
+        if matched.roles.len() > 1
+            && self.stand_in_assignment_is_handled(
+                eligible_role,
+                &self.stand_in_task_id(eligible_role, issue),
+                binding,
+            )
+        {
+            self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
+            return if has_dispatch_intent {
+                self.reconcile_accepted_stand_in_binding(eligible_role, issue, binding)
+                    .await
+            } else {
+                Ok(())
+            };
         }
         let existing = self
             .runtime_http(
@@ -826,16 +862,15 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         }
-        if eligible.iter().any(|role| {
-            existing
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|row| self.assignment_handled_by_another_role(role, issue, binding, row))
-        }) {
+        if existing
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| self.assignment_handled_by_another_role(eligible_role, issue, binding, row))
+        {
             return Ok(());
         }
-        self.dispatch_cloud_stand_in_roles(&eligible, issue, binding, &existing)
+        self.dispatch_cloud_stand_in_roles(&[eligible_role], issue, binding, &existing)
             .await
     }
 
@@ -950,6 +985,12 @@ impl RuntimeWorkRpcHandler {
         background: bool,
         native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
+        let agent = self.load_stand_in_team(config)?;
+        self.prepare_stand_in_execution_for_team(payload, config, agent, background, native_catalog)
+            .await
+    }
+
+    pub(super) fn load_stand_in_team(&self, config: &Value) -> Result<Value, AppIpcError> {
         let user = config["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
@@ -960,9 +1001,52 @@ impl RuntimeWorkRpcHandler {
                 "Stand-in has no saved Team binding",
             )
         })?;
-        let mut agent = store
+        store
             .personal_execution_team(user, reference)
-            .map_err(settings_error)?;
+            .map_err(settings_error)
+    }
+
+    pub(super) async fn prepare_stand_in_execution_for_team(
+        &self,
+        mut payload: Value,
+        config: &Value,
+        mut agent: Value,
+        background: bool,
+        native_catalog: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
+        let choose_primary_runtime = payload
+            .as_object_mut()
+            .and_then(|fields| fields.remove("choosePrimaryRuntime"))
+            == Some(Value::Bool(true));
+        if choose_primary_runtime
+            && agent["id"]
+                .as_str()
+                .is_some_and(|reference| reference.starts_with("stand-in-team-"))
+            && agent["collaboration_model"] == "solo"
+            && agent["imported"] != true
+            && agent["execution_policy"].is_null()
+            && agent["model_policy"].is_null()
+        {
+            let selected_runtime = config["model"]["runtime"].as_str().unwrap_or_default();
+            let shell = match selected_runtime {
+                "codex" => "Codex",
+                "claude_code" => "ClaudeCode",
+                "acp" => "ACP",
+                _ => {
+                    return Err(AppIpcError::new(
+                        "model_unavailable",
+                        "Choose an execution model",
+                    ));
+                }
+            };
+            agent["runtime"] = json!(selected_runtime);
+            if let Some(bot) = agent["bot"]
+                .as_array_mut()
+                .and_then(|bots| bots.first_mut())
+            {
+                bot["shell_type"] = json!(shell);
+            }
+        }
         if agent["execution_policy"].is_object() || agent["model_policy"].is_object() {
             agent = self.normalize_stand_in_agent(agent).await?;
         } else {
@@ -971,6 +1055,9 @@ impl RuntimeWorkRpcHandler {
         }
         let mut resolved_config;
         let config = if let Some(name) = config["taskModelName"].as_str() {
+            let user = config["userId"]
+                .as_i64()
+                .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
             resolved_config = config.clone();
             resolved_config["model"] = super::dispatch::boxed_rpc(|| {
                 self.resolve_assistant_task_model(
@@ -1061,16 +1148,32 @@ impl RuntimeWorkRpcHandler {
                 json!({"runtimes":if available { vec!["codex"] } else { Vec::new() }})
             } else if let Some(catalog) = native_catalog {
                 catalog
+            } else if let Some(model) =
+                super::providers::pinned_stand_in_model(&payload, config, &agent)
+            {
+                let provider = model["provider"].as_str().unwrap_or_default().to_owned();
+                let model_id = model["model_id"].as_str().unwrap_or_default().to_owned();
+                let model = tokio::task::spawn_blocking(move || {
+                    super::providers::pinned_model(&provider, &model_id)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+                json!({"models":model.into_iter().collect::<Vec<_>>()})
             } else {
-                self.runner_catalog().await?
+                self.runner_catalog_snapshot(is_codex_runtime(
+                    agent["runtime"].as_str().unwrap_or("codex"),
+                ))
+                .await?
             };
             let background_model;
             if background && agent["model_policy"]["mode"] != "fixed" && cloud_default.is_none() {
                 background_model =
-                    super::stand_in_agent::background_stand_in_model(config, &catalog)?;
+                    super::stand_in_agent::background_stand_in_model(config, &catalog, "codex")?;
                 if selected.is_none()
                     && self.active_backend_connection().is_some()
-                    && !super::stand_in_agent::native_codex_default_is_usable(&background_model)
+                    && !super::providers::native_codex_default_is_usable(&background_model)
                 {
                     return Err(AppIpcError::new(
                         "model_unavailable",

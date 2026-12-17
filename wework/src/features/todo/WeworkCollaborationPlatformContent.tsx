@@ -1,3 +1,5 @@
+import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
+import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
@@ -31,8 +33,8 @@ import { LOCAL_USER } from '@/api/local/localSession'
 import { WorkspaceRunnerRegistrationDialog } from '@/features/collaboration/WorkspaceRunnerRegistrationDialog'
 
 import { navigateTo } from '@/lib/navigation'
-import { createLocalWorkspaceApi, LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
-import { createWeworkPlatformApi, withoutDefaultWorkItemProject } from './weworkPlatformApi'
+import { createLocalWorkspaceApi } from './localWorkspaceApi'
+import { createWeworkPlatformApi, adaptWeworkWorkspaceApi } from './weworkPlatformApi'
 import {
   CollaborationTemplateStore,
   browserTemplatePersistence,
@@ -76,29 +78,26 @@ import { getNewChatModelSelection } from '@/features/workbench/workbenchProvider
 import {
   defaultNewChatModelSelection,
   modelSelectionIdentityOptions,
+  supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
-import { runtimeProjectUiId } from '@/lib/runtime-project'
 
 import { WeworkCollaborationEmbeddedBrowserHost } from './WeworkCollaborationEmbeddedBrowserHost'
 
 import { WeworkIssueHomeComposer } from './WeworkIssueHomeComposer'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
-import {
-  routeProjectLocation,
-  normalizeWorkspaceRoot,
-  projectWorkspaceRoots,
-} from './weworkCollaborationRuntime'
+import { routeProjectLocation } from './weworkCollaborationRuntime'
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
+import { DesktopProjectWorkbench } from './DesktopProjectWorkbench'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { useCollaborationProjectPins } from './useCollaborationProjectPins'
+const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
+
 export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPlatformProps) {
   const { i18n, t } = useTranslation('common')
   const loadProjectCollaborationGroupGenerationModels = useCallback(async () => {
     const response = await props.services.modelApi.listModels()
-    const models = response.data.filter(
-      model => model.isActive !== false && !model.compatibilityDisabled
-    )
+    const models = response.data.filter(supportsLocalTextGeneration)
     const defaultSelection =
       getNewChatModelSelection(props.user) ?? defaultNewChatModelSelection(models)
     return {
@@ -114,6 +113,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       defaultSelection,
     }
   }, [props.services.modelApi, props.user])
+  const [mainPanel, setMainPanel] = useState<HTMLElement | null>(null)
   const [issueSearchOpen, setIssueSearchOpen] = useState(false)
   const [issueSearchQuery, setIssueSearchQuery] = useState('')
   useWindowEvent(
@@ -136,6 +136,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const [independentSelection, setIndependentSelection] = useState<{
     scope: string
     selection: string | null | undefined
+    delegated?: boolean
+    assignee?: InitialIssueAssignee
+    projectId?: string
   }>({ scope: '', selection: undefined })
   const focusKey = props.focusedPersonalIssueId
     ? (props.focusedCommentRequestKey ?? props.focusedPersonalIssueId)
@@ -172,7 +175,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const independentIssueSelection =
     independentSelection.scope === templateScope ? independentSelection.selection : undefined
   const setIndependentIssueSelection = (selection: string | null | undefined) =>
-    setIndependentSelection({ scope: templateScope, selection })
+    setIndependentSelection({
+      scope: templateScope,
+      selection,
+      delegated:
+        selection != null &&
+        independentSelection.scope === templateScope &&
+        independentSelection.delegated,
+    })
   const templateStore = useMemo(
     () =>
       new CollaborationTemplateStore({
@@ -368,9 +378,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     () =>
       [
         localProjectApi,
-        cloudConnection.isConnected && api?.workspaces
-          ? withoutDefaultWorkItemProject(api)
-          : undefined,
+        cloudConnection.isConnected && api?.workspaces ? adaptWeworkWorkspaceApi(api) : undefined,
       ].filter((candidate): candidate is SharedWorkspaceApi => Boolean(candidate)),
     [api, cloudConnection.isConnected, localProjectApi]
   )
@@ -407,7 +415,13 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     navigation.updateLocation(
       typeof next === 'function' ? next(navigation.getSnapshot().location) : next
     )
-  const navigatePlatform = navigation.navigate
+  const navigatePlatform = useCallback<typeof navigation.navigate>(
+    (...args) => {
+      const current = navigation.getSnapshot().location
+      leaveWorkbench(current.projectId ?? undefined, () => navigation.navigate(...args))
+    },
+    [navigation]
+  )
   const openIndependentIssueProject = (projectId: string, issueId: string) => {
     const next = routeProjectLocation({ projectStore: 'backend', projectId }, issueId)
     if (next) navigatePlatform(next)
@@ -466,6 +480,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     if (!projectApi) return null
     return (
       <WeworkSharedProject
+        workspaceActive={props.workspaceActive}
         api={projectApi}
         project={context.project}
         personalIssue={{
@@ -567,12 +582,20 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         collaborationApi={api ?? undefined}
         userId={Number(cloudConnection.user?.id ?? props.user.id)}
         selection={independentIssueSelection}
+        mainPanel={mainPanel}
+        projectId={
+          independentSelection.scope === templateScope ? independentSelection.projectId : undefined
+        }
+        assignee={
+          independentSelection.scope === templateScope ? independentSelection.assignee : undefined
+        }
         onSelect={setIndependentIssueSelection}
         onLogin={() => setCloudLoginIntent('issue')}
         onOpenProjectIssue={openIndependentIssueProject}
       >
         <CollaborationPlatformApp
           api={platformApi}
+          delegationOpen={independentIssueSelection !== undefined && independentSelection.delegated}
           refreshKey={`${Boolean(props.startupActive)}:${migrationRevision}`}
           navigationApis={navigationApis}
           locale={locale}
@@ -582,6 +605,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             <DesktopCollaborationShell {...shell} active={props.workspaceActive !== false} />
           )}
           host={{
+            mainRef: setMainPanel,
             settingsPages: DesktopProjectSettingsPages,
             onInvitedIssueViewed: reportInvitedIssueViewed,
             convertLocalProjectToCloud: project => {
@@ -592,6 +616,16 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            delegateIssue: (assignee, projectId) =>
+              personalIssuesApi
+                ? setIndependentSelection({
+                    scope: templateScope,
+                    selection: null,
+                    delegated: true,
+                    assignee,
+                    projectId,
+                  })
+                : setCloudLoginIntent('issue'),
             createIndependentIssue: () =>
               personalIssuesApi ? setIndependentIssueSelection(null) : setCloudLoginIntent('issue'),
             renderIssueList: list => (
@@ -608,19 +642,32 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 }}
                 sources={navigationApis}
                 userId={Number(props.user.id)}
+                currentUserName={
+                  props.user.id !== LOCAL_USER.id && props.user.user_name !== LOCAL_USER.user_name
+                    ? props.user.user_name
+                    : undefined
+                }
                 localUserIds={
-                  props.services.localParticipationIdentity?.viewerUserIds ?? [LOCAL_USER.id]
+                  props.services.localParticipationIdentity?.viewerUserIds ??
+                  DEFAULT_LOCAL_VIEWER_IDS
                 }
                 active={props.workspaceActive ?? true}
               />
             ),
             renderPersonalHome: ({ contentVisible, ...home }) => (
               <WeworkPersonalHome
+                onSearchIssues={() => setIssueSearchOpen(true)}
                 key={templateScope}
                 entryRequestKey={personalHomeEntryKey}
                 userId={Number(props.user.id)}
+                currentUserName={
+                  props.user.id !== LOCAL_USER.id && props.user.user_name !== LOCAL_USER.user_name
+                    ? props.user.user_name
+                    : undefined
+                }
                 localUserIds={
-                  props.services.localParticipationIdentity?.viewerUserIds ?? [LOCAL_USER.id]
+                  props.services.localParticipationIdentity?.viewerUserIds ??
+                  DEFAULT_LOCAL_VIEWER_IDS
                 }
                 active={(props.workspaceActive ?? true) && contentVisible}
                 {...home}
@@ -670,11 +717,11 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
               )
             },
             currentUser: {
-              id: Number(props.user.id),
+              id: Number(cloudConnection.user?.id ?? props.user.id),
               name: collaborationUserName,
             },
             cloudAccess: {
-              authenticated: cloudConnection.isConnected,
+              authenticated: cloudConnection.isConnected && Boolean(api?.workspaces),
               requestLogin: () => setCloudLoginIntent('general'),
             },
             renderExecutionEnvironmentPreferences: () => <DefaultRunnerSetting />,
@@ -707,7 +754,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             capabilities: {
               automation: true,
               dingtalkAitable: true,
-              projectLocation: cloudConnection.isConnected ? 'cloud' : 'local',
+              projectLocation: 'cloud',
               workspaceLocations: ['local', 'cloud'],
               sidebarPresentation: 'full',
               projectNavigation: 'projects',
@@ -769,9 +816,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                       {locale === 'zh-CN' ? '本地设备' : 'Local device'}
                     </h2>
                     <p className="mt-2 text-sm leading-6 text-text-secondary">
-                      {locale === 'zh-CN'
-                        ? '当前设备已自动加入个人分组，无需重复创建。安装并启用本机执行环境后，智能体和协作小组即可在这台设备上运行。'
-                        : 'This device is already part of your personal group. Install and enable its execution environments to run Agents and teams locally.'}
+                      {t('collaboration.local_device_hint')}
                     </p>
                     <div className="mt-5 flex justify-end">
                       <ControlButton
@@ -787,94 +832,13 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                   </DialogSurface>
                 </div>
               ),
-            renderProjectImporter: props.renderLocalProjectImporter
-              ? ({ mode, projects: collaborationProjects, onClose, onImported }) => {
-                  const importedRuntimeProjectKeys = new Set(
-                    collaborationProjects.flatMap(project => {
-                      const key = project.metadata?.code_project_key
-                      return typeof key === 'string' ? [key] : []
-                    })
-                  )
-                  const importedWorkspaceRoots = new Set(
-                    collaborationProjects.flatMap(projectWorkspaceRoots)
-                  )
-                  const runtimeProjectIdentitiesById = new Map(
-                    (props.runtimeWork?.projects ?? []).map(projectWork => [
-                      runtimeProjectUiId(projectWork.project),
-                      {
-                        key: projectWork.project.key,
-                        roots: Array.from(
-                          new Set([
-                            ...(projectWork.project.roots ?? []).map(root => root.path),
-                            ...projectWork.deviceWorkspaces
-                              .filter(workspace => workspace.workspaceKind !== 'chat')
-                              .map(workspace => workspace.workspacePath),
-                          ])
-                        )
-                          .map(normalizeWorkspaceRoot)
-                          .filter(Boolean),
-                      },
-                    ])
-                  )
-                  const availableProjects = props.localProjects.filter(project => {
-                    const runtimeProject = runtimeProjectIdentitiesById.get(project.id)
-                    if (runtimeProject && importedRuntimeProjectKeys.has(runtimeProject.key)) {
-                      return false
-                    }
-                    const workspacePath =
-                      project.config?.workspace?.source === 'local_path' &&
-                      typeof project.config.workspace.localPath === 'string'
-                        ? normalizeWorkspaceRoot(project.config.workspace.localPath)
-                        : null
-                    const workspaceRoots = new Set([
-                      ...(runtimeProject?.roots ?? []),
-                      ...(workspacePath ? [workspacePath] : []),
-                    ])
-                    return ![...workspaceRoots].some(root => importedWorkspaceRoots.has(root))
-                  })
-                  return props.renderLocalProjectImporter!({
-                    mode,
-                    projects: availableProjects,
-                    onClose,
-                    onCreated: async (runtimeProjectKey, projectName, workspaceRoots) => {
-                      const localDeliveryApi = props.services.projectSpaceApis?.local
-                      if (!localDeliveryApi?.importLocalCodeProject) {
-                        throw new Error(
-                          locale === 'zh-CN'
-                            ? '本地协作服务当前不可用'
-                            : 'The local collaboration service is unavailable'
-                        )
-                      }
-                      const importedProject = await localDeliveryApi.importLocalCodeProject({
-                        runtimeProjectKey,
-                        name: projectName,
-                        roots: workspaceRoots,
-                      })
-                      if (!localProjectApi) {
-                        throw new Error(
-                          locale === 'zh-CN'
-                            ? '本地协作服务当前不可用'
-                            : 'The local collaboration service is unavailable'
-                        )
-                      }
-                      const currentProject = await localProjectApi.projects.get(
-                        String(importedProject.id)
-                      )
-                      await onImported({
-                        ...currentProject,
-                        workspace_id: LOCAL_WORKSPACE_ID,
-                      })
-                    },
-                  })
-                }
-              : undefined,
             sidebarHeaderActions: (
-              <Tooltip label={t('todo.search_issues', '搜索 Issue')}>
+              <Tooltip label={t('todo.search_issues', '搜索事项')}>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="collaboration-issue-search-open"
-                  aria-label={t('todo.search_issues', '搜索 Issue')}
+                  aria-label={t('todo.search_issues', '搜索事项')}
                   onClick={() => setIssueSearchOpen(true)}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
                 >
@@ -899,7 +863,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             if (!projectApi) return null
             const runtimePort = issueRuntimePort(project.project_store, props.services)
             return (
-              <WeworkSharedProject
+              <DesktopProjectWorkbench
+                projectContentRoute={props.projectContentRoute}
+                key={JSON.stringify([templateScope, project.project_store, project.id])}
                 workspaceActive={props.workspaceActive}
                 api={projectApi}
                 projectCatalogApi={platformApi?.projects}

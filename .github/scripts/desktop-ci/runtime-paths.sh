@@ -356,7 +356,7 @@ classify_path() {
       executor/src/agents/runtime_capabilities.rs | \
       executor/src/runtime_work/events.rs | \
       executor/src/runtime_work/handler.rs | \
-      executor/src/runtime_work/handler/claude_turns.rs | \
+      executor/src/runtime_work/handler/providers/claude/claude_turns.rs | \
       executor/src/runtime_work/util.rs | \
       executor/src/services/skill_deployer.rs | \
       executor/src/task_runtime/model.rs | \
@@ -519,7 +519,7 @@ classify_path() {
       select_target "core:embedded-browser"
       select_target "cloud:plugin-runtime-route-refresh"
       ;;
-    shared/rust/* | backend-rs/* | backend-rs/** | \
+    shared/rust/* | packages/smart-app-sdk/wegent.js | backend-rs/* | backend-rs/** | \
       wework/e2e/desktop/modules/cloud-environment.mjs | \
       wework/e2e/desktop/modules/task-flow-main.mjs | \
       wework/e2e/desktop/support/mysql-helper.py)

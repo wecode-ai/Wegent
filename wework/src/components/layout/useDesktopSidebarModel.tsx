@@ -1,6 +1,7 @@
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
 import { useDesktopSidebarProjectEditor } from './useDesktopSidebarProjectEditor'
 import { useDesktopSidebarCatalog } from './useDesktopSidebarCatalog'
+import { useRuntimeSidebarProjectStatuses } from './runtimeSidebarProjectStatus'
 import { createRuntimeTaskPinSource } from './runtimeTaskPinSource'
 import { useScrollRequest, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { createDesktopSidebarPreferences } from './desktopSidebarPreferences'
@@ -20,6 +21,8 @@ import {
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
+  getRuntimeTaskLifecycleKey,
+  useRuntimeTaskLifecycleReadStore,
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskSidebarSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
@@ -76,6 +79,7 @@ import {
   getRuntimeTaskPriorityRank,
   getRuntimeTaskSortableId,
   getRuntimeNotificationKey,
+  isRuntimeTaskWaiting,
 } from './desktopSidebarHelpers'
 
 export function useDesktopSidebarModel({
@@ -92,6 +96,7 @@ export function useDesktopSidebarModel({
   standaloneWorkspacePath,
   imNotificationSettings,
   unreadRuntimeTaskKeys,
+  unreadKeySource,
   standInUnreadCount = 0,
   preferredDeviceId,
   activeItem = 'chat',
@@ -250,12 +255,14 @@ export function useDesktopSidebarModel({
     preserveLockedScrollPosition,
   } = useSidebarPaneDragScrollLock()
   const visibleUnreadRuntimeTaskKeys = unreadRuntimeTaskKeys ?? EMPTY_RUNTIME_TASK_KEYS
-  const { runningTaskKeys, waitingTaskKeys, busyTaskKeys } = useRuntimeTaskSidebarSnapshot()
+  const lifecycleReadStore = useRuntimeTaskLifecycleReadStore()
+  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(priorityFilterActive)
   const {
     sidebarStateDeviceId,
     sidebarRuntimeProjectSource,
     allSidebarRuntimeProjects,
     sidebarRuntimeProjects,
+    sidebarStatusProjects,
     sidebarProjects,
     visibleExpandedProjectIds,
     runtimeWorkByProjectId,
@@ -283,10 +290,13 @@ export function useDesktopSidebarModel({
     localHarnessSessions,
     visibleUnreadRuntimeTaskKeys,
     currentRuntimeTask,
-    busyTaskKeys,
-    waitingTaskKeys,
     storageScope,
   })
+  const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
+    sidebarStatusProjects,
+    visibleUnreadRuntimeTaskKeys,
+    unreadKeySource
+  )
   const priorityInventory = useMemo<Omit<RuntimePriorityTaskItem, 'reason'>[]>(() => {
     const projectTasks = sidebarRuntimeProjects.flatMap(projectWork =>
       getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).map(({ workspace, task }) => ({
@@ -306,21 +316,19 @@ export function useDesktopSidebarModel({
     }))
     return [...projectTasks, ...standaloneChatTasks]
   }, [chatTaskItemsWithPinState, sidebarRuntimeProjects])
-  const priorityReason = useCallback(
-    ({ workspace, task }: Pick<RuntimePriorityTaskItem, 'workspace' | 'task'>) =>
-      getRuntimeTaskPriorityReason(
-        workspace,
-        task,
-        visibleUnreadRuntimeTaskKeys,
-        runningTaskKeys,
-        waitingTaskKeys
-      ),
-    [runningTaskKeys, visibleUnreadRuntimeTaskKeys, waitingTaskKeys]
-  )
   const readPrioritySources = useCallback(
-    (): DesktopSidebarPrioritySource<RuntimePriorityTaskItem>[] =>
+    (
+      runningKeys: ReadonlySet<string>,
+      waitingKeys: ReadonlySet<string>
+    ): DesktopSidebarPrioritySource<RuntimePriorityTaskItem>[] =>
       priorityInventory.map(task => {
-        const reason = priorityReason(task)
+        const reason = getRuntimeTaskPriorityReason(
+          task.workspace,
+          task.task,
+          visibleUnreadRuntimeTaskKeys,
+          runningKeys,
+          waitingKeys
+        )
         return {
           key: getRuntimeTaskSortableId(task.workspace, task.task),
           item: { ...task, reason },
@@ -330,16 +338,23 @@ export function useDesktopSidebarModel({
           recencyAt: getRuntimeTaskActivityTime(task.task),
         }
       }),
-    [priorityInventory, priorityReason]
+    [priorityInventory, visibleUnreadRuntimeTaskKeys]
   )
   const priorityViewSources = useMemo(
-    () => (priorityFilterActive ? readPrioritySources() : []),
-    [priorityFilterActive, readPrioritySources]
+    () => (priorityFilterActive ? readPrioritySources(runningTaskKeys, waitingTaskKeys) : []),
+    [priorityFilterActive, readPrioritySources, runningTaskKeys, waitingTaskKeys]
   )
-  const priorityNeedsAttention = useMemo(
-    () => priorityInventory.some(task => priorityReason(task) !== null),
-    [priorityInventory, priorityReason]
-  )
+  const priorityAttentionIndex = useMemo(() => {
+    let hasNativeWaiting = false
+    const reminderKeys = new Set<string>()
+    const lifecycleKeys = new Set<string>()
+    for (const { workspace, task } of priorityInventory) {
+      if (isRuntimeTaskWaiting(task)) hasNativeWaiting = true
+      reminderKeys.add(getRuntimeTaskReminderItemKey(workspace, task))
+      lifecycleKeys.add(getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task)))
+    }
+    return { hasNativeWaiting, reminderKeys, lifecycleKeys }
+  }, [priorityInventory])
   let currentPrioritySession = prioritySession
   if (currentPrioritySession) {
     const reconciledSession = reconcileDesktopSidebarPrioritySession(
@@ -369,11 +384,15 @@ export function useDesktopSidebarModel({
         setPrioritySession(null)
         return
       }
+      const liveSidebar = lifecycleReadStore.getSidebarSnapshot()
       setPrioritySession(
-        createDesktopSidebarPrioritySession(readPrioritySources(), priorityShowPinned)
+        createDesktopSidebarPrioritySession(
+          readPrioritySources(liveSidebar.runningTaskKeys, liveSidebar.waitingTaskKeys),
+          priorityShowPinned
+        )
       )
     },
-    [priorityShowPinned, readPrioritySources, setPrioritySession]
+    [lifecycleReadStore, priorityShowPinned, readPrioritySources, setPrioritySession]
   )
   const selectedTaskViewAction =
     taskViewAction === 'board' && !onToggleMyWork ? 'priority' : taskViewAction
@@ -776,7 +795,7 @@ export function useDesktopSidebarModel({
     onToggleMyWork,
     taskView,
     priorityFilterActive,
-    priorityNeedsAttention,
+    priorityAttentionIndex,
     priorityFilterShortcut,
     collapseReadShortcut,
     collapsedReadTaskKeys,
@@ -818,6 +837,7 @@ export function useDesktopSidebarModel({
     isArchivingPriority,
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
+    getRuntimeProjectStatus,
     imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,

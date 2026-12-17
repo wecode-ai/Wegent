@@ -21,7 +21,6 @@ import { templateMessages } from './templates/messages'
 import {
   createProjectParticipantSections,
   projectAiSettingsGroup,
-  ProjectCollaborationGroups,
   ProjectAutomaticProcessing,
   ProjectExecutionEnvironments,
   ProjectSettingsShell,
@@ -40,7 +39,6 @@ interface SettingsInput {
   commands: CollaborationWorkspaceController['commands']
   settingsSectionId: ProjectSettingsSectionId
   setSettingsSectionId(section: ProjectSettingsSectionId): void
-  onProjectChange?(project: CollaborationProject): void
 }
 
 export function renderCollaborationAppSettings({
@@ -56,23 +54,23 @@ export function renderCollaborationAppSettings({
   commands,
   settingsSectionId,
   setSettingsSectionId,
-  onProjectChange,
 }: SettingsInput) {
+  function navigateToSettings(id: string) {
+    const section = id as ProjectSettingsSectionId
+    setSettingsSectionId(section)
+    host.navigate({
+      projectId: project.id,
+      issueId: null,
+      view: 'manage',
+      projectSettingsSection: section,
+    })
+  }
   return (
     <ProjectSettingsShell
       pageRenderer={host.settingsPages}
       scopeKey={`${project.project_store}:${project.id}`}
       ariaLabel={messages.settings}
-      onSectionChange={sectionId => {
-        const nextSectionId = sectionId as ProjectSettingsSectionId
-        setSettingsSectionId(nextSectionId)
-        host.navigate({
-          projectId: project.id,
-          issueId: null,
-          view: 'manage',
-          projectSettingsSection: nextSectionId,
-        })
-      }}
+      onSectionChange={navigateToSettings}
       selectedSectionId={settingsSectionId}
       sections={[
         {
@@ -91,26 +89,12 @@ export function renderCollaborationAppSettings({
             />
           ),
         },
-        ...(templateStore
+        ...(host.workbenchSettings
           ? [
               {
-                id: 'configuration-sharing',
-                label: templateMessages[locale].configuration,
-                testId: 'collaboration-project-settings-sharing',
-                content: (
-                  <ProjectTemplateSettings
-                    agentConfiguration={host.projectAgentConfiguration}
-                    key={project.id}
-                    onChange={commands.replaceProject}
-                    api={api}
-                    project={project}
-                    locale={locale}
-                    currentUserId={templateStore.library.ownerId}
-                    canManage={
-                      project.access_role === 'Owner' || project.access_role === 'Maintainer'
-                    }
-                  />
-                ),
+                id: 'workbenches',
+                testId: 'collaboration-project-settings-workbenches',
+                ...host.workbenchSettings,
               },
             ]
           : []),
@@ -136,36 +120,10 @@ export function renderCollaborationAppSettings({
               project={project}
               onChange={commands.replaceProject}
               onError={() => commands.reportError(messages.saveFailed)}
-              onAgentsChange={() => void commands.refreshProjectAgents(project.id)}
+              onAgentsChange={agents => void commands.refreshProjectAgents(project.id, agents)}
               translate={translate}
               section="agents"
             />
-          ),
-          groupsContent: api.projects.listCollaborationGroups ? (
-            <ProjectCollaborationGroups
-              agentConfiguration={host.projectAgentConfiguration}
-              agentResourceContext={host.projectAgentResourceContext}
-              location={project.project_store === 'local' ? 'local' : 'cloud'}
-              onProjectChanged={commands.replaceProject}
-              api={api}
-              currentUserId={templateStore?.library.ownerId}
-              projectId={project.id}
-              workspaceId={project.workspace_id}
-              locale={locale}
-              members={members}
-              agents={agents}
-              canManage={project.access_role === 'Owner' || project.access_role === 'Maintainer'}
-            />
-          ) : (
-            <div
-              className="rounded-xl border border-border bg-surface-subtle px-5 py-4 text-sm text-text-muted"
-              data-testid="collaboration-project-groups-unavailable"
-            >
-              {translate(
-                'todo.collaboration_groups_unavailable_description',
-                '协作小组服务当前不可用。'
-              )}
-            </div>
           ),
           testIdPrefix: 'collaboration-project-settings',
         }),
@@ -176,14 +134,12 @@ export function renderCollaborationAppSettings({
           testId: 'collaboration-project-settings-environments',
           content: (
             <ProjectExecutionEnvironments
+              onOpenMembers={() => navigateToSettings('members')}
               api={api}
               onManageDevices={
                 host.manageResource ? () => host.manageResource?.('environments') : undefined
               }
-              onProjectChange={nextProject => {
-                commands.replaceProject(nextProject)
-                onProjectChange?.(nextProject)
-              }}
+              onProjectChange={commands.replaceProject}
               project={project}
               translate={translate}
             />
@@ -204,6 +160,29 @@ export function renderCollaborationAppSettings({
                     agents={agents}
                     locale={locale}
                     translate={translate}
+                  />
+                ),
+              },
+            ]
+          : []),
+        ...(templateStore
+          ? [
+              {
+                id: 'configuration-sharing',
+                label: templateMessages[locale].configuration,
+                testId: 'collaboration-project-settings-sharing',
+                content: (
+                  <ProjectTemplateSettings
+                    agentConfiguration={host.projectAgentConfiguration}
+                    key={project.id}
+                    onChange={commands.replaceProject}
+                    api={api}
+                    project={project}
+                    locale={locale}
+                    currentUserId={templateStore.library.ownerId}
+                    canManage={
+                      project.access_role === 'Owner' || project.access_role === 'Maintainer'
+                    }
                   />
                 ),
               },

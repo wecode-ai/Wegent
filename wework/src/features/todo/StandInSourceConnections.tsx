@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAuthEvents'
 import {
   STAND_IN_DINGTALK_PROVIDER,
   type StandInHandlingPolicy,
@@ -16,9 +17,10 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
-import { Search } from 'lucide-react'
+import { Loader2, Search } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   ConnectionChoice,
@@ -27,7 +29,11 @@ import {
 } from './ConnectionScopeFields'
 import { ConnectionScopeList, ConnectionScopeRow, PendingScopeRemoval } from './ConnectionScopeList'
 import { useConnectionScopeList, useConnectionScopeTitle } from './connectionScopeNavigation'
-import { createSourceConnectionsModel, hasAllDingTalkMessages } from './sourceConnectionsModel'
+import {
+  createSourceConnectionsModel,
+  hasAllDingTalkMessages,
+  isManagedCloudAuthInProgress,
+} from './sourceConnectionsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { StandInProcessingSettings } from './StandInProcessingSettings'
 
@@ -40,7 +46,7 @@ type SourceConnectionsProps = {
   localDeviceId: string
   disabled: boolean
   onChange(role: StandInRole): void
-  onReady?(): void
+  onReady?(): void | Promise<unknown>
 }
 
 export function StandInSourceConnections(props: SourceConnectionsProps) {
@@ -78,6 +84,7 @@ function StandInSourceConnectionsContent({
       provider,
       api,
       deviceId,
+      localDeviceId,
       disabled,
       onChange,
       onReady,
@@ -87,15 +94,27 @@ function StandInSourceConnectionsContent({
         provider: provider.displayName,
       }),
     }),
-    [role, provider, api, deviceId, disabled, onChange, onReady, t]
+    [role, provider, api, deviceId, localDeviceId, disabled, onChange, onReady, t]
   )
   const [model] = useState(() => createSourceConnectionsModel(input))
   const subscribe = useCallback(
     (listener: () => void) => model.subscribe(listener, input),
     [model, input]
   )
-  const { kind, query, results, nextCursor, busy, error, searched, authOpen } =
-    useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
+  const {
+    kind,
+    query,
+    results,
+    nextCursor,
+    busy,
+    error,
+    searched,
+    authOpen,
+    syncing,
+    preparingLocalAuth,
+    checkingManagedAuth,
+    managedAuth,
+  } = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const setKind = (value: Parameters<typeof model.set<'kind'>>[1]) => model.set('kind', value)
   const setQuery = (value: Parameters<typeof model.set<'query'>>[1]) => model.set('query', value)
   const setResults = (value: Parameters<typeof model.set<'results'>>[1]) =>
@@ -104,8 +123,6 @@ function StandInSourceConnectionsContent({
     model.set('nextCursor', value)
   const setSearched = (value: Parameters<typeof model.set<'searched'>>[1]) =>
     model.set('searched', value)
-  const setAuthOpen = (value: Parameters<typeof model.set<'authOpen'>>[1]) =>
-    model.set('authOpen', value)
   const { search, select, selectAll, setAllDingTalkMessages, changeDingTalkRule, identity } = model
   const [editor, setScopeEditor] = useState<'choose' | 'all' | 'kind' | 'item' | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
@@ -196,12 +213,32 @@ function StandInSourceConnectionsContent({
         ? 'standIn.workspace.connection_source_group'
         : 'standIn.workspace.connection_source_direct'
     )
-  const authorization = authOpen && provider.authTarget && (
+  const isRemoteDevice = Boolean(localDeviceId) && deviceId !== localDeviceId
+  useDOMEvent(
+    'window',
+    LOCAL_CONNECTOR_AUTH_CHANGED_EVENT,
+    () => {
+      if (authorizationRequired && isRemoteDevice && !authOpen && !syncing && !preparingLocalAuth) {
+        model.refreshAuthorization({ allowRuntimePrepare: false })
+      }
+    },
+    { enabled: authorizationRequired && isRemoteDevice }
+  )
+  const authDialogTarget = model.authDialogTarget()
+  const isManagedRemoteAuth = isRemoteDevice && managedAuth?.kind !== 'local'
+  const authorization = authOpen && authDialogTarget && (
     <LocalConnectorAuthDialog
       open
-      target={provider.authTarget}
-      title={t('standIn.workspace.connect_source', { name: provider.displayName })}
-      onCancel={() => setAuthOpen(false)}
+      target={authDialogTarget}
+      title={
+        isManagedRemoteAuth
+          ? t('standIn.workspace.connect_cloud_source', { name: provider.displayName })
+          : t('standIn.workspace.connect_source', { name: provider.displayName })
+      }
+      description={
+        isManagedRemoteAuth ? t('standIn.workspace.connect_source_remote_description') : undefined
+      }
+      onCancel={model.closeAuth}
       onSuccess={model.authorized}
     />
   )
@@ -342,7 +379,7 @@ function StandInSourceConnectionsContent({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,
     policy: row.policy,
-    outbound: role.id !== '@primary' && dingTalk,
+    outbound: dingTalk,
     testId:
       row.scope === 'all'
         ? `${prefix}-policy-all-${combinePolicies ? 'messages' : row.kind}`
@@ -369,7 +406,71 @@ function StandInSourceConnectionsContent({
       .join(' · ') ||
     provider.availability.profile ||
     provider.availability.accountId
-  if (authorizationRequired)
+  if (authorizationRequired) {
+    const remoteAuth = isRemoteDevice ? managedAuth : null
+    const managedState = remoteAuth?.kind === 'managed' ? remoteAuth.state : null
+    const localScopedRemote = remoteAuth?.kind === 'local'
+    const probeFailed = remoteAuth?.kind === 'probe_failed'
+    const managedInProgress = isManagedCloudAuthInProgress(managedState)
+    const managedSpinning = managedState === 'recovering' || managedState === 'refreshing'
+    const managedDisabled = managedState === 'disabled'
+    const managedConnected = managedState === 'connected'
+    const localScopedBlocked =
+      localScopedRemote && (remoteAuth.state === 'connected' || remoteAuth.state === 'disabled')
+    const showConnectAction =
+      Boolean(provider.authTarget) &&
+      (!isRemoteDevice ||
+        syncing ||
+        (!probeFailed &&
+          !managedDisabled &&
+          !managedConnected &&
+          !localScopedBlocked &&
+          managedState !== 'waiting_source' &&
+          managedState !== 'refresh_required'))
+    const authStatusMessage = syncing
+      ? t('standIn.workspace.connection_syncing_to_device')
+      : !provider.authTarget
+        ? t('standIn.workspace.authorize_on_device')
+        : probeFailed
+          ? t(
+              remoteAuth.pythonUnavailable
+                ? 'workbench.plugin_python_failed'
+                : 'workbench.plugins_local_auth_health_failed'
+            )
+          : managedDisabled
+            ? t('standIn.workspace.connection_cloud_auth_disabled')
+            : managedConnected
+              ? t('standIn.workspace.connection_cloud_auth_connected_syncing')
+              : managedState === 'local_only'
+                ? t('workbench.plugins_auth_local_only')
+                : managedInProgress
+                  ? t(`workbench.plugins_auth_${managedState}`)
+                  : localScopedBlocked
+                    ? t('standIn.workspace.authorize_on_device')
+                    : localScopedRemote
+                      ? t('standIn.workspace.connection_auth_prompt')
+                      : isRemoteDevice && checkingManagedAuth && remoteAuth === null
+                        ? t('standIn.workspace.connection_checking_account')
+                        : isRemoteDevice
+                          ? t('standIn.workspace.connection_cloud_auth_prompt')
+                          : t('standIn.workspace.connection_auth_prompt')
+    const initialRemoteChecking = isRemoteDevice && checkingManagedAuth && remoteAuth === null
+    const connectSpinning =
+      syncing || preparingLocalAuth || managedSpinning || initialRemoteChecking
+    const connectLabel =
+      syncing || managedSpinning
+        ? t('standIn.workspace.connection_syncing')
+        : preparingLocalAuth
+          ? t('standIn.workspace.connection_preparing_auth')
+          : initialRemoteChecking
+            ? t('standIn.workspace.connection_checking_account')
+            : isRemoteDevice && !localScopedRemote
+              ? t('workbench.plugins_managed_connect')
+              : t('standIn.workspace.connect_source', { name: provider.displayName })
+    const refreshLabel =
+      managedInProgress || probeFailed || managedDisabled
+        ? t('workbench.plugins_auth_check_again')
+        : t('standIn.workspace.connection_retry')
     return (
       <section
         className="space-y-4 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11"
@@ -378,41 +479,70 @@ function StandInSourceConnectionsContent({
         <StandInConnectionForm
           compact={dingTalk}
           account={
-            <>
-              <p role="alert" className="text-sm text-text-secondary">
-                {t('standIn.errors.connector_auth_required')}
+            <div className="flex flex-col items-start gap-2.5">
+              <p
+                role={syncing || managedInProgress || initialRemoteChecking ? 'status' : 'alert'}
+                className={probeFailed ? 'text-sm text-error' : 'text-sm text-text-secondary'}
+              >
+                {authStatusMessage}
               </p>
-              {provider.authTarget && deviceId === localDeviceId ? (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`${prefix}-connect`}
-                  disabled={disabled}
-                  onClick={() => setAuthOpen(true)}
-                  className="min-h-9 text-sm underline"
+              <div className="flex flex-wrap items-center gap-2">
+                {showConnectAction && (
+                  <ControlButton
+                    variant="primary"
+                    size="sm"
+                    type="button"
+                    data-testid={`${prefix}-connect`}
+                    disabled={disabled || connectSpinning}
+                    onClick={() => void model.openAuth()}
+                  >
+                    {connectSpinning && (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    {connectLabel}
+                  </ControlButton>
+                )}
+                {(onReady || (isRemoteDevice && provider.authTarget)) && (
+                  <ControlButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid={`${prefix}-refresh`}
+                    disabled={disabled || preparingLocalAuth}
+                    onClick={() => model.refreshAuthorization()}
+                  >
+                    {refreshLabel}
+                  </ControlButton>
+                )}
+              </div>
+              {error && error.code !== 'connector_auth_required' && (
+                <div
+                  role="alert"
+                  data-testid={`${prefix}-prepare-error`}
+                  className="flex flex-col items-start gap-2"
                 >
-                  {t('standIn.workspace.connect_source', { name: provider.displayName })}
-                </ControlButton>
-              ) : (
-                <div className="space-y-2">
-                  <p className="text-sm text-text-secondary">
-                    {t('standIn.workspace.authorize_on_device')}
+                  <p className="text-sm text-error">
+                    {error.source === 'prepare'
+                      ? t('standIn.workspace.connection_prepare_auth_failed', {
+                          reason: error.message,
+                        })
+                      : error.message}
                   </p>
-                  {deviceId !== localDeviceId && onReady && (
+                  {error.source === 'prepare' && provider.authTarget && (
                     <ControlButton
-                      variant="unstyled"
+                      variant="outline"
+                      size="sm"
                       type="button"
-                      data-testid={`${prefix}-refresh`}
-                      disabled={disabled}
-                      onClick={model.authorized}
-                      className="min-h-9 text-sm underline"
+                      data-testid={`${prefix}-prepare-retry`}
+                      disabled={disabled || syncing || preparingLocalAuth}
+                      onClick={() => void model.openAuth()}
                     >
-                      {t('standIn.workspace.connection_retry')}
+                      {t('standIn.workspace.connection_prepare_retry')}
                     </ControlButton>
                   )}
                 </div>
               )}
-            </>
+            </div>
           }
           scope={
             <>
@@ -425,6 +555,7 @@ function StandInSourceConnectionsContent({
         {authorization}
       </section>
     )
+  }
   return (
     <section
       className="space-y-4 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11"
@@ -693,7 +824,12 @@ function StandInSourceConnectionsContent({
         processing={
           policyRows.length > 0 &&
           (!dingTalk || editor === 'kind' || editor === 'all' || editor === 'item') && (
-            <StandInProcessingSettings compact={dingTalk} disabled={disabled} rows={policyRows} />
+            <StandInProcessingSettings
+              compact={dingTalk}
+              alwaysVisible={dingTalk && policyRows.length === 1}
+              disabled={disabled}
+              rows={policyRows}
+            />
           )
         }
       />

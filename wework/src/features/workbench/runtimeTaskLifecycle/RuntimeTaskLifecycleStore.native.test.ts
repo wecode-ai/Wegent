@@ -152,6 +152,36 @@ describe('native lifecycle ownership', () => {
     expect(store.getTask(address)?.execution.phase).toBe('idle')
     expect(store.getTask(address)?.derived.isBusy).toBe(false)
   })
+  test('invalidates indexed native tasks in machine order even inside a batch', () => {
+    const store = new RuntimeTaskLifecycleStore('native-executor-replacement-index')
+    const legacy = { ...address, taskId: 'legacy' }
+    const second = { ...address, taskId: 'second' }
+    const removed = { ...address, taskId: 'removed' }
+    const renamed = { ...second, taskId: 'renamed' }
+
+    store.syncRuntimeTask(address, { ...task('1', 'idle', null), executionState: undefined })
+    store.syncRuntimeTask(legacy, {
+      ...task('1', 'idle', null),
+      ...legacy,
+      executionState: undefined,
+    })
+    store.syncRuntimeTask(second, { ...task('2', 'running', 'turn-2'), ...second })
+    store.syncRuntimeTask(removed, { ...task('2', 'running', 'turn-3'), ...removed })
+    store.remove(removed)
+
+    const legacySnapshot = store.getTask(legacy)
+    store.batch(() => {
+      store.rename(second, renamed)
+      store.syncRuntimeTask(address, task('2', 'idle', null))
+      expect(store.invalidateNativeExecutions()).toEqual([address, renamed])
+      expect(store.invalidateNativeExecutions()).toEqual([])
+    })
+
+    expect(store.getTask(address)?.task?.executionState).toBeUndefined()
+    expect(store.getTask(renamed)?.task?.executionState).toBeUndefined()
+    expect(store.getTask(legacy)).toBe(legacySnapshot)
+  })
+
   test('RPC completion cannot stop an existing Goal continuation', () => {
     const store = new RuntimeTaskLifecycleStore('native-rpc-handoff')
     store.syncRuntimeTask(address, task('1793351778604000000', 'running', 'turn-2'))
@@ -164,6 +194,23 @@ describe('native lifecycle ownership', () => {
     expect(pane.taskExecution.running).toBe(true)
     expect(pane.isBusy).toBe(true)
     expect(pane.canSendQueuedMessage).toBe(false)
+  })
+
+  test('publishes newer turn revisions without replacing an unchanged active address', () => {
+    const store = new RuntimeTaskLifecycleStore('native-active-address')
+    store.syncRuntimeTask(address, task('1', 'running', 'turn-1'))
+    const [current] = store.getActiveTurnAddresses()
+    expect(current).not.toBe(address)
+
+    store.syncRuntimeTask(current, task('2', 'running', 'turn-1'))
+    expect(store.getTask(address)?.task?.executionState?.revision).toBe('2')
+    expect(store.getTaskAddressById(address.taskId)).toBe(current)
+    expect(store.getActiveTurnAddresses()[0]).toBe(current)
+
+    store.syncRuntimeTask({ ...current, threadId: 'new-thread' }, task('3', 'running', 'turn-1'))
+    expect(store.getTaskAddressById(address.taskId)?.threadId).toBe('new-thread')
+    expect(store.getActiveTurnAddresses()[0].threadId).toBe('new-thread')
+    expect(current.threadId).toBeUndefined()
   })
 
   test('orders snapshots precisely even beyond the JavaScript integer limit', () => {

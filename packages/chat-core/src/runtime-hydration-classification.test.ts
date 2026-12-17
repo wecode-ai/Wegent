@@ -108,3 +108,32 @@ describe('classification during conversation hydration', () => {
     expect(result[1].items).toEqual(other.items)
   })
 })
+
+it.each([false, true])('keeps a stale read from restoring discarded output (attached: %s)', attached => {
+  const discard: RuntimePaneMessageAction = {
+    type: 'assistant_items_discarded',
+    subtaskId: 'turn',
+    itemIds: ['message'],
+  }
+  const progress = { ...snapshot[0].items[0], id: 'completed-progress' }
+  const stale = [{ ...snapshot[0], items: [progress, ...snapshot[0].items] }]
+  const actions = [replacement, discard]
+  const live = attached ? actions.reduce(reduceRuntimeConversationTurns, stale) : []
+
+  const result = hydrateRuntimeConversationTurns(live, stale, actions, true)
+
+  expect(result[0].items).toEqual([progress])
+})
+
+it('removes discarded output after Stop without changing the cancelled turn', () => {
+  const cancelled = reduceRuntimeConversationTurns(snapshot, {
+    type: 'assistant_cancelled',
+    subtaskId: 'turn',
+  })
+  const discarded = reduceRuntimeConversationTurns(cancelled, {
+    type: 'assistant_items_discarded',
+    subtaskId: 'turn',
+    itemIds: ['message'],
+  })
+  expect(discarded[0]).toMatchObject({ status: 'cancelled', items: [] })
+})

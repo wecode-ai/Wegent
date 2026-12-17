@@ -1,6 +1,6 @@
 import { ApiError } from '@/api/http'
 import type { createPluginApi } from '@/api/plugins'
-import type { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginApi } from '@/providers'
 import type { Site, SiteAppType, SitesApi } from '@/api/sites'
 import type { InstalledPlugin, RuntimeTaskAddress, User } from '@/types/api'
 import {
@@ -48,7 +48,7 @@ type Translate = ReturnType<typeof useTranslation>['t']
 export interface SitesPageOwner {
   sitesApi: SitesApi
   pluginApi: ReturnType<typeof createPluginApi> | null
-  localPluginApi: ReturnType<typeof createLocalCodexPluginApi>
+  localPluginApi: RuntimeLocalPluginApi
   userId: User['id'] | undefined
   targetDeviceId: string | null | undefined
   runtimeInstance: string | null | undefined

@@ -61,6 +61,7 @@ export interface WorkspaceProjectUpdateInput {
   defaultIssueSecurity?: "open" | "related";
   providerConfig?: Record<string, unknown>;
   boardConfig?: CollaborationProject["board_config"];
+  leaderAgentId?: string | null;
   boardViews?: CollaborationProject["board_views"];
   cardDisplay?: CollaborationProject["card_display"];
   pullRequestAutomation?: Record<string, unknown>;
@@ -391,6 +392,8 @@ export interface WorkspaceDeliveryAsset {
 }
 
 export interface WorkspaceDelivery {
+  hasNotes?: boolean;
+  messageCount?: number;
   title?: string;
   version?: number;
   sourceTaskSnapshot?: Record<string, unknown> | null;
@@ -549,6 +552,8 @@ export interface WorkspaceProjectAgent extends CollaborationAgent {
 }
 
 export interface SharedWorkspaceProjectsApi {
+  /** Identifies local project reads even when the list is empty or unavailable. */
+  location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
   get(projectId: string): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
@@ -836,8 +841,82 @@ export interface SharedCollaborationWorkspacesApi {
   ): Promise<CollaborationWorkspace>;
 }
 
+export interface AgentGrantResources {
+  device_id?: string | null
+  model_id?: string | null
+}
+
+export interface AgentResourceOptions {
+  devices: { id: string; name: string; namespace?: string }[]
+  models: { id: string; name: string; namespace?: string }[]
+}
+
+export interface AgentProjectOptions {
+  projects: { id: string; name: string }[]
+}
+
+export interface AgentGrant extends AgentGrantResources {
+  entity_type: 'user' | 'namespace' | 'project' | 'everyone'
+  entity_id: string
+  display_name: string
+  role: 'Developer' | 'Maintainer'
+}
+
+export interface AgentProfile {
+  display_name: string
+  description: string
+  category: string
+  instructions: string
+  version: string
+}
+
+export type AgentGrantChange = AgentGrantResources & Pick<AgentGrant, 'entity_type' | 'entity_id'> & {
+  role: AgentGrant['role'] | null
+}
+
+export interface AgentGrantPage {
+  items: AgentGrant[]
+  next_cursor?: Partial<Record<AgentGrant['role'], string>>
+}
+
+export interface AgentAccessGroupPage {
+  items: Array<Pick<AgentGrant, 'entity_id' | 'display_name'> & { entity_type: 'namespace' }>
+  next_cursor?: string | null
+}
+
+export type AgentGrantQuery =
+  | { role: AgentGrant['role']; cursor: string }
+  | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
+
+export interface CollaborationAgentAccess {
+  agreements?: import("./AgentAgreements").AgentAgreements
+  resourceOptions?(
+    teamId: number | undefined,
+    signal?: AbortSignal,
+    namespace?: string
+  ): Promise<AgentResourceOptions>
+  projectOptions?(teamId: number, signal?: AbortSignal): Promise<AgentProjectOptions>
+  listGroups(query?: {
+    q?: string
+    cursor?: string
+    signal?: AbortSignal
+  }): Promise<AgentAccessGroupPage>
+  list(teamId: number, query?: AgentGrantQuery): Promise<AgentGrantPage>
+  change(
+    teamId: number,
+    changes: AgentGrantChange[],
+    options?: { clearDevelopers: true }
+  ): Promise<void>
+  profile(teamId: number): Promise<AgentProfile>
+  saveProfile(teamId: number, profile: AgentProfile): Promise<void>
+}
+
 export interface SharedCollaborationResourcesApi {
-  list(): Promise<CollaborationPlatformResources>;
+  agentAccess?: CollaborationAgentAccess
+  list(options?: { market?: boolean; discovery?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
+  listIssueGroups?(projectId?: string, groupId?: number): Promise<
+    Pick<import('../types').CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>[]
+  >;
   // Independent storage sources, not the devices' deployment locations.
   devices: {
     local?(): Promise<CollaborationExecutionEnvironment[]>;
@@ -1012,6 +1091,7 @@ export interface SharedWorkspaceExecutionsApi {
       agentId?: string;
       status?: string;
       includeTerminal?: boolean;
+      issueId?: string;
     },
   ): Promise<CollaborationExecution[]>;
   stop(
@@ -1110,6 +1190,7 @@ export interface SharedWorkspaceAgentsApi {
   create(
     projectId: string,
     input: Record<string, unknown>,
+    store?: CollaborationProject["project_store"],
   ): Promise<WorkspaceProjectAgent>;
   update(
     projectId: string,

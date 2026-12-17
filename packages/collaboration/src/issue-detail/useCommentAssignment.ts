@@ -7,6 +7,7 @@ import type { IssueAssigneeTarget } from './IssueDetailDraft'
 
 export interface CommentChildInput {
   body: string
+  title?: string
   target: string
   requestId: string
   sourceMessageId?: string
@@ -18,6 +19,7 @@ export interface CommentAssignment {
   options: SearchableSelectOption[]
   shortcuts?: IssueAssignmentShortcut[]
   currentAssignee?: string
+  currentTarget?: IssueAssigneeTarget
   canAssignCurrent?: boolean
   assignmentBusy?: boolean
   assignmentSuccessRevision?: number

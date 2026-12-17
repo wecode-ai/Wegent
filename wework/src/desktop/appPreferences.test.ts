@@ -28,6 +28,7 @@ const mergedDefaultPreferences = {
   experimentalFeaturesEnabled: false,
   collaborationExperienceEnabled: false,
   localCodexSubscriptionEnabled: true,
+  persistentModeEnabled: false,
   telemetryConsentRevision: 0,
   telemetryConsentAsked: false,
   detailedTelemetryEnabled: false,
@@ -155,13 +156,17 @@ describe('appPreferences', () => {
     ['true', false],
     [true, true],
     [false, false],
-  ])('loads performance recording preference %j as %j', async (stored, expected) => {
-    invokeMock.mockResolvedValue({ performanceRecordingEnabled: stored })
+  ])('loads opt-in preferences %j as %j', async (stored, expected) => {
+    invokeMock.mockResolvedValue({
+      performanceRecordingEnabled: stored,
+      persistentModeEnabled: stored,
+    })
 
     const { getAppPreferences } = await import('./appPreferences')
 
     await expect(getAppPreferences()).resolves.toMatchObject({
       performanceRecordingEnabled: expected,
+      persistentModeEnabled: expected,
     })
   })
 
@@ -180,18 +185,17 @@ describe('appPreferences', () => {
     })
   })
 
-  test('persists performance recording through desktop preferences', async () => {
-    invokeMock.mockResolvedValue({ performanceRecordingEnabled: true })
+  test.each(['performanceRecordingEnabled', 'persistentModeEnabled'] as const)(
+    'persists %s through desktop preferences',
+    async key => {
+      const patch = { [key]: true }
+      invokeMock.mockResolvedValue(patch)
+      const { updateAppPreferences } = await import('./appPreferences')
 
-    const { updateAppPreferences } = await import('./appPreferences')
-
-    await expect(
-      updateAppPreferences({ performanceRecordingEnabled: true })
-    ).resolves.toMatchObject({ performanceRecordingEnabled: true })
-    expect(invokeMock).toHaveBeenCalledWith('preferences.update', {
-      patch: { performanceRecordingEnabled: true },
-    })
-  })
+      await expect(updateAppPreferences(patch)).resolves.toMatchObject(patch)
+      expect(invokeMock).toHaveBeenCalledWith('preferences.update', { patch })
+    }
+  )
 
   test.each([
     [undefined, true],
@@ -295,6 +299,11 @@ describe('appPreferences', () => {
         },
         { id: 'invalid-auxiliary', kind: 'auxiliary' },
         {
+          id: 'history',
+          kind: 'auxiliary',
+          contentRoute: '/portable-history?from=sidebar',
+        },
+        {
           id: 'invalid-window',
           kind: 'auxiliary',
           title: 'Invalid window',
@@ -302,7 +311,7 @@ describe('appPreferences', () => {
           windowLabel: '../invalid',
         },
       ],
-      startupWorkspaceTabId: 'missing',
+      startupWorkspaceTabId: 'history',
     })
 
     const { getAppPreferences } = await import('./appPreferences')

@@ -26,6 +26,7 @@ export interface ProjectCreateTarget {
 }
 
 export interface ProjectCreateResourceSelection {
+  templateRouting?: import("../templates/types").TemplateRoutingResolver;
   template?: import("../templates/types").CollaborationTemplate;
   memberUserIds: number[];
   agentResourceIds: string[];
@@ -108,6 +109,7 @@ export type ProjectCreateCollaborationGroupGenerationEvent =
     };
 
 export interface ProjectCreateResourceSetup {
+  modelHost?: import("../project-agent-config/types").ProjectAgentConfigurationHost;
   location: ProjectCreateLocation;
   currentUser: {
     id: number;
@@ -143,6 +145,7 @@ export interface DingTalkAITableLink {
 }
 
 export interface ProjectCreateModalProps {
+  returnFocus?: HTMLElement | null;
   title: string;
   closeLabel: string;
   children: ReactNode;
@@ -219,11 +222,9 @@ export interface ProjectCreateLabels {
   peopleSearchFailed: string;
   importGroupDescription: string;
   availableAgents: string;
-  availableGroups: string;
   noAvailablePeople: string;
   searchPeopleHint: string;
   noAvailableAgents: string;
-  noAvailableGroups: string;
   noMatchingCollaborators: string;
   collaboratorsOptionalHint: string;
   close: string;
@@ -292,6 +293,7 @@ export interface ProjectCreateLabels {
 }
 
 export interface ProjectCreateDialogProps {
+  returnFocus?: HTMLElement | null;
   initialTemplate?: import("../templates/types").CollaborationTemplate | null;
   targets: ProjectCreateTarget[];
   defaultLocation: ProjectCreateLocation;

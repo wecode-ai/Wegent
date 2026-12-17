@@ -15,16 +15,21 @@ import { waitForRestartedExecutor } from '../e2e/desktop/modules/executor-restar
 
 const OLD_PID = 100
 const NEW_PID = 200
+const restartRequestedAt = '2026-01-01T00:00:00.000Z'
 const oldProtocol =
   'app IPC request started request_id=old method=executor.protocol.describe\n' +
   'app IPC request finished request_id=old method=executor.protocol.describe ok=true\n'
-const newSpawn = `[supervisor] spawned pid=${NEW_PID}\n`
+const newSpawn = `${restartRequestedAt} [supervisor] spawned pid=${NEW_PID} executable="executor"\n`
 const newProtocol =
   'app IPC request started request_id=new method=executor.protocol.describe\n' +
   'app IPC request finished request_id=new method=executor.protocol.describe ok=true\n'
 
-function readiness(logContent, { pid = NEW_PID, timeoutMs = 500 } = {}) {
-  readFile.mockImplementation(async () => logContent())
+function readiness(logContent, { pid = NEW_PID, timeoutMs = 500, previous } = {}) {
+  readFile.mockImplementation(async path => {
+    if (path === '/executor.log') return logContent()
+    if (path === '/executor.log.1' && previous) return previous
+    throw Object.assign(new Error('Missing log'), { code: 'ENOENT' })
+  })
   const control = {
     command: vi.fn(async (action, _selector, options) => {
       if (action === 'getLocationOrigin') return 'http://127.0.0.1:12345'
@@ -43,7 +48,7 @@ function readiness(logContent, { pid = NEW_PID, timeoutMs = 500 } = {}) {
     control,
     originalPid: OLD_PID,
     executorLogPath: '/executor.log',
-    logOffset: 0,
+    restartRequestedAt,
     timeoutMs,
   })
 }
@@ -60,6 +65,14 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+test('a handshake can span rotated logs after the new supervisor spawn', async () => {
+  const [start, finish] = newProtocol.trimEnd().split('\n')
+  const previous = newSpawn + start + '\n'
+  await expect(
+    readiness(() => `${restartRequestedAt} [stdout] ${finish}\n`, { previous })
+  ).resolves.toBe(NEW_PID)
 })
 
 test('a new PID and successful old-process logs do not make the restarted executor ready', async () => {
@@ -112,6 +125,11 @@ test('the current restarted process and ready bridge complete without another po
 test.each([
   ['old PID', () => newSpawn + newProtocol, { pid: OLD_PID }],
   ['old logs after a new PID', () => oldProtocol + newSpawn, {}],
+  [
+    'a reused PID with a successful handshake before the restart',
+    () => newSpawn.replace('2026-', '2025-') + newProtocol,
+    {},
+  ],
   [
     'a protocol response for a different request',
     () => newSpawn + newProtocol.replace('finished request_id=new', 'finished request_id=other'),

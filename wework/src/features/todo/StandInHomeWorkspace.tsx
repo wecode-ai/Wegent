@@ -199,10 +199,10 @@ export function StandInHomeWorkspace(props: Props) {
           data-testid="personal-home-assistant-work-items"
         >
           {!connected && <StandInHomeSetupPrompt />}
-          {!!props.collaborationWork?.pendingIssues.length && (
+          {active && view === 'list' && !!props.collaborationWork?.pendingIssues.length && (
             <section className="p-4" data-testid="personal-home-collaboration-pending">
               <h3 className="mb-2 font-medium">{t('personalHome.needsInput')}</h3>
-              {props.collaborationWork.pendingIssues.map(issue => (
+              {Array.from(props.collaborationWork.pendingIssues, issue => (
                 <ControlButton
                   variant="primary"
                   size="sm"

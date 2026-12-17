@@ -4,7 +4,8 @@ import { createRequire } from 'node:module'
 export async function readProjectChatMessages(
   { backendUrl, authToken, projectId },
   taskId,
-  timeoutMs
+  timeoutMs,
+  messageId
 ) {
   const { io } = createRequire(
     new URL('../../../../packages/chat-core/package.json', import.meta.url)
@@ -28,6 +29,7 @@ export async function readProjectChatMessages(
       projectId,
       taskId,
       afterSequence: 0,
+      ...(messageId ? { messageId } : {}),
     })
     assert.equal(ack.ok, true, 'A new client must be able to read persisted activity messages')
     assert.ok(Array.isArray(ack.result.messages), 'The activity snapshot must contain messages')

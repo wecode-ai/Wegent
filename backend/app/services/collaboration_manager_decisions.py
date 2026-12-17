@@ -157,6 +157,7 @@ def apply_collaboration_manager_decision(
 
     turn_scope = None
     manager = dispatch = None
+    source_batch = None
     if manager_agent_id:
         manager, dispatch = _require_manager_dispatch(
             db,
@@ -165,40 +166,49 @@ def apply_collaboration_manager_decision(
             dispatch_id=dispatch_id,
             manager_agent_id=manager_agent_id,
         )
+        from app.services.issue_coordination import authorize_manager_turn
+
         if request is not None:
             task_id = getattr(request.state, "execution_task_id", None)
             subtask_id = getattr(request.state, "execution_subtask_id", None)
-            if task_id is not None or dispatch.execution_environment == "wegent":
-                from app.services.issue_coordination import require_machine_task_scope
-
-                require_machine_task_scope(
-                    task_id,
-                    dispatch,
-                    getattr(request.state, "device_manager_execution_id", None),
-                )
-        if dispatch.execution_environment == "wegent":
-            from app.services.issue_coordination import managed_turn_scope
-
-            turn_scope = managed_turn_scope(db, dispatch, task_id, subtask_id)
-            manager_runtime_task_id = str(subtask_id)
         root = coordination_activity(
             db,
             item,
             dispatch_id,
             dispatch.runtime_origin_context["collaboration_group"],
         )
+        source_batch = authorize_manager_turn(
+            db,
+            root,
+            item,
+            dispatch,
+            user_id=user_id,
+            # MCP has already checked the manager board context. Its board
+            # task ID is not a device callback credential.
+            task_id=(
+                task_id
+                if request is not None or dispatch.execution_environment == "wegent"
+                else None
+            ),
+            subtask_id=subtask_id,
+            device_execution_id=(
+                getattr(request.state, "device_manager_execution_id", None)
+                if request
+                else None
+            ),
+            runtime_task=manager_runtime_task_id,
+            turn=manager_turn_id,
+        )
+        if dispatch.execution_environment == "wegent":
+            from app.services.issue_coordination import managed_turn_scope
+
+            turn_scope = managed_turn_scope(db, dispatch, task_id, subtask_id)
+            manager_runtime_task_id = str(subtask_id)
         sender_type, sender_id, sender_name = (
             "agent",
             manager.id,
             manager.title or manager.name,
         )
-        if (
-            dispatch.runtime_origin_context.get("dispatch_protocol_version") == 2
-            and dispatch.executor_owner_user_id != user_id
-        ):
-            raise HTTPException(
-                403, "Collaboration manager execution is owned by another user"
-            )
     else:
         from app.models.user import User
 
@@ -225,7 +235,14 @@ def apply_collaboration_manager_decision(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-    final = root.metadata_json.get("final_decision")
+    # An explicit review reply may mark work in progress before assigning it.
+    progress = bool(
+        root.metadata_json.get("manager_reply_execution_id")
+        and root.status == "active"
+        and target_status == "in_progress"
+    )
+    receipt_key = "progress_decision" if progress else "final_decision"
+    final = root.metadata_json.get(receipt_key)
     if turn_scope is not None:
         from app.services.issue_coordination import require_manager_turn
 
@@ -293,6 +310,7 @@ def apply_collaboration_manager_decision(
     # The managed Task completes after the model receives the tool result.
     if (
         dispatch
+        and not progress
         and dispatch.execution_environment != "wegent"
         and dispatch.status not in {"completed", "failed", "cancelled"}
     ):
@@ -360,7 +378,7 @@ def apply_collaboration_manager_decision(
             bind_collaboration_manager_activity(
                 db, dispatch=dispatch, activity=message, item=item
             )
-    root.status = "completed"
+    root.status = "active" if progress else "completed"
     db.flush()
     response = {
         "item": LoopItemResponse.model_validate(
@@ -376,14 +394,24 @@ def apply_collaboration_manager_decision(
     }
     root.metadata_json = {
         **root.metadata_json,
-        "final_decision": {
+        receipt_key: {
             "digest": digest,
+            **({"manager_batch_id": source_batch.id} if source_batch else {}),
             **({"manager_runtime_task_id": str(subtask_id)} if turn_scope else {}),
             "comment_id": message.id if message else None,
             "response": response,
         },
     }
+    planning = None
+    if source_batch and not progress:
+        from app.services.collaboration_manager_activity import finish_manager_planning
+
+        planning = finish_manager_planning(db, source_batch)
     db.commit()
+    if planning:
+        push_project_chat_message(
+            project_chat_service.to_view(planning, db=db).model_dump(by_alias=True)
+        )
     db.refresh(item)
     if message is not None:
         db.refresh(message)

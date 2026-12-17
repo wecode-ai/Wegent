@@ -1,10 +1,4 @@
 import { formatOperationError } from '@/lib/operation-error'
-import { createAgentResourceSaveOperation } from '@/features/collaboration/agentResourceSaveOperation'
-import {
-  AgentEnvironmentFields,
-  AgentModelFields,
-} from '@/features/collaboration/AgentRoutingFields'
-import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { useAgentRuntimeSettings } from '@/features/collaboration/useAgentRuntimeSettings'
 import {
   createAsyncResource,
@@ -12,10 +6,17 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import {
+  createAgentResourceSaveOperation,
+  AgentEnvironmentFields,
+  AgentModelFields,
+  useAgentRouting,
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
+  type AgentMcpDraft,
+  agentMcpDraft,
   AgentPromptEditor,
+  agentEditorMessages,
   agentPluginBinding,
   createAgentResourceName,
   resolveAgentPromptCapabilityReferences,
@@ -40,6 +41,13 @@ import type {
   ProjectPluginCatalogApi,
   WorkbenchServices,
 } from '@/features/workbench/workbenchServices'
+import {
+  getDefaultRuntimeProvider,
+  getRuntimeProvider,
+  isKnownRuntimeProviderId,
+  listRuntimeProviders,
+  supportsRuntimeCapability,
+} from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isSupportedModelFamily } from '@/lib/model-ui'
 import type { ModelType, UnifiedSkill } from '@/types/api'
@@ -85,6 +93,7 @@ type ProjectChatAgentEditorProps = {
   api: ProjectChatAgentEditorApi
   deviceApi?: Pick<WorkbenchServices['deviceApi'], 'listDevices' | 'listSkills'>
   editingAgentId?: string
+  local: boolean
   modelApi: WorkbenchServices['modelApi']
   pluginApi?: ProjectPluginCatalogApi
   projectId?: string
@@ -113,6 +122,7 @@ function ProjectChatAgentEditorContent({
   api,
   deviceApi,
   editingAgentId,
+  local,
   modelApi,
   pluginApi,
   projectId = DEFAULT_WORK_ITEM_PROJECT_ID,
@@ -121,17 +131,22 @@ function ProjectChatAgentEditorContent({
   onSaved,
   ownerLabel,
 }: ProjectChatAgentEditorProps) {
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
+  const copy = agentEditorMessages[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']
   const editing = Boolean(editingAgentId)
   const [name, setName] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
+  const [capabilityDescription, setCapabilityDescription] = useState('')
+  const [category, setCategory] = useState('other')
   const [namespace, setNamespace] = useState('default')
   const [systemPrompt, setSystemPrompt] = useState('')
   const [model, setModel] = useState('')
   const [modelType, setModelType] = useState<ModelType | undefined>()
   const [modelNamespace, setModelNamespace] = useState('default')
   const [allowedModels, setAllowedModels] = useState<LocalProjectChatAgentModel[]>([])
-  const [runtime, setRuntime] = useState<LocalProjectChatAgent['runtime']>('codex')
+  const [runtime, setRuntime] = useState<LocalProjectChatAgent['runtime']>(
+    getDefaultRuntimeProvider().id
+  )
   const routing = useAgentRouting(api, runtime, projectId, {
     defer: true,
     creation: !editing,
@@ -140,7 +155,7 @@ function ProjectChatAgentEditorContent({
   const loadRouting = routing.load
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
-  const [mcpConfig, setMcpConfig] = useState('{}')
+  const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [skillBindings, setSkillBindings] =
     useState<UnifiedAgentDefinition['skills']>(EMPTY_SKILL_REFS)
   const selectedSkillKeys = useMemo(() => storedSkillKeys(skillBindings), [skillBindings])
@@ -154,16 +169,24 @@ function ProjectChatAgentEditorContent({
   )
   const setError = saveOperation.setError
   const deviceState = useCurrentAgentDevice(deviceApi, pluginApi, capabilitiesActive)
-  const defaultDeviceAgent = isDefaultLocalAgentName(name)
+  const instanceBound = getRuntimeProvider(runtime).capabilities.isInstanceBound
+  const defaultDeviceAgent = isDefaultLocalAgentName(name) && !instanceBound
   const preserveRouting = editing && !routing.changed && !defaultDeviceAgent
-  const routingReady = preserveRouting || routing.valid
+  const availableRuntimes =
+    routing.executionPolicy?.mode === 'fixed' ? routing.candidates[0]?.runtimes : undefined
+  const runtimeUnavailable = (value: LocalProjectChatAgent['runtime']) =>
+    availableRuntimes !== undefined && !availableRuntimes.includes(value)
+  const routingReady =
+    preserveRouting ||
+    (routing.valid &&
+      !runtimeUnavailable(runtime) &&
+      (!instanceBound ||
+        (routing.executionPolicy?.mode === 'fixed' && routing.modelPolicy?.mode === 'fixed')))
   const [legacyConfig, setLegacyConfig] = useState<{
-    capabilityDescription: string
     maxConcurrentExecutions: number
     version: number
     visibility: LocalProjectChatAgent['visibility']
   }>({
-    capabilityDescription: '',
     maxConcurrentExecutions: 1,
     version: 1,
     visibility: 'creator_admin',
@@ -262,6 +285,8 @@ function ProjectChatAgentEditorContent({
     setInitializedAgent(detail)
     setName(detail.name)
     setDisplayName(detail.displayName || detail.name)
+    setCapabilityDescription(detail.capabilityDescription)
+    setCategory(detail.category)
     setNamespace(detail.namespace || 'default')
     setSystemPrompt(detail.systemPrompt)
     setModel(detail.model ?? '')
@@ -276,11 +301,10 @@ function ProjectChatAgentEditorContent({
     setRuntime(detail.runtime)
     loadRouting(detail.executionPolicy, detail.modelPolicy)
     setCapabilityMode(detail.capabilityMode)
-    setMcpConfig(JSON.stringify(detail.mcpServers ?? {}, null, 2))
+    setMcpConfig(agentMcpDraft(detail.mcpServers ?? {}))
     setSkillBindings(detail.additionalSkills)
     setSelectedPluginIds(detail.plugins.map(plugin => plugin.id))
     setLegacyConfig({
-      capabilityDescription: detail.capabilityDescription,
       maxConcurrentExecutions: detail.maxConcurrentExecutions,
       version: detail.version,
       visibility: detail.visibility,
@@ -309,22 +333,23 @@ function ProjectChatAgentEditorContent({
     () => new Set(allowedModels.map(modelKey)),
     [allowedModels]
   )
-  const availableModelKeys = useMemo(
+  const availableModelNames = useMemo(
     () =>
-      new Set(
-        models.map(candidate =>
+      new Map(
+        models.map(candidate => [
           modelKey({
             name: candidate.name,
             type: candidate.type,
             namespace: candidate.namespace || 'default',
-          })
-        )
+          }),
+          candidate.displayName || candidate.name,
+        ])
       ),
     [models]
   )
   const unavailableAllowedModels = useMemo(
-    () => allowedModels.filter(candidate => !availableModelKeys.has(modelKey(candidate))),
-    [allowedModels, availableModelKeys]
+    () => allowedModels.filter(candidate => !availableModelNames.has(modelKey(candidate))),
+    [allowedModels, availableModelNames]
   )
 
   const save = async () => {
@@ -346,12 +371,11 @@ function ProjectChatAgentEditorContent({
     if (!token) return
     try {
       const primaryModel = defaultDeviceAgent ? allowedModels[0] : null
-      const definition: UnifiedAgentDefinition = {
+      const definition = {
         name,
         displayName: displayName.trim(),
         namespace,
         capabilityMode,
-        runtime: runtime === 'claude_code' ? 'ClaudeCode' : 'Codex',
         model: {
           name: primaryModel?.name ?? model,
           type: primaryModel?.type ?? modelType,
@@ -372,7 +396,7 @@ function ProjectChatAgentEditorContent({
                   }))
             : [],
         plugins:
-          capabilityMode === 'manual' && runtime === 'codex'
+          capabilityMode === 'manual' && supportsRuntimeCapability(runtime, 'supportsAgentPlugins')
             ? plugins
                 .filter(plugin => effectiveSelectedPluginSet.has(plugin.id))
                 .map(agentPluginBinding)
@@ -403,7 +427,8 @@ function ProjectChatAgentEditorContent({
         displayName: definition.displayName,
         namespace: definition.namespace,
         runtime,
-        capabilityDescription: legacyConfig.capabilityDescription,
+        capabilityDescription,
+        ...(local ? { category } : {}),
         capabilityMode: definition.capabilityMode,
         systemPrompt: definition.systemPrompt,
         additionalSkills: definition.skills,
@@ -430,6 +455,20 @@ function ProjectChatAgentEditorContent({
     }
   }
 
+  const prompt = {
+    label: local ? copy.instructions : t('workbench.agent_creator_prompt'),
+    onChange: (value: string) => {
+      setSystemPrompt(value)
+      const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
+      if (references.pluginIds.size || references.skillKeys.size) setCapabilityMode('manual')
+    },
+    placeholder: local
+      ? copy.instructionsPlaceholder
+      : t('workbench.agent_creator_prompt_placeholder'),
+    testId: 'cloud-project-chat-agent-system-prompt',
+    value: systemPrompt,
+  }
+
   return (
     <AgentFormDialog
       onAdvancedOpen={() => setCapabilitiesActive(true)}
@@ -440,9 +479,16 @@ function ProjectChatAgentEditorContent({
               environment: undefined,
               model: {
                 label: t('workbench.project_chat_agent_allowed_models'),
-                value: t('workbench.agent_creator_allowed_models_summary', {
-                  count: allowedModels.length,
-                }),
+                value:
+                  allowedModels.length > 0 &&
+                  allowedModels.length <= 2 &&
+                  !unavailableAllowedModels.length
+                    ? allowedModels
+                        .map(model => availableModelNames.get(modelKey(model)))
+                        .join(' · ')
+                    : t('workbench.agent_creator_allowed_models_summary', {
+                        count: allowedModels.length,
+                      }),
               },
               error: null,
             }
@@ -497,7 +543,7 @@ function ProjectChatAgentEditorContent({
               })
             }}
             pluginError={pluginLoadError}
-            pluginsEnabled={runtime === 'codex'}
+            pluginsEnabled={supportsRuntimeCapability(runtime, 'supportsAgentPlugins')}
             plugins={plugins}
             selectedPluginIds={effectiveSelectedPluginSet}
             selectedSkillKeys={effectiveSelectedSkillSet}
@@ -536,6 +582,28 @@ function ProjectChatAgentEditorContent({
           ? t('workbench.agent_editor_description', '修改执行环境、模型和提示词。')
           : t('workbench.agent_creator_description', '定义智能体的职责，按需调整运行设置。')
       }
+      introduction={
+        local
+          ? {
+              label: copy.introduction,
+              value: capabilityDescription,
+              placeholder: copy.introHint,
+              onChange: setCapabilityDescription,
+              testId: 'cloud-project-chat-agent-description',
+            }
+          : undefined
+      }
+      category={
+        local
+          ? {
+              label: copy.category,
+              value: category,
+              options: Object.entries(copy.categories).map(([value, label]) => ({ value, label })),
+              onChange: setCategory,
+              testId: 'cloud-project-chat-agent-category',
+            }
+          : undefined
+      }
       displayName={{
         label: t('workbench.agent_creator_display_name', '智能体名称'),
         onChange: setDisplayName,
@@ -553,6 +621,29 @@ function ProjectChatAgentEditorContent({
           />
         )
       }
+      runtime={{
+        label: t('workbench.agent_creator_runtime'),
+        value: runtime,
+        testId: 'cloud-project-chat-agent-runtime',
+        options: listRuntimeProviders()
+          .map(provider => ({ value: provider.id, label: provider.label }))
+          .map(option =>
+            runtimeUnavailable(option.value)
+              ? {
+                  ...option,
+                  label: `${option.label} · ${t('workbench.runner_model_unavailable')}`,
+                  disabled: true,
+                }
+              : option
+          ),
+        onChange: value => {
+          if (!isKnownRuntimeProviderId(value)) return
+          if (value === runtime || runtimeUnavailable(value)) return
+          setRuntime(value)
+          routing.setModelMode('fixed')
+          routing.setModel(null)
+        },
+      }}
       capabilityMode={
         <AgentCapabilityModeSelector
           busy={busy || loadingAgent}
@@ -596,6 +687,7 @@ function ProjectChatAgentEditorContent({
         />
       }
       labels={{
+        profile: local ? copy.profile : undefined,
         advanced: t('workbench.agent_creator_advanced', '高级设置'),
         advancedDescription: t(
           'workbench.agent_creator_advanced_description',
@@ -631,7 +723,7 @@ function ProjectChatAgentEditorContent({
             <p className="text-xs text-text-muted">
               {t(
                 'workbench.project_chat_agent_allowed_models_description',
-                '负责人 AI 会根据任务，从这里预先配置的模型中选择。'
+                '当前设备智能体只从勾选的模型中选择。此设置不会向其他人共享模型。'
               )}
             </p>
             {routing.activated && !modelSnapshot.settled && (
@@ -718,50 +810,31 @@ function ProjectChatAgentEditorContent({
             </div>
           </fieldset>
         ) : (
-          <AgentModelFields
-            routing={routing}
-            disabled={busy || loadingAgent}
-            prefix="cloud-project-chat-agent"
-          />
+          <>
+            <AgentModelFields
+              routing={routing}
+              disabled={busy || loadingAgent}
+              prefix="cloud-project-chat-agent"
+              selectionOnly={instanceBound}
+            />
+            {instanceBound && routing.executionPolicy?.mode !== 'fixed' && (
+              <p className="text-xs text-text-secondary">
+                {t('workbench.agent_creator_acp_requires_device')}
+              </p>
+            )}
+          </>
         )
       }
       namespace={namespace}
       onClose={onClose}
       onSave={() => void save()}
       ownerLabel={ownerLabel ?? t('workbench.project_chat_agent_env_local')}
-      prompt={{
-        label: t('workbench.agent_creator_prompt', '提示词'),
-        onChange: value => {
-          setSystemPrompt(value)
-          const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
-          if (references.pluginIds.size || references.skillKeys.size) setCapabilityMode('manual')
-        },
-        placeholder: t(
-          'workbench.agent_creator_prompt_placeholder',
-          '定义智能体职责、约束和输出要求'
-        ),
-        testId: 'cloud-project-chat-agent-system-prompt',
-        value: systemPrompt,
-      }}
+      prompt={prompt}
       promptEditor={
         <AgentPromptEditor
           onFocus={() => setCapabilitiesActive(true)}
           busy={busy || loadingAgent}
-          field={{
-            label: t('workbench.agent_creator_prompt', '提示词'),
-            onChange: value => {
-              setSystemPrompt(value)
-              const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
-              if (references.pluginIds.size || references.skillKeys.size)
-                setCapabilityMode('manual')
-            },
-            placeholder: t(
-              'workbench.agent_creator_prompt_placeholder',
-              '定义智能体职责、约束和输出要求'
-            ),
-            testId: 'cloud-project-chat-agent-system-prompt',
-            value: systemPrompt,
-          }}
+          field={prompt}
           plugins={plugins}
           skills={skills}
           translate={(key, fallback, options) =>

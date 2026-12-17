@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::plugins_installed::plugin_sync_protocol::WRITE_BUDGET;
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, ResponseCors, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution};
 use brz_redis::{
@@ -35,6 +36,41 @@ fn coordination_failures_keep_the_service_unavailable_response_contract() {
             serde_json::json!({"detail": code})
         );
     }
+}
+
+#[test]
+fn a_vanished_installation_maps_to_the_source_not_found() {
+    let error = coordination_error("installed_plugin_not_found");
+    assert!(!is_plugin_write_error(&error));
+    let response = http_error(error).into_http_error(&EphemeralBytesArena::new(256));
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let ResponseBody::Arena(body) = response.body() else {
+        panic!("expected the source detail body")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(body.as_ref()).unwrap(),
+        serde_json::json!({"detail": "Installed plugin not found"})
+    );
+}
+
+#[tokio::test]
+async fn an_empty_installation_scope_acquires_no_lease_key() {
+    let redis = LeaseRedis::default();
+    let mut transaction = RevisionTransaction::default();
+    let lease =
+        PluginWriteLease::acquire_installed_in(&mut transaction, Some(&redis), 23, Some(&[]))
+            .await
+            .unwrap();
+    assert_eq!(lease.installation_ids().map(<[i64]>::len), Some(0));
+    assert!(redis.owners.lock().unwrap().is_empty());
+    assert!(
+        transaction
+            .statements
+            .iter()
+            .any(|sql| sql.contains("kinds.id IN (NULL) AND (1 != 1)")),
+        "the source renders an empty IN expansion"
+    );
+    lease.verify_owned().await.unwrap();
 }
 
 #[test]
@@ -578,6 +614,16 @@ impl MysqlTransaction for RevisionTransaction {
         if sql.as_ref().starts_with("INSERT INTO kinds") {
             assert_eq!(args.len(), 1);
             self.inserted_user = first_argument;
+        } else if args.len() == 0 {
+            // Text-protocol writes render their values into the statement.
+            let marker = "'$.spec.writeRevision', ";
+            if let Some((_, rest)) = sql.as_ref().split_once(marker) {
+                let digits: String = rest
+                    .chars()
+                    .take_while(|character| character.is_ascii_digit())
+                    .collect();
+                self.next_revision = digits.parse().ok();
+            }
         } else {
             assert!([4, 5].contains(&args.len()));
             self.next_revision = first_argument;
@@ -788,11 +834,10 @@ async fn stale_owner_cannot_validate_or_release_the_successor_lease() {
     let lease = PluginWriteLease::acquire_token(&redis, 23, "previous-owner".into(), ACQUIRE_WAIT)
         .await
         .unwrap();
-    redis
-        .owners
-        .lock()
-        .unwrap()
-        .insert(lease.key.clone(), "successor".into());
+    redis.owners.lock().unwrap().insert(
+        lease.key.clone().expect("an acquired lease owns its key"),
+        "successor".into(),
+    );
     assert_eq!(
         redis.get::<_, String>(key).await.unwrap().as_deref(),
         Some("previous-owner")
@@ -820,7 +865,7 @@ async fn changed_parent_revision_rejects_commit_even_if_redis_still_matches() {
         revision: 6,
     };
     let error = lease
-        .commit_plugin_revision(&mut transaction, expected, "plugin-a")
+        .commit_plugin_revision(&mut transaction, &expected)
         .await
         .unwrap_err();
     assert_eq!(
@@ -830,9 +875,10 @@ async fn changed_parent_revision_rejects_commit_even_if_redis_still_matches() {
     assert_eq!(transaction.statements.len(), 1);
     let sql = &transaction.statements[0];
     assert!(sql.contains("'$.spec.writeRevision'"));
-    assert!(sql.contains("kind='InstalledPlugin'"));
-    assert!(sql.contains("namespace='default' AND name=?"));
-    assert!(sql.contains("user_id=?"));
+    assert!(sql.contains("kinds.kind = 'InstalledPlugin'"));
+    assert!(sql.contains("kinds.namespace = 'default' AND kinds.name = 'plugin-a'"));
+    assert!(sql.contains("kinds.user_id = 23"));
+    assert!(!sql.contains('?'));
     assert!(!sql.contains("ConnectorAuthPolicy"));
     assert_eq!(transaction.next_revision, Some(7));
 }
@@ -848,12 +894,11 @@ async fn current_parent_revision_accepts_commit_without_a_locking_read() {
     lease
         .commit_plugin_revision(
             &mut transaction,
-            scoped::PluginRevision {
+            &scoped::PluginRevision {
                 id: 42,
                 name: "plugin-a".into(),
                 revision: 0,
             },
-            "plugin-a",
         )
         .await
         .unwrap();
@@ -871,12 +916,11 @@ async fn operation_deadline_rejects_commit_before_any_revision_write() {
     let error = lease
         .commit_plugin_revision(
             &mut transaction,
-            scoped::PluginRevision {
+            &scoped::PluginRevision {
                 id: 42,
                 name: "plugin-a".into(),
                 revision: 0,
             },
-            "plugin-a",
         )
         .await
         .unwrap_err();
@@ -1154,6 +1198,83 @@ async fn batch_never_holds_another_plugin_while_waiting_for_a_busy_one() {
             .contains_key("wegent:plugin-write:23:plugin-a")
     );
     held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_waits_for_registration_without_retaining_partial_groups() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["builtin-b".into()])
+        .await
+        .unwrap();
+    let names = vec!["builtin-a".into(), "builtin-b".into()];
+    let started = Instant::now();
+    let deadline = started + WRITE_BUDGET;
+    let waiting =
+        super::super::builtin_cloud::acquire_reconcile_lease(Some(&redis), 23, &names, deadline);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    assert!(
+        !redis
+            .owners
+            .lock()
+            .unwrap()
+            .contains_key("wegent:plugin-write:23:builtin-a"),
+        "The failed group releases its free name before waiting for registration"
+    );
+    held.verify_owned().await.unwrap();
+    held.release().await;
+    let lease = waiting.await.unwrap();
+    assert_eq!(lease.deadline, deadline);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    lease.release().await;
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_stops_at_its_shared_deadline_and_releases_partial_groups() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["builtin-b".into()])
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let error = super::super::builtin_cloud::acquire_reconcile_lease(
+        Some(&redis),
+        23,
+        &["builtin-a".into(), "builtin-b".into()],
+        deadline,
+    )
+    .await
+    .err()
+    .expect("Registration still owns the second name");
+    assert_eq!(plugin_write_error_code(&error), Some("plugin_write_busy"));
+    assert_eq!(Instant::now(), deadline);
+    assert_eq!(redis.owners.lock().unwrap().len(), 1);
+    held.verify_owned().await.unwrap();
+    held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_does_not_retry_an_unavailable_coordinator() {
+    let redis = LeaseRedis {
+        fail: true,
+        ..LeaseRedis::default()
+    };
+    let started = Instant::now();
+    let error = super::super::builtin_cloud::acquire_reconcile_lease(
+        Some(&redis),
+        23,
+        &["builtin-a".into(), "builtin-b".into()],
+        started + WRITE_BUDGET,
+    )
+    .await
+    .err()
+    .expect("Unavailable coordinators remain failures");
+    assert_eq!(
+        plugin_write_error_code(&error),
+        Some("plugin_write_unavailable")
+    );
+    assert_eq!(Instant::now(), started, "No retry backoff runs");
+    assert!(redis.owners.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

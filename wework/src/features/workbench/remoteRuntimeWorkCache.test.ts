@@ -412,4 +412,32 @@ describe('remote runtime work cache', () => {
     })
     expect(merged.projects[0].deviceWorkspaces[0].tasks[0].taskId).toBe('cached-a')
   })
+
+  test('matches the earliest device in array order when workspace aliases hit different devices', () => {
+    const dualAliasWorkspace: RuntimeDeviceWorkspace = {
+      ...workspace('alias-second', 'cached-dual'),
+      remoteHostId: 'alias-first',
+    }
+    const labelDevices: DeviceInfo[] = [
+      { ...device('alias-first', 'offline'), client_ip: '10.0.0.1' },
+      { ...device('alias-second', 'online'), client_ip: '10.0.0.2' },
+    ]
+    const written = writeCachedRemoteRuntimeWork(
+      OWNER,
+      runtimeWork(dualAliasWorkspace),
+      labelDevices
+    )
+    expect(written.projects[0].deviceWorkspaces[0].deviceName).toBe('10.0.0.1')
+
+    const reversedDevices: DeviceInfo[] = [
+      { ...device('alias-second', 'online'), client_ip: '10.0.0.2' },
+      { ...device('alias-first', 'offline'), client_ip: '10.0.0.1' },
+    ]
+    const writtenReversed = writeCachedRemoteRuntimeWork(
+      OWNER,
+      runtimeWork(dualAliasWorkspace),
+      reversedDevices
+    )
+    expect(writtenReversed.projects[0].deviceWorkspaces[0].deviceName).toBe('10.0.0.2')
+  })
 })

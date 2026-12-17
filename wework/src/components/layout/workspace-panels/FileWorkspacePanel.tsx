@@ -1,3 +1,5 @@
+import { RefreshButton } from '@/components/common/RefreshButton'
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type {
@@ -175,7 +177,11 @@ export function FileWorkspacePanel({
     selectedFilePath !== null &&
     retainedPreview.path !== selectedFilePath
   const displayedPreview =
-    preview && canEditPreview && !editing ? { ...preview, content: editedContent } : preview
+    previewMode === 'preview' && preview?.htmlContent !== undefined
+      ? { ...preview, content: preview.htmlContent, truncated: false }
+      : preview && canEditPreview && !editing
+        ? { ...preview, content: editedContent }
+        : preview
 
   return (
     <div
@@ -202,7 +208,7 @@ export function FileWorkspacePanel({
           else source.selectFile(entry)
         }}
       >
-        {previewTransitionVisible || (previewLoading && retainedPreview) || previewTransitioning ? (
+        {previewTransitionVisible || previewTransitioning ? (
           <span
             data-testid="workspace-file-preview-loading-indicator"
             className="flex h-4 w-4 items-center justify-center text-text-secondary"
@@ -219,6 +225,18 @@ export function FileWorkspacePanel({
             target={stableTarget}
             onSelect={target => navigateWithDirtyGuard(() => onSelectWorkspaceTarget(target))}
           />
+        )}
+        {selectedFilePath && !selectedPathIsDirectory && (
+          <Tooltip label={t('workbench.workspace_file_refresh_preview')} side="bottom">
+            <RefreshButton
+              testId="workspace-file-refresh-preview-button"
+              label={t('workbench.workspace_file_refresh_preview')}
+              disabled={previewTransitionVisible}
+              loading={previewLoading && !previewTransitionVisible}
+              onRefresh={source.refreshFile}
+              className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-40 md:h-8 md:w-8"
+            />
+          </Tooltip>
         )}
         {preview && isPreviewableTextFile(preview.name) && (
           <ControlButton
@@ -277,7 +295,7 @@ export function FileWorkspacePanel({
           loading={previewLoading}
           loadingProgress={previewLoadingProgress}
           error={previewError}
-          onRetry={() => selectedFilePath && source.openFilePath(selectedFilePath)}
+          onRetry={source.refreshFile}
           targetLineStart={activePreviewLineTarget?.lineStart}
           targetLineEnd={activePreviewLineTarget?.lineEnd}
           onAddCodeComment={onAddCodeComment}

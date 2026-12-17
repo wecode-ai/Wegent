@@ -6,9 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.models.kind import Kind
+from app.models.project import Project
 from app.models.task import TaskResource
+from app.services.adapters.task_kinds import TaskKindsService
 from app.stores.tasks.sqlalchemy_task_store import SqlAlchemyTaskStore
 
 
@@ -99,6 +103,8 @@ def main() -> None:
                 )
             db.commit()
         verify_detachment_does_not_lock_unrelated_tasks(engine)
+        verify_task_claim_does_not_wait_for_a_locked_row(engine)
+        verify_task_claim_releases_its_lock_when_the_folder_is_locked(engine)
     finally:
         if engine is not None:
             engine.dispose()
@@ -106,6 +112,51 @@ def main() -> None:
             with admin.connect() as connection:
                 connection.exec_driver_sql(f"DROP DATABASE `{database}`")
         admin.dispose()
+
+
+def verify_task_claim_does_not_wait_for_a_locked_row(engine: Engine) -> None:
+    store = SqlAlchemyTaskStore()
+    with Session(engine) as holder, Session(engine) as deleting:
+        assert store.get_by_id_for_update(holder, task_id=2, owner_user_id=1)
+        deleting.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+        try:
+            store.get_by_id_for_update(
+                deleting, task_id=2, owner_user_id=1, nowait=True
+            )
+        except OperationalError as error:
+            assert error.orig.args[0] == 3572, error
+            deleting.rollback()
+        else:
+            raise AssertionError("Deletion must report NOWAIT contention on the task")
+        assert store.get_by_id_for_update(
+            deleting, task_id=4, owner_user_id=1, nowait=True
+        )
+        deleting.rollback()
+        holder.rollback()
+        assert store.get_by_id_for_update(
+            deleting, task_id=2, owner_user_id=1, nowait=True
+        )
+
+
+def verify_task_claim_releases_its_lock_when_the_folder_is_locked(
+    engine: Engine,
+) -> None:
+    Project.__table__.create(engine)
+    with (
+        Session(engine) as holder,
+        Session(engine) as deleting,
+        Session(engine) as other,
+    ):
+        holder.add(Project(id=7, name="Busy", user_id=1, client_origin="wework"))
+        holder.commit()
+        assert holder.query(Project).filter_by(id=7).with_for_update().one()
+        deleting.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+        result = TaskKindsService(Kind).bulk_delete_project_tasks(
+            deleting, project_id=7, task_ids=[4], user_id=1, client_origin="wework"
+        )
+        assert result == ([], [], ["4"], []), result
+        task = SqlAlchemyTaskStore().get_by_id_for_update(other, task_id=4, nowait=True)
+        assert task and task.is_active == TaskResource.STATE_ACTIVE
 
 
 if __name__ == "__main__":

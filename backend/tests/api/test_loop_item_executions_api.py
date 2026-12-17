@@ -658,9 +658,10 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     scenario = collaboration_dispatch
     from fastapi.encoders import jsonable_encoder
 
-    from tests.services.test_loop_item_assignment import _collaboration_group
+    from tests.services.test_loop_item_assignment import _collaboration_group, _make_bot
 
     group, leader, worker = _collaboration_group(test_db, scenario.project, test_user)
+    outside = _make_bot(test_db, scenario.project, test_user)
     scenario.execution.runtime_device_id = leader.device_id
     scenario.execution.agent_id = leader.id
     intent = scenario.execution.execution_intent
@@ -673,9 +674,133 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         **scenario.parent.metadata_json,
         "collaboration_group": {"id": group["id"]},
     }
+    device = (
+        test_db.query(Kind)
+        .filter_by(
+            kind="Device",
+            name=leader.device_id,
+            namespace="default",
+            user_id=test_user.id,
+        )
+        .one()
+    )
+    model = {"runtime": "codex", "provider": "openai", "model_id": "model-x"}
+    device.json = {
+        "spec": {
+            "deviceType": "local",
+            "runnerCatalog": {
+                "models": [{**model, "label": "Model X", "local_model_id": "local-x"}]
+            },
+        }
+    }
+    worker.metadata_json = {
+        **worker.metadata_json,
+        "execution_policy": {"mode": "user_select"},
+        "model_policy": {"mode": "user_select"},
+    }
+    intent["origin_context"]["runner_selection"] = {
+        "execution_policy": {"mode": "fixed", "environment_id": str(device.id)},
+        "model": model,
+    }
     intent["origin_context"]["dispatch_protocol_version"] = 2
     scenario.execution.execution_payload = json.dumps(intent)
     test_db.commit()
+    from app.mcp_server.auth import authenticate_mcp_token
+    from app.mcp_server.tools.wework_space_assignment import (
+        ManagerHandoff,
+        prepare_manager_handoff,
+    )
+    from app.services.auth.task_token import create_task_token
+
+    token = authenticate_mcp_token(
+        create_task_token(
+            0,
+            0,
+            test_user.id,
+            test_user.user_name,
+            device_manager_execution_id=scenario.execution.id,
+        )
+    )
+    from app.schemas.project_chat import LoopItemAssign
+    from app.schemas.runner_routing import RunnerSelection
+    from app.services.loop_item_unread import content_revision
+    from app.services.loop_items.service import loop_item_service
+
+    def ordinary_assignment(
+        selected: RunnerSelection | None,
+        handoff: ManagerHandoff | None,
+        target: str = worker.id,
+    ) -> None:
+        loop_item_service.assign(
+            test_db,
+            project_id=scenario.project.id,
+            item_id=scenario.parent.id,
+            user_id=test_user.id,
+            values=LoopItemAssign(
+                version=scenario.parent.version,
+                runner_selection=selected,
+                assignee_type="agent",
+                assignee_id=target,
+            ),
+            on_agent_enqueued=handoff,
+            commit=False,
+        )
+
+    with test_db.begin_nested() as savepoint:
+        selected, handoff = prepare_manager_handoff(
+            test_db, token, scenario.project.id, scenario.parent.id, worker.id
+        )
+        assert selected.model.model_id == model["model_id"]
+        assert selected.execution_policy.environment_id == str(device.id)
+        assert scenario.execution.status == "running"
+
+        previous_revision = content_revision(scenario.parent.metadata_json)
+        ordinary_assignment(selected, handoff)
+        test_db.refresh(scenario.parent)
+        persisted = scenario.parent.metadata_json
+        assert persisted["assignment_history"][-1]["to_id"] == worker.id
+        # Both assignment and manager completion advance the revision.
+        assert content_revision(persisted) == previous_revision + 2
+        assert persisted["ai_state"]["status"] == "completed"
+        completed = handoff.completed
+        assert completed is scenario.execution
+        assert completed.status == "completed"
+        # Failed assignment must leave the dispatch runnable.
+        savepoint.rollback()
+    test_db.refresh(scenario.execution)
+    assert scenario.execution.status == "running"
+    with test_db.begin_nested() as savepoint:
+        selected, handoff = prepare_manager_handoff(
+            test_db,
+            token,
+            scenario.project.id,
+            scenario.parent.id,
+            outside.id,
+        )
+        assert selected is None
+        ordinary_assignment(selected, handoff, outside.id)
+        assert handoff.completed is scenario.execution
+        assert scenario.execution.status == "completed"
+        savepoint.rollback()
+    test_db.refresh(scenario.execution)
+    # A completed dispatch in storage must supersede the cached running row.
+    dispatch_row = test_db.query(LoopItemExecution).filter_by(id=scenario.execution.id)
+    with test_db.begin_nested() as savepoint:
+        dispatch_row.update({"status": "completed"}, synchronize_session=False)
+        assert scenario.execution.status == "running"
+        with pytest.raises(ValueError, match="no longer current"):
+            prepare_manager_handoff(
+                test_db, token, scenario.project.id, scenario.parent.id, worker.id
+            )
+        with pytest.raises(ValueError, match="no longer current"):
+            prepare_manager_handoff(
+                test_db, token, scenario.project.id, scenario.parent.id, "outside-group"
+            )
+        savepoint.rollback()
+    test_db.refresh(scenario.execution)
+    assert prepare_manager_handoff(
+        test_db, token, scenario.project.id, "other", worker.id
+    ) == (None, None)
     command = LoopItemExecutionBatchItem(
         assignment_id="human:1",
         title="Review",
@@ -732,6 +857,15 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     test_db.add(old_trigger)
     test_db.flush()
     receipt = submit(values)
+    with test_db.begin_nested() as savepoint:
+        selected, handoff = prepare_manager_handoff(
+            test_db, token, scenario.project.id, scenario.parent.id, worker.id
+        )
+        ordinary_assignment(selected, None)
+        ordinary_assignment(selected, handoff)
+        assert handoff.completed is None
+        assert scenario.execution.status == "running"
+        savepoint.rollback()
     # A device manager reuses its session while each resumed turn has a distinct ID.
     next_id = hashlib.sha256(b'["dispatch-1","round:1"]').hexdigest()
     trigger = ProjectChatMessage(
@@ -760,6 +894,32 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     )
     test_db.add_all([trigger, reply])
     test_db.flush()
+    with test_db.begin_nested() as savepoint:
+        trigger.sender_id = str(test_user.id)
+        reply.assigner_user_id = test_user.id
+        reply.execution_scope = f"comment:{trigger.message_id}"
+        reply.runtime_device_id = scenario.execution.runtime_device_id
+        intent = reply.execution_intent
+        intent["origin_context"].update(
+            comment_user_id=test_user.id, comment_continue_task_id=reply.runtime_task_id
+        )
+        reply.execution_payload = json.dumps(intent)
+        test_db.flush()
+        reply_token = authenticate_mcp_token(
+            create_task_token(
+                0,
+                0,
+                test_user.id,
+                test_user.user_name,
+                device_manager_execution_id=reply.id,
+            )
+        )
+        selected, handoff = prepare_manager_handoff(
+            test_db, reply_token, scenario.project.id, scenario.parent.id, worker.id
+        )
+        assert selected.model.model_id == model["model_id"]
+        assert handoff is None
+        savepoint.rollback()
     reply_turn = f"{reply.runtime_task_id}-execution-{reply.id}"
     for turn_id, detail in [
         ("initial-turn", "Manager turn does not follow the current round"),
@@ -798,6 +958,9 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         )
     assert changed.value.status_code == 409
     member = test_db.get(LoopItemExecution, execution_id)
+    route = member.runtime_selection["runner_routing"]
+    assert route["execution_policy"]["environment_id"] == str(device.id)
+    assert route["model"]["model_id"] == model["model_id"]
     assert member.runtime_origin_context["workflow_task_title"] == "Review"
     assert (
         member.runtime_origin_context["execution_prompt"]
@@ -818,6 +981,11 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     )
     assert claimed is None or claimed.id != execution_id
     assert member.status == "queued"
+    with pytest.raises(HTTPException) as stale:
+        prepare_manager_handoff(
+            test_db, token, scenario.project.id, scenario.parent.id, worker.id
+        )
+    assert stale.value.status_code == 409
 
 
 def test_human_leader_submits_and_finishes_round_from_issue(
@@ -870,6 +1038,20 @@ def test_human_leader_submits_and_finishes_round_from_issue(
     receipt = loop_item_executions.enqueue_execution_batch(
         project.id, values, test_db, test_user, request
     )
+    with pytest.raises(HTTPException) as changed:
+        loop_item_executions.enqueue_execution_batch(
+            project.id,
+            LoopItemExecutionBatchCreate.model_validate(
+                {
+                    **values.model_dump(),
+                    "runner_selection": {"execution_policy": {"mode": "project_pool"}},
+                }
+            ),
+            test_db,
+            test_user,
+            request,
+        )
+    assert changed.value.status_code == 409
     execution = test_db.get(
         LoopItemExecution, receipt["agent_assignments"][0]["execution_id"]
     )

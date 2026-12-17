@@ -63,7 +63,10 @@ class SubscriptionCallbackGateway(unittest.TestCase):
         assert cls.route in {"python", "rust"}
         cls.client = httpx.Client(base_url=base_url, timeout=30, trust_env=False)
         cls.mcp_client = cls.client
+        cls.mcp_path = "/api/mcp/subscription/sse"
         if cls.route == "python":
+            # Python retains the internal alias. Public GET/POST belong to Rust.
+            cls.mcp_path = "/mcp/subscription/sse"
             cls.mcp_client = httpx.Client(
                 base_url=f"http://127.0.0.1:{state['python_port']}",
                 timeout=30,
@@ -302,7 +305,7 @@ class SubscriptionCallbackGateway(unittest.TestCase):
             user_name=user_name or self.marker,
         )
         response = self.mcp_client.post(
-            "/api/mcp/subscription/sse",
+            self.mcp_path,
             headers={
                 "Accept": "application/json, text/event-stream",
                 "Authorization": f"Bearer {token}",
@@ -408,7 +411,7 @@ class SubscriptionCallbackGateway(unittest.TestCase):
             )
         if self.route == "python":
             self.assertIn(
-                "request : POST /api/mcp/subscription/sse ",
+                f"request : POST {self.mcp_path} ",
                 self.python_log.read_text(),
             )
         with Redis.from_url(os.environ["REDIS_URL"]) as redis:

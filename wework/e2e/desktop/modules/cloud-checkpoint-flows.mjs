@@ -64,6 +64,7 @@ import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-wor
 import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
 import {
   verifyCloudSidebarGitClone,
+  verifyDeletedCloudDeviceProjectPruning,
   verifyGitCloneDeviceRecovery,
 } from './cloud-sidebar-project-flow.mjs'
 import { verifyGitCloneRecovery } from './git-clone-recovery-flow.mjs'
@@ -104,6 +105,7 @@ import {
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES,
   LOCAL_MODEL_CASES,
@@ -285,7 +287,12 @@ export async function openCloudProjectConversation(
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await selectE2EModel(control, modelId, modelLabel)
+  await selectE2EModel(
+    control,
+    modelId,
+    modelLabel,
+    ACTIVE_WORKBENCH_SELECTOR + '[data-active-workbench-pane="true"]'
+  )
 }
 
 export async function openRuntimeProjectEditor(control, projectId) {
@@ -308,13 +315,17 @@ async function verifyCloudProjectCreationSources(
   workspacePath,
   cloudEnvironment,
   restartDesktopApp,
-  codexHome
+  executorHome
 ) {
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
 
-  const homePath = join(resultDir, 'cloud-executor-home')
+  const homePath = cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME
+  const ownerProjectState = join(homePath, 'runtime-work', 'project-state.json')
+  const localProjectState = join(executorHome, 'runtime-work', 'project-state.json')
+  // Create the same-path local workspace before seeding the ambiguous historical local alias.
+  await createSingleRootLocalProject(control, homePath, 'Same Path Local Workspace')
   await cloudEnvironment.createOfflineLocalSidebarAlias()
 
   const createProjectAndSnapshotRows = async sourceTestId => {
@@ -424,9 +435,7 @@ async function verifyCloudProjectCreationSources(
   let state
   let saved
   while (Date.now() < savedStateDeadline) {
-    state = JSON.parse(
-      await readFile(join(cloudEnvironment.remoteCodexHome, '.codex-global-state.json'), 'utf8')
-    )
+    state = JSON.parse(await readFile(ownerProjectState, 'utf8'))
     saved = Object.values(state['local-projects'] || {}).find(
       project => project.name === 'Cloud edited project'
     )
@@ -443,9 +452,7 @@ async function verifyCloudProjectCreationSources(
   const mirrorDeadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
   let mirror
   while (Date.now() < mirrorDeadline) {
-    const localState = JSON.parse(
-      await readFile(join(codexHome, '.codex-global-state.json'), 'utf8')
-    )
+    const localState = JSON.parse(await readFile(localProjectState, 'utf8'))
     mirror = localState['remote-projects']?.find(project => project.projectKey === saved.id)
     if (mirror?.label === saved.name) break
     await new Promise(resolve => setTimeout(resolve, 100))
@@ -461,9 +468,7 @@ async function verifyCloudProjectCreationSources(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     text: 'Cloud edited project',
   })
-  const restartedLocalState = JSON.parse(
-    await readFile(join(codexHome, '.codex-global-state.json'), 'utf8')
-  )
+  const restartedLocalState = JSON.parse(await readFile(localProjectState, 'utf8'))
   const restartedMirror = restartedLocalState['remote-projects'].find(
     project => project.id === mirror.id
   )
@@ -821,6 +826,7 @@ async function verifyCloudCheckpoint({
   codexHome,
   control,
   desktopScenario,
+  executorHome,
   electronUserDataDirectory,
   executorLogPath,
   restartDesktopApp,
@@ -840,7 +846,13 @@ async function verifyCloudCheckpoint({
   }
 
   if (checkpoint === 'plugin-auto-update') {
-    await verifyPluginUpgrade({ cloudEnvironment, control, codexHome, setPhase })
+    await verifyPluginUpgrade({
+      cloudEnvironment,
+      control,
+      codexHome,
+      pluginSyncObservation: desktopScenario.pluginSyncObservation,
+      setPhase,
+    })
     setPhase('cloud-plugin-auto-update-disable-codex-rpc')
     await cloudEnvironment.restartCloudExecutorWithoutCodexPluginRpc()
     setPhase('cloud-plugin-auto-update-fixtures')
@@ -903,9 +915,17 @@ async function verifyCloudCheckpoint({
       workspacePath,
       cloudEnvironment,
       restartDesktopApp,
-      codexHome
+      executorHome
     )
     await verifyGitCloneRecovery(control, cloudEnvironment, setPhase)
+    setPhase('cloud-deleted-device-project-pruning')
+    await verifyDeletedCloudDeviceProjectPruning(
+      control,
+      cloudEnvironment,
+      executorHome,
+      cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
+      restartDesktopApp
+    )
     return
   }
 
@@ -1257,7 +1277,8 @@ async function verifyCloudCheckpoint({
           executorLogPath: remoteExecutorLogPath,
           readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
           readRuntimeWork: () => rpc('runtime.tasks.list', {}),
-          setMaxConcurrentTasks: limit => rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
+          setMaxConcurrentTasks: limit =>
+            rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
           restartExecutor: () => cloudEnvironment.restartCloudExecutor({ shutdown: 'forced' }),
           restoredConcurrencyLimit: maxConcurrentTasks,
         })
@@ -1661,6 +1682,8 @@ async function verifyCloudCheckpoint({
         control,
         otherTaskRowTestId,
         newChatSelector,
+        resultDir,
+        verifyModifierWheel: false,
         verifyCompletedTask: verifyTaskOwner,
       })
       setPhase('cloud-foreground-guidance')

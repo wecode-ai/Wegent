@@ -3,6 +3,8 @@ use super::stand_in::settings_error;
 use super::*;
 use sha2::{Digest, Sha256};
 
+use crate::runtime_work::store::issue_publications::{self, PUBLIC_REPLIES};
+
 fn is_cloud_collaboration_issue_origin(origin: &Value) -> bool {
     matches!(
         origin["type"].as_str(),
@@ -371,13 +373,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn sync_public_issue_replies(&self, task: &str) {
         if self.store.read_task(task, |link| {
-            link.runtime_handle["standInIssueReplies"]
-                .as_object()
-                .is_some_and(|reports| {
-                    reports
-                        .values()
-                        .any(|report| report["sent"] != true && report["rejected"] != true)
-                })
+            issue_publications::has_pending(link, PUBLIC_REPLIES)
         }) != Some(true)
         {
             return;
@@ -392,11 +388,12 @@ impl RuntimeWorkRpcHandler {
             let Ok(_guard) = gate.try_lock() else {
                 return;
             };
-            loop {
-                let Some(link) = handler.local_task_link(&task) else {
-                    return;
-                };
-                let Some((key, report)) = link.runtime_handle["standInIssueReplies"]
+            for _ in 0..32 {
+                let Some((key, report)) = handler.store.read_task(&task, |link| {
+                    if link.status == "archived" {
+                        return None;
+                    }
+                    link.runtime_handle[PUBLIC_REPLIES]
                     .as_object()
                     .into_iter()
                     .flatten()
@@ -406,7 +403,7 @@ impl RuntimeWorkRpcHandler {
                         report["sequence"].as_u64().unwrap_or(0),
                     ))
                     .map(|(key, report)| (key.clone(), report.clone()))
-                else {
+                }).flatten() else {
                     return;
                 };
                 match handler.publish_public_issue_reply(&task, &report).await {
@@ -418,7 +415,7 @@ impl RuntimeWorkRpcHandler {
                             }
                         }
                         if let Err(error) = handler.store.try_update_task(&task, |link| {
-                            link.runtime_handle["standInIssueReplies"][&key] = json!({"sent":true,"messageId":report["messageId"],"origin":report["origin"],"publicTurn":report["publicTurn"]});
+                            issue_publications::update(&mut link.runtime_handle, PUBLIC_REPLIES, &key, Some(json!({"sent":true,"messageId":report["messageId"],"origin":report["origin"],"publicTurn":report["publicTurn"]})), false);
                         }) {
                             log_executor_event(
                                 "Issue public receipt persistence failed",
@@ -436,8 +433,7 @@ impl RuntimeWorkRpcHandler {
                                 | "public_reply_rejected"
                         ) {
                             if let Err(error) = handler.store.try_update_task(&task, |link| {
-                                link.runtime_handle["standInIssueReplies"][&key] =
-                                    json!({"rejected":true});
+                                issue_publications::update(&mut link.runtime_handle, PUBLIC_REPLIES, &key, Some(json!({"rejected":true})), false);
                             }) {
                                 log_executor_event(
                                     "Issue public rejection persistence failed",
@@ -597,22 +593,20 @@ fn queue_public_issue_reply(
     phase: Option<&str>,
     message: &CodexNotification,
 ) {
-    if !link.runtime_handle["standInIssueReplies"].is_object() {
-        link.runtime_handle["standInIssueReplies"] = json!({});
-    }
-    let replies = link.runtime_handle["standInIssueReplies"]
-        .as_object_mut()
-        .expect("Issue replies are an object");
-    replies.entry(key).or_insert_with(|| {
-        json!({
+    issue_publications::update(
+        &mut link.runtime_handle,
+        PUBLIC_REPLIES,
+        key,
+        Some(json!({
             "origin": public_turn["origin"],
             "body": body,
             "messageId": key,
             "publicTurn": public_turn,
             "phase": phase,
             "sequence": message.sequence(),
-        })
-    });
+        })),
+        true,
+    );
 }
 
 #[cfg(test)]

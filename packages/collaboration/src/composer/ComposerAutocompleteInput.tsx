@@ -20,12 +20,16 @@ import type {
 import type { ComposerMentionCandidate as Candidate } from './composerMentionCandidates'
 import { matchesMentionQuery } from './composerMentionCandidates'
 import { createComposerMentionRows } from './composerMentionRows'
+import { executionMentionOptions } from './composerExecutionMentions'
 import {
   createComposerActionCommands,
   createSkillSlashCommands,
   createPluginSlashCommands,
 } from './composerCatalogCommands'
-import { modelCompatibilityDisabledMessage } from '../controls/model-selector-utils'
+import {
+  modelCatalogIndex,
+  modelCompatibilityDisabledMessage,
+} from '../controls/model-selector-utils'
 import { useComposerCatalog } from './useComposerCatalog'
 import { createComposerCatalogStore } from './createComposerCatalogStore'
 import { useComposerTransfers } from './useComposerTransfers'
@@ -49,6 +53,7 @@ import {
 import { registerComposerMentionIcon, replaceComposerMentionTrigger } from './composerMentions'
 import { SlashCommandMenu } from './SlashCommandMenu'
 import { SlashModelMenu } from './SlashModelMenu'
+import { modelSelectionKey, supportsPersistentMode } from '../controls/model-ui'
 import { LinkEditPopover } from './LinkEditPopover'
 import {
   ComposerMentionMenu,
@@ -98,6 +103,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   nativeEmptyCaret = false,
   skillMenuClassName = 'w-[min(28rem,calc(100vw-2rem))]',
   slashMenuClassName = skillMenuClassName,
+  alignSlashMenuToComposer = false,
   disableAutocomplete = false,
   hidden = false,
   onKeyDown,
@@ -108,6 +114,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   workspaceFileApi,
   cloudMentionCandidates = [],
   getConversationMentionCandidates,
+  getExecutionMentionCatalog,
   externalMentionCandidates = [],
   mentionScope = 'all',
   cloudProjectCandidates = [],
@@ -123,6 +130,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   planModeActive = false,
   onSetPlanMode,
   onSetGoal,
+  onSelectPersistentModel,
   onDraw,
   onSelectModel,
   onOpenModelSelector,
@@ -165,15 +173,27 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const {
     activeMenu,
     selectedIndex,
-    modelMenuOpen,
+    modelMenu,
     modelQuery,
     modelSelectedIndex,
     cloudProjectsOpen,
+    executionCatalog,
+    executionMentionScope,
   } = menuState
+  const showSlashMenu = activeMenu?.kind === 'slash'
+  const catalog =
+    isModelSelectionReady && onSelectPersistentModel && models.length
+      ? modelCatalogIndex(models)
+      : undefined
+  const menuModels = modelMenu === 'persistent' ? catalog?.persistentModels : models
+  const selectMenuModel = modelMenu === 'persistent' ? onSelectPersistentModel : onSelectModel
+  const modelMenuOpen = Boolean(
+    modelMenu && isModelSelectionReady && selectMenuModel && menuModels?.length
+  )
   const {
     setActiveMenu,
     setSelectedIndex,
-    setModelMenuOpen,
+    setModelMenu,
     setModelQuery,
     setModelSelectedIndex,
     setCloudProjectsOpen,
@@ -229,7 +249,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     useComposerMentionCandidates(
       apps,
       skills,
-      activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention'
+      !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
         ? activeMenu.trigger.query
         : '',
       cloudMentionCandidates,
@@ -263,7 +283,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   }, [activeMenu, externalMentionCandidates, mentionScope])
 
   const workspaceSearch = useWorkspaceMentionSearch(
-    activeMenu?.kind === 'mention' ? activeMenu.trigger.query : '',
+    activeMenu?.kind === 'mention' && !executionMentionScope ? activeMenu.trigger.query : '',
     workspaceTarget,
     workspaceFileApi
   )
@@ -305,25 +325,35 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       onOpenModelSelector()
       return
     }
-    setModelQuery('')
-    setModelSelectedIndex(0)
-    setModelMenuOpen(true)
-  }, [onOpenModelSelector, setModelMenuOpen, setModelQuery, setModelSelectedIndex])
+    setModelMenu('all')
+  }, [onOpenModelSelector, setModelMenu])
+  const enablePersistent = useMemo(() => {
+    if (!onSelectPersistentModel || !catalog?.persistentModels.length) return
+    const current = selectedModel && catalog.byKey.get(modelSelectionKey(selectedModel))
+    return current && !current.compatibilityDisabled && supportsPersistentMode(current)
+      ? () => onSelectPersistentModel(current)
+      : () => setModelMenu('persistent')
+  }, [onSelectPersistentModel, catalog, selectedModel, setModelMenu])
   const closeSlashModelMenu = useCallback(
     (focusTextarea = false) => {
-      setModelMenuOpen(false)
-      setModelQuery('')
-      setModelSelectedIndex(0)
+      setModelMenu(null)
       if (focusTextarea) {
         window.requestAnimationFrame(() => {
           textareaRef.current?.focus()
         })
       }
     },
-    [textareaRef, setModelMenuOpen, setModelQuery, setModelSelectedIndex]
+    [textareaRef, setModelMenu]
   )
 
-  const showSlashMenu = activeMenu?.kind === 'slash'
+  const showSlashCommands = showSlashMenu && !modelMenuOpen
+  const slashAnchor = useMemo(
+    () =>
+      showSlashCommands && alignSlashMenuToComposer
+        ? popupAnchor?.closest<HTMLElement>('[data-composer-menu-anchor]')
+        : null,
+    [showSlashCommands, alignSlashMenuToComposer, popupAnchor]
+  )
   const slashCommands = useMemo<SlashCommand[]>(() => {
     if (!showSlashMenu) return []
     const translate = (key: string, fallback?: string) => t(key, fallback ?? key)
@@ -333,6 +363,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         planModeActive,
         onSetPlanMode,
         onSetGoal,
+        onEnablePersistent: enablePersistent,
         onOpenModels: canOpenSlashModelMenu ? openSlashModelMenu : undefined,
       }),
       ...contributedSlashCommands,
@@ -349,6 +380,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     planModeActive,
     onSetPlanMode,
     onSetGoal,
+    enablePersistent,
     canOpenSlashModelMenu,
     openSlashModelMenu,
     contributedSlashCommands,
@@ -370,52 +402,84 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const showSkillMenu =
     (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention') &&
     (activeMenu.kind === 'mention' || Boolean(onListLocalSkills) || Boolean(onListLocalApps))
-  const mentionMenuRows = useMemo<MentionMenuRow[]>(
+  const executionRows = useMemo<MentionMenuRow[]>(
     () =>
-      mentionScope === 'external'
-        ? filteredExternalMentionCandidates.map(candidate => ({
-            kind: 'external' as const,
-            candidate,
-          }))
-        : createComposerMentionRows<ComposerMentionCandidate, ComposerExternalMentionCandidate>({
-            open: showSkillMenu,
-            mode: activeMenu?.kind,
-            query: activeMenu?.trigger.query ?? '',
-            skillCandidates: filteredSkillCandidates,
-            candidates: filteredMentionCandidates,
-            contributedCandidates: contributedMentionCandidates,
-            externalCandidates: filteredExternalMentionCandidates,
-            cloudProjectsOpen,
-            cloudProjectScopeActive,
-            cloudSpaceEnabled,
-            cloudProjectCandidates,
-            filteredCloudProjectCandidates,
-            canSetGoal: Boolean(onSetGoal),
-            canSetPlanMode: Boolean(onSetPlanMode),
-            canDraw: Boolean(onDraw),
-            planModeActive,
-            workspaceMatches: workspaceSearch.matches,
-          }),
+      mentionScope === 'all' &&
+      getExecutionMentionCatalog &&
+      activeMenu?.kind === 'mention' &&
+      ((!cloudProjectsOpen && !cloudProjectScopeActive) || executionMentionScope)
+        ? executionMentionOptions(
+            executionCatalog,
+            executionMentionScope,
+            activeMenu.trigger.query,
+            t
+          ).map(option => ({ kind: 'execution', option }))
+        : [],
     [
-      mentionScope,
       activeMenu,
-      cloudProjectCandidates,
-      cloudProjectScopeActive,
       cloudProjectsOpen,
-      cloudSpaceEnabled,
-      contributedMentionCandidates,
-      filteredCloudProjectCandidates,
-      filteredExternalMentionCandidates,
-      filteredMentionCandidates,
-      filteredSkillCandidates,
-      onSetGoal,
-      onSetPlanMode,
-      onDraw,
-      planModeActive,
-      showSkillMenu,
-      workspaceSearch.matches,
+      cloudProjectScopeActive,
+      executionCatalog,
+      executionMentionScope,
+      getExecutionMentionCatalog,
+      mentionScope,
+      t,
     ]
   )
+  const mentionMenuRows = useMemo<MentionMenuRow[]>(() => {
+    if (executionMentionScope) return executionRows
+    if (mentionScope === 'external') {
+      return filteredExternalMentionCandidates.map(candidate => ({
+        kind: 'external' as const,
+        candidate,
+      }))
+    }
+    const rows = createComposerMentionRows<
+      ComposerMentionCandidate,
+      ComposerExternalMentionCandidate
+    >({
+      open: showSkillMenu,
+      mode: activeMenu?.kind,
+      query: activeMenu?.trigger.query ?? '',
+      skillCandidates: filteredSkillCandidates,
+      candidates: filteredMentionCandidates,
+      contributedCandidates: contributedMentionCandidates,
+      externalCandidates: filteredExternalMentionCandidates,
+      cloudProjectsOpen,
+      cloudProjectScopeActive,
+      cloudSpaceEnabled,
+      cloudProjectCandidates,
+      filteredCloudProjectCandidates,
+      canSetGoal: Boolean(onSetGoal),
+      canSetPlanMode: Boolean(onSetPlanMode),
+      canDraw: Boolean(onDraw),
+      planModeActive,
+      workspaceMatches: workspaceSearch.matches,
+    })
+    return activeMenu?.trigger.query.trim()
+      ? [...rows, ...executionRows]
+      : [...executionRows, ...rows]
+  }, [
+    mentionScope,
+    activeMenu,
+    executionMentionScope,
+    executionRows,
+    cloudProjectCandidates,
+    cloudProjectScopeActive,
+    cloudProjectsOpen,
+    cloudSpaceEnabled,
+    contributedMentionCandidates,
+    filteredCloudProjectCandidates,
+    filteredExternalMentionCandidates,
+    filteredMentionCandidates,
+    filteredSkillCandidates,
+    onSetGoal,
+    onSetPlanMode,
+    onDraw,
+    planModeActive,
+    showSkillMenu,
+    workspaceSearch.matches,
+  ])
   const activeOptionCount = showSkillMenu
     ? mentionMenuRows.length
     : showSlashMenu
@@ -518,10 +582,12 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           : null
       )
       if (nextTrigger) {
-        setModelMenuOpen(false)
+        setModelMenu(null)
         if (!triggerUnchanged) {
           setSelectedIndex(0)
           setCloudProjectsOpen(false)
+          const scope = autocompleteState.getSnapshot().executionMentionScope
+          if (scope?.page) autocompleteState.setExecutionMentionScope({ ...scope, page: 0 })
         }
       }
       if (
@@ -547,7 +613,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       cloudProjectScopeLabels,
       setActiveMenu,
       setCloudProjectsOpen,
-      setModelMenuOpen,
+      setModelMenu,
       setSelectedIndex,
     ]
   )
@@ -567,7 +633,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   )
 
   const selectMentionCandidate = useCallback(
-    (candidate: ComposerMentionCandidate, explicitTrigger?: ComposerTextTrigger | null) => {
+    (
+      candidate: ComposerMentionCandidate | { kind: 'execution'; reference: string },
+      explicitTrigger?: ComposerTextTrigger | null
+    ) => {
       const trigger = explicitTrigger ?? autocompleteState.getSnapshot().activeMenu?.trigger
       const editor = editorRef.current
       if (!trigger || !editor) return false
@@ -633,9 +702,12 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (!trigger || !editor) return false
 
       const snapshot = editor.getSnapshot()
+      const inserted = command.insertText ?? ''
       const nextValue =
-        snapshot.value.slice(0, trigger.start) + snapshot.value.slice(snapshot.selectionEnd)
-      const nextCursor = trigger.start
+        snapshot.value.slice(0, trigger.start) +
+        inserted +
+        snapshot.value.slice(snapshot.selectionEnd)
+      const nextCursor = trigger.start + inserted.length
 
       commitEditorValue(nextValue, nextCursor)
       closeAutocompleteMenu()
@@ -680,8 +752,53 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   )
 
   const selectMentionMenuRow = useCallback(
-    (row: MentionMenuRow, explicitTrigger?: ComposerTextTrigger) =>
-      selectComposerMentionRow(row, explicitTrigger, {
+    (row: MentionMenuRow, explicitTrigger?: ComposerTextTrigger) => {
+      if (row.kind === 'execution') {
+        const current = autocompleteState.getSnapshot()
+        const menu = current.activeMenu
+        const editor = editorRef.current
+        if (menu?.kind !== 'mention' || !editor) return false
+        const { action } = row.option
+        const { trigger } = menu
+        if (action !== 'back' && 'createReference' in action) {
+          return selectMentionCandidate(
+            { kind: 'execution', reference: action.createReference() },
+            trigger
+          )
+        }
+        const { value, selectionEnd } = editor.getSnapshot()
+        const end = Math.max(selectionEnd, trigger.start + 1 + trigger.query.length)
+        const scope = current.executionMentionScope
+        if (action !== 'back' && 'page' in action) {
+          if (!scope) return false
+          autocompleteState.setExecutionMentionScope({
+            ...scope,
+            page: action.page,
+          })
+          setSelectedIndex(1)
+          return true
+        }
+        const query = action === 'back' ? (scope?.previousQuery ?? '') : ''
+        const start = trigger.start + 1
+        autocompleteState.setExecutionMentionScope(
+          action === 'back'
+            ? (scope?.previous ?? null)
+            : {
+                view: action.view,
+                previous: scope,
+                previousQuery: trigger.query,
+                previousIndex: current.selectedIndex,
+                page: 0,
+              },
+          current.executionCatalog ?? getExecutionMentionCatalog?.()
+        )
+        setActiveMenu({ ...menu, trigger: { ...trigger, query } })
+        setSelectedIndex(action === 'back' ? (scope?.previousIndex ?? 0) : 1)
+        commitEditorValue(value.slice(0, start) + query + value.slice(end), start + query.length)
+        editor.focus()
+        return true
+      }
+      return selectComposerMentionRow(row, explicitTrigger, {
         editorRef,
         autocompleteState,
         canPickNativeWorkspacePaths,
@@ -699,12 +816,14 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         onPendingPathTransfer,
         onPasteFiles,
         setActionError,
-      }),
+      })
+    },
     [
       canPickNativeWorkspacePaths,
       closeAutocompleteMenu,
       cloudSpaceDirectReference,
       commitEditorValue,
+      getExecutionMentionCatalog,
       onSelectCloudProject,
       onSelectExternalMention,
       onSetGoal,
@@ -716,7 +835,24 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       onPendingPathTransfer,
       onPasteFiles,
       autocompleteState,
+      setActiveMenu,
+      setSelectedIndex,
     ]
+  )
+  const dismissMentionMenu = useCallback(
+    (back: boolean) => {
+      const first = mentionMenuRows[0]
+      if (
+        back &&
+        autocompleteState.getSnapshot().executionMentionScope &&
+        first?.kind === 'execution'
+      ) {
+        selectMentionMenuRow(first)
+      } else {
+        closeAutocompleteMenu()
+      }
+    },
+    [autocompleteState, closeAutocompleteMenu, mentionMenuRows, selectMentionMenuRow]
   )
 
   const selectHighlightedMention = useCallback(() => {
@@ -787,10 +923,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
 
   const selectSlashModel = useCallback(
     (model: UnifiedModel) => {
-      onSelectModel?.(model)
+      selectMenuModel?.(model)
       closeSlashModelMenu(true)
     },
-    [closeSlashModelMenu, onSelectModel]
+    [closeSlashModelMenu, selectMenuModel]
   )
 
   const {
@@ -813,7 +949,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     onBlur,
     onCompositionStart,
     onCompositionEnd,
-    onKeyUp: () => {
+    onKeyUp: event => {
+      if (event.key === 'Escape') return
       autocompleteState.clearRestoredValue()
       updateAutocompleteTrigger()
     },
@@ -823,7 +960,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       isOpen: () => showSkillMenu || showSlashMenu,
       optionCount: () => activeOptionCount,
       move: moveHighlightedIndex,
-      close: closeAutocompleteMenu,
+      close: () => dismissMentionMenu(true),
       confirm: confirmHighlightedMenuSelection,
       debugDetails: () => ({
         showSkillMenu: showSkillMenu,
@@ -934,20 +1071,24 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       />
       {!hidden && (showSkillMenu || showSlashMenu || modelMenuOpen) && (
         <ComposerAutocompletePopup
-          anchor={popupAnchor}
+          anchor={slashAnchor ?? popupAnchor}
           editorRef={textareaRef}
           label={
             modelMenuOpen ? t('workbench.search_models') : t('workbench.slash_command_menu_title')
           }
           className={[
-            showSlashMenu && !modelMenuOpen ? slashMenuClassName : skillMenuClassName,
+            slashAnchor
+              ? 'w-[var(--anchor-width)]'
+              : showSlashCommands
+                ? slashMenuClassName
+                : skillMenuClassName,
             modelMenuOpen
               ? 'max-h-[min(20rem,var(--available-height))] scroll-pt-9 max-md:scroll-pt-11'
               : 'max-h-[min(17rem,var(--available-height))]',
           ].join(' ')}
           onClose={restoreEditor => {
             if (modelMenuOpen) closeSlashModelMenu(restoreEditor)
-            else closeAutocompleteMenu()
+            else dismissMentionMenu(restoreEditor)
           }}
         >
           {showSkillMenu && (
@@ -959,6 +1100,21 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
               className=""
               mentionMode={activeMenu?.kind === 'mention'}
               projectSpaceScope={cloudProjectsOpen || cloudProjectScopeActive}
+              executionScopeLabel={
+                executionMentionScope?.view
+                  ? typeof executionMentionScope.view === 'object'
+                    ? executionCatalog?.device.get(executionMentionScope.view.deviceId)?.name
+                    : executionMentionScope.view === 'devices'
+                      ? t('workbench.online_devices', 'Online devices')
+                      : t('workbench.mention_device_projects', 'Device projects')
+                  : undefined
+              }
+              showExecutionEmpty={
+                Boolean(executionMentionScope) &&
+                executionRows.every(
+                  row => row.kind === 'execution' && ['back', 'use-device'].includes(row.option.id)
+                )
+              }
               loading={isMentionLoading || workspaceSearch.loading}
               error={hasMentionLoadError || workspaceSearch.error}
               canBrowseFiles={canPickNativeWorkspacePaths}
@@ -991,11 +1147,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
               />
             </div>
           )}
-          {modelMenuOpen && (
+          {modelMenuOpen && menuModels && (
             <>
               <SlashModelMenu
                 translate={t}
-                models={models}
+                models={menuModels}
                 selectedModel={selectedModel ?? null}
                 selectedModelOptions={selectedModelOptions}
                 query={modelQuery}

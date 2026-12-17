@@ -309,8 +309,10 @@ impl RuntimeWorkRpcHandler {
                 && trigger.is_none_or(|event| event.matches(role, "participatingTrigger"))
         }) {
             if kind == "local" {
-                let store =
-                    LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+                let store = self
+                    .issue_store_pool
+                    .open(&self.task_store_path)
+                    .map_err(settings_error)?;
                 store
                     .is_participating_issue(project, issue_id, &[0, user])
                     .map_err(settings_error)?
@@ -588,56 +590,6 @@ impl RuntimeWorkRpcHandler {
         configs
     }
 
-    pub(super) async fn prepare_coordination_text_request(
-        &self,
-        selected_model: Option<&Value>,
-        prompt: String,
-        schema: Value,
-        task: String,
-    ) -> Result<ExecutionRequest, AppIpcError> {
-        let catalog = self.runner_catalog().await?;
-        let model = selected_model
-            .filter(|model| model["runtime"] == "codex")
-            .cloned()
-            .or_else(|| {
-                catalog["models"]
-                    .as_array()
-                    .and_then(|models| {
-                        models.iter().find(|model| {
-                            model["runtime"] == "codex" && model["is_default"] == true
-                        })
-                    })
-                    .cloned()
-            })
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "stand_in_grouping_failed",
-                    "Choose an available Codex model for message grouping",
-                )
-            })?;
-        let mut payload = json!({"taskId":task,"message":prompt,"runnerPolicy":{"runtime":"codex","execution_policy":{"mode":"fixed","environment_id":self.device_id},"model_policy":{"mode":"user_select"}},"runnerSelection":{"model":model}});
-        crate::task_runtime::runner_routing::resolve_pending(
-            &mut payload,
-            Some(&catalog),
-            &self.device_id,
-        )
-        .map_err(settings_error)?;
-        self.materialize_runner_cloud_models(&mut payload).await?;
-        let mut request = execution_request(&payload).ok_or_else(|| {
-            AppIpcError::new(
-                "stand_in_grouping_failed",
-                "Cannot prepare message grouping",
-            )
-        })?;
-        request.ephemeral = true;
-        request.extra.insert("enable_tools".into(), json!(false));
-        request
-            .extra
-            .insert("runtime_permission_profile".into(), json!(":read-only"));
-        request.extra.insert("output_schema".into(), schema);
-        self.apply_backend_connection(&mut request);
-        Ok(request)
-    }
     pub(super) async fn stand_in_share_definition(
         &self,
         payload: Value,
@@ -892,6 +844,7 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
+                role.remove("protectedOpenCodeModel");
                 if let Some(definition) = payload.get("portableTeam") {
                     self.verify_local_stand_in_owner(user)?;
                     role.remove("teamRef");
@@ -938,6 +891,8 @@ impl RuntimeWorkRpcHandler {
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
+            let workspace_owner =
+                connection.as_ref().and_then(|c| c.authenticated_user_id) == Some(user);
             let saved = store
                 .save_verified_personal_settings(
                     user,
@@ -1250,13 +1205,81 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) struct MatchedPersonalRoles<'a> {
+    pub(super) roles: Vec<&'a Value>,
+    pub(super) automatic_role: Option<&'a Value>,
+}
+
+impl<'a> MatchedPersonalRoles<'a> {
+    pub(super) fn select_automatic_role(
+        &self,
+        issue: &Value,
+        mut predicate: impl FnMut(&Value) -> bool,
+    ) -> Option<&'a Value> {
+        let best = self.automatic_role?;
+        if predicate(best) {
+            return Some(best);
+        }
+        let mut fallback = None;
+        for &role in &self.roles {
+            if std::ptr::eq(role, best)
+                || !dispatch_authorizes_role(role, issue)
+                || !predicate(role)
+            {
+                continue;
+            }
+            if role_match_priority(role, issue) == Some(0) {
+                return Some(role);
+            }
+            fallback.get_or_insert(role);
+        }
+        fallback
+    }
+}
+
+fn role_match_priority(role: &Value, issue: &Value) -> Option<u8> {
+    let scope_priority = |scope: &Value| {
+        if !issue_tags_match(scope, issue) {
+            return None;
+        }
+        let has_tags = scope["tags"]
+            .as_array()
+            .is_some_and(|tags| !tags.is_empty());
+        Some(if has_tags { 0 } else { 1 })
+    };
+    match role["issueScopeTags"].as_array() {
+        Some(scopes) => scopes.iter().filter_map(scope_priority).min(),
+        None => scope_priority(role),
+    }
+}
+
+pub(super) fn match_personal_roles<'a>(
+    configs: &'a [Value],
+    issue: &Value,
+) -> MatchedPersonalRoles<'a> {
+    let mut roles = Vec::new();
+    let mut automatic_role = None;
+    let mut best_priority = u8::MAX;
+    for role in configs {
+        let Some(priority) = role_match_priority(role, issue) else {
+            continue;
+        };
+        roles.push(role);
+        if priority < best_priority && dispatch_authorizes_role(role, issue) {
+            best_priority = priority;
+            automatic_role = Some(role);
+        }
+    }
+    MatchedPersonalRoles {
+        roles,
+        automatic_role,
+    }
+}
+
 pub(super) fn matching_personal_roles<'a>(configs: &'a [Value], issue: &Value) -> Vec<&'a Value> {
     configs
         .iter()
-        .filter(|role| match role["issueScopeTags"].as_array() {
-            Some(scopes) => scopes.iter().any(|scope| issue_tags_match(scope, issue)),
-            None => issue_tags_match(role, issue),
-        })
+        .filter(|role| role_match_priority(role, issue).is_some())
         .collect()
 }
 
@@ -1273,26 +1296,13 @@ pub(super) fn automatic_assignment_roles<'a>(
     configs: &'a [Value],
     issue: &Value,
 ) -> Vec<&'a Value> {
-    matching_personal_roles(configs, issue)
-        .into_iter()
+    configs
+        .iter()
         .filter(|role| dispatch_authorizes_role(role, issue))
+        .filter_map(|role| role_match_priority(role, issue).map(|priority| (role, priority)))
         // One automatic assignment selects one role; explicit role dispatch is separate.
-        .min_by_key(|role| {
-            let tagged = |scope: &Value| {
-                scope["tags"]
-                    .as_array()
-                    .is_some_and(|tags| !tags.is_empty())
-                    && issue_tags_match(scope, issue)
-            };
-            if role["issueScopeTags"]
-                .as_array()
-                .map_or_else(|| tagged(role), |scopes| scopes.iter().any(tagged))
-            {
-                0
-            } else {
-                1
-            }
-        })
+        .min_by_key(|(_, priority)| *priority)
+        .map(|(role, _)| role)
         .into_iter()
         .collect()
 }
@@ -1399,5 +1409,40 @@ mod automatic_role_selection_tests {
             })
         )
         .is_empty());
+    }
+
+    #[test]
+    fn matched_personal_roles_reuse_single_pass_priority_and_filter_fallback() {
+        let roles = vec![
+            json!({"id":"general-a"}),
+            json!({"id":"review-a","tags":["review"]}),
+            json!({"id":"general-b"}),
+            json!({"id":"review-b","tags":["review"]}),
+            json!({"id":"other","tags":["other"]}),
+        ];
+        let issue = json!({"tags":["review"]});
+        let matched = match_personal_roles(&roles, &issue);
+        let ids: Vec<_> = matched
+            .roles
+            .iter()
+            .filter_map(|role| role["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["general-a", "review-a", "general-b", "review-b"]);
+        assert_eq!(matched.automatic_role.unwrap()["id"], "review-a");
+        assert_eq!(
+            matched
+                .select_automatic_role(&issue, |role| role["id"] != "review-a")
+                .unwrap()["id"],
+            "review-b"
+        );
+        assert_eq!(
+            matched
+                .select_automatic_role(&issue, |role| {
+                    role["id"] != "review-a" && role["id"] != "review-b"
+                })
+                .unwrap()["id"],
+            "general-a"
+        );
+        assert!(matched.select_automatic_role(&issue, |_| false).is_none());
     }
 }

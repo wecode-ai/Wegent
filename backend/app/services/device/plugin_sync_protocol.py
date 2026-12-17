@@ -121,7 +121,7 @@ def register_plugin_snapshot_intent(
     payload: dict[str, Any],
 ) -> None:
     """Fence older acknowledgements before emitting this snapshot's RPC."""
-    from app.services.plugin_device_identity import plugin_device_id
+    from app.services.plugin_device_identity import persisted_plugin_device_id
 
     metadata = payload["plugin_sync"]
     from app.services.plugin_write_operations import run_plugin_transaction
@@ -129,7 +129,7 @@ def register_plugin_snapshot_intent(
     def register(db: Session) -> None:
         db.info["plugin_write_operation"] = "plugin_sync.intent"
         state = lock_plugin_sync_state(db, user_id, merge=True)
-        canonical_device_id = plugin_device_id(db, user_id, device_id)
+        canonical_device_id = persisted_plugin_device_id(db, user_id, device_id)
         advance_plugin_snapshot_watermark(
             state,
             canonical_device_id,

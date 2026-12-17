@@ -1,4 +1,5 @@
 import { BetaBadge } from '@/components/common/BetaBadge'
+import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { memo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
@@ -41,7 +42,7 @@ import {
   DesktopSidebarSectionHeader,
 } from './DesktopSidebarPrimitives'
 import { DesktopSidebarPrioritySection } from './DesktopSidebarPrioritySection'
-import { DesktopSidebarTaskViewControl } from './DesktopSidebarTaskViewControl'
+import { DesktopSidebarTaskViewControlWithAttention } from './DesktopSidebarTaskViewControl'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import { SidebarSortableList } from './SidebarSortableList'
@@ -78,7 +79,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     onToggleMyWork,
     taskView,
     priorityFilterActive,
-    priorityNeedsAttention,
+    priorityAttentionIndex,
     priorityFilterShortcut,
     collapseReadShortcut,
     collapsedReadTaskKeys,
@@ -120,6 +121,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     isArchivingPriority,
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
+    getRuntimeProjectStatus,
     imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
@@ -186,7 +188,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
       onPointerLeave={onPointerLeave}
       onResizeStart={hideResizeHandle ? undefined : handleResizeStart}
     >
-      <div className="h-full overflow-hidden">
+      <div className="h-full select-none overflow-hidden">
         <div
           className={cn(
             'relative flex h-full flex-col px-1.5 max-md:max-w-[calc(100dvw-3rem)]',
@@ -243,12 +245,13 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     </ControlButton>
                   </Tooltip>
                 )}
-                <DesktopSidebarTaskViewControl
+                <DesktopSidebarTaskViewControlWithAttention
                   action={selectedTaskViewAction}
                   boardAvailable={Boolean(onToggleMyWork)}
                   boardActive={taskView === 'default-work-items'}
                   priorityActive={priorityFilterActive}
-                  priorityNeedsAttention={priorityNeedsAttention}
+                  attentionIndex={priorityAttentionIndex}
+                  unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                   priorityShortcut={priorityFilterShortcut}
                   collapseReadShortcut={collapseReadShortcut}
                   hasCollapsedReadConversations={collapsedReadTaskKeys.size > 0}
@@ -281,13 +284,10 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                   <>
                     <BetaBadge testId="personal-stand-in-beta" />
                     {standInUnreadCount > 0 && (
-                      <span
-                        data-testid="personal-stand-in-unread-count"
-                        aria-label={t('notifications.total_unread', { count: standInUnreadCount })}
-                        className="ml-auto min-w-5 rounded-full bg-text-primary px-1.5 text-center text-xs tabular-nums text-background"
-                      >
-                        {standInUnreadCount > 99 ? '99+' : standInUnreadCount}
-                      </span>
+                      <StandInUnreadBadge
+                        count={standInUnreadCount}
+                        testId="personal-stand-in-unread-count"
+                      />
                     )}
                   </>
                 }
@@ -570,6 +570,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             activeLocalHarnessSessionId={activeLocalHarnessSessionId}
                             devices={devices}
                             runtimeProjectWork={runtimeProjectWork}
+                            runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
                             currentRuntimeTask={currentRuntimeTask}
                             splitGroupMemberships={splitGroupMemberships}
                             unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
@@ -711,6 +712,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               activeLocalHarnessSessionId={activeLocalHarnessSessionId}
                               devices={devices}
                               runtimeProjectWork={runtimeProjectWork}
+                              runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
                               currentRuntimeTask={currentRuntimeTask}
                               splitGroupMemberships={splitGroupMemberships}
                               unreadTaskKeys={visibleUnreadRuntimeTaskKeys}

@@ -1,3 +1,4 @@
+import type { ProjectChatClient } from '@wegent/chat-core'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import type { CloudLoopItem } from '@/api/deliveries'
 import type { ExecutorRuntimeClient } from '@/api/executorAccess'
@@ -20,8 +21,10 @@ export interface UseBoardRuntimeConversationsOptions {
   item: CloudLoopItem
   conversations: BoardRuntimeConversation[]
   enabled: boolean
+  projectChatClient?: ProjectChatClient
   getRuntimeTranscript?: ExecutorRuntimeClient['getRuntimeTranscript']
   session?: BoardRuntimeConversations
+  observeProgress?: boolean
   observedAddress?: RuntimeTaskAddress | null
   onTurns?: (turns: RuntimeConversationTurn[]) => void
 }
@@ -32,8 +35,10 @@ export function useBoardRuntimeConversations({
   item,
   conversations,
   enabled,
+  projectChatClient,
   getRuntimeTranscript,
   session,
+  observeProgress = false,
   observedAddress = conversations[0]?.address ?? null,
   onTurns,
 }: UseBoardRuntimeConversationsOptions): RuntimeConversationTurn[] {
@@ -66,6 +71,7 @@ export function useBoardRuntimeConversations({
   const source = useMemo(() => {
     const reads = JSON.parse(planKey) as BoardTranscriptRead[]
     const address = JSON.parse(addressKey) as RuntimeTaskAddress | null
+    const observedRead = reads.find(request => boardRuntimeReadKey(request.address) === addressKey)
     return {
       getSnapshot: () => (address ? getRuntimeConversationTurns(address) : EMPTY_TURNS),
       subscribe(listener: () => void) {
@@ -77,12 +83,27 @@ export function useBoardRuntimeConversations({
         const stop = subscribeRuntimeConversation(address, notify, { retainWhileSubscribed: false })
         onTurns?.(getRuntimeConversationTurns(address))
         const release = owner.observe(reads, getRuntimeTranscript)
+        const stopProgress =
+          observedRead &&
+          observeProgress &&
+          getRuntimeTranscript &&
+          projectChatClient &&
+          owner.observeProgress(observedRead, getRuntimeTranscript, projectChatClient)
         return () => {
+          if (stopProgress) stopProgress()
           release()
           stop()
         }
       },
     }
-  }, [addressKey, getRuntimeTranscript, onTurns, owner, planKey])
+  }, [
+    addressKey,
+    getRuntimeTranscript,
+    observeProgress,
+    onTurns,
+    owner,
+    planKey,
+    projectChatClient,
+  ])
   return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
 }

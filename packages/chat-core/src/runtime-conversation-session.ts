@@ -26,6 +26,7 @@ import {
   mergeTranscriptRanges,
   projectRuntimePaneTranscript,
   runtimeTurnNavigationLoadOptions,
+  supersededTurnReconciliationOptions,
   transcriptRangeFromPage,
   type LoadedTranscriptRange,
 } from "./runtime-transcript-page";
@@ -113,9 +114,10 @@ export function createRuntimeConversationSession(
           if (!listening || owner !== generation) return;
           revision += 1;
           pendingReads.forEach((actions) => actions.push(action));
-          turns = reduceRuntimeConversationTurns(turns, action).filter(
-            (turn) => !turn.id || !supersededTurnIds.has(turn.id),
-          );
+          turns = reduceRuntimeConversationTurns(turns, action)
+          if (supersededTurnIds.size) {
+            turns = turns.filter(turn => !turn.id || !supersededTurnIds.has(turn.id))
+          }
           publishTurns();
         },
         onAssistantStart() {
@@ -128,7 +130,7 @@ export function createRuntimeConversationSession(
             });
           }
         },
-        onAssistantSettled(_turnId, outcome) {
+        onAssistantSettled(turnId, outcome) {
           if (listening && owner === generation) {
             revision += 1;
             update({
@@ -136,6 +138,11 @@ export function createRuntimeConversationSession(
               runStatus: outcome,
               lifecycleRevision: snapshot.lifecycleRevision + 1,
             });
+            if (
+              address.runtime === "claude_code" &&
+              outcome === "succeeded" &&
+              turnId.startsWith("edit:")
+            ) invalidateHistory();
           }
         },
         onRuntimeTaskTitleUpdated(payload) {
@@ -177,7 +184,11 @@ export function createRuntimeConversationSession(
     pendingReads.add(actions);
     let response;
     try {
-      response = await client.getTranscript({ ...address, ...options });
+      response = await client.getTranscript({
+        ...address,
+        ...options,
+        ...supersededTurnReconciliationOptions(address, options, turns),
+      });
     } finally {
       pendingReads.delete(actions);
     }

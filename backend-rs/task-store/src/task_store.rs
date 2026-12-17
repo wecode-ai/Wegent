@@ -67,6 +67,10 @@ pub use crate::task_store_project_count::{
     TaskStoreProjectCount, active_task_status_predicate, count_active_project_tasks_read,
     count_active_tasks_by_project_read,
 };
+pub use crate::task_store_project_summaries::{
+    ProjectTaskSummary, ProjectTaskSummaryQuery, TaskStoreProjectSummaries,
+    count_active_project_task_summaries_read, escape_like_pattern,
+};
 pub use crate::task_store_public_share::TaskStorePublicShare;
 pub use crate::task_store_statements::*;
 pub use crate::task_store_subtask_content::{SubtaskContentField, execute_subtask_content_update};
@@ -326,7 +330,7 @@ impl<M: Mysql> TaskStore for DefaultTaskStore<M> {
 
     async fn get_active_task_any_owner(&self, task_id: i64) -> MysqlResult<Option<MysqlRow>> {
         self.mysql
-            .fetch_optional(active_task_no_owner_statement(TASKS_TABLE), (task_id,))
+            .fetch_optional(active_task_projection_statement(TASKS_TABLE), (task_id,))
             .await
     }
 
@@ -432,6 +436,18 @@ impl<M: Mysql> TaskStore for DefaultTaskStore<M> {
         self.mysql
             .fetch_optional(subtask_by_id_statement(SUBTASKS_TABLE), (subtask_id,))
             .await
+    }
+
+    async fn mark_subtask_silent_exit(
+        &self,
+        mysql: &brz_mysql::MysqlService,
+        subtask_id: i64,
+        reason: &str,
+    ) -> MysqlResult<Option<crate::task_store_silent_exit::SilentExitStatusChange>> {
+        let Some(row) = self.get_subtask(subtask_id).await? else {
+            return Ok(None);
+        };
+        crate::task_store_silent_exit::persist(mysql, SUBTASKS_TABLE, row, subtask_id, reason).await
     }
 
     async fn update_subtask_content(

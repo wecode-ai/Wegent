@@ -6,6 +6,7 @@ import { TransientNotice } from '@/components/common/TransientNotice'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import {
   PendingCommandApprovalContext,
+  PendingInteractionCountContext,
   RuntimeInteractionsContext,
 } from './RuntimeInteractionsContext'
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreferences'
@@ -68,7 +69,7 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
-  const projectIssues = usePendingProjectIssues(snapshot.value)
+  const projectIssues = usePendingProjectIssues(snapshot.value, snapshot.questionIssues)
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
   const refresh = useCallback(async () => {
@@ -84,7 +85,7 @@ export function RuntimeInteractionsProvider({
       projectIssues,
       refresh,
       projectItemsSupported: projectIssues.supported,
-      pendingProjectCount: projectIssues.ready ? projectIssues.items.length : null,
+      pendingProjectCount: projectIssues.ready ? projectIssues.count : null,
     }),
     [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )
@@ -92,9 +93,13 @@ export function RuntimeInteractionsProvider({
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
   return (
     <RuntimeInteractionsContext.Provider value={value}>
-      <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
-        <QuestionDiscussionProvider accountKey={accountKey}>{children}</QuestionDiscussionProvider>
-      </PendingCommandApprovalContext.Provider>
+      <PendingInteractionCountContext.Provider value={value.pending.length}>
+        <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
+          <QuestionDiscussionProvider accountKey={accountKey}>
+            {children}
+          </QuestionDiscussionProvider>
+        </PendingCommandApprovalContext.Provider>
+      </PendingInteractionCountContext.Provider>
       <TransientNotice
         message={snapshot.replyNotice}
         tone="success"

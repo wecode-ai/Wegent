@@ -1,4 +1,4 @@
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 import type { LocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
 import { createDeviceApi } from '@/api/devices'
 import type { createRuntimeComposerApi } from '@wegent/chat-core/runtime-composer-api'
@@ -24,7 +24,10 @@ import type {
   createLocalLoopItemExecutionApi,
   createLocalProjectChatAgentApi,
 } from '@/api/local/localDelivery'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import {
+  createRuntimeWorkApi,
+  type createProjectRuntimeTaskSnapshotReader,
+} from '@/api/runtimeWork'
 import type { RuntimeBackgroundTerminalsApi } from '@/api/runtimeBackgroundTerminals'
 import type { RuntimeMcpAppsApi } from '@/api/mcpApps'
 import { createSkillApi } from '@/api/skills'
@@ -117,11 +120,6 @@ export type LocalProjectSpaceApi = DeliveryApi & {
     fingerprint: string,
     target: string
   ): Promise<void>
-  importLocalCodeProject?(input: {
-    runtimeProjectKey: string
-    name: string
-    roots: string[]
-  }): Promise<import('@/api/deliveries').CloudProject>
 }
 export type ExternalIssueApi = ReturnType<typeof createExternalIssueApi>
 
@@ -157,7 +155,7 @@ export interface ProjectSpaceDetailServiceMap {
 }
 
 export interface AutomationApi {
-  listAutomations: () => Promise<AutomationListResponse>
+  listAutomations: (deviceId?: string) => Promise<AutomationListResponse>
   getAutomation: (automationId: string) => Promise<{ automation: Automation }>
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
@@ -239,6 +237,7 @@ export interface WorkbenchServices {
     >['createDockerRemoteDeviceCommand']
   }
   deliveryApi?: DeliveryApi
+  projectWorkbenchRequest?: <T>(path: string, init?: RequestInit) => Promise<T>
   sharedWorkspaceApi?: SharedWorkspaceApi
   workspaceRuntimePort?: WeworkWorkspaceRuntimePort
   aitableApi?: AITableApi
@@ -257,6 +256,7 @@ export interface WorkbenchServices {
       ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
+  readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
   composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>

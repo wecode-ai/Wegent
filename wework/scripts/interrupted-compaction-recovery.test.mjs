@@ -26,13 +26,13 @@ test('recovery waits for its own rendered indicator instead of counting historic
       }
       if (action === 'waitFor') {
         assert.equal(expanded, true)
-        assert.equal(options.text, '上下文已自动压缩')
+        assert.equal(options.text, '上下文已压缩')
         rendered = true
         return options.text
       }
       if (action === 'getText') {
         assert.equal(rendered, true, 'Click does not synchronously render processing details')
-        return '上下文已自动压缩'
+        return '上下文已压缩'
       }
       throw new Error(`Unexpected command: ${action}`)
     },

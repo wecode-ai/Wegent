@@ -1724,14 +1724,21 @@ async function verifyCloudProjectFlow(
     expectedHistory
   )
   await captureVerificationScreenshot(control, 'cloud-06-follow-up-completed.png')
-  await verifyCompletedTurnFork({
-    completionText: CLOUD_COMPLETION_TEXT,
-    composerSelector,
-    control,
-    executorHome: cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
-    sourceTaskRowTestId: taskRowTestId,
-    workspacePath,
-  })
+  await withCloudRuntimeRequest(cloudEnvironment, request =>
+    verifyCompletedTurnFork({
+      completionText: CLOUD_COMPLETION_TEXT,
+      composerSelector,
+      control,
+      async readTask(taskId) {
+        const result = await request('runtime.tasks.get', { taskId }, CLOUD_DEVICE_ID)
+        assert.equal(result.success, true, result.error)
+        assert.equal(result.task?.taskId, taskId)
+        return result.task
+      },
+      sourceTaskRowTestId: taskRowTestId,
+      workspacePath,
+    })
+  )
   await verifyBackgroundTaskPlanRestoration({
     composerSelector,
     control,

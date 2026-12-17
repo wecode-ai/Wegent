@@ -158,6 +158,26 @@ async function selectExecutionMode(control, mode, ref = null) {
   await control.command('waitFor', '[data-testid="project-worktree-branch-menu"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="project-worktree-branch-option"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const [triggerMetrics] = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-worktree-branch-button"]')
+  )
+  const [menuMetrics] = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-worktree-branch-menu"]', {
+      value: JSON.stringify({ attributeNames: ['data-side'] }),
+    })
+  )
+  assert.equal(
+    menuMetrics?.attributes?.['data-side'],
+    'top',
+    `Expected worktree branch menu to open above the composer, got ${JSON.stringify(menuMetrics)}`
+  )
+  assert.ok(
+    menuMetrics.bottom <= triggerMetrics.top,
+    `Expected worktree branch menu bottom (${menuMetrics.bottom}) to stay above trigger top (${triggerMetrics.top})`
+  )
   await control.command('fill', '[data-testid="project-worktree-branch-search-input"]', {
     value: ref,
   })
@@ -494,7 +514,7 @@ export async function verifyQueuedWorktreeCancellation({
   control,
   workspacePath,
   queued,
-  runtimeWorkDirectory,
+  readArchived,
   readModelCount,
   requestsBefore,
 }) {
@@ -524,10 +544,7 @@ export async function verifyQueuedWorktreeCancellation({
 
   await archiveTask(control, queued, { expectWorktreeRemoval: false })
   await waitForCondition(
-    async () => {
-      const index = await readJson(join(runtimeWorkDirectory, 'index.json'))
-      return index.tasks?.[queued.taskId]?.archived === true
-    },
+    async () => (await readArchived(queued.taskId)) === true,
     WORKBENCH_READY_TIMEOUT_MS,
     'The queued Worktree task was not archived after cancellation'
   )
@@ -749,7 +766,10 @@ async function verifyQueuedCancel(context) {
       control: context.control,
       workspacePath: context.workspacePath,
       queued,
-      runtimeWorkDirectory: context.runtimeWorkDirectory,
+      async readArchived(taskId) {
+        const index = await readJson(join(context.runtimeWorkDirectory, 'index.json'))
+        return index.tasks?.[taskId]?.archived
+      },
       requestsBefore: queuedModelRequestsBefore,
       readModelCount: () => scenarioRequestCount(context.control, 'checkpoint_task'),
     })

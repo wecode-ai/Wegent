@@ -202,6 +202,26 @@ pub(super) async fn resolve_lineage(
     Ok(nodes_reversed)
 }
 
+/// Resolve the fork-aware history preceding an already saved user message.
+pub async fn prior_subtasks(
+    repository: &ChatHistoryRepository<'_>,
+    task_id: i64,
+    user_id: i32,
+    before_message_id: i64,
+) -> Result<Vec<SubtaskRow>, wegent_http_compat::FastApiError> {
+    let rows = resolve_history_subtasks(
+        repository,
+        task_id,
+        user_id,
+        Some(before_message_id),
+        None,
+        false,
+    )
+    .await
+    .map_err(wegent_http_compat::FastApiError::from)?;
+    Ok(rows.into_iter().map(|item| item.subtask).collect())
+}
+
 /// `resolve_history_subtasks`: resolve -> status-filter -> checkpoint-scope ->
 /// limit.
 #[allow(clippy::too_many_arguments)]

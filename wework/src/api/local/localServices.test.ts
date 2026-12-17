@@ -1,3 +1,8 @@
+import { cloudRunnerModels, type RunnerSelection } from '@wegent/collaboration'
+import {
+  registerRunnerSelectionHandler,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'
@@ -22,7 +27,9 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import type { TurnFileChangesSummary, User } from '@/types/api'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import * as codexPlugins from './codexPlugins'
+import * as coreDshPlugins from '@/features/dsh-plugins/coreDshPlugins'
+import * as dshExtensions from '@/features/dsh-runtime/dshExtensions'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import {
   assignmentCloudExecutionFields,
   createAutomationApiFromIpc,
@@ -105,6 +112,86 @@ describe('createLocalAppServices', () => {
     })
   })
 
+  test('rolls back local connection plugin enablement when hot activation fails', async () => {
+    const setEnabled = vi.spyOn(coreDshPlugins, 'setCoreDshPluginEnabled').mockResolvedValue([])
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({ code: 'connection_unavailable' })
+      expect(setEnabled.mock.calls).toEqual([
+        ['@wegent/dsh-connection-dingtalk', true],
+        ['@wegent/dsh-connection-dingtalk', false],
+      ])
+    } finally {
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
+  test('preserves rollback failure details when disabling after failed hot activation fails', async () => {
+    const rollbackFailure = new Error('manifest write failed')
+    const setEnabled = vi
+      .spyOn(coreDshPlugins, 'setCoreDshPluginEnabled')
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(rollbackFailure)
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({
+        code: 'connection_unavailable',
+        rollbackError: rollbackFailure,
+      })
+      expect(warn).toHaveBeenCalledWith(
+        '[Stand-in] Failed to roll back connection plugin enablement',
+        expect.objectContaining({
+          packageName: '@wegent/dsh-connection-dingtalk',
+          error: rollbackFailure,
+        })
+      )
+    } finally {
+      warn.mockRestore()
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
     const request = vi.fn()
     const services = createLocalAppServices({
@@ -139,8 +226,9 @@ describe('createLocalAppServices', () => {
   })
 
   test('loads project plugins from disk without either online Codex catalog', async () => {
+    const pluginService = resolveRuntimeProviderExtension('plugins')
     const listFromDisk = vi
-      .spyOn(codexPlugins, 'listLocalInstalledPluginsFromDisk')
+      .spyOn(pluginService, 'listLocalInstalledPluginsFromDisk')
       .mockResolvedValue([])
     try {
       const services = createLocalAppServices({ subscribe: vi.fn().mockResolvedValue(vi.fn()) })
@@ -164,6 +252,13 @@ describe('createLocalAppServices', () => {
     { prepared: false, source: undefined, pendingModel: false },
     { prepared: true, source: undefined, pendingModel: true },
   ])('snapshots local assignment runtimes with %j', async ({ prepared, source, pendingModel }) => {
+    const removed = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'removed',
+    } as const
+    let previousRuntime: 'codex' | 'claude_code' = removed.runtime
     const assignmentModelName = pendingModel ? 'local-model:assignment-pending' : 'gpt-5.6-sol'
     if (pendingModel) {
       saveLocalModelConfig({
@@ -308,8 +403,23 @@ describe('createLocalAppServices', () => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === 'runtime.codex.catalog.custom.write') return {}
       if (method === 'runtime.codex.app_server.restart') return { restarted: true }
-      if (method === 'projects.list') return [project]
-      if (method === 'todos.get') return task
+      if (method === 'projects.get') return project
+      if (method === 'todos.get')
+        return params?.comment_agent_id
+          ? { ...task, comment_model: { ...removed, runtime: previousRuntime } }
+          : task
+      if (method === 'todos.comment.list')
+        return params?.after_sequence === 0
+          ? [
+              {
+                message_id: 'trigger',
+                sequence_number: 1,
+                content: 'Review',
+                metadata: { mentions: [{ type: 'agent', id: 'reviewer' }] },
+              },
+            ]
+          : []
+      if (method === 'executions.enqueue') return {}
       if (method === 'runtime.runner.catalog') {
         return {
           runtimes: ['codex'],
@@ -327,6 +437,11 @@ describe('createLocalAppServices', () => {
       if (method === 'chat_agents.list') {
         return params?.project_id === 'project-1'
           ? [
+              {
+                ...agent('reviewer', 'Reviewer', 'reviewer-mcp'),
+                execution_policy: { mode: 'fixed', environment_id: 'local-device' },
+                model_policy: { mode: 'user_select' },
+              },
               agent('worker', 'Worker', 'worker-mcp', 'project-1', [
                 { name: assignmentModelName, type: 'runtime', namespace: 'default' },
                 { name: 'gpt-5.6-luna', type: 'runtime', namespace: 'default' },
@@ -357,6 +472,10 @@ describe('createLocalAppServices', () => {
       subscribe: vi.fn().mockResolvedValue(vi.fn()),
       user: AUTHENTICATED_CLOUD_USER,
       listCloudModels,
+      cloudModelGateway: {
+        baseUrl: 'https://cloud.example/api/runtime-work/llm-responses-proxy',
+        apiKey: 'test-token',
+      },
     })
 
     await services.deliveryApi!.assignLoopItem('project-1', 'LOCAL-1', {
@@ -506,6 +625,81 @@ describe('createLocalAppServices', () => {
         runnerSelection: { recovery_from_environment_id: 'local-device' },
       },
     })
+    if (source === 'native') {
+      const choose = vi.fn(
+        async ({ cloud_models }: RunnerSelectionRequest): Promise<RunnerSelection> => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Cloud unavailable')
+          return { model: { ...removed, model_id: assignmentModelName } }
+        }
+      )
+      const unregister = registerRunnerSelectionHandler(choose)
+      try {
+        const input = {
+          projectId: 'project-1',
+          taskId: 'LOCAL-1',
+          triggerMessageId: 'trigger',
+          attachmentIds: [],
+        }
+        const execute = services.localProjectChatClient!.executeTaskComment!
+        await expect(execute({ ...input, runnerSelection: { model: removed } })).rejects.toThrow(
+          'RUNNER_MODEL_UNAVAILABLE'
+        )
+        expect(choose).not.toHaveBeenCalled()
+        await execute(input)
+        expect(choose).toHaveBeenCalledOnce()
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({ model_id: assignmentModelName }),
+              }),
+            }),
+          })
+        )
+        expect(listCloudModels).toHaveBeenCalledOnce()
+        const cloud = {
+          name: 'replacement',
+          type: 'public',
+          namespace: 'default',
+          resourceUserId: 0,
+          config: { protocol: 'openai', apiFormat: 'chat/completions' },
+        } as const
+        const [replacement] = cloudRunnerModels([cloud])
+        previousRuntime = 'claude_code'
+        const mismatch = { ...removed, runtime: 'claude_code' } as const
+        await expect(execute({ ...input, runnerSelection: { model: mismatch } })).rejects.toThrow(
+          'RUNNER_RUNTIME_MISMATCH'
+        )
+        expect(choose).toHaveBeenCalledOnce()
+        listCloudModels.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce([cloud])
+        choose.mockImplementationOnce(async ({ cloud_models }) => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Offline')
+          await expect(cloud_models()).resolves.toEqual([cloud])
+          return { model: replacement }
+        })
+        await execute(input)
+        expect(choose).toHaveBeenCalledTimes(2)
+        expect(listCloudModels).toHaveBeenCalledTimes(3)
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({
+                  wework_model_kind: 'cloud',
+                  model_id: cloud.name,
+                }),
+              }),
+            }),
+          })
+        )
+      } finally {
+        unregister()
+      }
+    }
   })
 
   test('resolves a hidden cloud assignment model for its execution fields', async () => {
@@ -589,7 +783,7 @@ describe('createLocalAppServices', () => {
     }
     const updates: Array<Record<string, unknown>> = []
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'projects.list') return [project]
+      if (method === 'projects.get') return project
       if (method === 'todos.get') return task
       if (method === 'runtime.runner.catalog') {
         return { runtimes: ['codex'], models: [] }
@@ -1082,6 +1276,75 @@ describe('createLocalAppServices', () => {
       prompt: 'Stop and re-check the implementation',
       new_session: false,
     })
+  })
+
+  test('applies local proxy resolution to top-level materialized executionRequest.model_config', async () => {
+    const resolveProxy = vi.fn().mockResolvedValue('http://127.0.0.1:7890')
+    const previousNetwork = window.weworkElectronNetwork
+    window.weworkElectronNetwork = { resolveProxy }
+    try {
+      const request = vi.fn().mockResolvedValue({
+        accepted: true,
+        deviceId: 'device-uuid',
+        taskId: 'team-proxy-task',
+        workspacePath: '/Users/me/project',
+        runtime: 'codex',
+      })
+      const services = createLocalAppServices({
+        ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+        request,
+        subscribe: vi.fn(),
+        user: AUTHENTICATED_CLOUD_USER,
+        materializeRuntimeTask: vi.fn(async input => ({
+          schemaVersion: 2,
+          taskId: input.taskId,
+          runtime: input.runtime,
+          payload: {
+            schemaVersion: 2,
+            runtime: input.runtime,
+            message: input.message,
+            taskId: input.taskId,
+            workspacePath: input.workspacePath,
+            executionRequest: {
+              task_id: input.taskId,
+              team_id: 7,
+              model_config: {
+                model_id: 'team-model',
+                base_url: 'https://api.example.com/v1',
+                vision_sidecar: {
+                  enabled: true,
+                  base_url: 'https://vision.example.com/v1',
+                },
+              },
+              bot: [{ id: 11, name: 'reviewer' }],
+            },
+          },
+          runtimeHandle: { wegentTeam: { id: 7 } },
+        })),
+      })
+
+      await services.runtimeWorkApi?.createRuntimeTask({
+        wegentTeamId: 7,
+        deviceId: 'local-device',
+        workspacePath: '/Users/me/project',
+        taskId: 'team-proxy-task',
+        runtime: 'codex',
+        message: 'Check proxy config',
+      })
+
+      const payload = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')?.[1]
+      expect(payload.executionRequest.model_config).toMatchObject({
+        proxy: { url: 'http://127.0.0.1:7890' },
+        runtime_config: {
+          codex: { use_proxy: true, proxy_configured: true },
+        },
+        vision_sidecar: {
+          proxy: { url: 'http://127.0.0.1:7890' },
+        },
+      })
+    } finally {
+      window.weworkElectronNetwork = previousNetwork
+    }
   })
 
   test('generates a branch name with the title model in an isolated ephemeral request', async () => {
@@ -2270,7 +2533,9 @@ describe('createLocalAppServices', () => {
 
     const models = await services.modelApi.listModels()
 
-    expect(request).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledExactlyOnceWith('runtime.runner.catalog', {
+      includeCodex: false,
+    })
     expect(
       models.data.some(
         model =>
@@ -3989,8 +4254,13 @@ describe('createLocalAppServices', () => {
       'runtime.automations.create',
       {
         automation: expect.objectContaining({
-          taskRequest: expect.objectContaining({ standInOwner: { userId: 7, roleId: '@primary' } }),
-          taskPayload: { runtime: 'codex', standaloneChatWorkspace: true },
+          taskRequest: {
+            schemaVersion: 2,
+            deviceId: 'local-device',
+            message: 'Review progress',
+            standInOwner: { userId: 7, roleId: '@primary' },
+          },
+          taskPayload: {},
           continuationPayload: { taskId: 'original-work' },
         }),
       },
@@ -4095,10 +4365,12 @@ describe('createLocalAppServices', () => {
     expect(prepareRuntimeModel).toHaveBeenCalledWith({
       deviceId: 'cloud-device',
       modelId: 'local-model:cloud-automation-task',
+      runtime: 'codex',
     })
     expect(prepareRuntimeModel).toHaveBeenCalledWith({
       deviceId: 'cloud-device',
       modelId: 'local-model:cloud-automation-continuation',
+      runtime: undefined,
     })
     const methods = request.mock.calls.map(([method]) => method)
     expect(methods.indexOf('runtime.codex.catalog.custom.write')).toBeLessThan(

@@ -20,6 +20,7 @@ mod refresh;
 mod resource_delivery;
 mod session;
 pub(in crate::runtime_work::handler) mod store;
+mod timer;
 use self::store as event_store;
 
 pub(in crate::runtime_work::handler) const OWNER_INPUT: &str =
@@ -108,7 +109,10 @@ fn subscription_deadline(record: &Value) -> Option<i64> {
 }
 
 fn timeout_fact(id: &str, deadline: i64) -> (Value, String) {
-    let event = timeout_event(id, deadline);
+    deadline_fact(timeout_event(id, deadline))
+}
+
+fn deadline_fact(event: Value) -> (Value, String) {
     let key = format!(
         "{:x}",
         Sha256::digest(wegent_protocol::connection_events::canonical_json(&event))
@@ -165,7 +169,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         thread: &str,
         request: &mut ExecutionRequest,
-    ) {
+    ) -> bool {
         let change_requests = self
             .store
             .read_task(task, |link| {
@@ -200,25 +204,34 @@ impl RuntimeWorkRpcHandler {
                         })
                     })
                     .collect::<Vec<_>>();
-                Ok(json!(subscriptions).to_string())
+                Ok(subscriptions)
             })
         })
         .await;
         let unavailable = "Waiting subscription state is unavailable. Query list_connection_event_subscriptions if needed.";
-        let value = match snapshot {
-            Ok(Ok(value)) => value.replace('<', "\\u003c").replace('>', "\\u003e"),
+        let (value, has_waiting_context) = match snapshot {
+            Ok(Ok(subscriptions)) => (
+                json!(subscriptions)
+                    .to_string()
+                    .replace('<', "\\u003c")
+                    .replace('>', "\\u003e"),
+                !subscriptions.is_empty(),
+            ),
             Ok(Err(error)) => {
                 log_executor_event(
                     "runtime waiting subscription snapshot unavailable",
                     &[("code", error.code)],
                 );
-                unavailable.to_owned()
+                (unavailable.to_owned(), true)
             }
             Err(_) => {
                 log_executor_event("runtime waiting subscription worker failed", &[]);
-                unavailable.to_owned()
+                (unavailable.to_owned(), true)
             }
         };
+        let has_change_requests = change_requests
+            .as_ref()
+            .is_some_and(|urls| !urls.is_empty());
         let key = if request.extra.contains_key("additionalContext")
             || !request.extra.contains_key("additional_context")
         {
@@ -251,6 +264,7 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
+        has_waiting_context || has_change_requests
     }
 
     pub(in crate::runtime_work::handler) fn validate_resource_event_keys(
@@ -282,6 +296,23 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         Ok(known)
+    }
+
+    pub(in crate::runtime_work::handler) fn prepare_connection_event_store(&self) {
+        let previous = self
+            .connection_event_store_preparation_pending
+            .load(Ordering::Acquire);
+        let result = event_store::prepare_existing(&self.event_subscription_path());
+        self.connection_event_store_preparation_pending
+            .store(result.is_err(), Ordering::Release);
+        if let Err(error) = result {
+            log_executor_event(
+                "runtime connection event store preparation failed",
+                &[("code", error.code)],
+            );
+        } else if previous {
+            self.reconcile_command_recovery();
+        }
     }
 
     fn event_subscription_path(&self) -> PathBuf {
@@ -325,7 +356,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             event_store::Scope::Task(task)
         };
-        let mut projected = event_store::update_and_read(
+        let projected = event_store::update_and_read(
             &self.event_subscription_path(),
             scope,
             |state| {
@@ -352,25 +383,29 @@ impl RuntimeWorkRpcHandler {
             },
             event_store::Scope::TaskProjection(task),
         )?;
+        if let Some(task) = record["task_id"].as_str() {
+            self.project_task_connection_subscriptions(task, projected);
+        }
+        Ok(())
+    }
+
+    pub(super) fn project_task_connection_subscriptions(&self, task: &str, mut projected: Value) {
         let Value::Object(operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
         let subscriptions = Value::Array(
             crate::runtime_work::response::task_connection_subscriptions(operations.values()),
         );
-        if let Some(task) = record["task_id"].as_str() {
-            let mut changed = false;
-            self.store.update_task_without_snapshot(task, |link| {
-                if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
-                    link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
-                    changed = true;
-                }
-            });
-            if changed {
-                emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
+        let mut changed = false;
+        self.store.update_task_without_snapshot(task, |link| {
+            if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
+                link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
+                changed = true;
             }
+        });
+        if changed {
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
         }
-        Ok(())
     }
 
     pub(super) async fn control_connection_events(
@@ -387,16 +422,27 @@ impl RuntimeWorkRpcHandler {
         let scope = task_scope(&context.task_id);
         if operation == "list_connection_event_providers" {
             let provider = args["provider_id"].as_str();
-            let catalog = call_scoped(
+            if provider == Some(timer::ID) {
+                return Ok(json!({"items":[timer::provider()]}));
+            }
+            let mut catalog = call_scoped(
                 "catalog",
                 None,
                 json!({"providerId":provider}),
                 Some(&scope),
             )
             .await?;
+            if provider.is_none() {
+                if let Some(items) = catalog["items"].as_array_mut() {
+                    items.push(timer::provider());
+                }
+            }
             return connection_event_provider_catalog(catalog, provider);
         }
         if operation == "list_connection_event_resources" {
+            if args["provider_id"] == timer::ID {
+                return timer::resources(&args);
+            }
             let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});
             return call_scoped(
                 "listResources",
@@ -424,14 +470,15 @@ impl RuntimeWorkRpcHandler {
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
-        let records = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Task(task),
-            |state| Ok(state["operations"].as_object().unwrap().clone()),
-        )?;
         if operation == "list_connection_event_subscriptions" {
-            return Ok(
-                json!({"items":records.values().filter(|r| r["task_id"] == *task).map(public_subscription).collect::<Vec<_>>()}),
+            return event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Task(task),
+                |state| {
+                    Ok(
+                        json!({"items":state["operations"].as_object().unwrap().values().map(public_subscription).collect::<Vec<_>>()}),
+                    )
+                },
             );
         }
         let key = args["subscription_key"].as_str().unwrap();
@@ -464,6 +511,14 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"subscription":public_subscription(&record)}));
         }
         let filter = conditions::resolve(&args)?;
+        let scope = if args["git_wait"] == "merge" {
+            event_store::Scope::Task(task)
+        } else {
+            event_store::Scope::Row("operations", &id)
+        };
+        let records = event_store::read(&self.event_subscription_path(), scope, |state| {
+            Ok(state["operations"].as_object().unwrap().clone())
+        })?;
         let subscription = self
             .arm_event_subscription(&link, &records, &args, key, filter)
             .await?;
@@ -557,6 +612,18 @@ impl RuntimeWorkRpcHandler {
         // dispatch so a slow DingTalk status check never delays regular events.
         let inquiries = self.poll_dingtalk_inquiries(maintenance);
         let subscriptions = async {
+            if maintenance
+                && self
+                    .connection_event_store_preparation_pending
+                    .load(Ordering::Acquire)
+            {
+                let handler = self.clone();
+                tokio::task::spawn_blocking(move || handler.prepare_connection_event_store())
+                    .await
+                    .map_err(|error| {
+                        AppIpcError::new("control_storage_failed", error.to_string())
+                    })?;
+            }
             let records = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::ActiveOperations,
@@ -660,10 +727,18 @@ impl RuntimeWorkRpcHandler {
             event_store::update(&path, scope, |state| {
                 let record = &mut state["operations"][id];
                 if local_timeout_due(record, now_ms()) {
-                    let (event, key) = timeout_fact(id, subscription_deadline(record).unwrap());
+                    let deadline = subscription_deadline(record).unwrap();
+                    let timer = record["source"]["providerId"] == timer::ID;
+                    let (event, key) = if timer {
+                        deadline_fact(
+                            json!({"eventType":"timer.elapsed","subscriptionId":id,"deadlineMs":deadline,"text":"The requested delay has elapsed."}),
+                        )
+                    } else {
+                        timeout_fact(id, deadline)
+                    };
                     record["events"] = json!([event]);
                     record["resource_event_keys"] = json!([key]);
-                    record["wake_reason"] = json!("timeout");
+                    record["wake_reason"] = json!(if timer { "timer" } else { "timeout" });
                     record["pending_wakeup"] = json!(true);
                     record["status"] = json!("pending");
                 }
@@ -738,6 +813,16 @@ impl RuntimeWorkRpcHandler {
             record["error_code"] = json!(error.code);
             return self.save_event_subscription(id, &record);
         }
+        if record["status"] == "resuming_goal"
+            && record["native_guidance"] != "accepted"
+            && !record["reused_operation_id"].is_string()
+            && self.event_goal_command_unconfirmed(&record)
+        {
+            if let Some(operation) = record["operation_id"].as_str() {
+                self.fail_event_goal_admissions(&task, &[operation])?;
+            }
+            return Ok(());
+        }
         let mut request = runtime_event_request_from_link(&link);
         crate::runtime_work::api_context::inject_current_session(
             &mut request,
@@ -775,7 +860,8 @@ impl RuntimeWorkRpcHandler {
             }
         }
         drop(guard);
-        if record["wake_reason"] != "timeout"
+        if record["source"]["providerId"] != timer::ID
+            && record["wake_reason"] != "timeout"
             && record["cloud_subscription"].is_null()
             && record["operation_id"].is_null()
             && matches!(record["status"].as_str(), Some("armed" | "pending"))
@@ -899,9 +985,47 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    fn event_goal_command_unconfirmed(&self, record: &Value) -> bool {
+        let (Some(task), Some(operation)) =
+            (record["task_id"].as_str(), record["operation_id"].as_str())
+        else {
+            return false;
+        };
+        let command = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&command_journal::key(task, operation))
+            .cloned();
+        let Some(command) = command else {
+            return false;
+        };
+        if command.state != command_journal::CommandState::RecoveryRequired
+            || command.is_owner_abandoned()
+            || command.native.is_some()
+        {
+            return false;
+        }
+        let known_native = self
+            .store
+            .read_task(task, |link| {
+                link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
+                    && link.runtime_handle["turnIdsBySubtask"][&command.turn.request.subtask_id]
+                        .is_string()
+            })
+            .unwrap_or(false);
+        !known_native && !self.is_busy_local_task(task)
+    }
+
     async fn read_event_goal(&self, task: &str) -> Result<Value, AppIpcError> {
         let result = self.get_task_goal(json!({"taskId":task})).await?;
         if result["accepted"] != true {
+            if result["error"].as_str() == Some(crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN) {
+                return Err(AppIpcError::new(
+                    "executor_shutdown",
+                    crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
+                ));
+            }
             return Err(invalid("Cannot read the waiting Goal"));
         }
         Ok(result["goal"].clone())

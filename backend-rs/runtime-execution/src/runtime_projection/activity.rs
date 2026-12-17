@@ -359,7 +359,7 @@ async fn execution_for_completed_activity<T: MysqlTransaction>(
 }
 
 /// `execution_runtime_turn_id` (`loop_item_executions/runtime_identity.py:46`).
-fn execution_runtime_turn_id(row: &ExecutionRow) -> String {
+pub(crate) fn execution_runtime_turn_id(row: &ExecutionRow) -> String {
     let task_id = match row.runtime_task_id.as_deref() {
         Some(task) if !task.is_empty() => task.to_owned(),
         _ => execution_runtime_task_id(row),
@@ -407,6 +407,8 @@ async fn can_restore_reconciled_completion<T: MysqlTransaction>(
 
 pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     transaction: &mut T,
+    user_id: i64,
+    device_id: &str,
     execution: &ExecutionRow,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<Option<Projected>> {
@@ -421,10 +423,10 @@ pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     {
         return Ok(None);
     }
-    let Some(device_id) = execution.runtime_device_id.clone() else {
+    let Some(runtime_device_id) = execution.runtime_device_id.clone() else {
         return Ok(None);
     };
-    let device_ids = [device_id];
+    let device_ids = [runtime_device_id];
     let client = (execution.attempt_no == Some(1))
         .then(|| client_message_id(identity.payload))
         .flatten();
@@ -443,16 +445,28 @@ pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     else {
         return Ok(None);
     };
-    restore_discovered_activity(
+    let mut projected = restore_discovered_activity(
         transaction,
         &device_ids,
         task_id,
         identity,
         false,
         activity,
-        Some(execution),
+        Some(execution.clone()),
     )
-    .await
+    .await?;
+    if let Some(projected) = projected.as_mut() {
+        super::public_reply::record(
+            transaction,
+            user_id,
+            device_id,
+            &execution,
+            identity,
+            projected,
+        )
+        .await?;
+    }
+    Ok(projected)
 }
 
 /// `_runtime_event_is_stale` (`project_chat/service.py:1495`).
@@ -510,18 +524,16 @@ pub fn record_runtime_sequence(activity: &mut Message, sequence: Option<i64>) ->
 /// The `response.completed` branch: discover the bound activity (or its
 /// unique `trigger_message_id` fallback), then the reconciled-activity
 /// fallback (`project_chat/service.py:1299`), before the streaming read.
-pub async fn project_completed<T: MysqlTransaction>(
+pub(super) async fn project_completed<T: MysqlTransaction>(
     transaction: &mut T,
-    user_id: i64,
-    device_id: &str,
-    device_ids: &[String],
+    devices: &mut super::ChatProjectionDevices<'_>,
     task_id: &str,
     identity: &RuntimeIdentity<'_>,
     accepted_terminal: bool,
 ) -> MysqlResult<Discovery> {
     let mut activity = completed_activity_for_turn(
         transaction,
-        device_ids,
+        &devices.chat_ids,
         task_id,
         runtime_turn_id(identity.payload),
         client_message_id(identity.payload),
@@ -544,14 +556,13 @@ pub async fn project_completed<T: MysqlTransaction>(
     if activity.is_none() {
         // Both completed-activity queries missed; the Source reads the
         // reconciled activity before it falls back to the streaming row.
-        activity = reconciled_activity_for_runtime(
-            transaction,
-            user_id,
-            device_id,
-            task_id,
-            runtime_turn_id(identity.payload),
-        )
-        .await?;
+        if let Some(turn_id) = runtime_turn_id(identity.payload) {
+            let user_id = devices.user_id;
+            let owner_ids = devices.owner_ids(transaction).await?;
+            activity =
+                reconciled_activity_for_runtime(transaction, user_id, owner_ids, task_id, turn_id)
+                    .await?;
+        }
         if let Some(found) = activity.as_ref() {
             execution = execution_for_completed_activity(transaction, found).await?;
         }
@@ -564,7 +575,7 @@ pub async fn project_completed<T: MysqlTransaction>(
     }
     let projected = restore_discovered_activity(
         transaction,
-        device_ids,
+        &devices.chat_ids,
         task_id,
         identity,
         accepted_terminal,
@@ -785,14 +796,10 @@ pub fn reconciled_candidate(
 async fn reconciled_activity_for_runtime<T: MysqlTransaction>(
     transaction: &mut T,
     user_id: i64,
-    device_id: &str,
+    device_ids: &[String],
     task_id: &str,
-    turn_id: Option<&str>,
+    turn_id: &str,
 ) -> MysqlResult<Option<Message>> {
-    let Some(turn_id) = turn_id else {
-        return Ok(None);
-    };
-    let device_ids = super::owned_identity_ids(transaction, user_id, device_id).await?;
     if device_ids.is_empty() {
         return Ok(None);
     }

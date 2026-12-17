@@ -220,7 +220,11 @@ class ChannelManager:
 
         # Filter enabled channels
         enabled_channels = [
-            ch for ch in channels if ch.json.get("spec", {}).get("isEnabled", True)
+            ch
+            for ch in channels
+            if ch.json.get("spec", {}).get("isEnabled", True)
+            and ch.json.get("spec", {}).get("channelType", "dingtalk")
+            != ChannelType.DINGTALK.value
         ]
 
         logger.info("[ChannelManager] Found %d enabled channels", len(enabled_channels))
@@ -261,6 +265,11 @@ class ChannelManager:
 
     async def _start_channel_locked(self, channel: ChannelLike) -> bool:
         """Start a single channel while holding its lifecycle lock."""
+        # Rust owns Stream even when its consumer is explicitly disabled.
+        # This also covers admin restarts and configuration changes.
+        if channel.channel_type == ChannelType.DINGTALK.value:
+            return False
+
         existing_provider = self._channels.get(channel.id)
         if existing_provider is not None and existing_provider.is_running:
             logger.warning(

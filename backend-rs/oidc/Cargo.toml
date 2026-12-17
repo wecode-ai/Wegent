@@ -9,7 +9,6 @@ description = "OIDC web and CLI authorization with shared provider caches"
 [dependencies]
 wegent-onboarding = { workspace = true }
 wegent-backend-persistence = { workspace = true }
-wegent-network-policy = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 wegent-backend-config = { workspace = true }
 wegent-identity = { workspace = true }

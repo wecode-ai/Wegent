@@ -28,6 +28,8 @@ When signed out, the page shows **Local mode**. The **After connecting** row lis
 
 In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
 
+In **Cloud work → Devices → Registered computers**, select the trash icon on an offline computer's card, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
+
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
 ## Stop or resume assistants on a device
@@ -68,7 +70,7 @@ The workbench then includes server models, cloud devices, and remote devices. Di
 
 ### Cloud device upgrade reminder
 
-The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client.
+The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, message an assistant running on it, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client. The automatic reminder appears only while the window is visible, no restart confirmation is open, and the device is not restarting. Sending an assistant message proceeds without waiting for a dialog choice.
 
 Choose **Not now** to continue without restarting. The project row keeps its **Upgrade needed** badge. Use **Upgrade needed** next to the composer or **Restart to upgrade** in the dialog to use the existing restart flow. Wait for running tasks to finish. The desktop app verifies the version reported by the device after reconnecting.
 
@@ -105,10 +107,28 @@ Use **Copy to another device** in the task menu to continue work elsewhere. A ru
 
 ## Collaboration defaults and offline registrations
 
-Open **Settings → Personal → Cloud connection → Personal default environment** and choose an online device. This setting is also available in local mode and under **Collaboration → Collaboration management → Execution devices**. Changes save immediately. If the saved default is unavailable, **Clear default device** removes the old preference. The options include online devices only.
+Choose an online device under **Collaboration → Agents → Execution devices → Personal default environment**. Changes save immediately. You can also use **Settings → Personal → Cloud connection → Personal default environment**, including in local mode. If the saved default is unavailable, select **Clear default device**. The options include online devices only.
 
 When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. A manual collaboration Agent run also tries the personal default if the Agent lets the user choose a device and neither the run nor the Issue specifies one.
 
-Open **Collaboration → New Issue → More settings → Runtime (optional)**. **Personal default environment** is separate from those properties. Selecting or clearing a device changes the personal preference only after **Save personal default device**; it applies to tasks started later and never starts the Issue automatically. Canceling an Issue does not save an unconfirmed selection or undo an explicitly saved personal preference. Selecting a project instead shows **Project device access (applies immediately)**: **Choose or add a device** reuses the project's grant flow in a popover. Grants apply immediately and survive canceling the Issue; closing the popover preserves the draft. Device setup can also wait until after Issue creation. Project permissions and fixed Agent policies are still checked at execution.
+Creating an agent requires no fixed device or model. By default, sharing gives recipients only the agent definition. The owner can offer a device and a model separately to each recipient in [Access and sharing](./projects.md#agent-access).
+
+- **Delegate to your own agent.** When delegating an issue outside a project to your own agent, you can change the environment and model for this run. After switching environments, choose a model available there. The agent’s saved settings stay unchanged.
+- **Delegate to a shared agent.** Open **Collaboration → New issue → Assignee → Agents**, choose an agent, and check which resources it provides. Select only what is missing. If you need both, choose a device first and then a model it supports.
+- **Someone uses an agent you shared.** For example, if you offer Sam only a model, Sam supplies a device. If you offer Alex both a device and a model, Alex can confirm both choices.
+- **Offer resources to everyone.** Select **Everyone** under **Access and sharing → Specific recipients → Add recipient**. Both device and model default to **None**. Selecting either on this row and saving lets every signed-in user on this instance use that resource through the agent. To limit access, choose the resource on the row for a specific person or group instead.
+- **Project issues.** For a manual run, choose your own device or one authorized for the project. Project automation uses only project-authorized devices. An invitation shares the agent definition with the selected project only. To provide a device or model, the agent owner selects the project under **Access and sharing → Specific recipients → Add recipient → Project**, chooses resources and saves permissions. Grants to people, Wegent groups or everyone do not transfer to projects.
+
+To receive tasks from the cloud on a computer running Wework, the device owner must enable **Allow remote access to tasks on this computer** under **Settings → Personal → Cloud connection** on that computer. This switch defaults to off. Offering a device through an agent leaves the switch unchanged.
+
+If the app cannot identify your computer, select **Retry** or choose another available device.
+
+These choices apply to new tasks started from the current issue details and leave personal defaults unchanged. If the assigned agent changes before you send, check the new agent’s device and model and send again. Confirm your choices again after closing the details or restoring a draft.
+
+Permission to use or maintain an agent alone does not grant access to devices or models. **Device included** and **Model included** show which resources the agent provides for you. Existing fixed bindings retain their original scope. Wework checks access and availability on every run. If a required model is missing, select **Retry** in the delegation form or new issue conversation to reload the settings and model list. If it remains unavailable, check the connection or contact the agent’s owner.
+
+When you select a project workspace in a new conversation, the task runs on that workspace’s device and the model list updates to match. If the Agent requires a specific device, choose a workspace on that device. If an independent issue still has an earlier device selection, choose **Use the new fixed device** to continue.
+
+For a project issue, check authorized devices under **Project settings → Run settings**. In the issue form, adding a device under **Project device access (applies immediately) → Choose or add a device** grants project access even if you later cancel the issue. See [Project run settings](./projects.md#project-run-settings).
 
 The directory and available choices show online devices only. If a pending Issue-form selection becomes unavailable, its name remains visible with an Unavailable label, so the displayed choice stays explicit. Concurrent application installations on one computer may have separate entries; local and registered views of the same Runtime are joined. Offline registrations older than seven days are automatically deactivated only when they have no queued or running work. Tasks and execution history are retained. Failed status reads never permit cleanup; legacy records without a known last-online time begin their retention period when first observed offline.

@@ -26,6 +26,10 @@ class CloudProjectAccess:
     sources: tuple[dict, ...] = ()
 
     @property
+    def invited_only(self) -> bool:
+        return any(source.get("kind") == "issue_invitation" for source in self.sources)
+
+    @property
     def is_viewer(self) -> bool:
         return self.role == BaseRole.Viewer
 
@@ -109,10 +113,7 @@ def issue_permissions(
         edit_content=is_developer,
         comment=is_developer,
         assign=is_developer,
-        execute=is_developer
-        and not any(
-            source.get("kind") == "issue_invitation" for source in access.sources
-        ),
+        execute=is_developer and not access.invited_only,
     )
 
 
@@ -140,12 +141,11 @@ def require_cloud_project_role(
 ) -> CloudProjectAccess:
     from app.services.collaboration_permissions import collaboration_permission_service
 
-    decision = collaboration_permission_service.check(
+    decision, project = collaboration_permission_service.check_project(
         db, user_id, "read", cloud_project_id
     )
-    if decision.role is None:
+    if decision.role is None or project is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cloud project not found")
-    project = db.get(CloudProject, str(cloud_project_id))
     role = decision.role
 
     if not has_permission(role, required_role):

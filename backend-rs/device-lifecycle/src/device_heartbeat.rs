@@ -514,24 +514,7 @@ pub async fn broadcast_slot_update(
     user_id: i64,
     device_id: &str,
 ) -> Result<(), String> {
-    let online = device::get_online(state.redis, user_id, device_id).await;
-    let running_task_ids = online
-        .as_ref()
-        .and_then(|online| online.get("running_task_ids"))
-        .and_then(Value::as_array)
-        .map(|ids| ids.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let (slot_used, slot_max) = slot_values(online.as_ref());
-    let running_tasks = list_running_tasks(state.task_store, user_id, running_task_ids)
-        .await
-        .map_err(|error| error.to_string())?;
-    let data = serde_json::to_value(SlotUpdate {
-        device_id,
-        slot_used,
-        slot_max,
-        running_tasks,
-    })
-    .map_err(|error| error.to_string())?;
+    let data = slot_update_payload(state.redis, state.task_store, user_id, device_id).await?;
     effects
         .emit_local(DeviceEvent::SlotUpdate, user_id, &data)
         .await?;
@@ -545,8 +528,36 @@ pub async fn broadcast_slot_update(
                 .map_err(|error| error.to_string())?;
         }
     }
-    tracing::debug!(slot_used, slot_max, "device slot update broadcast");
     Ok(())
+}
+
+/// Slot snapshots are also published after a device assignment from an IM worker.
+pub async fn slot_update_payload(
+    redis: Option<&brz_redis::RedisService>,
+    task_store: &dyn wegent_task_store::task_store::TaskStore,
+    user_id: i64,
+    device_id: &str,
+) -> Result<Value, String> {
+    let online = device::get_online(redis, user_id, device_id).await;
+    let running_task_ids = online
+        .as_ref()
+        .and_then(|online| online.get("running_task_ids"))
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let (slot_used, slot_max) = slot_values(online.as_ref());
+    let running_tasks = list_running_tasks(task_store, user_id, running_task_ids)
+        .await
+        .map_err(|error| error.to_string())?;
+    let data = serde_json::to_value(SlotUpdate {
+        device_id,
+        slot_used,
+        slot_max,
+        running_tasks,
+    })
+    .map_err(|error| error.to_string())?;
+    tracing::debug!(slot_used, slot_max, "device slot update prepared");
+    Ok(data)
 }
 
 /// `runtime_capacity_slot_values`.

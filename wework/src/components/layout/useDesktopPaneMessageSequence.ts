@@ -13,6 +13,7 @@ export function useDesktopPaneMessageSequence({
   scope,
   draftOwner,
   task,
+  normalOnly,
   optimistic,
   deviceId,
   devices,
@@ -22,6 +23,7 @@ export function useDesktopPaneMessageSequence({
   scope: string
   draftOwner: ScopedDraftStore
   task?: RuntimeTaskAddress | null
+  normalOnly: boolean
   optimistic?: boolean
   deviceId?: string | null
   devices: DeviceInfo[]
@@ -55,6 +57,7 @@ export function useDesktopPaneMessageSequence({
   return {
     scope,
     draftOwner,
+    normalOnly,
     queue:
       task && sequence.snapshot
         ? {

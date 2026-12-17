@@ -88,25 +88,29 @@ function logCpuSample(checkpoint, phase, sample) {
   )
 }
 
+async function logTrackedCpu(checkpoint, phase, initial) {
+  const sample = await Promise.all(
+    PROCESS_ROLES.map(async role => [
+      role,
+      await Promise.all(
+        initial[role].map(async process => {
+          try {
+            return await readProcessCpu(process)
+          } catch (error) {
+            return { pid: process.pid, error: error.code ?? error.name }
+          }
+        })
+      ),
+    ])
+  )
+  logCpuSample(checkpoint, phase, Object.fromEntries(sample))
+}
+
 async function traceCpu(checkpoint, initial, signal) {
   try {
     // Probe the sampled processes directly so diagnostics send no extra work to Electron.
     for await (const _ of setInterval(CPU_TRACE_INTERVAL_MS, undefined, { signal, ref: false })) {
-      const sample = await Promise.all(
-        PROCESS_ROLES.map(async role => [
-          role,
-          await Promise.all(
-            initial[role].map(async process => {
-              try {
-                return await readProcessCpu(process)
-              } catch (error) {
-                return { pid: process.pid, error: error.code ?? error.name }
-              }
-            })
-          ),
-        ])
-      )
-      logCpuSample(checkpoint, 'sample', Object.fromEntries(sample))
+      await logTrackedCpu(checkpoint, 'sample', initial)
     }
   } catch (error) {
     if (!signal.aborted) throw error
@@ -133,7 +137,9 @@ export function instrumentDesktopCpuBenchmark(scenario, checkpoint) {
       console.warn(`[desktop-e2e] CPU trace unavailable for ${checkpoint}: ${error.message}`)
     })
     try {
-      const result = await verify.call(this, control)
+      const result = await verify.call(this, control, {
+        sampleCpuPhase: phase => logTrackedCpu(checkpoint, phase, before.sample),
+      })
       const after = await sampleCpu(control)
       logCpuSample(checkpoint, 'after', { sample: after })
       const metrics = desktopCpuMetrics(

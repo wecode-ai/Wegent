@@ -20,6 +20,7 @@ export const APPLICATION_MENU_ACTIONS = {
   newTaskTab: 'new-task-tab',
   newProjectSpaceTab: 'new-project-space-tab',
   closeTab: 'close-tab',
+  closeCurrent: 'close-current',
   openSearch: 'open-search',
   toggleSidebar: 'toggle-sidebar',
   toggleSidePanel: 'toggle-side-panel',
@@ -355,7 +356,13 @@ export class ApplicationMenu {
             label: labels.closeTab,
             accelerator: 'CommandOrControl+W',
             visible: false,
-            click: this.dispatch('close-tab'),
+            click: (_item, _window, event) => {
+              // Cocoa passes the Command modifier even when the menu item is hidden.
+              const shortcut =
+                (mac && (event.triggeredByAccelerator || event.metaKey)) ||
+                (platform === 'win32' && event.triggeredByAccelerator)
+              this.dispatch(shortcut ? 'close-current' : 'close-tab')()
+            },
           },
         ],
       },

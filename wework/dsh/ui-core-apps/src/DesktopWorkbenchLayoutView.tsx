@@ -8,25 +8,20 @@ import {
 } from 'react'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { navigateTo } from '@/lib/navigation'
-import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
 import { cn } from '@/lib/utils'
 import { DesktopSidebar } from '@/components/layout/DesktopSidebar'
-import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
-import { ExistingLocalProjectImportDialog } from '@/components/projects/ExistingLocalProjectImportDialog'
 import {
   StandaloneBlankProjectDialog,
   StandaloneFolderProjectDialog,
 } from '@/components/projects/StandaloneProjectDialogs'
-import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
-import { DesktopWorkbenchFrame } from '@/components/layout/DesktopWorkbenchFrame'
-import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
 import { TaskBoardView } from '@/features/todo/TaskBoardView'
+import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { PersonalStandInWorkspace } from '@/features/todo/PersonalStandInWorkspace'
 import { StandInPreferenceGate } from '@/features/todo/StandInPreferenceGate'
 import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
@@ -227,6 +222,7 @@ export function DesktopWorkbenchLayoutView({
       standaloneWorkspacePath={state.standaloneWorkspacePath}
       imNotificationSettings={imNotificationSettings}
       unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
+      unreadKeySource={taskReminders.unreadKeySource}
       standInUnreadCount={[...(taskReminders.unreadMessageCounts?.values() ?? [])].reduce(
         (sum, count) => sum + count,
         0
@@ -346,46 +342,11 @@ export function DesktopWorkbenchLayoutView({
             }}
           />
         )}
-        <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
-          {standInRetention.visited && (
-            <div
-              ref={standInSurface}
-              className={cn('min-h-0 min-w-0 flex-1 flex-col', standInActive ? 'flex' : 'hidden')}
-              tabIndex={-1}
-              aria-hidden={!standInActive}
-              inert={!standInActive}
-            >
-              <DesktopWorkbenchFrame
-                frameless={!isDesktopRuntime()}
-                testId="stand-in-workbench-frame"
-              >
-                {standInActive && (
-                  <DesktopWindowControls
-                    sidebarCollapsed={effectiveSidebarCollapsed}
-                    onToggleSidebar={toggleSidebar}
-                    className={cn('shrink-0', !effectiveSidebarCollapsed && 'md:hidden')}
-                    toggleTestId="stand-in-sidebar-toggle"
-                  />
-                )}
-                <StandInPreferenceGate active={standInActive}>
-                  {experienceEnabled => (
-                    <PersonalStandInWorkspace
-                      key={String(experienceEnabled)}
-                      contentRoute={standInRetention.contentRoute}
-                      entryRequestKey={standInRetention.entryKey}
-                      experienceEnabled={experienceEnabled}
-                      services={services}
-                      user={state.user ?? LOCAL_USER}
-                      devices={state.devices}
-                      active={standInActive}
-                      onClose={() => navigateTo('/')}
-                      onOpenTask={openRuntimeTaskOutsideHarness}
-                    />
-                  )}
-                </StandInPreferenceGate>
-              </DesktopWorkbenchFrame>
-            </div>
-          )}
+        <div
+          style={{ display: settingsOpen ? 'none' : 'contents' }}
+          aria-hidden={settingsOpen}
+          inert={settingsOpen}
+        >
           {taskBoardOpen && routeActive && !settingsOpen ? (
             <TitlebarActionsPortal>
               <TaskBoardCreateButton
@@ -466,6 +427,7 @@ export function DesktopWorkbenchLayoutView({
                 />
               ) : (
                 <WeworkCollaborationPlatform
+                  projectContentRoute={ownedWorkspaceTab?.contentRoute}
                   homeDraft={projectChat}
                   user={workItemUser}
                   devices={state.devices}
@@ -481,132 +443,6 @@ export function DesktopWorkbenchLayoutView({
                   sendRuntimePaneMessage={sendRuntimePaneMessage}
                   onOpenSettings={options => openSettings(options)}
                   onLogout={onLogout}
-                  renderLocalProjectImporter={({ mode, projects, onClose, onCreated }) =>
-                    mode === 'existing' ? (
-                      <ExistingLocalProjectImportDialog
-                        open
-                        projects={projects}
-                        onClose={onClose}
-                        onImport={async project => {
-                          const ownerScope = layoutSession.captureOwner()
-
-                          const runtimeProject = state.runtimeWork?.projects.find(
-                            projectWork => runtimeProjectUiId(projectWork.project) === project.id
-                          )
-                          if (runtimeProject) {
-                            const roots = Array.from(
-                              new Set([
-                                ...(runtimeProject.project.roots ?? []).map(root => root.path),
-                                ...runtimeProject.deviceWorkspaces
-                                  .filter(workspace => workspace.workspaceKind !== 'chat')
-                                  .map(workspace => workspace.workspacePath),
-                              ])
-                            ).filter(Boolean)
-                            const deviceId =
-                              runtimeProject.project.stateDeviceId?.trim() ||
-                              runtimeProject.deviceWorkspaces.find(
-                                workspace => workspace.workspaceKind !== 'chat'
-                              )?.deviceId
-                            if (!deviceId || roots.length === 0) {
-                              throw new Error(
-                                t(
-                                  'workbench.local_project_workspace_unavailable',
-                                  '本地项目缺少可用的设备或工作目录'
-                                )
-                              )
-                            }
-                            await onUpdateLocalRuntimeProject({
-                              deviceId,
-                              projectKey: runtimeProject.project.key,
-                              name: runtimeProject.project.name,
-                              roots,
-                              defaultProjectSpace:
-                                runtimeProject.project.defaultProjectSpace ?? null,
-                              aiSettings: runtimeProject.project.aiSettings ?? null,
-                            })
-                            if (!ownerScope.isCurrent()) return
-
-                            await onCreated(
-                              runtimeProject.project.key,
-                              runtimeProject.project.name,
-                              roots
-                            )
-                            if (!ownerScope.isCurrent()) return
-
-                            return
-                          }
-
-                          const deviceId = project.config?.execution?.deviceId
-                          const workspacePath =
-                            project.config?.workspace?.source === 'local_path'
-                              ? project.config.workspace.localPath
-                              : null
-                          if (!deviceId || !workspacePath) {
-                            throw new Error(
-                              t(
-                                'workbench.local_project_workspace_unavailable',
-                                '本地项目缺少可用的设备或工作目录'
-                              )
-                            )
-                          }
-                          const created = await onCreateLocalRuntimeProject({
-                            deviceId,
-                            name: project.name,
-                            roots: [workspacePath],
-                          })
-                          if (!ownerScope.isCurrent()) return
-
-                          await onCreated(created.runtimeProjectKey, project.name, [workspacePath])
-                          if (!ownerScope.isCurrent()) return
-                        }}
-                      />
-                    ) : (
-                      <StandaloneFolderProjectDialog
-                        key="collaboration-local-project-importer"
-                        open
-                        mode="existing"
-                        preferNativeLocalPicker={shouldUseNativeProjectDirectoryPicker()}
-                        devices={state.devices.filter(device => device.device_type === 'local')}
-                        preferredDeviceId={
-                          state.standaloneDeviceId ??
-                          state.user?.preferences?.default_execution_target
-                        }
-                        onClose={onClose}
-                        onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
-                        onListDeviceDirectories={onListDeviceDirectories}
-                        onCreateDeviceDirectory={onCreateDeviceDirectory}
-                        onOpenStandaloneWorkspace={async (
-                          deviceId,
-                          workspacePath,
-                          name,
-                          projectRoots
-                        ) => {
-                          const ownerScope = layoutSession.captureOwner()
-
-                          const roots = projectRoots?.length ? projectRoots : [workspacePath]
-                          const created = await onCreateLocalRuntimeProject({
-                            deviceId,
-                            name:
-                              name?.trim() ||
-                              workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ||
-                              'Project',
-                            roots,
-                          })
-                          if (!ownerScope.isCurrent()) return
-
-                          await onCreated(
-                            created.runtimeProjectKey,
-                            name?.trim() ||
-                              workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ||
-                              'Project',
-                            roots
-                          )
-                          if (!ownerScope.isCurrent()) return
-                        }}
-                        onRefreshDevices={onRefreshDevices}
-                      />
-                    )
-                  }
                   activeProjectRef={
                     ownedWorkspaceTab?.kind === 'board'
                       ? projectSpaceRefFromRoute(ownedWorkspaceTab.contentRoute)
@@ -675,13 +511,54 @@ export function DesktopWorkbenchLayoutView({
                 {t('workbench.cloud_board_loading', '正在加载云端看板…')}
               </div>
             ))}
-          {!routeWorkItemsOpen ? (
+          {!routeWorkItemsOpen || standInRetention.visited ? (
             <div
-              style={{ display: taskBoardOpen || standInOpen ? 'none' : 'contents' }}
-              aria-hidden={taskBoardOpen || standInOpen}
+              style={{ display: routeWorkItemsOpen || taskBoardOpen ? 'none' : 'contents' }}
+              aria-hidden={routeWorkItemsOpen || taskBoardOpen}
             >
               <DesktopWorkbenchMain
-                visible={routeActive && !settingsOpen && !taskBoardOpen && !standInOpen}
+                retainTaskPanes={!routeWorkItemsOpen}
+                visible={routeActive && !settingsOpen && !taskBoardOpen && !routeWorkItemsOpen}
+                assistantSurface={
+                  standInRetention.visited
+                    ? {
+                        active: standInActive,
+                        render: rightWorkspaceAction => (
+                          <div
+                            ref={standInSurface}
+                            className="flex min-h-0 min-w-0 flex-1 flex-col"
+                            tabIndex={-1}
+                          >
+                            {standInActive && effectiveSidebarCollapsed && (
+                              <DesktopWindowControls
+                                sidebarCollapsed
+                                onToggleSidebar={toggleSidebar}
+                                className="shrink-0"
+                                toggleTestId="stand-in-sidebar-toggle"
+                              />
+                            )}
+                            <StandInPreferenceGate active={standInActive}>
+                              {experienceEnabled => (
+                                <PersonalStandInWorkspace
+                                  key={String(experienceEnabled)}
+                                  rightWorkspaceAction={rightWorkspaceAction}
+                                  contentRoute={standInRetention.contentRoute}
+                                  entryRequestKey={standInRetention.entryKey}
+                                  experienceEnabled={experienceEnabled}
+                                  services={services}
+                                  user={state.user ?? LOCAL_USER}
+                                  devices={state.devices}
+                                  active={standInActive}
+                                  onClose={() => navigateTo('/')}
+                                  onOpenTask={openRuntimeTaskOutsideHarness}
+                                />
+                              )}
+                            </StandInPreferenceGate>
+                          </div>
+                        ),
+                      }
+                    : undefined
+                }
                 sidebarCollapsed={effectiveSidebarCollapsed}
                 sidebarResizing={sidebarResizing}
                 onSidebarCollapsedChange={updateSidebarCollapsed}

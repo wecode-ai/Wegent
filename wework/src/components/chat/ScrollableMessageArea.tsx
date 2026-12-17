@@ -15,6 +15,7 @@ import type {
 import { DesktopToolServices } from './DesktopToolServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
+import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
 import { ConversationFindBar } from './ConversationFindBar'
 import { useConversationFind } from './useConversationFind'
 import {
@@ -26,6 +27,7 @@ type SearchableMessageAreaProps = Omit<
   ScrollableMessageAreaProps,
   DesktopConversationPresentationProp
 > & {
+  transcript?: LiveTranscript
   mcpApp?: McpAppConversationServices
   imageTarget?: { deviceId: string; workspacePath: string } | null
   trackAssistantMessageCopy?: boolean
@@ -51,7 +53,17 @@ type SearchableMessageAreaProps = Omit<
   searchActive?: boolean
 }
 
+// Subscribe below the tool providers and search controls when only the transcript needs deltas.
+function TranscriptMessages({
+  transcript,
+  ...props
+}: ScrollableMessageAreaProps & { transcript?: LiveTranscript }) {
+  const snapshot = useConversationSnapshot(transcript)
+  return <SharedScrollableMessageArea {...props} {...snapshot} />
+}
+
 export function ScrollableMessageArea({
+  transcript,
   mcpApp,
   imageTarget,
   trackAssistantMessageCopy,
@@ -72,6 +84,7 @@ export function ScrollableMessageArea({
   const find = useConversationFind(
     {
       ...props,
+      transcript,
       searchMessages: searchPage?.messages,
       transcriptError,
       onSearchTranscript,
@@ -89,9 +102,12 @@ export function ScrollableMessageArea({
     // The hook preserves the page and exposes a retryable load error.
     void onLoadSearchContext?.(direction).catch(() => {})
   }
+  // Pane messages retain the user references when only assistant text or tools change.
   const presentation = useDesktopConversationPresentation(
     visibleSearchPage?.messages ?? props.messages
   )
+  // While find is open it owns the subscription and shares the same revision with the list.
+  const selected = visibleSearchPage ?? find.liveSnapshot
   const historyError = useMemo(
     () =>
       visibleSearchPage ? (
@@ -131,11 +147,12 @@ export function ScrollableMessageArea({
       mcpApp={mcpApp}
       trackAssistantMessageCopy={trackAssistantMessageCopy}
     >
-      <SharedScrollableMessageArea
+      <TranscriptMessages
+        transcript={selected ? undefined : transcript}
         {...props}
         {...presentation}
-        messages={visibleSearchPage?.messages ?? props.messages}
-        turns={visibleSearchPage?.turns ?? props.turns}
+        messages={selected?.messages ?? props.messages}
+        turns={selected?.turns ?? props.turns}
         conversationKey={
           visibleSearchPage ? `${props.conversationKey ?? ''}:find` : props.conversationKey
         }

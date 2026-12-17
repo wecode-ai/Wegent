@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useCallback } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button as ControlButton } from '../markdown/Button'
 import { Tooltip } from './Tooltip'
+import styles from './ModelSelector.module.css'
 
 interface ModelSelectorTriggerProps {
   buttonRef: RefObject<HTMLButtonElement | null>
@@ -13,7 +14,7 @@ interface ModelSelectorTriggerProps {
   isMobile: boolean
   label: string
   leadingIcon?: ReactNode
-  highlightedLabel?: string
+  highlightedLabel?: { text: string; persistent: boolean }
   shortcut?: string | null
   ariaLabel: string
   tooltipLabel: string
@@ -21,18 +22,25 @@ interface ModelSelectorTriggerProps {
   buttonClassName?: string
   buttonTestId?: string
   maxClosedWidth?: number
+  openWidth?: number
   onToggle: () => void
 }
 
-function TriggerLabel({ label, highlightedLabel }: { label: string; highlightedLabel?: string }) {
+function TriggerLabel({
+  label,
+  highlightedLabel,
+}: Pick<ModelSelectorTriggerProps, 'label' | 'highlightedLabel'>) {
   if (!highlightedLabel) return label
-  const highlightIndex = label.lastIndexOf(highlightedLabel)
+  const { text, persistent } = highlightedLabel
+  const highlightIndex = label.lastIndexOf(text)
   if (highlightIndex < 0) return label
   return (
     <>
       {label.slice(0, highlightIndex)}
-      <span className="text-reasoning-ultra-text">{highlightedLabel}</span>
-      {label.slice(highlightIndex + highlightedLabel.length)}
+      <span className={persistent ? styles.persistentLabel : 'text-reasoning-ultra-text'}>
+        {text}
+      </span>
+      {label.slice(highlightIndex + text.length)}
     </>
   )
 }
@@ -54,6 +62,7 @@ export function ModelSelectorTrigger({
   buttonClassName,
   buttonTestId = 'model-selector-button',
   maxClosedWidth,
+  openWidth,
   onToggle,
 }: ModelSelectorTriggerProps) {
   const setButton = useCallback(
@@ -78,9 +87,10 @@ export function ModelSelectorTrigger({
         data-model-provider-id={modelProviderId}
         onClick={onToggle}
         disabled={disabled}
-        style={
-          maxClosedWidth === undefined ? undefined : { maxWidth: `min(100%, ${maxClosedWidth}px)` }
-        }
+        style={{
+          width: openWidth,
+          maxWidth: maxClosedWidth === undefined ? undefined : `min(100%, ${maxClosedWidth}px)`,
+        }}
         className={cn(
           'flex h-11 min-w-11 max-w-full items-center gap-1 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-w-8',
           !isMobile &&

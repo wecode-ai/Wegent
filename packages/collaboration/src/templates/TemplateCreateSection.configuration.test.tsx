@@ -198,7 +198,14 @@ it.each(builtinCollaborationTemplates())(
     )
     expect(
       target.querySelector<HTMLInputElement>('[data-testid="template-group-name-main"]')!.value
-    ).toBe(resources.groups[0].name)
+    ).toBe(
+      resources.agents!.find(
+        agent =>
+          agent.key ===
+          resources.groups[0].roles.find(role => role.key === resources.groups[0].leaderRole)!
+            .agentKey
+      )!.name
+    )
     expect(target.textContent).toContain(resources.groups[0].roles[0].name)
   }
 )

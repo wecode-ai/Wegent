@@ -1083,7 +1083,10 @@ remove_existing_standalone_container() {
     fi
 
     ui_info "Removing existing container..."
-    docker rm -f "${STANDALONE_CONTAINER_NAME}"
+    if ! docker rm -f "${STANDALONE_CONTAINER_NAME}"; then
+        ui_error "Failed to remove existing container: ${STANDALONE_CONTAINER_NAME}"
+        exit 1
+    fi
     ui_success "Container removed"
 }
 
@@ -1774,6 +1777,12 @@ start_standard_services() {
     local compose_args=""
     if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
         compose_args="-f docker-compose.yml -f docker-compose.build.yml"
+        WEWORK_SOURCE_SHA="${WEWORK_SOURCE_SHA:-$(git rev-parse HEAD)}"
+        if [[ ! "$WEWORK_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
+            ui_error "WEWORK_SOURCE_SHA must be a 40-64 character hexadecimal commit SHA"
+            exit 1
+        fi
+        export WEWORK_SOURCE_SHA
     else
         compose_args="-f docker-compose.yml"
     fi
@@ -1803,6 +1812,7 @@ start_standard_services() {
 start_standalone_service() {
     ui_section "[4/4] Starting Wegent (Standalone)"
 
+    local recreate_container=0
     # Check if container already exists
     if docker ps -a --format '{{.Names}}' | grep -q "^${STANDALONE_CONTAINER_NAME}$"; then
         ui_warn "Container '${STANDALONE_CONTAINER_NAME}' already exists"
@@ -1833,7 +1843,7 @@ start_standalone_service() {
                     fi
                 fi
 
-                remove_existing_standalone_container
+                recreate_container=1
             elif [[ "$current_executor_enabled" != "$desired_executor_enabled" ]]; then
                 ui_warn "Selected executor mode changes container executor setting from ${current_executor_enabled} to ${desired_executor_enabled}"
                 if is_promptable; then
@@ -1850,7 +1860,7 @@ start_standalone_service() {
                     fi
                 fi
 
-                remove_existing_standalone_container
+                recreate_container=1
             elif is_promptable; then
                 echo ""
                 echo -e "${YELLOW}What would you like to do?${NC}"
@@ -1868,7 +1878,7 @@ start_standalone_service() {
                         return
                         ;;
                     3)
-                        remove_existing_standalone_container
+                        recreate_container=1
                         ;;
                     *)
                         ui_success "Keeping existing container"
@@ -1890,7 +1900,6 @@ start_standalone_service() {
             if [[ -n "$current_image" && "$current_image" != "$STANDALONE_IMAGE" ]]; then
                 ui_warn "Selected image changes container image from ${current_image} to ${STANDALONE_IMAGE}"
                 ui_info "Container must be recreated to apply image '${STANDALONE_IMAGE}'"
-                remove_existing_standalone_container
             elif [[ "$current_executor_enabled" == "$desired_executor_enabled" ]]; then
                 ui_info "Starting existing container..."
                 if [[ "$DRY_RUN" == "1" ]]; then
@@ -1900,11 +1909,12 @@ start_standalone_service() {
                 fi
                 ui_success "Container started"
                 return
+            else
+                ui_warn "Selected executor mode changes container executor setting from ${current_executor_enabled} to ${desired_executor_enabled}"
+                ui_info "Container must be recreated to apply executor mode '${STANDALONE_EXECUTOR_MODE}'"
             fi
 
-            ui_warn "Selected executor mode changes container executor setting from ${current_executor_enabled} to ${desired_executor_enabled}"
-            ui_info "Container must be recreated to apply executor mode '${STANDALONE_EXECUTOR_MODE}'"
-            remove_existing_standalone_container
+            recreate_container=1
         fi
     fi
 
@@ -1914,7 +1924,11 @@ start_standalone_service() {
         ui_info "[DRY RUN] Would run: docker pull ${STANDALONE_IMAGE}"
     else
         if ! docker pull "${STANDALONE_IMAGE}"; then
-            ui_warn "Failed to pull image, will try to use local image if available"
+            if ! docker image inspect "${STANDALONE_IMAGE}" >/dev/null 2>&1; then
+                ui_error "Failed to pull image and no local copy is available: ${STANDALONE_IMAGE}"
+                exit 1
+            fi
+            ui_warn "Failed to pull image, using local image"
         fi
     fi
 
@@ -1938,6 +1952,10 @@ start_standalone_service() {
         ui_success "Workspace volume created"
     else
         ui_success "Workspace volume already exists"
+    fi
+
+    if [[ "$recreate_container" == "1" ]]; then
+        remove_existing_standalone_container
     fi
 
     # Build docker run command
@@ -2222,8 +2240,10 @@ print_completion() {
         echo -e "  ${YELLOW}${STANDALONE_COMMAND_PATH} update${NC}"
     else
         local compose_args=""
+        local compose_env=""
         if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
             compose_args="-f docker-compose.yml -f docker-compose.build.yml"
+            compose_env='WEWORK_SOURCE_SHA=$(git rev-parse HEAD) '
         else
             compose_args="-f docker-compose.yml"
         fi
@@ -2235,12 +2255,12 @@ print_completion() {
         echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args down${NC}"
         echo ""
         echo -e "  ${MUTED}# Start services${NC}"
-        echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args up -d${NC}"
+        echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args up -d${NC}"
 
         if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
             echo ""
             echo -e "  ${MUTED}# Rebuild images${NC}"
-            echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args build --no-cache${NC}"
+            echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args build --no-cache${NC}"
         fi
     fi
 
@@ -2333,14 +2353,11 @@ main() {
     # Step 3: Configure environment
     configure_environment
 
-    if [[ "$DEPLOY_MODE" == "standalone" ]]; then
-        write_standalone_state
-        install_standalone_command
-    fi
-
     # Step 4: Start services based on mode
     if [[ "$DEPLOY_MODE" == "standalone" ]]; then
         start_standalone_service
+        write_standalone_state
+        install_standalone_command
         
         # Wait for services to be ready
         if [[ "$DRY_RUN" != "1" ]]; then

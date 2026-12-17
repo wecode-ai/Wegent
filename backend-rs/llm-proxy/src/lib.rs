@@ -18,10 +18,10 @@
 //! expands user-scoped placeholders through its API-key service. This keeps the
 //! internal domain and credential out of the open-source crate.
 //!
-//! The source registers three physical siblings (`/responses`,
-//! `/chat/completions`, `/messages`) on one handler. Both `/responses` and
-//! `/messages` have recorded contract cases; the Chat Completions sibling stays
-//! on the Python fallback until it is recorded.
+//! The source registers three physical siblings (`/chat/completions`,
+//! `/messages`, `/v1/messages`) on one handler. `/responses`,
+//! `/messages`, and `/chat/completions` are migrated; the `/v1/messages`
+//! sibling stays on the Python fallback until it is recorded.
 //!
 //! Unlike every other migrated API, this route is a hand-written `Handler`
 //! rather than a `#[brz_http_server::post]` function: the source forwards every
@@ -29,6 +29,9 @@
 //! function API can only bind named header parameters. The handler therefore
 //! reads the complete request header list, matching
 //! `_extract_custom_upstream_headers` and `_extract_runtime_metadata_headers`.
+//!
+//! Authenticate and read the Model in one transaction. Release its connection
+//! before contacting the provider, whose stream may stay open for minutes.
 
 use std::pin::Pin;
 use std::sync::LazyLock;
@@ -36,25 +39,30 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use brz_http_server::{Bytes, HttpResponse, StatusCode};
+use brz_mysql::MysqlTransaction as _;
 use futures_util::Stream;
 use regex::Regex;
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
+use wegent_backend_persistence::sql_support::quote_sql_literal;
+use wegent_backend_persistence::transaction_outcome::{Completion, run};
 
 use crate::auth::UserRow;
 use crate::http_compat::FastApiError;
 use wegent_access::permissions;
 use wegent_http_compat as http_compat;
 use wegent_identity::auth;
-use wegent_network_policy::http_trust;
+use wegent_identity::runtime_model_auth::{
+    InferenceGrant, IssueModelRun, TransactionRuntimeModelUser,
+};
 use wegent_python_compat::json_compat;
 
 pub mod model_config;
 mod route;
 mod transport;
 
-pub use route::LlmResponsesProxyRoute;
-pub use route::{MESSAGES_ROUTE_PATH, ROUTE_PATH};
+pub use route::routes;
+pub use route::{CHAT_COMPLETIONS_ROUTE_PATH, MESSAGES_ROUTE_PATH, ROUTE_PATH};
 
 use route::InboundHeaders;
 
@@ -67,21 +75,22 @@ pub struct ModelLookup<'a> {
     pub entity_resolvers: &'a permissions::EntityResolvers,
 }
 
+pub type IssueGrantCheck<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = brz_mysql::MysqlResult<bool>> + Send + 'a>>;
+
 pub struct LlmProxyState {
+    pub check_issue_grant: for<'a> fn(
+        &'a mut brz_mysql::MysqlTransactionService,
+        &'a IssueModelRun,
+        i32,
+        i64,
+    ) -> IssueGrantCheck<'a>,
+    /// Indexed lookup for a single project offer, compiled at startup.
+    pub project_model_grant_sql: String,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub entity_resolvers: permissions::EntityResolvers,
     pub llm_proxy_credentials: std::sync::Arc<dyn LlmProxyCredentials>,
-}
-
-impl LlmProxyState {
-    fn model_lookup(&self) -> ModelLookup<'_> {
-        ModelLookup {
-            mysql: &self.mysql,
-            redis: self.redis.as_ref(),
-            entity_resolvers: &self.entity_resolvers,
-        }
-    }
 }
 
 /// `MODEL_TYPE_HEADER`.
@@ -121,18 +130,17 @@ const MAX_UPSTREAM_ERROR_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// One budget for authentication, model/credential lookup and the complete response.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The source `Kind` filter of `resolve_llm_proxy_model_config`
-/// (`db.query(Kind).filter(user_id, kind='Model', namespace, name, is_active)`).
-/// The projection mirrors the source SQLAlchemy labeled rendering and the filter
-/// order (`user_id`, `kind`, `namespace`, `name`, `is_active`).
-const MODEL_KIND_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-     WHERE kinds.user_id = ? AND kinds.kind = 'Model' \
-     AND kinds.namespace = ? AND kinds.name = ? \
-     AND kinds.is_active = true \n LIMIT 1";
+/// Only the bound model ID and the configuration document are consumed.
+fn model_kind_statement(resource_user_id: i64, namespace: &str, model_name: &str) -> String {
+    format!(
+        "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n\
+         WHERE kinds.user_id = {resource_user_id} AND kinds.kind = 'Model' \
+         AND kinds.namespace = {} AND kinds.name = {} \
+         AND kinds.is_active = true \n LIMIT 1",
+        quote_sql_literal(namespace),
+        quote_sql_literal(model_name),
+    )
+}
 
 /// The `kinds` row read for the resolved Model CRD.
 #[derive(Debug, brz_mysql::FromMysqlRow)]
@@ -141,27 +149,6 @@ struct ModelKindRow {
     json: brz_mysql::Json<brz_json::OpaqueJson>,
     #[mysql(rename = "kinds_id")]
     id: i64,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_user_id")]
-    user_id: i64,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_kind")]
-    kind: String,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_name")]
-    name: String,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_namespace")]
-    namespace: String,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_is_active")]
-    is_active: i8,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_created_at")]
-    created_at: chrono::NaiveDateTime,
-    #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "kinds_updated_at")]
-    updated_at: chrono::NaiveDateTime,
 }
 
 /// A boxed byte stream returned as the forwarded upstream response body.
@@ -179,6 +166,11 @@ type ProxyStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Se
 /// key themselves before returning it.
 #[async_trait]
 pub trait LlmProxyCredentials: Send + Sync {
+    /// Return the credential provider's startup-owned pool for route injection.
+    fn http_client(&self) -> Option<&brz_http::Client> {
+        None
+    }
+
     /// Resolve the credential for `request`.
     ///
     /// # Errors
@@ -199,6 +191,8 @@ pub trait LlmProxyCredentials: Send + Sync {
 
 /// The credential-resolution inputs shared with the registered resolver.
 pub struct CredentialRequest<'a> {
+    /// Request-bound transport for deployments with an external credential provider.
+    pub http: Option<&'a brz_http::RequestHttp<'a>>,
     /// The processed Model CRD `api_key` (`extract_and_process_model_config`).
     pub api_key: &'a str,
     /// The raw Model CRD `api_key` when it carried a placeholder, mirroring the
@@ -239,45 +233,46 @@ pub fn validate_model_api_key(value: &str, required: bool) -> Option<String> {
     Some(key.to_string())
 }
 
+/// The authenticated caller and the Model resolved for one proxy request.
+struct ProxyRequestContext {
+    user: UserRow,
+    model_config: model_config::ModelConfig,
+    model_name: String,
+    body_json: Value,
+}
+
 /// `proxy_llm_responses`.
-async fn proxy_llm_responses(
+async fn proxy_llm_responses<'a>(
     state: &LlmProxyState,
-    http: &brz_http::Client,
-    principal: &wegent_identity::runtime_model_auth::RuntimeModelUser<true>,
+    (http, credentials_http): (&brz_http::RequestHttp<'_>, &brz_http::RequestHttp<'_>),
+    principal: TransactionRuntimeModelUser,
     headers: &InboundHeaders<'_>,
-    body: &[u8],
+    body: impl Fn() -> &'a [u8] + Sync,
     path: &str,
     deadline: Instant,
 ) -> Result<HttpResponse<ProxyStream>, FastApiError> {
-    let user = &principal.0;
-    let (mut body_json, model_name) = parse_request_body(body)?;
-    let model_name = strip_long_context_suffix(&model_name);
-    let model_type = required_header(headers.first(MODEL_TYPE_HEADER), MODEL_TYPE_HEADER)?;
-    let namespace = required_header(
-        headers.first(MODEL_NAMESPACE_HEADER),
-        MODEL_NAMESPACE_HEADER,
-    )?;
-    let resource_user_id = resource_user_id(headers.first(MODEL_USER_ID_HEADER))?;
-    let (model_config, _, model_kind_id) = timeout_at(
+    let model_headers = ModelHeaders::read(headers);
+    let is_messages = is_anthropic_messages_request(path, model_headers.interface.as_deref());
+    // The source resolves `get_current_user` before the endpoint body parses
+    // the request, so the user read must precede even a malformed body.
+    let context = timeout_at(
         deadline,
-        resolve_model_config_with_spec(
-            &state.model_lookup(),
-            user,
-            &model_name,
-            &model_type,
-            &namespace,
-            resource_user_id,
+        resolve_request_in_transaction(
+            state,
+            principal,
+            || parse_request_body(body()),
+            model_headers,
         ),
     )
     .await
-    .map_err(|_| httpx_request_error("model lookup exceeded the request deadline"))??;
+    .map_err(|_| httpx_request_error("model lookup exceeded the request deadline"))?;
+    let ProxyRequestContext {
+        user,
+        model_config,
+        model_name,
+        mut body_json,
+    } = context?;
 
-    if principal.1.is_some_and(|bound| bound != model_kind_id) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Cloud model access denied",
-        ));
-    }
     let provider_base_url = model_config.base_url.trim().to_string();
     let provider_model_id = model_config.model_id.trim().to_string();
     if provider_base_url.is_empty() || provider_model_id.is_empty() {
@@ -295,7 +290,7 @@ async fn proxy_llm_responses(
     // Resolve the authorized CRD to its provider model before handing bytes to transport.
     let target_model = strip_long_context_suffix(&provider_model_id);
     let body_bytes = if headers.first("x-wegent-request-mode").as_deref() == Some("passthrough") {
-        wegent_protocol::map_request_model(body, &target_model).map_err(|_| {
+        wegent_protocol::map_request_model(body(), &target_model).map_err(|_| {
             FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model routing field")
         })?
     } else {
@@ -307,7 +302,8 @@ async fn proxy_llm_responses(
     // credential service (`resolve_llm_proxy_protocol` precedes
     // `resolve_model_provider_api_key`).
     let protocol = resolve_llm_proxy_protocol(&model_name, &model_config)?;
-    let provider_api_key = resolve_provider_api_key(state, user, &model_config, deadline).await?;
+    let provider_api_key =
+        resolve_provider_api_key(state, credentials_http, &user, &model_config, deadline).await?;
     let (upstream_path, auth_headers) = resolve_upstream_target(protocol, &provider_api_key);
     let upstream_url = model_config::join_upstream_url(&provider_base_url, &upstream_path);
 
@@ -333,14 +329,175 @@ async fn proxy_llm_responses(
 
     forward_upstream(
         http,
-        &upstream_url,
-        &provider_headers,
-        &body_bytes,
-        model_config.context_window,
-        is_anthropic_messages_request(path),
-        deadline,
+        UpstreamRequest {
+            url: &upstream_url,
+            headers: &provider_headers,
+            body: &body_bytes,
+            context_window: model_config.context_window,
+            is_messages,
+            deadline,
+        },
     )
     .await
+}
+
+/// Resolve the caller and the Model on one request-scoped transaction.
+async fn resolve_request_in_transaction(
+    state: &LlmProxyState,
+    principal: TransactionRuntimeModelUser,
+    parse_body: impl FnOnce() -> Result<(Value, String), FastApiError> + Send,
+    model_headers: ModelHeaders,
+) -> Result<ProxyRequestContext, FastApiError> {
+    run(
+        &state.mysql,
+        async move |transaction| {
+            let grant_id = match &principal {
+                TransactionRuntimeModelUser::Inference(_, _, grant) => grant.clone(),
+                _ => None,
+            };
+            let identity = wegent_identity::runtime_model_auth::runtime_model_user_in_transaction(
+                transaction,
+                principal,
+            )
+            .await?;
+            let mut provided_model = false;
+            if let Some(grant) = grant_id {
+                let model = identity.1.unwrap_or_default();
+                let authorized = match grant {
+                    InferenceGrant::Issue(run) => {
+                        provided_model = run.model_grant.is_some();
+                        (state.check_issue_grant)(transaction, &run, identity.0.id, model).await
+                    }
+                    InferenceGrant::Project(grant) => {
+                        provided_model = true;
+                        let active: brz_mysql::MysqlResult<Option<(i64,)>> = transaction
+                            .fetch_optional(
+                                &state.project_model_grant_sql[..],
+                                (grant, identity.0.id, model),
+                            )
+                            .await;
+                        active.map(|row| row.is_some())
+                    }
+                }
+                .map_err(|error| {
+                    tracing::error!(%error, "Cloud model grant lookup failed");
+                    FastApiError::unhandled()
+                })?;
+                if !authorized {
+                    return Err(FastApiError::detail(
+                        StatusCode::FORBIDDEN,
+                        "Cloud model access denied",
+                    ));
+                }
+            }
+            let lookup = ModelLookup {
+                mysql: &state.mysql,
+                redis: state.redis.as_ref(),
+                entity_resolvers: &state.entity_resolvers,
+            };
+            let context = resolve_proxy_request(
+                transaction,
+                &lookup,
+                identity,
+                parse_body()?,
+                model_headers,
+                provided_model,
+            )
+            .await?;
+            Ok(Completion::Rollback(context))
+        },
+        FastApiError::unhandled,
+    )
+    .await
+}
+
+struct ModelHeaders {
+    model_type: Option<String>,
+    namespace: Option<String>,
+    resource_user_id: Option<String>,
+    interface: Option<String>,
+}
+
+impl ModelHeaders {
+    fn read(headers: &InboundHeaders<'_>) -> Self {
+        Self {
+            model_type: headers.first(MODEL_TYPE_HEADER),
+            namespace: headers.first(MODEL_NAMESPACE_HEADER),
+            resource_user_id: headers.first(MODEL_USER_ID_HEADER),
+            interface: headers.first("x-wegent-model-interface"),
+        }
+    }
+}
+
+/// Resolve the authenticated user and the requested Model on the request
+/// transaction, in the source dependency order: the user row precedes even an
+/// invalid body, and the Model read follows the header and access checks.
+async fn resolve_proxy_request(
+    transaction: &mut brz_mysql::MysqlTransactionService,
+    lookup: &ModelLookup<'_>,
+    identity: (UserRow, Option<i64>),
+    parsed_body: (Value, String),
+    model_headers: ModelHeaders,
+    provided_model: bool,
+) -> Result<ProxyRequestContext, FastApiError> {
+    let ModelHeaders {
+        model_type,
+        namespace,
+        resource_user_id: resource_user_id_header,
+        interface,
+    } = model_headers;
+    let (user, bound_model_kind_id) = identity;
+    let (body_json, model_name) = parsed_body;
+    let model_name = strip_long_context_suffix(&model_name);
+    let model_type = required_header(model_type, MODEL_TYPE_HEADER)?;
+    let namespace = required_header(namespace, MODEL_NAMESPACE_HEADER)?;
+    let resource_user_id = resource_user_id(resource_user_id_header)?;
+    if provided_model {
+        // The signed child grant was checked on this transaction. The Model
+        // Kind ID check below additionally binds these headers to its target.
+        if bound_model_kind_id.is_none()
+            || resource_user_id <= 0
+            || model_type
+                != if namespace == "default" {
+                    "user"
+                } else {
+                    "group"
+                }
+        {
+            return Err(FastApiError::detail(
+                StatusCode::FORBIDDEN,
+                "Cloud model access denied",
+            ));
+        }
+    } else {
+        validate_model_access(lookup, &user, &model_type, &namespace, resource_user_id).await?;
+    }
+    let row: Option<ModelKindRow> = transaction
+        .fetch_optional(
+            model_kind_statement(resource_user_id, &namespace, &model_name),
+            (),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "LLM proxy model kinds dependency failure");
+            None
+        });
+    let (model_config, _spec, _model_kind_id) = model_config_from_row(
+        &user,
+        &model_name,
+        &model_type,
+        row,
+        Some(ModelInterfaceSelection::Gateway {
+            protocol: interface.as_deref(),
+            bound_model_id: bound_model_kind_id,
+        }),
+    )?;
+    Ok(ProxyRequestContext {
+        user,
+        model_config,
+        model_name,
+        body_json,
+    })
 }
 
 /// `resolve_model_provider_api_key`: resolve for the caller, never the owner of
@@ -348,6 +505,7 @@ async fn proxy_llm_responses(
 /// `ModelCredentialError` response.
 async fn resolve_provider_api_key(
     state: &LlmProxyState,
+    http: &brz_http::RequestHttp<'_>,
     user: &UserRow,
     model_config: &model_config::ModelConfig,
     deadline: Instant,
@@ -357,6 +515,7 @@ async fn resolve_provider_api_key(
         state
             .llm_proxy_credentials
             .provider_api_key(CredentialRequest {
+                http: Some(http),
                 api_key: &model_config.api_key,
                 api_key_template: model_config.api_key_template.as_deref(),
                 user_id: i64::from(user.id),
@@ -401,14 +560,27 @@ pub async fn resolve_model_config(
         model_type,
         namespace,
         resource_user_id,
+        None,
     )
     .await?
     .0)
 }
 
-/// [`resolve_model_config`] plus the raw Model CRD spec. The Wework cloud
-/// gateway config reads `modelConfig` token limits and native-tool flags from
-/// the same row instead of issuing a second Model read.
+pub enum ModelInterfaceSelection<'a> {
+    Gateway {
+        protocol: Option<&'a str>,
+        bound_model_id: Option<i64>,
+    },
+    Preferred(&'a str),
+    /// A trusted project resolver already checked this exact grant and Kind.
+    ProjectOffer {
+        kind_id: i64,
+        preferred: Option<&'a str>,
+    },
+}
+
+/// Resolve the effective configuration and return the same Model CRD for callers
+/// that also need to inspect token limits or native-tool flags.
 pub async fn resolve_model_config_with_spec(
     state: &ModelLookup<'_>,
     user: &UserRow,
@@ -416,16 +588,36 @@ pub async fn resolve_model_config_with_spec(
     model_type: &str,
     namespace: &str,
     resource_user_id: i64,
+    interface: Option<ModelInterfaceSelection<'_>>,
 ) -> Result<(model_config::ModelConfig, Value, i64), FastApiError> {
-    validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
+    if !matches!(
+        interface,
+        Some(ModelInterfaceSelection::ProjectOffer { .. })
+    ) {
+        validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
+    }
     let row: Option<ModelKindRow> = state
         .mysql
-        .fetch_optional(MODEL_KIND_QUERY, (resource_user_id, namespace, model_name))
+        .fetch_optional(
+            model_kind_statement(resource_user_id, namespace, model_name),
+            (),
+        )
         .await
         .unwrap_or_else(|error| {
             tracing::error!(%error, "LLM proxy model kinds dependency failure");
             None
         });
+    model_config_from_row(user, model_name, model_type, row, interface)
+}
+
+/// The Model row's CRD spec after the access and configuration checks.
+fn model_config_from_row(
+    user: &UserRow,
+    model_name: &str,
+    model_type: &str,
+    row: Option<ModelKindRow>,
+    interface: Option<ModelInterfaceSelection<'_>>,
+) -> Result<(model_config::ModelConfig, Value, i64), FastApiError> {
     let Some(row) = row else {
         return Err(FastApiError::detail(
             StatusCode::NOT_FOUND,
@@ -445,43 +637,108 @@ pub async fn resolve_model_config_with_spec(
         .get("spec")
         .cloned()
         .unwrap_or(Value::Null);
-    let config =
-        model_config::extract_and_process_model_config(&spec, i64::from(user.id), &user.user_name)?;
+    let interface = match interface {
+        Some(ModelInterfaceSelection::Gateway {
+            protocol,
+            bound_model_id,
+        }) => {
+            if bound_model_id.is_some_and(|id| id != row.id) {
+                return Err(FastApiError::detail(
+                    StatusCode::FORBIDDEN,
+                    "Cloud model access denied",
+                ));
+            }
+            protocol
+        }
+        Some(ModelInterfaceSelection::ProjectOffer { kind_id, preferred }) => {
+            if kind_id != row.id || !matches!(model_type, "group" | "user") {
+                return Err(FastApiError::detail(
+                    StatusCode::FORBIDDEN,
+                    "Cloud model access denied",
+                ));
+            }
+            preferred.filter(|protocol| spec["modelConfig"]["interfaces"][*protocol].is_object())
+        }
+        Some(ModelInterfaceSelection::Preferred(protocol)) => spec["modelConfig"]["interfaces"]
+            [protocol]
+            .is_object()
+            .then_some(protocol),
+        None => None,
+    };
+    let config = model_config::extract_effective_model_config(
+        &spec,
+        i64::from(user.id),
+        &user.user_name,
+        interface,
+    )?;
     model_config::validate_wework_model_config_options(&spec, model_name, &config)?;
     Ok((config, spec, row.id))
+}
+
+/// The `resolve_llm_proxy_model_config` read half on the caller's request
+/// transaction (its `db.query(Kind)` shares the `get_current_user` session):
+/// access checks, then the active Model CRD spec.
+pub async fn resolve_model_spec_in_transaction(
+    transaction: &mut brz_mysql::MysqlTransactionService,
+    lookup: &ModelLookup<'_>,
+    user: &UserRow,
+    model_name: &str,
+    model_type: &str,
+    namespace: &str,
+    resource_user_id: i64,
+) -> Result<Value, FastApiError> {
+    validate_model_access(lookup, user, model_type, namespace, resource_user_id).await?;
+    let row: Option<ModelKindRow> = transaction
+        .fetch_optional(
+            model_kind_statement(resource_user_id, namespace, model_name),
+            (),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "model runtime Kind read failed");
+            None
+        });
+    let (_config, spec, _kind_id) = model_config_from_row(user, model_name, model_type, row, None)?;
+    Ok(spec)
+}
+
+/// The prepared upstream request shared by both physical routes.
+struct UpstreamRequest<'a> {
+    url: &'a str,
+    headers: &'a [(String, String)],
+    body: &'a [u8],
+    context_window: Option<i64>,
+    is_messages: bool,
+    deadline: Instant,
 }
 
 /// `forward_upstream`: send the native request and stream the upstream response.
 ///
 /// The source builds a fresh `httpx.AsyncClient(timeout=600.0)` per call. The
 /// request carries no connection-local state, so the target reuses the retained
-/// pooled transport, spending only the request budget remaining after credentials.
+/// pooled transport. The dispatch deadline ends at headers. The transport resets
+/// its read timeout on progress, as HTTPX does for a streaming response.
 ///
 /// A `>= 400` upstream response is buffered instead of streamed so an Anthropic
 /// Messages client can receive the source's translated context-overflow error.
 async fn forward_upstream(
-    http: &brz_http::Client,
-    upstream_url: &str,
-    provider_headers: &[(String, String)],
-    body: &[u8],
-    context_window: Option<i64>,
-    is_messages: bool,
-    deadline: Instant,
+    http: &brz_http::RequestHttp<'_>,
+    request: UpstreamRequest<'_>,
 ) -> Result<HttpResponse<ProxyStream>, FastApiError> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
+    let remaining = request.deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(httpx_request_error(
             "request deadline exceeded before upstream dispatch",
         ));
     }
-    let mut request = http
-        .post(upstream_url)
+    let mut builder = http
+        .post(request.url)
         .map_err(|error| httpx_request_error(&error.to_string()))?;
-    for (name, value) in provider_headers {
-        request = request.header(name.as_str(), value.as_str());
+    for (name, value) in request.headers {
+        builder = builder.header(name.as_str(), value.as_str());
     }
-    let request = request.body(body.to_vec());
-    let mut response = match timeout_at(deadline, request.timeout(remaining).send()).await {
+    let builder = builder.body(request.body.to_vec());
+    let mut response = match timeout_at(request.deadline, builder.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             tracing::error!(%error, "LLM proxy upstream request failed");
@@ -503,10 +760,14 @@ async fn forward_upstream(
     // `text/event-stream` default and Starlette's `text/*` charset rendering.
     let media_type = upstream_content_type.unwrap_or_else(|| "text/event-stream".to_string());
     if status.as_u16() >= 400 {
-        let error_body = read_upstream_error_body(&mut response, deadline).await?;
-        if is_messages
-            && let Some(normalized) =
-                normalize_context_overflow(status, &error_body, body.len(), context_window)
+        let error_body = read_upstream_error_body(&mut response, request.deadline).await?;
+        if request.is_messages
+            && let Some(normalized) = normalize_context_overflow(
+                status,
+                &error_body,
+                request.body.len(),
+                request.context_window,
+            )
         {
             tracing::warn!(
                 upstream_status = status.as_u16(),
@@ -519,7 +780,7 @@ async fn forward_upstream(
         return byte_reply(status, &media_type, error_body);
     }
 
-    let stream = upstream_stream(response, deadline);
+    let stream = upstream_stream(response);
     let reply = HttpResponse::new(stream).status(status);
     let reply = reply
         .header("content-type", &starlette_media_type(&media_type))
@@ -579,12 +840,11 @@ async fn read_upstream_error_body(
 fn byte_reply(
     status: StatusCode,
     media_type: &str,
-    body: Vec<u8>,
+    body: impl Into<Bytes>,
 ) -> Result<HttpResponse<ProxyStream>, FastApiError> {
+    let body = body.into();
     let length = body.len() as u64;
-    let stream: ProxyStream = Box::pin(futures_util::stream::once(
-        async move { Ok(Bytes::from(body)) },
-    ));
+    let stream: ProxyStream = Box::pin(futures_util::stream::once(async move { Ok(body) }));
     HttpResponse::new(stream)
         .status(status)
         .content_length(length)
@@ -592,39 +852,23 @@ fn byte_reply(
         .map_err(|_| FastApiError::unhandled())
 }
 
-/// Keeps the original absolute deadline while consuming every upstream body chunk.
-/// Errors are emitted once, then the response is dropped to cancel the upstream.
-fn upstream_stream(response: brz_http::Response, deadline: Instant) -> ProxyStream {
-    Box::pin(futures_util::stream::unfold(
-        Some(response),
-        move |response| async move {
-            let mut response = response?;
-            loop {
-                if Instant::now() >= deadline {
-                    return Some((Err(stream_deadline_error()), None));
-                }
-                match timeout_at(deadline, response.chunk()).await {
-                    Ok(Ok(Some(chunk))) if chunk.is_empty() => continue,
-                    Ok(Ok(Some(chunk))) => return Some((Ok(chunk), Some(response))),
-                    Ok(Ok(None)) => return None,
-                    Ok(Err(error)) => {
-                        tracing::error!(%error, "LLM proxy upstream response body failed");
-                        return Some((Err(std::io::Error::other(error.to_string())), None));
-                    }
-                    Err(_) => return Some((Err(stream_deadline_error()), None)),
+/// The pooled client applies the per-read timeout. Emit a read error once
+/// and drop the upstream rather than turning a truncated stream into EOF.
+fn upstream_stream(response: brz_http::Response) -> ProxyStream {
+    Box::pin(futures_util::stream::try_unfold(
+        response,
+        |mut response| async move {
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                tracing::error!(%error, "LLM proxy upstream response body failed");
+                std::io::Error::other(error.to_string())
+            })? {
+                if !chunk.is_empty() {
+                    return Ok(Some((chunk, response)));
                 }
             }
+            Ok(None)
         },
     ))
-}
-
-/// Distinguishes a response deadline from a clean upstream EOF.
-fn stream_deadline_error() -> std::io::Error {
-    tracing::error!("LLM proxy response body exceeded the request deadline");
-    std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        "LLM proxy request deadline exceeded",
-    )
 }
 
 /// `LLM_PROXY_STREAM_HEADERS`' media type: Starlette appends `; charset=utf-8`
@@ -653,9 +897,9 @@ fn strip_long_context_suffix(model_name: &str) -> String {
     normalized.to_string()
 }
 
-/// `_is_anthropic_messages_request`.
-fn is_anthropic_messages_request(path: &str) -> bool {
-    path.trim_end_matches('/').ends_with("/messages")
+/// The Responses gateway also carries explicitly selected native Messages requests.
+fn is_anthropic_messages_request(path: &str, interface: Option<&str>) -> bool {
+    interface == Some("anthropic-messages") || path.trim_end_matches('/').ends_with("/messages")
 }
 
 /// `_normalize_context_overflow`: translate a provider context-overflow error

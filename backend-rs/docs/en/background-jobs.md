@@ -65,3 +65,9 @@ Normal polling persists a `ContinueAt` timestamp and payload. Failed attempts ha
 The library runs shared provider contracts, memory and real Redis checks, runtime concurrency/shutdown tests and Cron tests. Wegent business tests run with `cargo test --lib background_jobs`. CI explicitly executes isolated MySQL transaction tests for concurrent claims, generations, rollback, snapshots and project run projections. Internal unit tests run in `backend-rs-intra`.
 
 These checks validate scheduling and persistence contracts. SMTP, IM, video providers, the knowledge runtime, Kubernetes and internal device services still require manual verification with test accounts. This migration does not automatically enable production jobs.
+
+## DingTalk Stream
+
+The Rust gateway starts DingTalk Stream in hybrid deployments. Set `WEGENT_DINGTALK_STREAM_ENABLED=false` and restart the gateway to disable it. An unset value or `true` enables it. Python retains the provider implementation but never starts it, even on an admin restart or when Rust is disabled. This setting is independent of scheduled jobs, notifications and channel AI cards.
+
+Check Redis and MySQL connectivity before startup. The gateway starts enabled DingTalk channels and checks configuration every 30 seconds. A disabled channel should stop reconnecting. Send a private command and check for a single reply. Disable the switch and restart to verify that neither process consumes messages. Python still manages the other IM channels.

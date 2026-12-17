@@ -322,6 +322,7 @@ fn codex_project_workspaces(project_index: &CodexGlobalProjectIndex) -> Vec<Runt
             updated_at: now,
             workspace_source: project.kind.clone(),
             remote_host_id: project.remote_host_id.clone(),
+            remote_account_scope: project.remote_account_scope.clone(),
             project_key: project.key.clone(),
             project_kind: project.kind.clone(),
             project_source: project.source.clone(),
@@ -662,12 +663,21 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     persisted.auth_token = None;
     persisted.runtime_auth_token = None;
     persisted.skill_identity_token = None;
-    if persisted
+    let project_pipeline = persisted
+        .extra
+        .get("collaboration_model")
+        .and_then(Value::as_str)
+        == Some("pipeline")
+        && persisted
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["projectStore"] == "local");
+    let owned_team = persisted
         .extra
         .get("team_ref")
         .and_then(Value::as_str)
-        .is_some_and(|id| id.starts_with("stand-in-team-"))
-    {
+        .is_some_and(|id| id.starts_with("stand-in-team-"));
+    if project_pipeline || owned_team {
         personal_pipeline::strip_personal_bot_mcp(&mut persisted.bot);
     }
     redact_execution_profile_secrets(&mut persisted.bot);
@@ -696,6 +706,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
             key.as_str(),
             "additional_skills"
                 | "deferred_project_environment"
+                | "enable_tools"
                 | "additionalSkills"
                 | "cloudProjectId"
                 | "cloud_project_id"
@@ -722,10 +733,12 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "skill_names"
                 | "standaloneChatWorkspace"
                 | "standInDelegation"
+                | "standInIssueCoordinationCommand"
                 | "standInOwnerRequest"
                 | "standInReportTo"
                 | "standInRoleResultRoot"
                 | "standInRoleResultTaskId"
+                | "standInRoleResultAttempt"
                 | "standInSchedule"
                 | "standInSourceBindings"
                 | "team_id"
@@ -744,6 +757,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     if !runtime_handle.is_object() {
         *runtime_handle = json!({});
     }
+    stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
         runtime_handle.insert(
             "executionRequest".to_owned(),
@@ -755,6 +769,30 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
 #[cfg(test)]
 mod stand_in_request_snapshot_tests {
     use super::*;
+
+    #[test]
+    fn a_project_pipeline_execution_snapshot_cannot_retain_rehydrated_bot_mcp() {
+        let mut request = ExecutionRequest::default();
+        request
+            .extra
+            .insert("collaboration_model".into(), json!("pipeline"));
+        request
+            .extra
+            .insert("origin".into(), json!({"projectStore":"local"}));
+        request.bot = json!([{
+            "id": "member",
+            "native_capability_scope": "bot",
+            "mcpServers": {"api":{"env":{"CUSTOM_CREDENTIAL":"granted-secret"}}},
+            "mcp_servers": {"runner":{"args":["separate-granted-secret"]}}
+        }]);
+        let mut handle = json!({});
+        store_runtime_execution_request(&mut handle, &request);
+        let saved = &handle["executionRequest"]["bot"][0];
+        assert_eq!(saved["id"], "member");
+        assert!(saved.get("mcp_servers").is_none());
+        assert!(saved.get("mcpServers").is_none());
+        assert!(request.bot[0].get("mcpServers").is_some());
+    }
 
     #[test]
     fn native_collaboration_mode_survives_saved_execution_round_trip() {
@@ -824,6 +862,7 @@ mod stand_in_request_snapshot_tests {
         };
         let fields = json!({"user_id":7,"runtime_command_id":"command-1", "client_user_message_id":"message-1",
             "conversationContext":"private_discussion",
+            "enable_tools":false,
             "standInReportTo":{"userId":7,"taskId":"stand-in-chat-7-primary"},
             "standInSourceBindings":[{"recordId":"record","source":{"id":"group","profile":"corp","kind":"group"}}]});
         request.extra.extend(fields.as_object().unwrap().clone());

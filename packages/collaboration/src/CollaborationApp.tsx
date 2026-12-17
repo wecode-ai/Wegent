@@ -53,6 +53,8 @@ import { renderCollaborationAppCreateDialogs } from './collaborationAppCreateDia
 import { ProjectIssueTable, useIssueAssignmentsByIssueId } from './platform'
 import { renderCollaborationAppSettings } from './collaborationAppSettings'
 
+const emptyIssues: CollaborationIssue[] = []
+
 export function CollaborationApp({
   participationUserId,
   parentGroupingEnabled = false,
@@ -80,8 +82,10 @@ export function CollaborationApp({
     api,
     location: host.location,
     initialProject,
+    onProjectChange,
     messages,
     myWorkEnabled: host.capabilities.myWork === true,
+    loadDefaultIssueCollections: !renderIssueDetail,
     pollIntervalMs,
     notify: (message, kind) => host.notify?.(message, kind),
   })
@@ -90,8 +94,8 @@ export function CollaborationApp({
     myWork,
     projectItems,
     projectMembers,
-    project,
-    issues,
+    project: loadedProject,
+    issues: loadedIssues,
     members,
     agents,
     selectedIssue,
@@ -103,6 +107,10 @@ export function CollaborationApp({
     loading,
     error,
   } = state
+  const issueUnavailable =
+    selectedIssueLoad?.status === 'unavailable' && selectedIssueLoad.issueId === host.location.issueId
+  const project = issueUnavailable ? null : loadedProject
+  const issues = issueUnavailable ? emptyIssues : loadedIssues
   const openingIssue =
     !selectedIssue && selectedIssueLoad?.issueId === host.location.issueId
       ? selectedIssueLoad
@@ -375,6 +383,27 @@ export function CollaborationApp({
           })
         }
       />
+    )
+  }
+
+  if (issueUnavailable) {
+    return (
+      <section className="collaboration-app" data-testid={collaborationTestIds.root}>
+        <div className="collaboration-empty-project" data-testid="issue-unavailable" role="status">
+          <div className="collaboration-empty-project-content">
+            <h2>{messages.issueUnavailable}</h2>
+            <p>{messages.issueUnavailableHint}</p>
+            <ControlButton
+              type="button"
+              variant="outline"
+              data-testid="issue-unavailable-home"
+              onClick={() => host.navigate({ projectId: null, issueId: null, view: 'board', rootView: 'home' })}
+            >
+              {messages.projects}
+            </ControlButton>
+          </div>
+        </div>
+      </section>
     )
   }
 
@@ -892,7 +921,6 @@ export function CollaborationApp({
                   commands,
                   settingsSectionId,
                   setSettingsSectionId,
-                  onProjectChange,
                 }),
               }}
             />

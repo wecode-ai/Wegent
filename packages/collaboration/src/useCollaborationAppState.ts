@@ -44,7 +44,10 @@ export function useCollaborationAppState(
     setIssueBoard(null)
     setCreateIssueOpen(false)
     setCreateIssueDefaults(undefined)
-    setProjectDialog({ requestKey: createProjectRequestKey, open: createProjectRequestKey > 0 })
+    setProjectDialog({
+      requestKey: createProjectRequestKey,
+      open: createProjectRequestKey > 0,
+    })
   }
   if (draftOwner.identity === undefined && identity !== undefined && draftOwner.api === input.api) {
     setDraftOwner({ api: input.api, identity })
@@ -63,8 +66,8 @@ export function useCollaborationAppState(
     sectionSelection?.scope === sectionScope
       ? sectionSelection.section
       : host.location.view === 'manage'
-        ? (host.location.projectSettingsSection ?? 'project')
-        : 'project'
+        ? (host.location.projectSettingsSection ?? 'members')
+        : 'members'
   const setSettingsSectionId = (section: ProjectSettingsSectionId) =>
     setSectionSelection({ scope: sectionScope, section })
   const { api, project } = input

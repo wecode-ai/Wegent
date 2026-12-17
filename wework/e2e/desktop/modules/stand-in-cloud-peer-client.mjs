@@ -14,6 +14,7 @@ import {
   closeStandInSettingsAfterBinding,
   openStandInSettings,
 } from './stand-in-profile-navigation.mjs'
+import { openConnectionTypePicker } from './stand-in-flows.mjs'
 import { bindStandInDevice, verifyStandInDeviceTurn } from './stand-in-instance-flows.mjs'
 import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { until } from './plugin-regression-fixture.mjs'
@@ -279,7 +280,12 @@ export function createStandInCloudPeerClient({
         // Return to the offline device before exercising the shared pending stop.
         await setPrimaryDevice(CLOUD_DEVICE_ID)
         await reloadMainWindow(control)
-        await control.command('navigate', 'body', { value: '/cloud-work' })
+        // The control bridge reconnects before the restored assistant route mounts.
+        await control.command(
+          'clickWhenEnabled',
+          `${testId('stand-in-instance-recovery')} ${testId('stand-in-open-device-management')}`,
+          { timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS }
+        )
         await control.command('clickWhenEnabled', testId('stand-in-instance-stop'), {
           timeoutMs: uiTimeoutMs,
         })
@@ -301,7 +307,7 @@ export function createStandInCloudPeerClient({
           '0',
           'Offline cancellation must not expose a legacy owner-zero binding'
         )
-        await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线')
+        await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线', 'peer')
         await reloadMainWindow(peerControl)
         await peerControl
           .command('waitFor', testId('stand-in-instance-stopping'))
@@ -317,7 +323,7 @@ export function createStandInCloudPeerClient({
         await cloud.restartCloudExecutor()
         await observeDevice(control, CLOUD_DEVICE_ID, '在线')
         await control.command('waitFor', testId('stand-in-instance-stopping'))
-        await observeDevice(peerControl, CLOUD_DEVICE_ID, '在线')
+        await observeDevice(peerControl, CLOUD_DEVICE_ID, '在线', 'peer')
         await peerControl.command('waitFor', testId('stand-in-instance-stopping'))
         await stop(peerControl)
         await reloadMainWindow(control)
@@ -374,6 +380,37 @@ export function createStandInCloudPeerClient({
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
         })
+
+        const remoteCalendar = await remoteRpc('runtime.automations.create', {
+          automation: {
+            id: randomUUID(),
+            version: 0,
+            name: 'Remote primary calendar',
+            prompt: 'Prepare the weekly summary',
+            schedule: { type: 'cron', expression: '0 9 * * *' },
+            enabled: false,
+            taskPayload: { prompt: 'Prepare the weekly summary' },
+            taskRequest: {
+              standInCalendar: {},
+              standInOwner: { userId, roleId: '@primary' },
+            },
+          },
+        })
+        try {
+          await openStandInSettings(peerControl)
+          await peerControl.command('clickWhenEnabled', testId('stand-in-primary-connections-open'))
+          await openConnectionTypePicker(peerControl)
+          await peerControl.command('clickWhenEnabled', testId('stand-in-time-connections'))
+          await peerControl.command('waitFor', testId('stand-in-calendar-connection'), {
+            text: 'Remote primary calendar',
+            timeoutMs: uiTimeoutMs,
+          })
+          await peerControl.command('clickWhenEnabled', testId('stand-in-primary-cancel'))
+        } finally {
+          await remoteRpc('runtime.automations.delete', {
+            automationId: remoteCalendar.automation.id,
+          })
+        }
 
         await reopenTeam()
 

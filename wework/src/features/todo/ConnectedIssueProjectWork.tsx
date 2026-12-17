@@ -1,9 +1,12 @@
+import { useTranslation } from '@/hooks/useTranslation'
+import { codeWorkspaceLabels } from './codeWorkspaceLabels'
 import { useMemo, type ReactNode } from 'react'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from '@/components/layout/useWorkbenchProjectWorkControls'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { ProjectExecutionMode, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 
@@ -20,7 +23,10 @@ interface ConnectedIssueProjectWorkProps {
   onExecutionModeChange?: (mode: ProjectExecutionMode) => void
   onWorktreeBranchChange?: (branchName: string | null) => void
   inheritFromTask?: RuntimeTaskAddress | null
-  children: (projectWork: ProjectWorkControls) => ReactNode
+  children: (
+    projectWork: ProjectWorkControls,
+    workspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'>
+  ) => ReactNode
 }
 
 export function ConnectedIssueProjectWork({
@@ -38,6 +44,7 @@ export function ConnectedIssueProjectWork({
   inheritFromTask = null,
   children,
 }: ConnectedIssueProjectWorkProps) {
+  const { t } = useTranslation('common')
   const { state } = useWorkbenchPaneContext()
   const resolvedProject = useMemo<ProjectWithTasks | null>(() => {
     if (!project) return null
@@ -119,18 +126,35 @@ export function ConnectedIssueProjectWork({
       worktreeBranch,
     ]
   )
-  const { projectWork } = useWorkbenchPaneEnvironment({
+  const { projectWork, workspaceTarget } = useWorkbenchPaneEnvironment({
     pane,
     projectWork: controlledProjectWork,
   })
   const connectedProjectWork = useMemo<ProjectWorkControls>(
     () => ({
       ...projectWork,
+      ...codeWorkspaceLabels(t),
       showProjectClearButton: false,
       showProjectSelector,
     }),
-    [projectWork, showProjectSelector]
+    [projectWork, showProjectSelector, t]
   )
 
-  return children(connectedProjectWork)
+  const standaloneDeviceId = useMemo(
+    () =>
+      project ? null : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
+    [project, state.devices, state.standaloneDeviceId]
+  )
+  if (!project) {
+    return children(
+      connectedProjectWork,
+      standaloneDeviceId ? { deviceId: standaloneDeviceId } : undefined
+    )
+  }
+  return children(
+    connectedProjectWork,
+    workspaceTarget
+      ? { deviceId: workspaceTarget.deviceId, workspacePath: workspaceTarget.path }
+      : undefined
+  )
 }

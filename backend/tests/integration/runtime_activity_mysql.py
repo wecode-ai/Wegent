@@ -4,12 +4,15 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, get_ident
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
-from app.db.base import Base
+from alembic import command
+from alembic.config import Config
+from app.core.config import settings
 from app.models.delivery import CloudProject, LoopItem
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
@@ -312,10 +315,13 @@ def main() -> None:
         with admin.connect() as connection:
             connection.exec_driver_sql(f"CREATE DATABASE `{database}`")
             created = True
-        engine = create_engine(
-            url.set(database=database), isolation_level="REPEATABLE READ"
-        )
-        Base.metadata.create_all(engine)
+        target = url.set(database=database)
+        # Runtime projection also writes to tables owned by the migrations.
+        with patch.object(
+            settings, "DATABASE_URL", target.render_as_string(hide_password=False)
+        ):
+            command.upgrade(Config("alembic.ini"), "head")
+        engine = create_engine(target, isolation_level="REPEATABLE READ")
         verify_independent_runtime_tasks(engine)
         verify_existing_activity_serialization(engine)
         for with_execution in (False, True):

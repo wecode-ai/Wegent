@@ -225,6 +225,33 @@ export function isCodexOfficialModel(model: UnifiedModel | null): boolean {
   return Boolean(model && getWeworkModelKind(model) === "codex-official");
 }
 
+export function supportsPersistentMode(model: UnifiedModel | null): boolean {
+  return model?.type === 'runtime' && getConfigUi(model).supportsPersistentMode === true
+}
+
+export function withPersistentMode(
+  options: ModelOptions,
+  previousReasoning?: string
+): ModelOptions {
+  if (options.reasoning === 'persistent') return options
+  const { reasoningBeforePersistent: _, ...rest } = options
+  return previousReasoning
+    ? { ...rest, reasoningBeforePersistent: previousReasoning, reasoning: 'persistent' }
+    : { ...rest, reasoning: 'persistent' }
+}
+
+/** Keep all unrelated selection and routing fields when reverting to a fixed effort. */
+export function withoutPersistentMode(options: ModelOptions): ModelOptions {
+  if (options.reasoning !== 'persistent') return options
+  const { reasoningBeforePersistent, ...fixed } = options
+  if (reasoningBeforePersistent && reasoningBeforePersistent !== 'persistent') {
+    fixed.reasoning = reasoningBeforePersistent
+  } else {
+    delete fixed.reasoning
+  }
+  return fixed
+}
+
 export function isModelInterfaceModel(model: UnifiedModel | null): boolean {
   if (!model) return false;
   const kind = getWeworkModelKind(model);
@@ -234,7 +261,7 @@ export function isModelInterfaceModel(model: UnifiedModel | null): boolean {
 export function modelSelectionKey(model: UnifiedModel): string {
   return JSON.stringify([
     model.type,
-    model.name,
+    modelConfigString(model, "providerModelFamilyId") || model.name,
     modelConfigString(model, "codexProviderId") ||
       (model.type === "runtime" ? (model.runtime?.provider ?? "") : ""),
     model.namespace ?? "",
@@ -417,7 +444,7 @@ function getSupportedReasoningEfforts(ui: Record<string, unknown>): string[] {
       values
         .filter((value): value is string => typeof value === "string")
         .map((value) => normalizeModelOptionValue("reasoning", value) ?? value)
-        .filter(Boolean),
+        .filter(value => value && value !== 'persistent'),
     ),
   );
 }
@@ -487,7 +514,7 @@ function catalogReasoningLevels(
         .map(
           (effort) => normalizeModelOptionValue("reasoning", effort) ?? effort,
         )
-        .filter(Boolean),
+        .filter(effort => effort && effort !== 'persistent'),
     ),
   );
   if (efforts.length === 0) return null;
@@ -715,7 +742,11 @@ function selectedControlValue(
   control: ModelControlConfig,
   options: ModelOptions,
 ): string {
-  const selected = normalizeModelOptionValue(control.id, options[control.id]);
+  const value =
+    control.id === 'reasoning' && options.reasoning === 'persistent'
+      ? options.reasoningBeforePersistent
+      : options[control.id]
+  const selected = normalizeModelOptionValue(control.id, value)
   return control.options.some((option) => option.value === selected)
     ? selected!
     : control.defaultValue;
@@ -723,7 +754,7 @@ function selectedControlValue(
 
 function presetReasoning(options: ModelOptions): string | undefined {
   const intent = options[MODEL_SELECTION_OPTION];
-  return intent && intent !== "model"
+  return intent && intent !== 'model' && options.reasoning !== 'persistent'
     ? normalizeModelOptionValue("reasoning", options.reasoning)
     : undefined;
 }
@@ -732,6 +763,9 @@ export function getSelectedReasoningOption(
   model: UnifiedModel | null,
   options: ModelOptions,
 ): ModelControlOption | undefined {
+  if (options.reasoning === 'persistent' && supportsPersistentMode(model)) {
+    return reasoningOption('persistent')
+  }
   const preset = presetReasoning(options);
   if (preset) return reasoningOption(preset);
   const control = getControlsForModel(model).find(
@@ -775,8 +809,12 @@ export function getSelectedModelDisplayLabel(
     })
     .filter(Boolean);
 
+  const providerLabel = modelConfigString(model, "harnessProviderLabel");
+  const modelLabel = regionLabel
+    ? `${regionLabel}:${metadata.modelLabel}`
+    : metadata.modelLabel;
   return [
-    regionLabel ? `${regionLabel}:${metadata.modelLabel}` : metadata.modelLabel,
+    providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
     resolveOptionSummaryLabel(
       getSelectedReasoningOption(model, options),
       resolveLabel,
@@ -835,6 +873,10 @@ export function normalizeModelOptions(
   }
   const presetEffort = presetReasoning(options);
   if (presetEffort) normalized.reasoning = presetEffort;
+  if (options.reasoning === 'persistent' && supportsPersistentMode(model)) {
+    if (normalized.reasoning) normalized.reasoningBeforePersistent = normalized.reasoning
+    normalized.reasoning = 'persistent'
+  }
   // Native task routing is execution identity, not a model-picker control.
   if (model.type === "runtime" && options.runnerModelProvider) {
     normalized.runnerModelProvider = options.runnerModelProvider;
@@ -902,10 +944,12 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
     const family = metadata.family;
     if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
-    groups.set(family, {
-      models: [...(group?.models ?? []), model],
-      familyLabel: group?.familyLabel ?? metadata.familyLabel,
-    });
+    if (group) {
+      group.models.push(model);
+      group.familyLabel ??= metadata.familyLabel;
+    } else {
+      groups.set(family, { models: [model], familyLabel: metadata.familyLabel });
+    }
   }
 
   return [...groups.entries()]

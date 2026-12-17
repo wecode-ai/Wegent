@@ -865,7 +865,7 @@ impl GlobalCapabilityStore {
                     RecoveryJournal::archive_superseded(self, &spec.key, id)?;
                 }
                 if let Some(selection) = &selection {
-                    selection.finish()?;
+                    selection.finish(self)?;
                 }
                 Ok(())
             }

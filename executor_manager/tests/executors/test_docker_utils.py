@@ -14,6 +14,7 @@ from executor_manager.executors.docker.utils import (
     count_running_containers,
     delete_container,
     get_container_ports,
+    get_container_status,
     get_running_task_details,
 )
 
@@ -174,6 +175,33 @@ class TestDockerUtils:
             "--filter",
             f"id={container_id}",
         ]
+
+    @patch("subprocess.run")
+    def test_get_container_status_returns_error_on_timeout(self, mock_run):
+        timeout = 0.5
+        command = [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.State.Status}}|{{.State.OOMKilled}}|{{.State.ExitCode}}",
+            "test-container",
+        ]
+        mock_run.side_effect = subprocess.TimeoutExpired(
+            command, timeout, stderr=b"Error: No such object: test-container"
+        )
+
+        result = get_container_status("test-container", timeout=timeout)
+
+        mock_run.assert_called_once_with(
+            command, capture_output=True, text=True, timeout=timeout
+        )
+        assert result == {
+            "exists": False,
+            "status": "error",
+            "oom_killed": False,
+            "exit_code": -1,
+            "error_msg": "Docker inspect timed out after 0.5 seconds",
+        }
 
     @patch("subprocess.run")
     def test_get_container_ports_success(self, mock_run):

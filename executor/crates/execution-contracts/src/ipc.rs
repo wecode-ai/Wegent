@@ -3,17 +3,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::Value;
-use std::{collections::HashSet, future::Future, pin::Pin};
+use std::{future::Future, pin::Pin};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-pub type BoundTaskStatus = (String, &'static str, i64);
 
 pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + Send + Sync>;
 
 /// Releases a suspended Shell interaction and returns the bound attempt and its terminal delivery.
 pub type CancelSuspendedTurn =
     Box<dyn FnOnce() -> Option<(String, BoxFuture<'static, bool>)> + Send>;
+
+pub enum PlatformStopResult {
+    Closed,
+    Queued,
+    Failed,
+}
 
 pub trait ShellTurn: Send + Sync {
     fn start(&self) -> BoxFuture<'_, crate::ExecutionOutcome>;
@@ -38,6 +42,10 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+pub struct CodexRuntimeReadiness {
+    pub binary_available: bool,
+    pub account_usage_ready: bool,
+}
 /// Native transport guard. It is never carried in a Runtime RPC payload.
 pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -51,6 +59,8 @@ pub enum AppIpcRuntimeResult {
 
 pub trait RuntimeWorkHandler: Send + Sync {
     fn backend_connection_changed(&self) {}
+
+    fn backend_device_registered(&self) {}
 
     fn bind_device_role_relay(&self, _backend: String, _relay: std::sync::Weak<DeviceRoleRelay>) {}
 
@@ -66,6 +76,79 @@ pub trait RuntimeWorkHandler: Send + Sync {
     }
 
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn runtime_event_addresses_are_public(&self, _addresses: &[Option<&str>]) -> bool {
+        true
+    }
+
+    fn create_personal_scoped_task(
+        &self,
+        _payload: Value,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped personal tasks are unavailable",
+            ))
+        })
+    }
+
+    fn codex_runtime_readiness(&self) -> BoxFuture<'_, Option<CodexRuntimeReadiness>> {
+        Box::pin(async { None })
+    }
+
+    fn respond_personal_scoped_approval(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped personal approvals are unavailable",
+        ))
+    }
+
+    fn send_personal_scoped(&self, _payload: Value) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped continuation unavailable",
+            ))
+        })
+    }
+
+    fn sync_account_scope(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped account unavailable",
+        ))
+    }
+
+    fn capture_portable_send_scope(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn capture_native_restore_scope(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn restore_native_account_archive(
+        &self,
+        _payload: Value,
+        _generation: String,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped native restore is unavailable",
+            ))
+        })
+    }
+
+    fn clear_sync_account_scope(&self) {}
+
+    fn scoped_portable_feed(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped conversation history is unavailable",
+        ))
+    }
 
     fn handle_app_runtime_rpc<'a>(
         &'a self,
@@ -119,9 +202,10 @@ pub trait RuntimeWorkHandler: Send + Sync {
         _session: String,
         _subtask: Option<String>,
         _remember: bool,
+        _reject_queued: bool,
         _suspended: CancelSuspendedTurn,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async { false })
+    ) -> BoxFuture<'a, PlatformStopResult> {
+        Box::pin(async { PlatformStopResult::Failed })
     }
 
     /// Resolve the authenticated service owner without exposing account credentials to plugins.
@@ -164,15 +248,12 @@ pub trait RuntimeWorkHandler: Send + Sync {
         })
     }
 
-    fn bound_task_status_device_id(&self) -> Option<&str> {
-        None
-    }
-
-    fn observe_bound_task_statuses<'a>(
+    fn reconcile_new_task_binding<'a>(
         &'a self,
-        _bound_ids: &'a HashSet<String>,
-    ) -> BoxFuture<'a, Vec<BoundTaskStatus>> {
-        Box::pin(async { Vec::new() })
+        _device_id: &'a str,
+        _task_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 
     fn handle_codex_app_server_rpc<'a>(

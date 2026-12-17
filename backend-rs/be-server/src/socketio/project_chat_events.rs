@@ -174,7 +174,6 @@ async fn require_comment_scope(
         Ok((mut access, external_issue)) => {
             if let Some(issue_id) = task_id
                 && access.role == "Viewer"
-                && access.project.task_provider() == "local"
                 && crate::loop_tasks::issue_invitation::permits_read(
                     &state.mysql,
                     issue_id,
@@ -239,7 +238,7 @@ pub(crate) async fn subscribe(
         Ok(request) => request,
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
-    let _access = match require_comment_scope(
+    let (access, provider_issue) = match require_comment_scope(
         state,
         user_id,
         &request.project_id,
@@ -251,12 +250,25 @@ pub(crate) async fn subscribe(
         Ok(scope) => scope,
         Err(scope) => return Ok(Reply::payload(scope.ack())),
     };
-    let room = project_chat_room(&request.project_id, request.task_id.as_deref());
+    let room = request.subscription_room();
     let issue = request.task_id.is_some();
+    let invitation_only = |access: &ProjectAccess, provider_issue: &Option<PageIssue>| {
+        access.role == "IssueManager"
+            && provider_issue.is_none()
+            && matches!(access.project.task_provider().as_str(), "github" | "gitlab")
+    };
+    if invitation_only(&access, &provider_issue)
+        && let Some(room) = &room
+    {
+        runtime
+            .emitters()
+            .join_issue_chat(socket_id, &super::issue_room_access::invitation_room(room));
+    }
     if issue
+        && let Some(room) = &room
         && runtime
             .emitters()
-            .join_issue_chat(socket_id, &room)
+            .join_issue_chat(socket_id, room)
             .is_none()
     {
         return Ok(Reply::payload(ack_error(
@@ -266,8 +278,10 @@ pub(crate) async fn subscribe(
     }
     let rollback = |ack| {
         let reply = Reply::payload(ack);
-        if issue {
-            reply.leave(room.clone())
+        if issue && let Some(room) = &room {
+            reply
+                .leave(room.clone())
+                .leave(super::issue_room_access::invitation_room(room))
         } else {
             reply
         }
@@ -291,7 +305,7 @@ pub(crate) async fn subscribe(
         .and_then(|message| message.get("sequenceNumber"))
         .and_then(Value::as_i64)
         .unwrap_or(request.after_sequence);
-    if let Err(scope) = require_comment_scope(
+    let (final_access, final_issue) = match require_comment_scope(
         state,
         user_id,
         &request.project_id,
@@ -300,13 +314,20 @@ pub(crate) async fn subscribe(
     )
     .await
     {
-        return Ok(rollback(scope.ack()));
-    }
+        Ok(scope) => scope,
+        Err(scope) => return Ok(rollback(scope.ack())),
+    };
     let reply = Reply::payload(json!({
         "ok": true,
         "result": { "messages": messages, "currentUserId": user_id.to_string(), "latestSequence": latest_sequence },
     }));
-    Ok(if issue { reply } else { reply.join(room) })
+    Ok(match room {
+        Some(room) if !issue => reply.join(room),
+        Some(room) if invitation_only(&final_access, &final_issue) => {
+            reply.join(super::issue_room_access::invitation_room(&room))
+        }
+        _ => reply,
+    })
 }
 
 /// `ProjectChatSubscribe`.
@@ -330,6 +351,13 @@ impl SubscribeRequest {
                 .clamp(1, LIMIT_MAX),
         })
     }
+
+    fn subscription_room(&self) -> Option<String> {
+        // Exact reads authorize the message without changing an existing subscription.
+        self.message_id
+            .is_none()
+            .then(|| project_chat_room(&self.project_id, self.task_id.as_deref()))
+    }
 }
 
 /// `on_project_chat_unsubscribe`.
@@ -342,7 +370,9 @@ pub(crate) async fn unsubscribe(data: Value) -> Result<Reply<Value>, ClientError
         return Ok(Reply::payload(ack_error("INVALID_MESSAGE", "project_id")));
     };
     let room = project_chat_room(&project_id, task_id.as_deref());
-    Ok(Reply::payload(json!({"ok": true})).leave(room))
+    Ok(Reply::payload(json!({"ok": true}))
+        .leave(room.clone())
+        .leave(super::issue_room_access::invitation_room(&room)))
 }
 
 /// `on_project_chat_message_send`.
@@ -1014,6 +1044,22 @@ mod tests {
         assert_eq!(normalized.get("client_message_id"), Some(&json!("c")));
         assert_eq!(normalized.get("task_id"), Some(&json!("t")));
         assert_eq!(normalized.get("after_sequence"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn exact_message_reads_do_not_target_subscription_rooms() {
+        for task_id in [None, Some("issue")] {
+            let mut data = json!({"projectId": "project", "taskId": task_id});
+            let history = SubscribeRequest::parse(&payload(&data)).unwrap();
+            assert_eq!(
+                history.subscription_room(),
+                Some(project_chat_room("project", task_id))
+            );
+
+            data["messageId"] = json!("message");
+            let exact = SubscribeRequest::parse(&payload(&data)).unwrap();
+            assert_eq!(exact.subscription_room(), None);
+        }
     }
 
     #[test]

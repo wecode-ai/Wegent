@@ -1,8 +1,8 @@
 #[cfg(windows)]
 use super::commands::plugin_command_for_platform;
 use super::commands::{
-    plugin_command, powershell_command, resolve_program_for_platform,
-    resolve_windows_powershell_program,
+    interpreter_script_path_with, plugin_command, powershell_command, resolve_program_for_platform,
+    resolve_windows_powershell_program, same_canonical_file,
 };
 use super::*;
 use std::env;
@@ -40,50 +40,183 @@ fn force_nonblocking_poll_args() {
 }
 
 #[tokio::test]
-async fn reuses_active_browser_auth_session_state() {
-    let plugin_key = format!("plugin-{}", Uuid::new_v4());
-    let connector_slug = "browser-auth".to_owned();
-    let session_id = Uuid::new_v4().to_string();
-    let state = Arc::new(tokio::sync::Mutex::new(browser_session_state(
-        "waiting_browser",
-        "Complete authorization in the browser",
-        &session_id,
-    )));
-    let task = tokio::spawn(async { std::future::pending::<()>().await });
+async fn blocked_authorization_preparation_does_not_hold_the_session_registry() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let plugin = format!("preparing-{}", Uuid::new_v4());
+    let payload = json!({"pluginKey":plugin,"connectorSlug":"browser-auth"});
+    let spec = parse_local_auth_spec(
+        &json!({"connectors":[{"slug":"browser-auth",
+            "localAuth":{"kind":"browser_oauth","health":["missing"],"start":["missing"]}
+        }]}),
+        Some("browser-auth"),
+    )
+    .unwrap();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (finished, done) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let preparation: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
+        Box::pin(crate::plugin_account_auth::authorization::blocking(
+            move || {
+                started.send(Arc::clone(&active)).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(!active.load(Ordering::Acquire));
+                finished.send(()).unwrap();
+                Err(crate::plugin_account_auth::AuthError(
+                    "plugin_auth_execution_cancelled",
+                ))
+            },
+        ))
+    });
+    let result = start_browser_auth_prepared(
+        payload.clone(),
+        root.clone(),
+        spec.clone(),
+        Some(preparation),
+    )
+    .await
+    .unwrap();
+    let active = tokio::time::timeout(Duration::from_secs(1), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = payload.clone();
+    request["sessionId"] = result["sessionId"].clone();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), poll_browser_auth(&request))
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "preparing"
+    );
+    assert_eq!(
+        start_browser_auth_prepared(payload.clone(), root.clone(), spec.clone(), None)
+            .await
+            .unwrap()["sessionId"],
+        result["sessionId"]
+    );
+    let mut different = payload.clone();
+    different["accountId"] = json!("another-account");
+    assert_eq!(
+        start_browser_auth_prepared(different, root.clone(), spec.clone(), None)
+            .await
+            .unwrap_err()
+            .code,
+        "plugin_auth_source_busy"
+    );
+
+    let peer_id = Uuid::new_v4().to_string();
+    let peer_plugin = format!("peer-{}", Uuid::new_v4());
     browser_auth_sessions().lock().await.insert(
-        session_id.clone(),
+        peer_id.clone(),
         BrowserAuthSession {
-            plugin_key: plugin_key.clone(),
-            connector_slug: connector_slug.clone(),
+            plugin_key: peer_plugin.clone(),
+            connector_slug: "browser-auth".into(),
             marketplace_id: None,
-            plugin_root: None,
-            state,
-            task,
+            plugin_root: Some(root.clone()),
+            target: browser_auth_target(&Value::Null, false),
+            state: Arc::new(Mutex::new(browser_session_state(
+                "waiting_browser",
+                "",
+                &peer_id,
+            ))),
+            task: tokio::spawn(std::future::pending()),
         },
     );
-
-    let state = {
-        let sessions = browser_auth_sessions().lock().await;
-        active_browser_auth_state(&sessions, &plugin_key, &connector_slug, None, None)
-            .expect("active session")
-    };
-    let reused = state.lock().await;
-
+    let peer = json!({"pluginKey":peer_plugin,"connectorSlug":"browser-auth","sessionId":peer_id});
     assert_eq!(
-        reused.get("sessionId").and_then(Value::as_str),
-        Some(session_id.as_str())
+        tokio::time::timeout(Duration::from_secs(1), poll_browser_auth(&peer))
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "waiting_browser"
     );
-    let session = browser_auth_sessions()
-        .lock()
+    tokio::time::timeout(Duration::from_secs(1), cancel(peer))
         .await
-        .remove(&session_id)
-        .expect("inserted session");
-    session.task.abort();
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), cancel(request.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!active.load(Ordering::Acquire));
+    assert_eq!(
+        poll_browser_auth(&request).await.unwrap_err().code,
+        "local_auth_session_missing"
+    );
+    let (replacement_started, replacement_ready) = tokio::sync::oneshot::channel();
+    let (release_replacement, replacement_blocked) = std::sync::mpsc::channel();
+    let replacement: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
+        Box::pin(crate::plugin_account_auth::authorization::blocking(
+            move || {
+                replacement_started.send(Arc::clone(&active)).unwrap();
+                replacement_blocked
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                assert!(!active.load(Ordering::Acquire));
+                Err(crate::plugin_account_auth::AuthError(
+                    "plugin_auth_execution_cancelled",
+                ))
+            },
+        ))
+    });
+    let next = start_browser_auth_prepared(payload, root, spec, Some(replacement))
+        .await
+        .unwrap();
+    let replacement_active = tokio::time::timeout(Duration::from_secs(1), replacement_ready)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(next["sessionId"], result["sessionId"]);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), done)
+        .await
+        .unwrap()
+        .unwrap();
+    request["sessionId"] = next["sessionId"].clone();
+    assert!(replacement_active.load(Ordering::Acquire));
+    assert_eq!(
+        poll_browser_auth(&request).await.unwrap()["status"],
+        "preparing"
+    );
+    cancel(request).await.unwrap();
+    release_replacement.send(()).unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn marketplace_uninstall_uses_only_opted_in_connectors_from_the_installed_package() {
+    use crate::plugin_account_auth::{broker, PluginAuthTransport};
+
+    #[derive(Clone)]
+    struct ScopedTransport;
+
+    impl PluginAuthTransport for ScopedTransport {
+        fn account_scope(&self) -> Option<Value> {
+            Some(json!({"backendUrl":"https://backend.example","userId":1}))
+        }
+
+        fn exchange<'a>(
+            &'a self,
+            _: &'a str,
+            _: Value,
+            _: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>
+        {
+            Box::pin(async { Err("unexpected_managed_operation".into()) })
+        }
+    }
+
+    let _broker_lock = broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _running = broker::start(
+        ScopedTransport,
+        home.path().to_owned(),
+        Arc::new(AtomicBool::new(true)),
+        false,
+    )
+    .await
+    .unwrap();
     let package = tempfile::tempdir().unwrap();
     fs::write(
         package.path().join("logout.sh"),
@@ -142,6 +275,7 @@ async fn logout_with_explicit_root_preserves_same_name_session_at_another_root()
                 plugin_key: plugin_key.clone(),
                 connector_slug: connector_slug.into(),
                 marketplace_id: None,
+                target: browser_auth_target(&Value::Null, false),
                 plugin_root: Some(root.canonicalize().unwrap()),
                 state: Arc::new(Mutex::new(browser_session_state(
                     "waiting_browser",
@@ -207,6 +341,7 @@ async fn marketplace_uninstall_cancels_and_blocks_auth_only_in_that_market() {
         connector_slug: connector_slug.into(),
         marketplace_id: None,
         plugin_root: Some(root),
+        target: browser_auth_target(&Value::Null, false),
         state: Arc::new(Mutex::new(browser_session_state("waiting_browser", "", id))),
         task: tokio::spawn(std::future::pending()),
     };
@@ -226,7 +361,9 @@ async fn marketplace_uninstall_cancels_and_blocks_auth_only_in_that_market() {
             connector_slug,
             Some(&other_root),
             None,
+            &browser_auth_target(&Value::Null, false),
         )
+        .unwrap()
         .expect("the other market's session")
     };
     assert_eq!(active.lock().await["sessionId"], other_id);
@@ -353,6 +490,66 @@ fn powershell_command_uses_process_scoped_execution_policy_bypass() {
 }
 
 #[test]
+fn interpreter_script_path_strips_windows_verbatim_prefix_only_when_verified() {
+    let drive = Path::new(r"\\?\C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1");
+    assert_eq!(
+        interpreter_script_path_with(drive, |_, _| true),
+        PathBuf::from(r"C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1")
+    );
+    assert_eq!(
+        interpreter_script_path_with(drive, |_, _| false),
+        drive.to_path_buf()
+    );
+
+    let unc = Path::new(r"\\?\UNC\server\share\plugins\sina-email\scripts\local-auth.ps1");
+    assert_eq!(
+        interpreter_script_path_with(unc, |_, _| true),
+        PathBuf::from(r"\\server\share\plugins\sina-email\scripts\local-auth.ps1")
+    );
+
+    for unnormalized in [
+        r"\\?\C:\Users\demo\plugin.\scripts\local-auth.ps1",
+        r"\\?\C:\Users\demo\plugin \scripts\local-auth.ps1",
+        r"\\?\C:\Users\demo\..\scripts\local-auth.ps1",
+    ] {
+        let path = Path::new(unnormalized);
+        assert_eq!(
+            interpreter_script_path_with(path, |_, _| {
+                panic!("normalized-sensitive path must keep verbatim prefix without lookup")
+            }),
+            path.to_path_buf()
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first.ps1");
+    let second = temp.path().join("second.ps1");
+    fs::write(&first, "Write-Output ok").unwrap();
+    fs::write(&second, "Write-Output other").unwrap();
+    assert!(same_canonical_file(&first, &first));
+    assert!(!same_canonical_file(&first, &second));
+    assert!(!same_canonical_file(
+        &first,
+        &temp.path().join("missing.ps1")
+    ));
+
+    // Unverified synthetic verbatim paths stay untouched instead of pointing elsewhere.
+    let unverified = powershell_command(drive, &["login".to_owned()], Path::new("pwsh"));
+    assert_eq!(
+        unverified.as_std().get_args().collect::<Vec<_>>(),
+        [
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            r"\\?\C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1",
+            "login",
+        ]
+    );
+}
+
+#[test]
 fn windows_powershell_prefers_pwsh_from_path() {
     let temp = tempfile::tempdir().unwrap();
     let tools = temp.path().join("tools");
@@ -422,42 +619,78 @@ fn windows_powershell_reports_clear_error_when_unavailable() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_system_powershell_runs_local_auth_lifecycle_without_pwsh() {
+    let system_root = env::var_os("SystemRoot")
+        .or_else(|| env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    // The final run_plugin_command probe resolves PowerShell from the real PATH.
+    // Isolate that lookup without changing the environment of parallel tests.
+    const CHILD: &str = "WEGENT_TEST_SYSTEM_POWERSHELL_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").unwrap().1;
+        let test =
+            format!("{module}::windows_system_powershell_runs_local_auth_lifecycle_without_pwsh");
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CHILD, "1")
+            .env("PATH", system_root.join("System32"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let plugin_root = temp.path().join("plugin");
     let scripts = plugin_root.join("scripts");
     let executor_home = temp.path().join("executor-home");
     fs::create_dir_all(&scripts).unwrap();
     fs::create_dir_all(&executor_home).unwrap();
+    let plugin_root = canonical_plugin_root(&plugin_root).unwrap();
+    write_plugin_manifest(&plugin_root);
     fs::write(scripts.join("local-auth.sh"), "#!/bin/sh\n").unwrap();
     fs::write(
-        scripts.join("local-auth.ps1"),
-        r#"param([string]$Action = 'health')
-$marker = Join-Path $env:WEGENT_EXECUTOR_HOME 'windows-powershell-51-auth'
+        scripts.join("helper.ps1"),
+        r#"param([string]$Marker, [string]$Action)
 switch ($Action) {
   'health' {
-    if (Test-Path -LiteralPath $marker -PathType Leaf) {
+    if (Test-Path -LiteralPath $Marker -PathType Leaf) {
       Write-Output '{"status":"ok"}'
     } else {
       Write-Output '{"status":"need_login"}'
     }
   }
   'login' {
-    Set-Content -LiteralPath $marker -Value 'ready'
+    Set-Content -LiteralPath $Marker -Value 'ready'
     Write-Output '{"status":"ok"}'
   }
   'logout' {
-    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
+    Write-Output '{"status":"ok"}'
+  }
+  'probe' {
+    if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Expected Windows PowerShell' }
     Write-Output '{"status":"ok"}'
   }
 }
 "#,
     )
     .unwrap();
+    fs::write(
+        scripts.join("local-auth.ps1"),
+        r#"param([string]$Action = 'health')
+$ErrorActionPreference = 'Stop'
+$runner = Join-Path $PSScriptRoot 'helper.ps1'
+$marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_HOME 'windows-powershell-51-auth' }
+& $runner -Marker $marker -Action $Action
+"#,
+    )
+    .unwrap();
 
-    let system_root = env::var_os("SystemRoot")
-        .or_else(|| env::var_os("WINDIR"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let program =
         resolve_program_for_platform(&plugin_root, "scripts/local-auth.sh", true).unwrap();
 
@@ -483,6 +716,16 @@ switch ($Action) {
                 .join("v1.0")
                 .join("powershell.exe")
         );
+        let file_arg = command
+            .as_std()
+            .get_args()
+            .nth(5)
+            .unwrap()
+            .to_string_lossy();
+        assert!(
+            !file_arg.starts_with(r"\\?\"),
+            "unexpected verbatim -File arg: {file_arg}"
+        );
         let output = command
             .current_dir(&plugin_root)
             .env("WEGENT_EXECUTOR_HOME", &executor_home)
@@ -503,6 +746,16 @@ switch ($Action) {
             Some(expected_status)
         );
     }
+
+    let prepared = run_plugin_command(
+        &plugin_root,
+        &["scripts/local-auth.sh".to_owned(), "probe".to_owned()],
+        None,
+        15,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.get("status").and_then(Value::as_str), Some("ok"));
 }
 
 #[test]
@@ -530,6 +783,8 @@ fn normalize_ok_status() {
     let spec = LocalAuthSpec {
         connector_slug: "test".into(),
         account_auth: false,
+        auth_definition: Value::Null,
+        managed_recovery_environment: None,
         kind: "local_qr".to_owned(),
         health: vec![],
         start: vec![],
@@ -544,6 +799,16 @@ fn normalize_ok_status() {
     let result = normalize_status_response(&json!({"status": "ok", "hint": "ready"}), &spec, None);
     assert_eq!(result.get("status").and_then(Value::as_str), Some("ok"));
     assert_eq!(result.get("rawStatus").and_then(Value::as_str), Some("ok"));
+    let recovering = normalize_status_response(
+        &json!({"status":"recovering","localAvailable":true,"managedState":"recovering", "probeOutcome":"confirmed","account_id":"fixture:1","connection_id":"connection", "credential_expires_at":123,"credential":"must-stay-native"}),
+        &spec,
+        None,
+    );
+    assert_eq!(recovering["status"], "recovering");
+    assert_eq!(recovering["localAvailable"], true);
+    assert_eq!(recovering["accountId"], "fixture:1");
+    assert_eq!(recovering["credentialExpiresAt"], 123);
+    assert!(recovering.get("credential").is_none());
 }
 
 fn active_plugin_configuration() -> Value {
@@ -677,4 +942,59 @@ fn reject_unsafe_plugin_key() {
         );
         assert_eq!(result.unwrap_err().code, "bad_request");
     }
+}
+
+#[test]
+fn shared_managed_recovery_declarations_match_publishers() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../shared/protocol/plugin_managed_recovery_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let mut connector = json!({"slug":"test", "localAuth":{
+            "kind":case["kind"], "health":["auth.py","health"], "start":["auth.py","start"], "poll":["auth.py","poll"],
+            }, "accountAuth":{"credentialType":case["credentialType"]}});
+        if let Some(value) = case.get("managedRecovery") {
+            connector["localAuth"]["managedRecovery"] = value.clone();
+        }
+        if case["directory"] == true {
+            connector["accountAuth"]["localEnvironment"] = json!({"AUTH_DIR":{"type":"directory"}});
+        }
+        let result = spec::parse_local_auth_connector(&connector);
+        assert_eq!(result.is_ok(), case["valid"] == true, "{}", case["name"]);
+        if let Ok(spec) = result {
+            assert_eq!(
+                spec.managed_recovery_environment.as_deref(),
+                case["managedRecovery"]["sourceDirectoryEnvironment"].as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_ready() {
+    for status in [
+        "need_login",
+        "recovering",
+        "waiting_source",
+        "refreshing",
+        "refresh_required",
+    ] {
+        let response = completed_managed_result(
+            json!({"status":status,"managedState":"recovering","reasonCode":"plugin_auth_recovery_pending"}),
+            Some(true),
+        );
+        assert_eq!(response["status"], "error");
+        assert_eq!(response["managedState"], "recovering");
+        assert_eq!(response["retryable"], true);
+        assert_eq!(response["localAvailable"], true);
+        assert_eq!(response["actionScope"], "managed");
+        assert_eq!(response["probeOutcome"], "retryable_failure");
+    }
+    let isolated = completed_managed_result(json!({"status":"need_login"}), None);
+    assert_eq!(isolated["localAvailable"], Value::Null);
+    assert_eq!(isolated["retryable"], true);
+    let ready = completed_managed_result(json!({"status":"ok"}), None);
+    assert_eq!(ready["status"], "ok");
 }

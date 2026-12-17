@@ -18,7 +18,8 @@ export function useStandInNotifications(
   accountKey: string,
   enabled: boolean,
   systemEnabled = false,
-  userId: number | null = null
+  userId: number | null = null,
+  showInbox = false
 ) {
   const { t } = useTranslation('common')
   const storageKey = `wework.stand-in-notifications:${accountKey}`
@@ -96,7 +97,7 @@ export function useStandInNotifications(
   const unreadLoaded = items.filter(isUnread).length
   const originalUnreadLoaded = inbox?.items.filter(item => !item.read_at).length ?? 0
   return {
-    items: [...items].sort((a, b) => timestamp(b) - timestamp(a)),
+    items: showInbox ? [...items].sort((a, b) => timestamp(b) - timestamp(a)) : items,
     unreadCount: Math.max(0, (inbox?.unread_count ?? 0) - originalUnreadLoaded + unreadLoaded),
     isUnread,
     markRead: notificationSource.markRead,

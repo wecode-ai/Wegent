@@ -123,11 +123,7 @@ fn apply_private_source_access(
     if device_id.is_empty() || task_id.is_empty() {
         return;
     }
-    view["traceState"] = json!(if owner || project_execution {
-        "available"
-    } else {
-        "restricted"
-    });
+    view["traceState"] = json!(if owner { "available" } else { "restricted" });
     if owner || project_execution {
         view["runtimeAddress"] = json!({
             "deviceId": device_id,
@@ -304,7 +300,7 @@ mod tests {
         let mut view = message_view(&row());
         apply_private_source_access(&mut view, &row(), 8, Some(7), true);
         assert_eq!(view["runtimeAddress"]["taskId"], "task");
-        assert_eq!(view["traceState"], "available");
+        assert_eq!(view["traceState"], "restricted");
         assert!(view["metadata"].get("private_prompt").is_none());
     }
 

@@ -71,6 +71,10 @@ impl TaskRuntime {
             .await
     }
 
+    pub(crate) fn get_project(&self, project_id: &str) -> Result<LoopItem, TaskRuntimeError> {
+        self.local_store.get_project(project_id).map(mask_project)
+    }
+
     pub fn list_projects(&self) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         self.local_store
             .list_projects()
@@ -81,10 +85,11 @@ impl TaskRuntime {
         local_store: &LocalTaskStore,
     ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         use wegent_runtime_logging::project_index_diagnostics::trace;
+        let projects = trace("projects_list.read", || local_store.list_projects())?;
         let duplicate_keys = trace("projects_list.sync", || {
-            crate::runtime_work::sync_local_collaboration_projects(local_store)
-        })?;
-        Ok(trace("projects_list.read", || local_store.list_projects())?
+            crate::runtime_work::duplicate_collaboration_project_keys(&projects)
+        });
+        Ok(projects
             .into_iter()
             .map(mask_project)
             .filter(|project| {
@@ -515,6 +520,14 @@ impl TaskRuntime {
             }
         }
         Ok(matches)
+    }
+
+    pub(crate) fn comment_model(
+        &self,
+        task: &LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.local_store.comment_model(task, agent_id)
     }
 
     pub async fn get_task(
@@ -986,12 +999,18 @@ impl TaskRuntime {
     pub fn list_executions(
         &self,
         project_id: &str,
+        issue_id: Option<&str>,
         agent_id: Option<&str>,
         status: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
-        self.local_store
-            .list_executions(project_id, agent_id, status, include_terminal)
+        self.local_store.list_executions_with_issue(
+            project_id,
+            issue_id,
+            agent_id,
+            status,
+            include_terminal,
+        )
     }
 
     pub fn execution_by_runtime_task_id(

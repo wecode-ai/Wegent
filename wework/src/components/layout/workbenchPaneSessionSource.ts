@@ -35,6 +35,7 @@ import {
 import { createPaneSessionView, isSamePaneSessionView } from './workbenchPaneSessionView'
 import {
   deferHiddenConversationText,
+  isTranscriptOnlyCommandUpdate,
   isTranscriptOnlyStreamingUpdate,
   type PaneTranscript,
 } from './workbenchPaneConversationPresentation'
@@ -311,6 +312,10 @@ export function createWorkbenchPaneSessionSource(
       if (!isActive()) return Promise.resolve(undefined)
       return bind().commands.loadMoreTranscriptBefore(...args)
     },
+    loadTurnNavigation: () => {
+      if (!isActive()) return Promise.resolve(undefined)
+      return bind().commands.loadTurnNavigation()
+    },
     loadTranscriptTurnNavigationItem: (
       ...args: Parameters<PaneCommands['loadTranscriptTurnNavigationItem']>
     ) => {
@@ -490,8 +495,10 @@ export function createWorkbenchPaneSessionSource(
   let lastState = state
   let snapshot = createPaneSessionView(lastFrame, commands, search, attachmentCommands)
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
+  let terminalMessages = snapshot.messages
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
+    getTerminalMessages: () => terminalMessages,
     subscribe(listener) {
       transcriptListeners.add(listener)
       return () => {
@@ -586,13 +593,20 @@ export function createWorkbenchPaneSessionSource(
         const transcriptChanged =
           messages !== transcriptSnapshot.messages || turns !== transcriptSnapshot.turns
         const nextTranscript = transcriptChanged ? { messages, turns } : transcriptSnapshot
-        const transcriptOnly =
+        const textOnly =
           separateTranscript &&
-          streaming &&
           transcriptChanged &&
+          streaming &&
           (streamingTranscript?.messages !== messages || streamingTranscript.turns !== turns) &&
           isTranscriptOnlyStreamingUpdate(transcriptSnapshot, nextTranscript)
+        // A later notification must not replay a delta already published to the transcript.
+        const transcriptOnly =
+          separateTranscript &&
+          (!transcriptChanged ||
+            textOnly ||
+            isTranscriptOnlyCommandUpdate(transcriptSnapshot, nextTranscript))
         if (transcriptChanged) {
+          if (!textOnly) terminalMessages = messages
           const tail = messages.at(-1)
           const previousTail = transcriptSnapshot.messages.at(-1)
           if (
@@ -615,7 +629,13 @@ export function createWorkbenchPaneSessionSource(
           }
         }
         transcriptSnapshot = nextTranscript
-        const next = createPaneSessionView(current, commands, search, attachmentCommands)
+        const next = createPaneSessionView(
+          current,
+          commands,
+          search,
+          attachmentCommands,
+          snapshot.persistentTiming
+        )
         const paneChanged = !isSamePaneSessionView(snapshot, next, transcriptOnly)
         if (paneChanged) snapshot = next
         if (isActive()) diagnostics.observe(current)

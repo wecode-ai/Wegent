@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-const RUNTIMES: [&str; 2] = ["codex", "claude_code"];
+const RUNTIMES: [&str; 3] = ["codex", "claude_code", "acp"];
 const CLOUD_MODEL_TYPES: [&str; 3] = ["public", "user", "group"];
 
 const CATALOG_KEYS: [&str; 3] = ["errors", "runtimes", "models"];
@@ -91,34 +91,23 @@ pub fn normalize(value: &Value) -> Option<Value> {
         Some(_) => return None,
     };
 
-    // `unique_models`: only native models, unique identities, one default per
-    // reported runtime.
+    // Each ACP instance selects its own default. The built-in runtimes have
+    // only one installation each.
     let mut identities = BTreeSet::new();
-    let mut reported_runtimes = BTreeSet::new();
+    let mut defaults = BTreeSet::new();
     for model in &models {
         if model["source"] == json!("cloud") {
             return None;
         }
         let runtime = model["runtime"].as_str()?;
-        reported_runtimes.insert(runtime.to_owned());
-        let identity = (
-            runtime.to_owned(),
-            model["provider"].as_str()?.to_owned(),
-            model["model_id"].as_str()?.to_owned(),
-        );
+        let provider = model["provider"].as_str()?;
+        let identity = (runtime, provider, model["model_id"].as_str()?);
         if !identities.insert(identity) {
             return None;
         }
-    }
-    reported_runtimes.extend(runtimes.iter().cloned());
-    for runtime in reported_runtimes {
-        let defaults = models
-            .iter()
-            .filter(|model| {
-                model["runtime"] == json!(runtime) && model["is_default"] == json!(true)
-            })
-            .count();
-        if defaults > 1 {
+        if model["is_default"] == true
+            && !defaults.insert((runtime, (runtime == "acp").then_some(provider)))
+        {
             return None;
         }
     }
@@ -372,6 +361,28 @@ mod tests {
         let mut second = report["models"][0].clone();
         second["model_id"] = json!("gpt-6-sol");
         report["models"].as_array_mut().unwrap().push(second);
+        assert!(normalize(&report).is_none());
+    }
+
+    #[test]
+    fn acp_instances_can_each_report_a_native_default() {
+        let mut report = catalog();
+        report["runtimes"] = json!(["codex", "claude_code", "acp"]);
+        let mut antigravity = report["models"][0].clone();
+        antigravity["runtime"] = json!("acp");
+        antigravity["provider"] = json!("antigravity");
+        let mut opencode = antigravity.clone();
+        opencode["provider"] = json!("acp-opencode");
+        report["models"]
+            .as_array_mut()
+            .unwrap()
+            .extend([antigravity, opencode.clone()]);
+        let normalized = normalize(&report).expect("defaults are scoped to provider instances");
+        assert_eq!(normalized["models"][1]["provider"], "antigravity");
+        assert_eq!(normalized["models"][2]["provider"], "acp-opencode");
+
+        opencode["model_id"] = json!("second");
+        report["models"].as_array_mut().unwrap().push(opencode);
         assert!(normalize(&report).is_none());
     }
 

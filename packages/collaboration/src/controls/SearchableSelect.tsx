@@ -2,16 +2,19 @@ import { createFocusRecovery } from '@ui-sdk/core'
 import {
   Combobox,
   ComboboxContent,
+  type ComboboxContentProps,
   ComboboxInput,
   ComboboxItem,
   ComboboxList,
   ComboboxTrigger,
 } from '@ui-sdk/react/combobox'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button } from '../markdown/Button'
 import { IconButton } from './IconButton'
+import { Tooltip } from './Tooltip'
+import { useChoiceSearch } from './choiceSearch'
 import { useCollaborationPortalTheme } from '../theme'
 import {
   controlOption,
@@ -63,8 +66,10 @@ interface SearchableSelectCommonProps<T extends string> {
   searchDescriptionId?: string
   triggerContent?: ReactNode
   triggerTitle?: string
+  tooltip?: string
   footer?: ReactNode
   contentClassName?: string
+  side?: ComboboxContentProps['side']
   modal?: boolean
   groupLimit?: number
   open?: boolean
@@ -100,6 +105,89 @@ export type SearchableSelectProps<T extends string> = SearchableSelectCommonProp
       }
   )
 
+const optionGroup = (option: SearchableSelectOption) => option.group
+const optionText = (option: SearchableSelectOption) =>
+  [option.label, option.description, option.searchText, option.group, option.section]
+    .filter(Boolean)
+    .join(' ')
+const optionFields = (option: SearchableSelectOption) => [optionText(option)]
+const collapsedGroups: ReadonlySet<string> = new Set()
+
+// A directory snapshot is shared by all recipient rows. Its array identity
+// changes when the inventory refreshes, releasing both indexes together.
+type Directory<T extends string> = {
+  groups: Map<string, SearchableSelectOption<T>[]>
+  position: Map<T, number>
+}
+const groupedDirectories = new WeakMap<SearchableSelectOption[], Directory<string>>()
+
+function useSelectOptions<T extends string>(
+  options: SearchableSelectOption<T>[],
+  values: T[],
+  query: string,
+  limit: number | undefined,
+  expanded: ReadonlySet<string>,
+  localSearch: boolean
+) {
+  const { groups, position } = useMemo(() => {
+    const cached = limit && groupedDirectories.get(options)
+    if (cached) return cached as Directory<T>
+    const position = new Map<T, number>()
+    const groups = new Map<string, SearchableSelectOption<T>[]>()
+    for (const [index, option] of options.entries()) {
+      if (!position.has(option.value)) position.set(option.value, index)
+      if (!limit) continue
+      const group = option.group ?? ''
+      const bucket = groups.get(group)
+      if (bucket) bucket.push(option)
+      else groups.set(group, [option])
+    }
+    const directory = { groups, position }
+    if (limit) groupedDirectories.set(options, directory)
+    return directory
+  }, [options, limit])
+  const byValue = (value: T) => options[position.get(value) ?? -1]
+  const order = (left: SearchableSelectOption<T>, right: SearchableSelectOption<T>) =>
+    position.get(left.value)! - position.get(right.value)!
+  const selected = values.map(byValue).filter(Boolean).sort(order)
+  // Query-driven callers replace their options on each input. Only build
+  // an index for a local search over the same grouped directory.
+  const index = useChoiceSearch<SearchableSelectOption<T>>(
+    limit && localSearch ? options : undefined,
+    optionFields,
+    Boolean(query),
+    optionGroup
+  )
+  const matches = (option: SearchableSelectOption<T>) =>
+    !query || optionText(option).toLocaleLowerCase().includes(query)
+  const collapsed: [string, number][] = []
+  const visible: SearchableSelectOption<T>[] = []
+  if (limit) {
+    for (const [group, all] of groups) {
+      const choices = !query ? all : localSearch ? index.find(query, group) : all.filter(matches)
+      const count = choices.length
+      const from = visible.length
+      const cap = group && !expanded.has(group) ? limit : count
+      for (let i = 0; i < Math.min(cap, count); i++) visible.push(choices[i])
+      if (count <= cap) continue
+      for (const option of selected) {
+        if (option.group === group && order(option, choices[cap - 1]) > 0 && matches(option))
+          visible.push(option)
+      }
+      if (visible.length - from < count) collapsed.push([group, count])
+    }
+    // Groups can be interleaved with recent choices or section headers.
+    visible.sort(order)
+  }
+  return {
+    byValue,
+    selected: selected[0],
+    visible: limit ? visible : query ? options.filter(matches) : options,
+    collapsed,
+    pending: index.pending,
+  }
+}
+
 export function SearchableSelect<T extends string>(props: SearchableSelectProps<T>) {
   const {
     multiple = false,
@@ -132,8 +220,10 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     searchDescriptionId,
     triggerContent,
     triggerTitle,
+    tooltip,
     footer,
     contentClassName,
+    side,
     modal = false,
     groupLimit,
     showAllLabel,
@@ -170,33 +260,22 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     onSearchChange?.(next)
   }
   const values: T[] = Array.isArray(value) ? value : value === null ? [] : [value]
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const selected = options.find(option => values.includes(option.value))
-  const normalized = query.trim().toLocaleLowerCase()
-  const counts = new Map<string, number>()
-  const totals = new Map<string, number>()
-  const limit = showAllLabel ? groupLimit : undefined
-  for (const option of options)
-    if (option.group) totals.set(option.group, (totals.get(option.group) ?? 0) + 1)
-  const visible = options.filter(option => {
-    if (normalized && filter)
-      return [option.label, option.description, option.searchText, option.group, option.section]
-        .filter(Boolean)
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(normalized)
-    if (!option.group || !limit || expanded.has(option.group)) return true
-    const count = counts.get(option.group) ?? 0
-    if (count < limit || values.includes(option.value)) {
-      counts.set(option.group, count + 1)
-      return true
-    }
-    return false
-  })
-  const collapsed =
-    !normalized && limit
-      ? [...totals].filter(([group, count]) => count > limit && !expanded.has(group))
-      : []
+  const [expanded, setExpanded] = useState(collapsedGroups)
+  const [searchExpansion, setSearchExpansion] = useState({ query: '', groups: collapsedGroups })
+  const normalized = filter ? query.trim().toLocaleLowerCase() : ''
+  const openGroups = !normalized
+    ? expanded
+    : searchExpansion.query === normalized
+      ? searchExpansion.groups
+      : collapsedGroups
+  const { byValue, selected, visible, collapsed, pending } = useSelectOptions(
+    options,
+    values,
+    normalized,
+    showAllLabel ? groupLimit : undefined,
+    openGroups,
+    controlledQuery === undefined && !onSearchChange
+  )
   const setOpen = (next: boolean) => {
     setInternalOpen(next)
     onOpenChange?.(next)
@@ -205,7 +284,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     <Combobox<T, boolean>
       items={visible}
       autoHighlight={autoHighlight}
-      onHighlight={next => onHighlight?.(options.find(option => option.value === next) ?? null)}
+      onHighlight={next => onHighlight?.(next === null ? null : (byValue(next) ?? null))}
       multiple={multiple}
       value={props.activateSelected ? null : value}
       disabled={disabled}
@@ -213,7 +292,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
       modal={modal}
       query={query}
       filter={false}
-      itemToLabel={key => options.find(option => option.value === key)?.label ?? key}
+      itemToLabel={key => byValue(key)?.label ?? key}
       onValueChange={(next, details) => {
         if (details.reason === 'item-press') restoreTrigger.current = true
         const focusedBefore = trigger?.ownerDocument.activeElement
@@ -264,34 +343,52 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         setOpen(next)
         if (next) {
           setQuery('')
-          setExpanded(new Set())
+          setExpanded(collapsedGroups)
+          setSearchExpansion({ query: '', groups: collapsedGroups })
         }
       }}
     >
-      {!hideTrigger && (
-        <ComboboxTrigger
-          ref={setTrigger}
-          data-testid={testId}
-          data-value={values.join(',')}
-          aria-label={accessibleLabel}
-          title={
-            triggerTitle ??
-            (selected
-              ? [selected.group, selected.label, selected.description].filter(Boolean).join(' · ')
-              : values.join(', '))
-          }
-          className={cn(selectionTriggerClasses(appearance, density), className)}
-        >
-          {triggerContent ?? (
-            <>
-              <span className="min-w-0 flex-1 truncate">
-                {selected?.label ?? searchPlaceholder}
-              </span>
-              <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
-            </>
-          )}
-        </ComboboxTrigger>
-      )}
+      {!hideTrigger &&
+        (() => {
+          const triggerNode = (
+            <ComboboxTrigger
+              ref={setTrigger}
+              data-testid={testId}
+              data-value={values.join(',')}
+              aria-label={accessibleLabel}
+              title={
+                tooltip
+                  ? undefined
+                  : (triggerTitle ??
+                    (selected
+                      ? [selected.group, selected.label, selected.description]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : values.join(', ')))
+              }
+              className={cn(selectionTriggerClasses(appearance, density), className)}
+            >
+              {triggerContent ?? (
+                <>
+                  <span className="min-w-0 flex-1 truncate">
+                    {selected?.label ?? searchPlaceholder}
+                  </span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-text-secondary"
+                  />
+                </>
+              )}
+            </ComboboxTrigger>
+          )
+          return tooltip && !disabled ? (
+            <Tooltip label={tooltip} disabled={controlledOpen ?? internalOpen} side="bottom">
+              {triggerNode}
+            </Tooltip>
+          ) : (
+            triggerNode
+          )
+        })()}
       <ComboboxContent
         ref={setContent}
         {...theme}
@@ -300,6 +397,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         data-testid={menuTestId ?? `${testId}-menu`}
         data-embedded-browser-occlusion
         aria-label={accessibleLabel}
+        side={side}
         sideOffset={4}
         collisionPadding={8}
         className={cn(
@@ -313,8 +411,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         <div
           className={cn(
             controlInput,
-            'flex shrink-0 items-center gap-2 px-2.5 text-text-secondary',
-            'keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/40'
+            'flex shrink-0 items-center gap-2 px-2.5 text-text-secondary keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/40'
           )}
         >
           <Search aria-hidden="true" className="h-4 w-4 shrink-0" />
@@ -347,6 +444,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         {renderOptions(
           <ComboboxList
             aria-label={accessibleLabel}
+            aria-busy={pending || undefined}
             className="mt-1 min-h-0 overflow-y-auto overscroll-contain"
           >
             {visible.map((option, index) => (
@@ -384,7 +482,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
                   className={cn(
                     controlOption,
                     option.section && 'mb-0.5',
-                    values.includes(option.value) && 'bg-muted font-medium'
+                    values.includes(option.value) && 'font-medium'
                   )}
                 >
                   {option.icon}
@@ -405,7 +503,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
             ))}
           </ComboboxList>
         )}
-        {!visible.length && !searchStatus && (
+        {!visible.length && !searchStatus && !pending && (
           <p
             data-testid={emptyTestId}
             className="px-3 py-6 text-center text-sm text-text-secondary"
@@ -416,10 +514,13 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         {collapsed.map(([group, count]) => (
           <Button
             key={group}
+            type="button"
             variant="ghost"
             data-testid={`${testId}-show-all-${group}`}
             onClick={() => {
-              setExpanded(current => new Set([...current, group]))
+              const groups = new Set([...openGroups, group])
+              if (normalized) setSearchExpansion({ query: normalized, groups })
+              else setExpanded(groups)
               searchRef.current?.focus()
             }}
             className="shrink-0 justify-start text-text-secondary"

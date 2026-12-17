@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.models.delivery import CloudProject, LoopItem, ProjectChatAgent
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
+from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.schemas.cloud_project import CloudProjectMemberResponse
 from app.services.api_key_service import create_api_key_for_remote_device
@@ -21,9 +22,12 @@ from app.services.collaboration_revocation import (
 from app.services.loop_item_executions.service import loop_item_execution_service
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
-from tests.api.test_workspace_shared_agents import _native_team
+from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent, authorize_resource
+from tests.utils.namespace_members import add_group_member
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 def test_cp09_cp10_private_agent_remains_creator_only_for_project_admins(
@@ -212,6 +216,27 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
     invite(test_client, scope, "Developer")
     team = _native_team(test_db, test_user)
     pid, wid = scope["project"]["id"], scope["space"]["id"]
+    # A workspace grant cannot become a personal grant to a Group with the same ID.
+    group = Namespace(id=int(wid), name="contract-group", owner_user_id=test_user.id)
+    test_db.add(group)
+    add_group_member(test_db, group, scope["user"])
+    test_db.add_all(
+        [
+            _agent_grant(team, "workspace", wid, "Maintainer"),
+            _agent_grant(team, "namespace", f"0{group.id}", "Maintainer"),
+            _agent_grant(team, "user", scope["user"].id, "Viewer"),
+        ]
+    )
+    test_db.commit()
+    market = test_client.get(
+        "/api/v1/resources?catalog=agents", headers=scope["member"]
+    )
+    assert market.status_code == 200, market.text
+    assert all(row["team_id"] != team.id for row in market.json()["agents"])
+
+    # Personal delegation and the Team's project binding remain independent.
+    test_db.add(_agent_grant(team, "namespace", group.id, "Maintainer"))
+    test_db.commit()
     body = {"name": "Scoped agent", "runtime": "wegent", "wegent_team_id": team.id}
     denied = test_client.post(
         f"/api/v1/cloud-projects/{pid}/chat-agents", headers=scope["owner"], json=body
@@ -264,6 +289,13 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
         ).status_code
         == 204
     )
+    market = test_client.get(
+        "/api/v1/resources?catalog=agents", headers=scope["member"]
+    )
+    assert market.status_code == 200, market.text
+    personal = next(row for row in market.json()["agents"] if row["team_id"] == team.id)
+    assert personal["can_delegate"] and personal["can_maintain"]
+    assert personal["workspace_ids"] == []
     visible = test_client.get(
         f"/api/v1/cloud-projects/{pid}/chat-agents", headers=scope["member"]
     ).json()
@@ -301,6 +333,58 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
             ).status_code
             == 422
         )
+
+
+def test_cp04_cp11_project_team_binding_cannot_inherit_workspace_authority(
+    test_db, scope, test_user
+):
+    pid = str(scope["project"]["id"])
+    team = _native_team(test_db, test_user)
+    binding = ProjectChatAgent(
+        cloud_project_id=pid,
+        name="project-only",
+        created_by_user_id=test_user.id,
+        metadata_json={"authorization_version": 3, "wegent_team_id": team.id},
+    )
+    grant = ResourceMember.create(
+        resource_type="Team",
+        resource_id=team.id,
+        entity_type="project",
+        entity_id=pid,
+        role="Developer",
+        status="approved",
+        invited_by_user_id=test_user.id,
+    )
+    test_db.add_all([binding, grant])
+    test_db.flush()
+    service = collaboration_permission_service
+    assert service.require_project_agent(test_db, pid, binding.id) == binding
+    assert team.id in service.project_issue_teams(test_db, pid, test_user.id)
+    with pytest.raises(HTTPException):
+        service.require_project_team(test_db, pid, team.id, require_binding=False)
+    authorize_resource(test_db, test_db.get(CloudProject, pid), team)
+    for target, status in [(pid + "1", "approved"), (pid, "rejected")]:
+        grant.entity_id, grant.status = target, status
+        test_db.flush()
+        assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
+        with pytest.raises(HTTPException):
+            service.require_project_team(test_db, pid, team.id)
+    legacy = ProjectChatAgent(
+        cloud_project_id=pid,
+        name="private v2",
+        created_by_user_id=scope["user"].id,
+        metadata_json={
+            "authorization_version": 2,
+            "wegent_team_id": team.id,
+            "visibility": "private",
+        },
+    )
+    test_db.add(legacy)
+    test_db.flush()
+    assert service.require_project_agent(test_db, pid, legacy.id) == legacy
+    assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
+    with pytest.raises(HTTPException):
+        service.require_project_agent(test_db, pid, binding.id)
 
 
 def test_cp14_issue_read_requires_project_then_relation(test_client, scope):

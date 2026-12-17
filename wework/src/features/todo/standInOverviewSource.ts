@@ -6,8 +6,9 @@ import {
 } from '@/api/personalStandIn'
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
+import { resolveStandInProposal } from './resolveStandInProposal'
 
 export type StandInOverviewProfile = 'primary' | 'role' | 'create' | 'memory' | null
 interface OverviewObservation {
@@ -23,6 +24,8 @@ interface OverviewObservation {
   entryRequestKey?: number
   entryRoute: string
   primaryDeviceId?: string
+  devices?: DeviceInfo[]
+  onBindPrimaryDevice?(deviceId: string): Promise<void>
   onSelectLocation?(deviceId: string): void
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   requestLeave(action: () => void): void
@@ -35,6 +38,7 @@ interface OverviewObservation {
   openCreateChooser(): void
 }
 interface OverviewSnapshot {
+  entryRequestKey?: number
   roleId?: string
   profile: StandInOverviewProfile
   calendarRequest: number
@@ -64,6 +68,7 @@ export function createStandInOverviewSource(initial: {
   entryRequestKey?: number
 }) {
   let snapshot: OverviewSnapshot = {
+    entryRequestKey: initial.entryRequestKey,
     roleId: initial.roleId,
     profile: initial.profile,
     calendarRequest: initial.calendarRequest,
@@ -78,7 +83,6 @@ export function createStandInOverviewSource(initial: {
   const listeners = new Set<() => void>()
   let observation: OverviewObservation | undefined
   let settingsRequest: string | undefined
-  let entryRequest = initial.entryRequestKey
   let generation = 0
   let operation = 0
   let scopeRevision = 0
@@ -297,12 +301,15 @@ export function createStandInOverviewSource(initial: {
         }
       }
     }
-    if (owner.active && entryRequest !== owner.entryRequestKey) {
-      entryRequest = owner.entryRequestKey
-      if (entryRequest !== undefined) requestNavigation(owner.entryRoute)
+    if (owner.active && snapshot.entryRequestKey !== owner.entryRequestKey) {
+      if (owner.entryRequestKey !== undefined) requestNavigation(owner.entryRoute)
+      publish({ entryRequestKey: owner.entryRequestKey })
     }
   }
-  const resolveProposal = async (accept: boolean) => {
+  const resolveProposal = async (
+    accept: boolean,
+    options?: { discardPartialTransfer?: boolean }
+  ) => {
     const owner = observation
     const proposal = snapshot.proposal
     if (
@@ -318,12 +325,17 @@ export function createStandInOverviewSource(initial: {
     const revision = ++operation
     publish({ resolving: true, proposalSaveError: null })
     try {
-      const applied = await owner.api.resolveProposal(
-        owner.userId,
-        owner.deviceId,
-        proposal.id,
-        accept
-      )
+      const outcome = await resolveStandInProposal({
+        api: owner.api,
+        userId: owner.userId,
+        deviceId: owner.deviceId,
+        proposal,
+        accept,
+        devices: owner.devices,
+        onBindPrimaryDevice: owner.onBindPrimaryDevice,
+        discardPartialTransfer: options?.discardPartialTransfer,
+        currentPrimaryDeviceId: owner.primaryDeviceId,
+      })
       if (operation !== revision || !ownsScope(owner)) return
       settled.add(proposal.id)
       publish({
@@ -331,7 +343,7 @@ export function createStandInOverviewSource(initial: {
         resolvedProposal: {
           proposal: {
             ...proposal,
-            settings: accept ? applied : proposal.settings,
+            settings: accept ? outcome.saved : proposal.settings,
             status: accept ? 'accepted' : 'rejected',
           },
           previous: owner.saved,
@@ -340,16 +352,22 @@ export function createStandInOverviewSource(initial: {
       })
       observation?.closeReview()
       observation?.reload()
-      return applied
+      return outcome
     } catch (cause) {
-      if (operation === revision && ownsScope(owner))
-        publish({
-          proposalSaveError: {
-            id: proposal.id,
-            message: getStandInErrorMessage(cause),
-            appliedLocally: cause instanceof PersonalAssistantDefinitionSaveError,
-          },
-        })
+      if (operation === revision && ownsScope(owner)) {
+        const refreshed = await owner.api
+          .proposal(owner.userId, owner.deviceId, snapshot.roleId)
+          .catch(() => snapshot.proposal)
+        if (operation === revision && ownsScope(owner))
+          publish({
+            proposal: refreshed,
+            proposalSaveError: {
+              id: proposal.id,
+              message: getStandInErrorMessage(cause),
+              appliedLocally: cause instanceof PersonalAssistantDefinitionSaveError,
+            },
+          })
+      }
     } finally {
       if (operation === revision && ownsScope(owner)) publish({ resolving: false })
     }

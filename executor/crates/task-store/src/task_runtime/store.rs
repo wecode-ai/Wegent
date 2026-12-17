@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod approved_commands;
+pub use approved_commands::{ApprovedCommandClaim, PendingApprovedCommand};
 mod assignment_receipts;
 pub mod board_receipts;
 mod code_projects;
@@ -37,6 +39,9 @@ mod ordering;
 mod personal_team_project;
 #[path = "project_coordination.rs"]
 mod project_coordination;
+#[path = "project_coordination_source.rs"]
+mod project_coordination_source;
+pub use project_coordination_source::ProjectCoordinationChange;
 #[path = "project_coordination_commands.rs"]
 mod project_coordination_commands;
 mod project_coordinator;
@@ -97,13 +102,17 @@ mod stand_in_ghost_proposals;
 pub use stand_in_ghost_proposals::{GhostSampling, GHOST_LEARNING_AXES};
 #[path = "stand_in_proposals.rs"]
 mod stand_in_proposals;
-pub use stand_in_proposals::StandInProfileDraft;
+pub use stand_in_proposals::{ProposalResolveOptions, StandInProfileDraft};
 
 #[path = "stand_in_memories.rs"]
 mod stand_in_memories;
 #[path = "stand_in_memory_progress.rs"]
 mod stand_in_memory_progress;
 
+#[path = "assistant_message_delivery.rs"]
+mod assistant_message_delivery;
+#[path = "assistant_message_history.rs"]
+mod assistant_message_history;
 #[path = "stand_in_collected_observations.rs"]
 mod stand_in_collected_observations;
 #[path = "stand_in_inbox.rs"]
@@ -162,6 +171,8 @@ pub enum TaskRuntimeError {
     VersionConflict,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
     StandInRoleTurnIncomplete,
+    #[error("The task that produced this result has advanced to a new attempt. Wait for its latest result before continuing other tasks. Changing requestId cannot refresh this result.")]
+    StandInRoleResultStale,
     #[error("An in-flight stand-in work has unreadable messages")]
     StandInIncompleteDispatch,
     #[error("This request reached its specialist task limit")]
@@ -333,10 +344,13 @@ impl LocalTaskStore {
             LOCAL_TASK_STORE_INITIALIZATION.lock()
         })
         .map_err(|_| TaskRuntimeError::LockPoisoned)?;
-        trace("task_store.journal_mode", || {
-            connection.pragma_update(None, "journal_mode", "WAL")
-        })?;
-        trace("task_store.migrate", || migrate(&connection))?;
+        // A caller waiting for initialization can now observe the completed schema.
+        if !store_is_current(&connection)? {
+            trace("task_store.journal_mode", || {
+                connection.pragma_update(None, "journal_mode", "WAL")
+            })?;
+            trace("task_store.migrate", || migrate(&connection))?;
+        }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             path,
@@ -503,6 +517,7 @@ mod execution_completion;
 
 mod task_archive;
 
+mod binding_reconciliation;
 mod task_bindings;
 
 mod binding_rows;

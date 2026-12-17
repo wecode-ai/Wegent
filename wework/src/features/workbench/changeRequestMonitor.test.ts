@@ -353,6 +353,55 @@ describe('ChangeRequestMonitor', () => {
     } as unknown as RuntimeWorkListResponse
   }
 
+  it('does not refresh or notify an existing branch when an unrelated branch is registered', async () => {
+    const fixture = createConnectionObserverFixture()
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) =>
+        request.command_key === 'git_push_remote_url'
+          ? pushRemoteReply('https://github.com/org/repo')
+          : fixture(request)
+      )
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, devices)
+    const first = {
+      deviceId: 'local-device',
+      workspacePath: '/work/first',
+      remoteUrl: 'https://github.com/org/repo',
+      taskId: 'first',
+      branch: 'fix/first',
+    }
+    const second = {
+      ...first,
+      workspacePath: '/work/second',
+      taskId: 'second',
+      branch: 'fix/second',
+    }
+    const stopFirst = monitor.register(first)
+    const firstListener = vi.fn()
+    const unsubscribe = monitor.subscribeTarget(first, firstListener)
+    try {
+      await monitor.refresh()
+      firstListener.mockClear()
+      executeCommand.mockClear()
+      const stopSecond = monitor.register(second)
+      try {
+        await vi.waitFor(() => expect(monitor.getSnapshot(second)?.changeRequest).toBeTruthy())
+        expect(
+          executeCommand.mock.calls
+            .filter(([, request]) => request.command_key === 'git_push_remote_url')
+            .map(([, request]) => request.path)
+        ).toEqual([second.workspacePath])
+        expect(firstListener).not.toHaveBeenCalled()
+      } finally {
+        stopSecond()
+      }
+    } finally {
+      unsubscribe()
+      stopFirst()
+    }
+  })
+
   it('shares an active PR observation only after resolving the push remote', async () => {
     let remoteUrl: string | null = 'git@github.com:fork/repo.git'
     const fixture = createConnectionObserverFixture()

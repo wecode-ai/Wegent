@@ -80,6 +80,8 @@ test("dependency keys follow build inputs and survive application-only changes",
       "backend-rs/be-server/Cargo.toml",
       "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
       "backend-rs/backend-config",
+      "packages/smart-app-sdk/wegent.js",
+      "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
     ]) {
       mkdirSync(dirname(join(directory, input)), { recursive: true });
       cpSync(new URL(input, root), join(directory, input), { recursive: true });
@@ -121,10 +123,12 @@ test("dependency keys follow build inputs and survive application-only changes",
     for (const input of [
       "shared/assets/calendars/china-workdays.json",
       "shared/assets/calendars/LICENSE.chinesecalendar",
+      "packages/smart-app-sdk/wegent.js",
+      "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
     ]) {
       const source = join(directory, input);
       const original = readFileSync(source, "utf8");
-      writeFileSync(source, `${original}\nChanged calendar build input\n`);
+      writeFileSync(source, `${original}\nChanged embedded backend input\n`);
       assert.equal(key(), executor, input);
       assert.notEqual(key("backend-rs-deps"), backend, input);
       writeFileSync(source, original);

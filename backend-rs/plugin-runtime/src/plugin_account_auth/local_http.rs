@@ -347,17 +347,36 @@ async fn exchange_write(
     let started = Instant::now();
     let outcome = write_transaction(app, principal, body, &targets, &lease, timing).await;
     timing.auth_transaction_mixed_ms = Some(started.elapsed().as_millis() as u64);
+    // A canceled commit can still finish. Retain the lease when the outcome
+    // is uncertain, as on the existing Socket and legacy Native paths.
+    let mut outcome = outcome.map_err(|_| {
+        timing.outcome = Some("auth_transaction_outcome_unknown");
+        safe_error(fail("plugin_auth_exchange_failed"))
+    })?;
+    let maintenance = if let Ok(result) = &mut outcome
+        && let Some(plan) = result.refresh_maintenance()
+    {
+        timing.failure_stage = Some("auth_recovery_maintenance");
+        timed(
+            &mut timing.auth_recovery_maintenance_mixed_ms,
+            super::oauth_refresh::maintain_after_finish(
+                &app.mysql,
+                &lease,
+                principal.user_id,
+                &body.data,
+                result.body_mut(),
+                plan,
+            ),
+        )
+        .await
+    } else {
+        super::oauth_refresh::MaintenanceResult::default()
+    };
     if let Some((ms, calls)) = lease.verify_timing() {
         timing.auth_verify_redis_ms = Some(ms);
         timing.auth_verify_redis_calls = Some(calls);
     }
-    // A canceled commit can still finish. Retain the lease when the outcome
-    // is uncertain, as on the existing Socket and legacy Native paths.
-    let outcome = outcome.map_err(|_| {
-        timing.outcome = Some("auth_transaction_outcome_unknown");
-        safe_error(fail("plugin_auth_exchange_failed"))
-    })?;
-    if matches!(&outcome, Ok(_) | Err(MysqlError::InvalidQuery { .. })) {
+    if maintenance.releasable && matches!(&outcome, Ok(_) | Err(MysqlError::InvalidQuery { .. })) {
         release_lease(lease, timing).await;
     }
     let outcome = outcome.map_err(|error| transaction_failure(error, timing))?;
@@ -368,7 +387,27 @@ async fn exchange_write(
         )
         .await;
     }
-    Ok(outcome.into_response())
+    let replayed = outcome.is_replayed();
+    let refusal = outcome.refusal_code();
+    let response = outcome.into_response();
+    let recovery = if body.operation == "plugin.auth.recovery" && body.data["action"] == "request" {
+        &response
+    } else {
+        &response["recovery"]
+    };
+    if (!replayed || maintenance.recovery_changed) && recovery["state"] == "pending" {
+        super::notifications::publish_recovery(
+            &app.mysql,
+            app.redis.as_ref(),
+            principal.user_id,
+            recovery,
+        )
+        .await;
+    }
+    if let Some(code) = refusal {
+        return Err(ExchangeFailure::Request(safe_error(fail(code))));
+    }
+    Ok(response)
 }
 
 async fn release_lease(
@@ -418,6 +457,24 @@ async fn ensure_policy(
     result
 }
 
+/// MySQL 1568 rejects SET TRANSACTION on a contaminated checkout. brz-mysql
+/// discards it. Replace it once, only before the write callback has started.
+macro_rules! with_checkout_recovery {
+    ($entered:ident, $attempt:block) => {{
+        let mut $entered = false;
+        let mut replaced = false;
+        loop {
+            let result = (async $attempt).await;
+            if !replaced && !$entered && matches!(&result, Err(MysqlError::Database { code: Some(1568), .. })) {
+                tracing::warn!("Discarded MySQL checkout with active transaction before native authorization");
+                replaced = true;
+                continue;
+            }
+            break result;
+        }
+    }};
+}
+
 async fn write_transaction(
     app: &PluginState,
     principal: &session::Principal,
@@ -429,21 +486,29 @@ async fn write_transaction(
     let started = Instant::now();
     let mut transaction_end = None;
     timing.failure_stage = Some("auth_begin_mysql");
-    let outcome = tokio::time::timeout_at(
-        lease.deadline,
-        app.mysql.with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| {
-                timing.transaction.begin_mysql_ms = Some(started.elapsed().as_millis() as u64);
-                let result =
-                    apply_authorization_write(tx, principal, body, targets, lease, timing).await;
-                transaction_end = Some((Instant::now(), result.is_ok()));
-                result
-            },
-        ),
-    )
-    .await;
+    let outcome = lease
+        .within_budget(async {
+            with_checkout_recovery!(entered, {
+                app.mysql
+                    .with_transaction_options(
+                        MysqlTransactionOptions::default()
+                            .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                        async |tx| {
+                            entered = true;
+                            timing.transaction.begin_mysql_ms =
+                                Some(started.elapsed().as_millis() as u64);
+                            let result = apply_authorization_write(
+                                tx, principal, body, targets, lease, timing,
+                            )
+                            .await;
+                            transaction_end = Some((Instant::now(), result.is_ok()));
+                            result
+                        },
+                    )
+                    .await
+            })
+        })
+        .await;
     // The MySQL wrapper starts the transaction before the callback and
     // finalizes it after the callback returns.
     match transaction_end {
@@ -656,6 +721,7 @@ fn read_only(operation: &str, data: &Value) -> bool {
             | "plugin.auth.oauth.revocations"
     ) || operation == "plugin.auth.automatic" && data["prepare_only"] == true
         || operation == "plugin.auth.local_lifecycle" && data["action"] == "status"
+        || operation == "plugin.auth.recovery" && data["action"] == "pending"
 }
 
 #[cfg(test)]
@@ -664,6 +730,43 @@ mod tests {
     use brz_http_server::{Handler, NoAuthenticator, Request, Response, Server};
 
     const RESULT_HEADER: &str = "x-wegent-plugin-auth-result";
+
+    #[tokio::test]
+    async fn checkout_recovery_never_replays_an_authorization_write() {
+        for (setup_failures, fail_after_write, expected_attempts, expected_writes) in
+            [(1, false, 2, 1), (2, false, 2, 0), (0, true, 1, 1)]
+        {
+            let mut attempts = 0;
+            let mut grants = Vec::new();
+            let rejected = || MysqlError::Database {
+                code: Some(1568),
+                sql_state: Some("25001".into()),
+                message: "Transaction already active".into(),
+            };
+            let result = with_checkout_recovery!(entered, {
+                attempts += 1;
+                if attempts <= setup_failures {
+                    return Err(rejected());
+                }
+                entered = true;
+                grants.push("desktop");
+                if fail_after_write {
+                    return Err(rejected());
+                }
+                Ok("granted")
+            });
+            assert_eq!(attempts, expected_attempts);
+            assert_eq!(grants.len(), expected_writes);
+            assert_eq!(
+                result.map_err(|e| e.database_code()),
+                if setup_failures == 1 {
+                    Ok("granted")
+                } else {
+                    Err(Some(1568))
+                }
+            );
+        }
+    }
 
     struct AdmissionFailureProbe;
 

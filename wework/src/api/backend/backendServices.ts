@@ -1,11 +1,11 @@
 import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
+import { resolveRuntimeProviderExtension, type ProjectDevicePluginApi } from '@/providers'
 import {
-  createRemoteProjectDevicePluginApi,
-  type ProjectDevicePluginApi,
-} from '@/api/projectDevicePlugins'
-import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
+  requestRunnerSelection,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { getToken } from '@/api/auth'
 import { createAgentResourceApi } from '@/api/agentResources'
 import { createAttachmentApi } from '@/api/attachments'
@@ -18,7 +18,7 @@ import { createImSessionApi } from '@/api/imSessions'
 import { createModelApi } from '@/api/models'
 import { createPersonalAssistantAccountApi } from '@/api/personalAssistantAccount'
 import { createProjectApi } from '@/api/projects'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import { createRuntimeWorkApi, createProjectRuntimeTaskSnapshotReader } from '@/api/runtimeWork'
 import { createRuntimeWorkApiFromIpc } from '@/api/local/localServices'
 import { createRuntimeProfileApi } from '@/api/runtimeProfiles'
 import { createSkillApi } from '@/api/skills'
@@ -178,8 +178,9 @@ export function createBackendWorkbenchServices(
   const projectDevicePluginApi = (deviceId: string) => {
     let api = projectDevicePluginApis.get(deviceId)
     if (!api) {
-      api = createRemoteProjectDevicePluginApi(deviceId, (method, params) =>
-        composerRuntimeIpc.request('runtime.codex.app_server.request', { method, params }, deviceId)
+      api = resolveRuntimeProviderExtension('plugins').createRemoteProjectDevicePluginApi(
+        deviceId,
+        (rpcMethod, rpcParams) => composerRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
       )
       projectDevicePluginApis.set(deviceId, api)
       if (knownDevices)
@@ -205,6 +206,10 @@ export function createBackendWorkbenchServices(
     taskApi,
     deviceApi,
     deliveryApi,
+    projectWorkbenchRequest: (path, init) => {
+      if (!path.startsWith('/api/v1/')) throw new Error('Unexpected project workbench endpoint')
+      return client.requestJson(path.slice('/api'.length), init)
+    },
     sharedWorkspaceApi,
     workspaceRuntimePort,
     projectSpaceApis: {
@@ -241,6 +246,7 @@ export function createBackendWorkbenchServices(
           deviceId
         ),
     },
+    readProjectRuntimeTaskSnapshot: createProjectRuntimeTaskSnapshotReader(client),
     personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),

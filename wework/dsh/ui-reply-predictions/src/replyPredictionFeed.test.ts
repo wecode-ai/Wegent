@@ -17,7 +17,8 @@ test('task updates and cache events revalidate only the affected prediction', as
   const firstScope = JSON.stringify(['local', 'first', null])
   const secondScope = JSON.stringify(['local', 'second', null])
   const feed = createReplyPredictionFeed(service, store)
-  const unsubscribe = feed.subscribe(() => {})
+  const firstListener = vi.fn()
+  const unsubscribe = feed.subscribe(firstListener, firstScope)
   try {
     const running = {
       title: 'Reply prediction',
@@ -35,7 +36,8 @@ test('task updates and cache events revalidate only the affected prediction', as
       runtimeHandle: { lastTurnId: 'first-turn' },
     }
     store.syncRuntimeTask(first, firstTask)
-    expect(feed.getSnapshot().entries.get(firstScope)?.busy).toBe(true)
+    expect(feed.getEntry(firstScope)?.busy).toBe(true)
+    expect(firstListener).toHaveBeenCalledOnce()
     store.syncRuntimeTask(first, {
       ...firstTask,
       running: false,
@@ -45,11 +47,12 @@ test('task updates and cache events revalidate only the affected prediction', as
       updatedAt: 2,
     })
     await Promise.resolve()
-    const firstEntry = feed.getSnapshot().entries.get(firstScope)
+    const firstEntry = feed.getEntry(firstScope)
     expect(request).toHaveBeenCalledTimes(1)
     expect(firstEntry?.prediction?.text).toBe('Continue')
 
     current.mockClear()
+    firstListener.mockClear()
     store.syncRuntimeTask(second, {
       ...running,
       taskId: second.taskId,
@@ -58,15 +61,16 @@ test('task updates and cache events revalidate only the affected prediction', as
     window.dispatchEvent(
       new StorageEvent('storage', { key: 'wework.replyPrediction.v1.' + secondScope })
     )
-    expect(feed.getSnapshot().entries.get(secondScope)?.busy).toBe(true)
-    expect(feed.getSnapshot().entries.get(firstScope)).toBe(firstEntry)
+    expect(feed.getEntry(secondScope)?.busy).toBe(true)
+    expect(feed.getEntry(firstScope)).toBe(firstEntry)
     expect(current).not.toHaveBeenCalled()
+    expect(firstListener).not.toHaveBeenCalled()
 
     current.mockReturnValue(false)
     window.dispatchEvent(
       new StorageEvent('storage', { key: 'wework.replyPrediction.v1.' + firstScope })
     )
-    expect(feed.getSnapshot().entries.get(firstScope)?.prediction).toBeNull()
+    expect(feed.getEntry(firstScope)?.prediction).toBeNull()
   } finally {
     unsubscribe()
   }

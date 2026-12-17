@@ -1,4 +1,5 @@
 export { buildLocalRuntimeExecutionRequest } from '../../packages/chat-core/src/local-runtime-execution.ts'
+export { runtimeExecutionSnapshot } from '../../packages/chat-core/src/runtime-execution-snapshot.ts'
 export { resolveLocalRuntimeModelConfig } from '../../packages/chat-core/src/local-runtime-model.ts'
 export {
   findModelForSelection,

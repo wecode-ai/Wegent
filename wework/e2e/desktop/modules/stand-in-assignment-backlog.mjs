@@ -15,7 +15,7 @@ export async function verifyAssignmentBacklogDuringTaskRead(control, cloud, time
   }
 
   const name = `Assignment backlog ${process.pid}`
-  const user = await request('/users/me')
+  const user = cloud.user ?? (await request('/users/me'))
   const workspace = await request('/v1/workspaces', { name })
   const project = await request('/v1/cloud-projects', {
     workspace_id: workspace.id,
