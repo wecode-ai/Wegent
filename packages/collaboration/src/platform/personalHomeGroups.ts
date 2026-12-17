@@ -6,6 +6,7 @@ import type {
   PersonalHomeIssuesChangeNode,
 } from './personalHomeIssuesSource'
 
+import { isHomeAssignee, isOpenHomeAssignment } from './personalHomeAssignment'
 import { OrderedItemList } from './orderedItemList'
 import { PersonalHomeGroupLayout, type PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 
@@ -236,18 +237,18 @@ export class PersonalHomeGroupStore {
   ): boolean {
     const { workbenchScope, userId, unassignedUserId, assignedOnly, showCompleted } = this.config
     if (!project && !workbenchScope) return true
+    const viewer =
+      project?.project_store === 'local'
+        ? this.localViewerIds
+        : ((project ? project.current_user_id : unassignedUserId) ?? userId)
+    if (workbenchScope === 'assigned') return isOpenHomeAssignment(item, viewer)
     if (item.archived_at) return false
     // The paged APIs can include completed work, but also return open and cancelled rows.
     if (workbenchScope === 'completed') return item.status === 'completed'
     if (workbenchScope && item.status === 'archived') return false
     if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled')) return false
     if (!workbenchScope && (!assignedOnly || pinned)) return true
-    const viewer = project ? project.current_user_id : unassignedUserId
-    const mine =
-      item.assignee_user_id != null &&
-      (project?.project_store === 'local'
-        ? this.localViewerIds.has(String(item.assignee_user_id))
-        : String(item.assignee_user_id) === String(viewer ?? userId))
+    const mine = isHomeAssignee(item, viewer)
     return workbenchScope === 'participating' ? !mine : mine
   }
 
