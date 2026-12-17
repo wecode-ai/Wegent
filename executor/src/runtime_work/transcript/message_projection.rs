@@ -4,11 +4,24 @@
 
 use super::*;
 
+fn is_request_user_input_block(block: &Value) -> bool {
+    block.get("tool_name").and_then(Value::as_str) == Some("request_user_input")
+        || block["render_payload"]["kind"] == "request_user_input"
+        || block["renderPayload"]["kind"] == "request_user_input"
+}
+
 fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
     let Some(completed_at) = completed_at else {
         return;
     };
-    let Some(block) = blocks.last_mut().and_then(Value::as_object_mut) else {
+    // Interactive question cards keep their creation event time rather than
+    // adopting the turn completion timestamp when the turn later settles.
+    let Some(block) = blocks
+        .iter_mut()
+        .rev()
+        .find(|block| !is_request_user_input_block(block))
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     if block.get("type").and_then(Value::as_str) != Some("tool") {

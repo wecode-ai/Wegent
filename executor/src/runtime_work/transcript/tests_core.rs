@@ -452,6 +452,76 @@ fn transcript_restores_async_question_recorded_as_agent_message() {
 }
 
 #[test]
+fn turn_completion_preserves_async_question_block_timestamp() {
+    let items = json!([
+        {
+            "type": "AgentMessage",
+            "id": "commentary-1",
+            "content": [{"type": "Text", "text": "Checking existing rules."}],
+            "phase": "commentary"
+        },
+        {
+            "type": "AgentMessage",
+            "id": "call-question",
+            "content": [{"type": "Text", "text": "Keep legacy rules?"}],
+            "phase": "final_answer",
+            "delivery": "async",
+            "questions": [
+                {"title": "Keep legacy rules?", "options": ["Yes", "No"]}
+            ]
+        }
+    ]);
+    let in_progress = json!({
+        "id": "thread-1",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_015_i64,
+            "status": "inProgress",
+            "items": items
+        }]
+    });
+    let completed = json!({
+        "id": "thread-1",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_015_i64,
+            "completedAt": 1_780_000_017_i64,
+            "status": "completed",
+            "items": items
+        }]
+    });
+
+    let find_question_timestamp = |thread: &Value| {
+        transcript_messages(thread, "device-1")
+            .into_iter()
+            .flat_map(|message| {
+                message["blocks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .find(|block| block["tool_name"] == "request_user_input")
+            .and_then(|block| block["timestamp"].as_i64())
+    };
+    assert_eq!(
+        find_question_timestamp(&in_progress),
+        Some(1_780_000_015_000)
+    );
+    assert_eq!(find_question_timestamp(&completed), Some(1_780_000_015_000));
+    // Process blocks before the question card still record turn completion time.
+    let completed_messages = transcript_messages(&completed, "device-1");
+    let process_timestamp = completed_messages[0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["tool_name"] != "request_user_input")
+        .and_then(|block| block["timestamp"].as_i64());
+    assert_eq!(process_timestamp, Some(1_780_000_017_000));
+}
+
+#[test]
 fn transcript_restores_answered_request_user_input_response() {
     let thread = json!({
         "id": "thread-1",
