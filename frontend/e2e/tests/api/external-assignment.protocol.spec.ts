@@ -42,7 +42,7 @@ for (const provider of ['github', 'gitlab'] as const) {
       expect(first).toHaveLength(1)
       // A provider-side edit bypasses the local assignment journal.
       external.setAssignee(actor.id)
-      await assign()
+      await Promise.all([assign(), assign()])
       const returned = await wakeups()
       expect(returned).toHaveLength(2)
       expect(returned[0]).toBe(first[0])

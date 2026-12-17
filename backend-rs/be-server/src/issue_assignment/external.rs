@@ -235,9 +235,14 @@ pub(super) async fn assign(
     else {
         return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
     };
-    // Capture the local generation before reading the provider. Overlapping
-    // assignments then share a key even if unrelated provider fields change.
-    let existing = store::get_on(&mut &mut *tx, "task", item_id).await?;
+    // Serialize direct owner changes before reading the provider. A concurrent
+    // assignment must observe the preceding write, even if the local journal
+    // still has an active event for someone the provider removed.
+    let existing = if input.direct_user() && members::has_permission(role, "Developer") {
+        store::locked_existing(tx, "task", item_id).await?
+    } else {
+        store::get_on(&mut &mut *tx, "task", item_id).await?
+    };
     let issue = match get_issue(http, &state.auth.jwt_key, &project, number).await {
         Ok(issue) => issue,
         Err(error) => return Ok(Err(error)),
@@ -375,13 +380,7 @@ fn update_metadata(meta: &mut Value, actor: i32, kind: &str, id: &str, name: &st
     assignments::history(meta, i64::from(actor), kind, id, name);
 }
 
-async fn save_index(
-    tx: &mut Tx,
-    node: &store::Node,
-    exists: bool,
-    group: bool,
-    changed_owner: bool,
-) -> MysqlResult<()> {
+async fn save_index(tx: &mut Tx, node: &store::Node, exists: bool, group: bool) -> MysqlResult<()> {
     if !exists {
         let mut values = json!({
             "id":node.id,"cloud_project_id":node.cloud_project_id,"version":1,
@@ -402,8 +401,8 @@ async fn save_index(
         ).await?;
     } else {
         tx.execute(
-            "UPDATE loop_items SET assignee_user_id=?,assignee_agent_id=?,assignee_team_id=?,metadata=?,version=version+?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
-            (node.assignee_user_id,node.assignee_agent_id.as_str(),node.assignee_team_id,Json(&node.metadata.0),i64::from(changed_owner),node.id.as_str()),
+            "UPDATE loop_items SET assignee_user_id=?,assignee_agent_id=?,assignee_team_id=?,metadata=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
+            (node.assignee_user_id,node.assignee_agent_id.as_str(),node.assignee_team_id,Json(&node.metadata.0),node.id.as_str()),
         ).await?;
     }
     Ok(())
@@ -429,7 +428,7 @@ async fn persist(
             node.metadata = assignment.issue.metadata.clone();
             node.metadata.0["collaboration_group"] = assignment.group.clone();
             assignment.issue = node;
-            save_index(tx, &assignment.issue, exists, true, false).await?;
+            save_index(tx, &assignment.issue, exists, true).await?;
             groups::record_coordination_on(tx, project, assignment).await?;
             return runner::finish_group(tx, state, project, assignment, input, None, None).await;
         }
@@ -444,12 +443,7 @@ async fn persist(
     }
     let (kind, id, name) = recipient.details();
     update_metadata(&mut node.metadata.0, actor.id, kind, &id, name);
-    let step = input.workflow_step.as_deref().unwrap_or_default();
-    let changed_owner =
-        kind == "user" && previous != node.assignee_user_id && step.trim().is_empty();
-    // A retry can see the new provider label before the original PUT returns.
-    // It must not advance the version and suppress the original wakeup.
-    save_index(tx, &node, exists, false, changed_owner).await?;
+    save_index(tx, &node, exists, false).await?;
     let (event, _) = journal::record(
         tx,
         scope,
@@ -457,13 +451,11 @@ async fn persist(
             member_type: if kind == "user" { "human" } else { "agent" },
             member_id: &id,
             name,
-            workflow_step: step,
+            workflow_step: input.workflow_step.as_deref().unwrap_or_default(),
             notify: input.notify_assignee,
             trigger: input.trigger.as_str(),
-            repeat: if changed_owner {
-                journal::Repeat::ProviderChange {
-                    expected_version: if exists { node.version + 1 } else { 1 },
-                }
+            repeat: if input.direct_user() && previous != node.assignee_user_id {
+                journal::Repeat::ProviderChange
             } else {
                 journal::Repeat::Reuse
             },
