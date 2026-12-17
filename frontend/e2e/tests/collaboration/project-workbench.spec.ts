@@ -62,15 +62,17 @@ async function importWorkbench(page: Page, projectId: string, testInfo: TestInfo
   const { name, source } = await scaffoldApp(testInfo)
   await writeFile(
     resolve(source, 'dist/index.html'),
-    '<button data-testid="reveal-project">Show project</button><output></output><script type="module" src="./main.js"></script>'
+    '<button disabled data-testid="reveal-project">Show project</button><output></output><script type="module" src="./main.js"></script>'
   )
   await writeFile(
     resolve(source, 'dist/main.js'),
     `import { wegent } from './wegent.js'
     const app = await wegent.ready()
-    document.querySelector('button').addEventListener('click', () => {
+    const button = document.querySelector('button')
+    button.addEventListener('click', () => {
       document.querySelector('output').textContent = app.context.project.name
-    })`
+    })
+    button.disabled = false`
   )
   await page.getByTestId('workbench-create-folder').setInputFiles(source, { timeout: 5000 })
   const input = page.getByTestId('workbench-create-name')
