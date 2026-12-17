@@ -2890,8 +2890,10 @@ impl RuntimeWorkRpcHandler {
         let Some(turn_id) = thread.active_turn_id.as_ref().cloned() else {
             return if thread.is_inactive_for_owner_resolution() {
                 CodexInterruptOutcome::Stopped
-            } else {
+            } else if thread.is_active_for_stop() {
                 CodexInterruptOutcome::StillActive
+            } else {
+                CodexInterruptOutcome::ReadUnavailable
             };
         };
         if let Err(error) = self
