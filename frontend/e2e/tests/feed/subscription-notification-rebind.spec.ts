@@ -11,12 +11,21 @@ import { checked, test, type HistoryAccount } from '../../fixtures/recent-team-h
 
 const API_URL = process.env.E2E_API_URL || 'http://localhost:8000'
 type Json = Record<string, unknown>
-type Binding = {
+type BindingConfig = {
   channel_id: number
-  channel_binding_revision: number
+  bind_private: boolean
   bind_group: boolean
   group_conversation_id?: string | null
+  group_name?: string | null
+}
+
+type Binding = BindingConfig & {
+  channel_binding_revision: number
   binding_session_id?: string | null
+  notification_level: string
+  notification_channel_ids: number[]
+  channel_binding_configs: BindingConfig[]
+  channel_ids?: number[]
 }
 
 async function fixture(
@@ -49,8 +58,9 @@ async function fixture(
 }
 
 async function prepare(
-  history: HistoryAccount
-): Promise<{ subscriptionId: number; channelId: number }> {
+  history: HistoryAccount,
+  channelCount = 1
+): Promise<{ subscriptionId: number; channelIds: number[]; binding: Binding }> {
   const team = await history.teamWithModes('notification-rebind', ['chat'])
   const subscription = checked(
     await history.api.post<{ id: number }>('/api/subscriptions', {
@@ -64,19 +74,30 @@ async function prepare(
     }),
     201
   )
-  const binding = (await fixture(history, subscription.id, { operation: 'prepare' })) as Binding
-  return { subscriptionId: subscription.id, channelId: binding.channel_id }
+  const binding = (await fixture(history, subscription.id, {
+    operation: 'prepare',
+    channel_count: channelCount,
+  })) as Binding
+  return { subscriptionId: subscription.id, channelIds: binding.channel_ids!, binding }
 }
 
-async function openEditor(page: Page, history: HistoryAccount, channelId: number) {
+async function openEditor(
+  page: Page,
+  history: HistoryAccount,
+  expectedGroups: Record<number, string>
+) {
   await page.goto('/feed/subscriptions', { waitUntil: 'domcontentloaded' })
   await expect(page.getByText(`${history.prefix}-subscription`, { exact: true })).toBeVisible()
   await page.getByRole('button', { name: /^(编辑|edit)$/i }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
-  const status = dialog.getByTestId(`group-delivery-status-${channelId}`)
-  await expect(status).toContainText('Old E2E Group')
-  return { dialog, status }
+  const statuses = new Map<number, Locator>()
+  for (const [channelId, expectedGroup] of Object.entries(expectedGroups)) {
+    const status = dialog.getByTestId(`group-delivery-status-${channelId}`)
+    await expect(status).toContainText(expectedGroup)
+    statuses.set(Number(channelId), status)
+  }
+  return { dialog, statuses }
 }
 
 async function save(dialog: Locator) {
@@ -95,7 +116,8 @@ test('rebind ignores a stale event and unbind persists after the pending session
   page,
   history,
 }) => {
-  const { subscriptionId, channelId } = await prepare(history)
+  const { subscriptionId, channelIds } = await prepare(history)
+  const channelId = channelIds[0]
   const observer = createAuthenticatedSocketClient({
     socketBaseUrl: () => API_URL,
     getToken: () => history.token,
@@ -154,7 +176,10 @@ test('rebind ignores a stale event and unbind persists after the pending session
 
   try {
     await observer.ensureConnected()
-    const { dialog, status } = await openEditor(page, history, channelId)
+    const { dialog, statuses } = await openEditor(page, history, {
+      [channelId]: 'Old E2E Group',
+    })
+    const status = statuses.get(channelId)!
     await dialog
       .getByTestId(`notification-channel-config-${channelId}`)
       .getByRole('button', { name: /rebind|re-bind|重新绑定/i })
@@ -188,6 +213,18 @@ test('rebind ignores a stale event and unbind persists after the pending session
       .poll(() => groups.map(item => item.group_conversation_id), { timeout: 10_000 })
       .toEqual(expect.arrayContaining([newGroup, 'stale-e2e-group']))
 
+    const confirmedEvent = groups.find(item => item.group_conversation_id === newGroup)!
+    expect(confirmedEvent.notification_channel_ids).toEqual([channelId])
+    expect(confirmedEvent.channel_binding_configs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          channel_id: channelId,
+          bind_group: true,
+          group_conversation_id: newGroup,
+        }),
+      ])
+    )
+
     await settleStartRoute()
     await expect(status).toContainText('New E2E Group')
     await expect(status).not.toContainText('Stale E2E Group')
@@ -220,8 +257,260 @@ test('rebind ignores a stale event and unbind persists after the pending session
   } finally {
     await settleStartRoute()
     observer.dispose()
-    await fixture(history, subscriptionId, { operation: 'cleanup', channel_id: channelId })
+    await fixture(history, subscriptionId, {
+      operation: 'cleanup',
+      channel_ids: [channelId],
+    })
     await history.api.delete(`/api/subscriptions/${subscriptionId}`)
+  }
+})
+
+function configFor(binding: Binding, channelId: number): BindingConfig {
+  const config = binding.channel_binding_configs.find(item => item.channel_id === channelId)
+  expect(config, 'binding snapshot must include channel ' + channelId).toBeTruthy()
+  return config!
+}
+
+test('two pages retain full settings while rebinding a second channel', async ({
+  page,
+  history,
+}) => {
+  const { subscriptionId, channelIds } = await prepare(history, 2)
+  const [firstChannel, secondChannel] = channelIds
+  const secondPage = await page.context().newPage()
+  try {
+    const firstPageState = await openEditor(page, history, {
+      [firstChannel]: 'Old E2E Group',
+    })
+    const secondPageState = await openEditor(secondPage, history, {
+      [firstChannel]: 'Old E2E Group',
+    })
+    await expect(
+      firstPageState.dialog.getByTestId('notification-channel-card-' + secondChannel)
+    ).toBeVisible()
+    await expect(
+      secondPageState.dialog.getByTestId('notification-channel-card-' + secondChannel)
+    ).toBeVisible()
+
+    const cancelFirst = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === bindingPath(subscriptionId, 'cancel')
+    )
+    await firstPageState.dialog
+      .getByTestId('notification-channel-config-' + firstChannel)
+      .getByRole('button', { name: /unbind|解除绑定/i })
+      .click()
+    const cancelBody = (await (await cancelFirst).json()) as Binding
+    expect(cancelBody.notification_channel_ids).toEqual([firstChannel])
+    expect(configFor(cancelBody, firstChannel)).toMatchObject({
+      bind_group: false,
+      group_conversation_id: null,
+    })
+    expect(configFor(cancelBody, secondChannel).bind_group).toBe(true)
+    await expect(firstPageState.statuses.get(firstChannel)!).toContainText(/尚未绑定|not bound/i)
+
+    const secondCard = secondPageState.dialog.getByTestId(
+      'notification-channel-card-' + secondChannel
+    )
+    await secondCard.getByRole('button').click()
+    const startSecond = secondPage.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === bindingPath(subscriptionId, 'start')
+    )
+    await secondPageState.dialog
+      .getByTestId('notification-channel-config-' + secondChannel)
+      .getByRole('button', { name: /rebind|re-bind|重新绑定/i })
+      .click()
+    const startBody = (await (await startSecond).json()) as Binding & {
+      session_id: string
+    }
+    expect(startBody.notification_channel_ids).toEqual([firstChannel])
+    expect(configFor(startBody, firstChannel)).toMatchObject({
+      bind_group: false,
+      group_conversation_id: null,
+    })
+
+    const secondGroup = 'second-channel-group-' + history.prefix
+    await fixture(history, subscriptionId, {
+      operation: 'confirm',
+      channel_id: secondChannel,
+      group_conversation_id: secondGroup,
+      group_name: 'Second E2E Group',
+      session_id: startBody.session_id,
+    })
+    const secondStatus = secondPageState.dialog.getByTestId(
+      'group-delivery-status-' + secondChannel
+    )
+    await expect(secondStatus).toContainText('Second E2E Group')
+
+    const secondSave = secondPage.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname === settingsPath(subscriptionId)
+    )
+    await save(secondPageState.dialog)
+    expect((await secondSave).status()).toBe(200)
+    await expect(secondPageState.dialog).toBeHidden()
+    const afterSecondSave = (await fixture(history, subscriptionId, {
+      operation: 'snapshot',
+      channel_id: secondChannel,
+    })) as Binding
+    expect(afterSecondSave.notification_channel_ids).toEqual([firstChannel, secondChannel])
+    expect(configFor(afterSecondSave, firstChannel)).toMatchObject({
+      bind_group: false,
+      group_conversation_id: null,
+    })
+    expect(configFor(afterSecondSave, secondChannel)).toMatchObject({
+      bind_group: true,
+      group_conversation_id: secondGroup,
+    })
+
+    const staleSave = page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname === settingsPath(subscriptionId)
+    )
+    await save(firstPageState.dialog)
+    const staleResponse = await staleSave
+    expect(staleResponse.status()).toBe(409)
+    const conflict = (await staleResponse.json()) as {
+      detail: {
+        notification_channel_ids: number[]
+        channel_binding_configs: BindingConfig[]
+      }
+    }
+    expect(conflict.detail.notification_channel_ids).toEqual([firstChannel, secondChannel])
+    expect(
+      conflict.detail.channel_binding_configs.find(item => item.channel_id === secondChannel)
+    ).toMatchObject({ bind_group: true, group_conversation_id: secondGroup })
+    await expect(firstPageState.dialog).toBeVisible()
+
+    const retry = page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname === settingsPath(subscriptionId)
+    )
+    await save(firstPageState.dialog)
+    expect((await retry).status()).toBe(200)
+    await expect(firstPageState.dialog).toBeHidden()
+    const finalBinding = (await fixture(history, subscriptionId, {
+      operation: 'snapshot',
+      channel_id: secondChannel,
+    })) as Binding
+    expect(finalBinding.notification_channel_ids).toEqual([firstChannel, secondChannel])
+    expect(configFor(finalBinding, firstChannel)).toMatchObject({
+      bind_group: false,
+      group_conversation_id: null,
+    })
+    expect(configFor(finalBinding, secondChannel)).toMatchObject({
+      bind_group: true,
+      group_conversation_id: secondGroup,
+    })
+  } finally {
+    await secondPage.close()
+    await fixture(history, subscriptionId, {
+      operation: 'cleanup',
+      channel_ids: channelIds,
+    })
+    await history.api.delete('/api/subscriptions/' + subscriptionId)
+  }
+})
+
+test('a stale unbind adopts the replacement confirmation and preserves it', async ({
+  page,
+  history,
+}) => {
+  const { subscriptionId, channelIds } = await prepare(history)
+  const channelId = channelIds[0]
+  const secondPage = await page.context().newPage()
+  try {
+    const first = await openEditor(page, history, {
+      [channelId]: 'Old E2E Group',
+    })
+    const second = await openEditor(secondPage, history, {
+      [channelId]: 'Old E2E Group',
+    })
+
+    const firstStart = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === bindingPath(subscriptionId, 'start')
+    )
+    await first.dialog
+      .getByTestId('notification-channel-config-' + channelId)
+      .getByRole('button', { name: /rebind|re-bind|重新绑定/i })
+      .click()
+    const firstSession = ((await (await firstStart).json()) as { session_id: string }).session_id
+
+    const secondStart = secondPage.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === bindingPath(subscriptionId, 'start')
+    )
+    await second.dialog
+      .getByTestId('notification-channel-config-' + channelId)
+      .getByRole('button', { name: /rebind|re-bind|重新绑定/i })
+      .click()
+    const secondSession = ((await (await secondStart).json()) as { session_id: string }).session_id
+    expect(secondSession).not.toBe(firstSession)
+
+    const replacementGroup = 'replacement-group-' + history.prefix
+    await fixture(history, subscriptionId, {
+      operation: 'confirm',
+      channel_id: channelId,
+      group_conversation_id: replacementGroup,
+      group_name: 'Replacement E2E Group',
+      session_id: secondSession,
+    })
+    await expect(second.statuses.get(channelId)!).toContainText('Replacement E2E Group')
+    await expect(first.statuses.get(channelId)!).not.toContainText('Replacement E2E Group')
+    await expect(first.statuses.get(channelId)!).toContainText(/waiting|等待绑定/i)
+    const firstChannelPanel = first.dialog.getByTestId('notification-channel-config-' + channelId)
+    await expect(firstChannelPanel.getByRole('button', { name: /^(cancel|取消)$/i })).toBeVisible()
+
+    const staleCancel = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === bindingPath(subscriptionId, 'cancel')
+    )
+    await firstChannelPanel.getByRole('button', { name: /^(cancel|取消)$/i }).click()
+    const staleResponse = await staleCancel
+    expect(staleResponse.status()).toBe(200)
+    const staleBody = (await staleResponse.json()) as Binding & { applied: boolean }
+    expect(staleBody.applied).toBe(false)
+    expect(staleBody.notification_channel_ids).toEqual([channelId])
+    expect(configFor(staleBody, channelId)).toMatchObject({
+      bind_group: true,
+      group_conversation_id: replacementGroup,
+    })
+    await expect(first.statuses.get(channelId)!).toContainText('Replacement E2E Group')
+
+    const saved = page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname === settingsPath(subscriptionId)
+    )
+    await save(first.dialog)
+    expect((await saved).status()).toBe(200)
+    await expect(first.dialog).toBeHidden()
+    const finalBinding = (await fixture(history, subscriptionId, {
+      operation: 'snapshot',
+      channel_id: channelId,
+    })) as Binding
+    expect(finalBinding.notification_channel_ids).toEqual([channelId])
+    expect(configFor(finalBinding, channelId)).toMatchObject({
+      bind_group: true,
+      group_conversation_id: replacementGroup,
+    })
+  } finally {
+    await secondPage.close()
+    await fixture(history, subscriptionId, {
+      operation: 'cleanup',
+      channel_ids: channelIds,
+    })
+    await history.api.delete('/api/subscriptions/' + subscriptionId)
   }
 })
 
@@ -229,11 +518,14 @@ test('a stale edit gets a real 409 then retries without restoring the other page
   page,
   history,
 }) => {
-  const { subscriptionId, channelId } = await prepare(history)
+  const { subscriptionId, channelIds } = await prepare(history)
+  const channelId = channelIds[0]
   const secondPage = await page.context().newPage()
   try {
-    const first = await openEditor(page, history, channelId)
-    const second = await openEditor(secondPage, history, channelId)
+    const first = await openEditor(page, history, { [channelId]: 'Old E2E Group' })
+    const second = await openEditor(secondPage, history, {
+      [channelId]: 'Old E2E Group',
+    })
     const secondCancel = secondPage.waitForResponse(
       response =>
         response.request().method() === 'POST' &&
@@ -244,7 +536,7 @@ test('a stale edit gets a real 409 then retries without restoring the other page
       .getByRole('button', { name: /unbind|解除绑定/i })
       .click()
     expect((await secondCancel).status()).toBe(200)
-    await expect(second.status).toContainText(/尚未绑定|not bound/i)
+    await expect(second.statuses.get(channelId)!).toContainText(/尚未绑定|not bound/i)
     const secondPut = secondPage.waitForResponse(
       response =>
         response.request().method() === 'PUT' &&
@@ -288,7 +580,10 @@ test('a stale edit gets a real 409 then retries without restoring the other page
     ).toMatchObject({ bind_group: false, group_conversation_id: null })
   } finally {
     await secondPage.close()
-    await fixture(history, subscriptionId, { operation: 'cleanup', channel_id: channelId })
+    await fixture(history, subscriptionId, {
+      operation: 'cleanup',
+      channel_ids: [channelId],
+    })
     await history.api.delete(`/api/subscriptions/${subscriptionId}`)
   }
 })

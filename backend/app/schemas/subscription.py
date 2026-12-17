@@ -935,6 +935,9 @@ class SubscriptionFollowConfig(BaseModel):
     notification_channel_ids: Optional[List[int]] = Field(
         None, description="Messager channel IDs for notify level"
     )
+    notification_settings_revision: int = Field(
+        0, description="Revision of this follower's notification settings"
+    )
 
 
 class FollowSubscriptionRequest(BaseModel):
@@ -954,6 +957,10 @@ class UpdateFollowSettingsRequest(BaseModel):
     notification_level: NotificationLevel = Field(..., description="Notification level")
     notification_channel_ids: Optional[List[int]] = Field(
         None, description="Messager channel IDs for notify level"
+    )
+    expected_notification_settings_revision: Optional[int] = Field(
+        None,
+        description="Notification settings revision used to detect stale snapshots",
     )
 
 
@@ -997,6 +1004,9 @@ class FollowSettingsResponse(BaseModel):
     )
     available_channels: List[NotificationChannelInfo] = Field(
         default_factory=list, description="All available Messager channels"
+    )
+    notification_settings_revision: int = Field(
+        0, description="Current notification settings revision"
     )
 
 
@@ -1087,6 +1097,17 @@ class DeveloperBindingSessionResponse(BaseModel):
     )
     channel_binding_revision: Optional[int] = Field(
         None, description="Current channel binding revision after the operation"
+    )
+    channel_binding_configs: List[NotificationChannelBindingConfig] = Field(
+        default_factory=list,
+        description="Complete current per-channel binding snapshot",
+    )
+    notification_level: Optional[NotificationLevel] = Field(
+        None, description="Current developer notification level"
+    )
+    notification_channel_ids: List[int] = Field(
+        default_factory=list,
+        description="Complete current notification channel selection",
     )
 
 

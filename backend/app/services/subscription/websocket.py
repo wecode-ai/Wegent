@@ -11,7 +11,7 @@ via Socket.IO when execution status changes.
 
 import json
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -184,6 +184,10 @@ def emit_subscription_group_info(
     group_conversation_id: str,
     subscription_id: Optional[int] = None,
     session_id: Optional[str] = None,
+    notification_level: Optional[str] = None,
+    notification_channel_ids: Optional[List[int]] = None,
+    channel_binding_configs: Optional[List[Dict[str, Any]]] = None,
+    channel_binding_revision: Optional[int] = None,
 ) -> None:
     """
     Emit subscription:group_info_received event to a user room.
@@ -198,6 +202,10 @@ def emit_subscription_group_info(
         group_conversation_id: The group conversation ID
         subscription_id: Optional subscription ID for an existing subscription
         session_id: Optional binding attempt generation
+        notification_level: Complete settings level for an existing subscription
+        notification_channel_ids: Complete selected channel IDs
+        channel_binding_configs: Complete binding snapshot for an existing subscription
+        channel_binding_revision: Revision matching the binding snapshot
     """
     try:
         import redis
@@ -213,6 +221,14 @@ def emit_subscription_group_info(
             payload["subscription_id"] = subscription_id
         if session_id is not None:
             payload["session_id"] = session_id
+        if subscription_id is not None and notification_level is not None:
+            payload["notification_level"] = notification_level
+        if subscription_id is not None and notification_channel_ids is not None:
+            payload["notification_channel_ids"] = notification_channel_ids
+        if subscription_id is not None and channel_binding_configs is not None:
+            payload["channel_binding_configs"] = channel_binding_configs
+        if subscription_id is not None and channel_binding_revision is not None:
+            payload["channel_binding_revision"] = channel_binding_revision
 
         redis_client = redis.from_url(settings.REDIS_URL, decode_responses=False)
         socketio_message = {

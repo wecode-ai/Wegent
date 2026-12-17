@@ -112,10 +112,14 @@ class NotificationBindingConflictError(ValueError):
     def __init__(
         self,
         *,
+        current_notification_level: str,
+        current_notification_channel_ids: List[int],
         current_revision: int,
         channel_binding_configs: List[Dict[str, Any]],
     ) -> None:
         super().__init__("Notification binding settings changed")
+        self.notification_level = current_notification_level
+        self.notification_channel_ids = current_notification_channel_ids
         self.current_revision = current_revision
         self.channel_binding_configs = channel_binding_configs
 
@@ -229,6 +233,18 @@ class SubscriptionNotificationService:
         Returns:
             Follow settings with available channels
         """
+        subscription_owner = (
+            db.query(Kind.id, Kind.user_id)
+            .filter(
+                Kind.id == subscription_id,
+                Kind.kind == SUBSCRIPTION_KIND,
+                Kind.is_active == True,
+            )
+            .first()
+        )
+        if not subscription_owner:
+            raise ValueError("Subscription not found")
+
         # Get the follow record
         follow = (
             db.query(SubscriptionFollow)
@@ -247,6 +263,7 @@ class SubscriptionNotificationService:
                 notification_channel_ids=[],
                 notification_channels=[],
                 available_channels=self.get_available_channels(db, user_id),
+                notification_settings_revision=0,
             )
 
         # Parse config
@@ -259,11 +276,25 @@ class SubscriptionNotificationService:
                 db, config.notification_channel_ids, user_id
             )
 
+        if subscription_owner.user_id == user_id:
+            subscription_json = (
+                db.query(Kind.json)
+                .filter(
+                    Kind.id == subscription_id,
+                    Kind.kind == SUBSCRIPTION_KIND,
+                    Kind.is_active == True,
+                )
+                .scalar()
+            )
+            revision = _get_channel_binding_revision(subscription_json or {})
+        else:
+            revision = config.notification_settings_revision
         return FollowSettingsResponse(
             notification_level=config.notification_level,
             notification_channel_ids=config.notification_channel_ids or [],
             notification_channels=selected_channels,
             available_channels=self.get_available_channels(db, user_id),
+            notification_settings_revision=revision,
         )
 
     def update_follow_settings(
@@ -274,6 +305,7 @@ class SubscriptionNotificationService:
         user_id: int,
         notification_level: SchemaNotificationLevel,
         notification_channel_ids: Optional[List[int]] = None,
+        expected_notification_settings_revision: Optional[int] = None,
     ) -> FollowSettingsResponse:
         """
         Update notification settings for a subscription follow.
@@ -291,29 +323,99 @@ class SubscriptionNotificationService:
         Raises:
             ValueError: If not following the subscription
         """
-        # Get the follow record
-        follow = (
-            db.query(SubscriptionFollow)
+        subscription_owner = (
+            db.query(Kind.id, Kind.user_id)
             .filter(
-                SubscriptionFollow.subscription_id == subscription_id,
-                SubscriptionFollow.follower_user_id == user_id,
-                SubscriptionFollow.invitation_status == InvitationStatus.ACCEPTED.value,
+                Kind.id == subscription_id,
+                Kind.kind == SUBSCRIPTION_KIND,
+                Kind.is_active == True,
             )
             .first()
         )
+        if not subscription_owner:
+            raise ValueError("Subscription not found")
 
+        is_owner = subscription_owner.user_id == user_id
+        subscription_json: Optional[Dict[str, Any]] = None
+        if is_owner:
+            locked_subscription = (
+                db.query(Kind.id, Kind.user_id, Kind.json)
+                .filter(
+                    Kind.id == subscription_id,
+                    Kind.kind == SUBSCRIPTION_KIND,
+                    Kind.is_active == True,
+                )
+                .with_for_update()
+                .first()
+            )
+            if not locked_subscription:
+                raise ValueError("Subscription not found")
+            subscription_json = deepcopy(locked_subscription.json or {})
+
+        follow_query = db.query(SubscriptionFollow).filter(
+            SubscriptionFollow.subscription_id == subscription_id,
+            SubscriptionFollow.follower_user_id == user_id,
+            SubscriptionFollow.invitation_status == InvitationStatus.ACCEPTED.value,
+        )
+        follow = follow_query.with_for_update().first()
         if not follow:
             raise ValueError("Not following this subscription")
 
-        # Build new config
+        if is_owner:
+            current_snapshot = self._build_developer_settings_snapshot_from_json(
+                subscription_json=subscription_json or {}, follow=follow
+            )
+            current_revision = current_snapshot["channel_binding_revision"]
+            conflict_configs = current_snapshot["channel_binding_configs"]
+        else:
+            current_config = self._parse_follow_config(follow.config)
+            current_snapshot = {
+                "notification_level": current_config.notification_level.value,
+                "notification_channel_ids": current_config.notification_channel_ids
+                or [],
+            }
+            current_revision = current_config.notification_settings_revision
+            conflict_configs = []
+
+        if (
+            expected_notification_settings_revision is None
+            or expected_notification_settings_revision != current_revision
+        ):
+            raise NotificationBindingConflictError(
+                current_notification_level=current_snapshot["notification_level"],
+                current_notification_channel_ids=current_snapshot[
+                    "notification_channel_ids"
+                ],
+                current_revision=current_revision,
+                channel_binding_configs=conflict_configs,
+            )
+
+        next_revision = current_revision + 1
         config = SubscriptionFollowConfig(
             notification_level=notification_level,
             notification_channel_ids=notification_channel_ids,
+            notification_settings_revision=next_revision,
         )
-
-        # Update follow record
         follow.config = config.model_dump_json()
         follow.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        if is_owner:
+            json_data = subscription_json or {}
+            internal = json_data.get("_internal", {})
+            _advance_channel_binding_revision(internal)
+            json_data["_internal"] = internal
+            db.query(Kind).filter(
+                Kind.id == subscription_id,
+                Kind.kind == SUBSCRIPTION_KIND,
+                Kind.is_active == True,
+            ).update(
+                {
+                    Kind.json: json_data,
+                    Kind.updated_at: datetime.now(timezone.utc).replace(tzinfo=None),
+                },
+                synchronize_session=False,
+            )
+
         db.commit()
 
         logger.info(
@@ -333,6 +435,7 @@ class SubscriptionNotificationService:
             notification_channel_ids=notification_channel_ids or [],
             notification_channels=selected_channels,
             available_channels=self.get_available_channels(db, user_id),
+            notification_settings_revision=next_revision,
         )
 
     def get_developer_settings(
@@ -463,22 +566,7 @@ class SubscriptionNotificationService:
         if subscription.user_id != user_id:
             raise ValueError("Only subscription owner can update developer settings")
 
-        current_binding_revision = _get_channel_binding_revision(
-            subscription.json or {}
-        )
-        if (
-            channel_binding_configs is not None
-            and expected_channel_binding_revision is not None
-            and expected_channel_binding_revision != current_binding_revision
-        ):
-            raise NotificationBindingConflictError(
-                current_revision=current_binding_revision,
-                channel_binding_configs=(
-                    self._get_subscription_channel_binding_configs(subscription)
-                ),
-            )
-
-        # Get or create developer follow record
+        # Load the existing complete settings snapshot before validation.
         follow = (
             db.query(SubscriptionFollow)
             .filter(
@@ -487,6 +575,22 @@ class SubscriptionNotificationService:
             )
             .first()
         )
+        current_snapshot = self._build_developer_settings_snapshot(
+            subscription=subscription, follow=follow
+        )
+        if (
+            expected_channel_binding_revision is None
+            or expected_channel_binding_revision
+            != current_snapshot["channel_binding_revision"]
+        ):
+            raise NotificationBindingConflictError(
+                current_notification_level=current_snapshot["notification_level"],
+                current_notification_channel_ids=current_snapshot[
+                    "notification_channel_ids"
+                ],
+                current_revision=current_snapshot["channel_binding_revision"],
+                channel_binding_configs=current_snapshot["channel_binding_configs"],
+            )
 
         if not follow:
             # Create new developer follow record
@@ -509,9 +613,9 @@ class SubscriptionNotificationService:
         follow.config = config.model_dump_json()
         follow.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
+        json_data = deepcopy(subscription.json or {})
+        internal = json_data.get("_internal", {})
         if channel_binding_configs is not None:
-            json_data = deepcopy(subscription.json or {})
-            internal = json_data.get("_internal", {})
             existing_bindings = internal.get("notification_channel_bindings", {})
             channel_binding_map: Dict[str, Any] = {}
             for item in channel_binding_configs:
@@ -531,10 +635,13 @@ class SubscriptionNotificationService:
                     updated_binding["binding_session_id"] = existing_session_id
                 channel_binding_map[channel_id] = updated_binding
             internal["notification_channel_bindings"] = channel_binding_map
-            _advance_channel_binding_revision(internal)
-            json_data["_internal"] = internal
-            subscription.json = json_data
-            subscription.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        _advance_channel_binding_revision(internal)
+        json_data["_internal"] = internal
+        subscription.json = json_data
+        subscription.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        updated_snapshot = self._build_developer_settings_snapshot(
+            subscription=subscription, follow=follow
+        )
         db.commit()
 
         logger.info(
@@ -544,19 +651,11 @@ class SubscriptionNotificationService:
         )
 
         return DeveloperNotificationSettingsResponse(
-            notification_level=notification_level,
-            notification_channel_ids=notification_channel_ids or [],
+            notification_level=updated_snapshot["notification_level"],
+            notification_channel_ids=updated_snapshot["notification_channel_ids"],
             available_channels=self.get_available_channels(db, user_id),
-            channel_binding_configs=self._get_subscription_channel_binding_configs(
-                subscription
-                if channel_binding_configs is not None
-                else self._get_subscription_for_owner(
-                    db, subscription_id=subscription_id, user_id=user_id
-                )
-            ),
-            channel_binding_revision=_get_channel_binding_revision(
-                subscription.json or {}
-            ),
+            channel_binding_configs=updated_snapshot["channel_binding_configs"],
+            channel_binding_revision=updated_snapshot["channel_binding_revision"],
         )
 
     def ensure_developer_follow(
@@ -959,11 +1058,10 @@ class SubscriptionNotificationService:
             )
         )
 
-    def _get_subscription_channel_binding_configs(
-        self, subscription: Kind
+    def _get_subscription_channel_binding_configs_from_json(
+        self, json_data: Dict[str, Any]
     ) -> List[Dict[str, Any]]:
-        """Return persisted channel binding settings for a subscription."""
-        json_data = subscription.json or {}
+        """Return persisted channel bindings from subscription JSON."""
         internal = json_data.get("_internal", {})
         binding_map = internal.get("notification_channel_bindings", {})
         result: List[Dict[str, Any]] = []
@@ -975,6 +1073,72 @@ class SubscriptionNotificationService:
                 }
             )
         return result
+
+    def _get_subscription_channel_binding_configs(
+        self, subscription: Kind
+    ) -> List[Dict[str, Any]]:
+        """Return persisted channel binding settings for a subscription."""
+        return self._get_subscription_channel_binding_configs_from_json(
+            subscription.json or {}
+        )
+
+    def _build_developer_settings_snapshot(
+        self,
+        *,
+        subscription: Kind,
+        follow: Optional[SubscriptionFollow],
+    ) -> Dict[str, Any]:
+        """Build the complete versioned developer notification snapshot."""
+        return self._build_developer_settings_snapshot_from_json(
+            subscription_json=subscription.json or {}, follow=follow
+        )
+
+    def _build_developer_settings_snapshot_from_json(
+        self,
+        *,
+        subscription_json: Dict[str, Any],
+        follow: Optional[SubscriptionFollow],
+    ) -> Dict[str, Any]:
+        """Build a settings snapshot without loading a subscription ORM row."""
+        if follow is None:
+            notification_level = SchemaNotificationLevel.NOTIFY.value
+            notification_channel_ids: List[int] = []
+        else:
+            config = self._parse_follow_config(follow.config)
+            notification_level = config.notification_level.value
+            notification_channel_ids = config.notification_channel_ids or []
+        return {
+            "notification_level": notification_level,
+            "notification_channel_ids": notification_channel_ids,
+            "channel_binding_configs": (
+                self._get_subscription_channel_binding_configs_from_json(
+                    subscription_json
+                )
+            ),
+            "channel_binding_revision": _get_channel_binding_revision(
+                subscription_json
+            ),
+        }
+
+    def _get_developer_settings_snapshot(
+        self,
+        db: Session,
+        *,
+        subscription: Kind,
+        user_id: int,
+    ) -> Dict[str, Any]:
+        """Load and build the complete developer notification snapshot."""
+        follow = (
+            db.query(SubscriptionFollow)
+            .filter(
+                SubscriptionFollow.subscription_id == subscription.id,
+                SubscriptionFollow.follower_user_id == user_id,
+            )
+            .first()
+        )
+        return self._build_developer_settings_snapshot(
+            subscription=subscription, follow=follow
+        )
 
     def _get_subscription_for_owner(
         self,
@@ -1128,6 +1292,7 @@ class SubscriptionNotificationService:
         previous_payload: Optional[str] = None
         previous_index: Optional[str] = None
         subscription: Optional[Kind] = None
+        settings_snapshot: Optional[Dict[str, Any]] = None
         try:
             self._lock_binding_user(db, user_id=user_id)
             if subscription_id is not None:
@@ -1172,6 +1337,11 @@ class SubscriptionNotificationService:
             redis_client.setex(key, BINDING_PENDING_TTL_SECONDS, json.dumps(payload))
             redis_client.setex(index_key, BINDING_PENDING_TTL_SECONDS, key)
             if subscription_id is not None:
+                settings_snapshot = self._get_developer_settings_snapshot(
+                    db,
+                    subscription=subscription,
+                    user_id=user_id,
+                )
                 db.commit()
             logger.info(
                 "[SubscriptionNotification] Started binding session: key=%s, index_key=%s, ttl=%ss, session_id=%s, bind_private=%s, bind_group=%s, subscription_id=%s",
@@ -1215,10 +1385,8 @@ class SubscriptionNotificationService:
         }
         if subscription_id is not None:
             result["subscription_id"] = subscription_id
-        if subscription is not None:
-            result["channel_binding_revision"] = _get_channel_binding_revision(
-                subscription.json or {}
-            )
+        if settings_snapshot is not None:
+            result.update(settings_snapshot)
         return result
 
     def cancel_developer_binding_session(
@@ -1236,7 +1404,7 @@ class SubscriptionNotificationService:
         index_key = self._get_binding_pending_index_key(user_id=user_id)
         expected_session_id: Optional[str] = None
         applied = True
-        binding_revision: Optional[int] = None
+        settings_snapshot: Optional[Dict[str, Any]] = None
 
         self._lock_binding_user(db, user_id=user_id)
 
@@ -1343,8 +1511,14 @@ class SubscriptionNotificationService:
                     channel_id=channel_id,
                     clear_group_binding=should_clear_group,
                     clear_binding_session=applied,
+                    commit=False,
                 )
-            binding_revision = _get_channel_binding_revision(subscription.json or {})
+            settings_snapshot = self._get_developer_settings_snapshot(
+                db,
+                subscription=subscription,
+                user_id=user_id,
+            )
+            db.commit()
 
         deleted = 0
         if subscription_id is not None and applied and expected_session_id is not None:
@@ -1385,8 +1559,8 @@ class SubscriptionNotificationService:
         }
         if subscription_id is not None:
             result["subscription_id"] = subscription_id
-        if binding_revision is not None:
-            result["channel_binding_revision"] = binding_revision
+        if settings_snapshot is not None:
+            result.update(settings_snapshot)
         return result
 
     def handle_dingtalk_binding_from_message(
@@ -1563,6 +1737,7 @@ class SubscriptionNotificationService:
                 )
                 return {"matched": True, "completed": False}
 
+            settings_snapshot: Optional[Dict[str, Any]] = None
             if subscription is not None:
                 if not bind_group:
                     binding_map = (
@@ -1581,6 +1756,11 @@ class SubscriptionNotificationService:
                             clear_binding_session=True,
                             commit=False,
                         )
+                settings_snapshot = self._get_developer_settings_snapshot(
+                    db,
+                    subscription=subscription,
+                    user_id=user_id,
+                )
                 db.commit()
 
             if confirmed_group_name is not None:
@@ -1595,6 +1775,26 @@ class SubscriptionNotificationService:
                         else None
                     ),
                     session_id=session_id,
+                    notification_level=(
+                        settings_snapshot["notification_level"]
+                        if settings_snapshot is not None
+                        else None
+                    ),
+                    notification_channel_ids=(
+                        settings_snapshot["notification_channel_ids"]
+                        if settings_snapshot is not None
+                        else None
+                    ),
+                    channel_binding_configs=(
+                        settings_snapshot["channel_binding_configs"]
+                        if settings_snapshot is not None
+                        else None
+                    ),
+                    channel_binding_revision=(
+                        settings_snapshot["channel_binding_revision"]
+                        if settings_snapshot is not None
+                        else None
+                    ),
                 )
                 logger.info(
                     "[SubscriptionNotification] Emitted group info event: user_id=%s, channel_id=%s, group_conversation_id=%s",
@@ -1662,10 +1862,8 @@ class SubscriptionNotificationService:
             pending_subscription_id = pending.get("subscription_id")
             if pending_subscription_id is not None:
                 payload["subscription_id"] = int(pending_subscription_id)
-            if subscription is not None:
-                payload["channel_binding_revision"] = _get_channel_binding_revision(
-                    subscription.json or {}
-                )
+            if settings_snapshot is not None:
+                payload.update(settings_snapshot)
             emit_subscription_binding_update(user_id=user_id, payload=payload)
             logger.info(
                 "[SubscriptionNotification] Emitted binding update event: user_id=%s, payload=%s",

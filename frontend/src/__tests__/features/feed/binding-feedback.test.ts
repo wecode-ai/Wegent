@@ -6,8 +6,12 @@ import {
   getChannelBindingConflictSnapshot,
   bindingEventDisposition,
   bindingScopeForChannel,
+  isCurrentBindingOperation,
   isSubscriptionEventForForm,
+  mergeBindingNotificationSettingsSnapshot,
+  selectLatestNotificationSettingsSnapshot,
   shouldApplyBindingCancellation,
+  shouldBlockDeveloperSettingsSave,
   shouldShowPrivateBindingSuccessToast,
   waitForPendingBindingOperations,
 } from '@/features/feed/components/subscription-form/binding-feedback'
@@ -86,16 +90,30 @@ describe('binding event generation routing', () => {
     expect(shouldApplyBindingCancellation(operationToken, operationToken, true)).toBe(true)
     expect(shouldApplyBindingCancellation(replacementToken, operationToken, true)).toBe(false)
     expect(shouldApplyBindingCancellation(operationToken, operationToken, false)).toBe(false)
+    expect(shouldApplyBindingCancellation(operationToken, operationToken, false, true, true)).toBe(
+      false
+    )
   })
 
-  test('allows an explicit group unbind after the pending session was cleared', () => {
+  test('ignores a stale operation response before adopting its snapshot', () => {
+    const currentToken = Symbol('current')
+    const staleToken = Symbol('stale')
+
+    expect(isCurrentBindingOperation(currentToken, currentToken)).toBe(true)
+    expect(isCurrentBindingOperation(currentToken, staleToken)).toBe(false)
+    expect(isCurrentBindingOperation(undefined, staleToken)).toBe(false)
+  })
+
+  test('allows local cleanup for a new unsaved subscription', () => {
     const operationToken = Symbol('operation')
     const replacementToken = Symbol('replacement')
 
-    expect(shouldApplyBindingCancellation(operationToken, operationToken, false, true)).toBe(true)
-    expect(shouldApplyBindingCancellation(replacementToken, operationToken, false, true)).toBe(
-      false
+    expect(shouldApplyBindingCancellation(operationToken, operationToken, false, true, false)).toBe(
+      true
     )
+    expect(
+      shouldApplyBindingCancellation(replacementToken, operationToken, true, true, false)
+    ).toBe(false)
   })
 })
 
@@ -136,6 +154,8 @@ describe('getChannelBindingConflictSnapshot', () => {
   test('extracts the latest binding state from a 409 conflict', () => {
     const detail = {
       message: 'Notification binding settings changed',
+      notification_level: 'default',
+      notification_channel_ids: [410, 420],
       channel_binding_revision: 7,
       channel_binding_configs: [
         {
@@ -151,6 +171,8 @@ describe('getChannelBindingConflictSnapshot', () => {
     expect(
       getChannelBindingConflictSnapshot(new ApiError('conflict', 409, undefined, detail))
     ).toEqual({
+      notification_level: 'default',
+      notification_channel_ids: [410, 420],
       channel_binding_configs: detail.channel_binding_configs,
       channel_binding_revision: 7,
     })
@@ -158,5 +180,181 @@ describe('getChannelBindingConflictSnapshot', () => {
 
   test('ignores non-conflict errors', () => {
     expect(getChannelBindingConflictSnapshot(new ApiError('failed', 500))).toBeNull()
+  })
+})
+
+describe('atomic notification settings snapshots', () => {
+  const baseline = {
+    notification_level: 'notify' as const,
+    notification_channel_ids: [410],
+    channel_binding_configs: [{ channel_id: 410, bind_private: true, bind_group: false }],
+    channel_binding_revision: 4,
+  }
+
+  test('applies level, channels, configs, and revision as one snapshot', () => {
+    const incoming = {
+      notification_level: 'default' as const,
+      notification_channel_ids: [410, 420],
+      channel_binding_configs: [
+        { channel_id: 410, bind_private: true, bind_group: true, group_name: 'Group A' },
+        { channel_id: 420, bind_private: false, bind_group: true, group_name: 'Group Y' },
+      ],
+      channel_binding_revision: 5,
+    }
+
+    expect(selectLatestNotificationSettingsSnapshot(4, incoming)).toEqual(incoming)
+    expect(
+      selectLatestNotificationSettingsSnapshot(4, {
+        ...incoming,
+        notification_channel_ids: undefined,
+      })
+    ).toBeNull()
+  })
+
+  test('ignores an older revision instead of partially replacing the full snapshot', () => {
+    expect(selectLatestNotificationSettingsSnapshot(7, baseline)).toBeNull()
+  })
+
+  test('adopts Y after A gets a 409 so its retry cannot restore the old channel list', () => {
+    const serverAfterB = {
+      ...baseline,
+      notification_channel_ids: [410, 420],
+      channel_binding_revision: 5,
+    }
+    const conflict = getChannelBindingConflictSnapshot(
+      new ApiError('conflict', 409, undefined, serverAfterB)
+    )
+    const adopted = selectLatestNotificationSettingsSnapshot(4, conflict ?? {})
+    const retry = selectLatestNotificationSettingsSnapshot(5, adopted ?? {})
+
+    expect(adopted?.notification_channel_ids).toEqual([410, 420])
+    expect(retry?.notification_channel_ids).toEqual([410, 420])
+    expect(retry?.channel_binding_revision).toBe(5)
+  })
+
+  test('binding events adopt incoming values when local settings are unchanged', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      notification_level: 'default',
+      notification_channel_ids: [410, 430],
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline,
+      local: { notification_level: 'notify', notification_channel_ids: [410] },
+      incoming: incoming!,
+    })
+
+    expect(merged).toEqual({ status: 'applied', snapshot: incoming })
+  })
+
+  test('binding events preserve local edits when the incoming field is unchanged', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      notification_level: 'notify',
+      notification_channel_ids: [410, 430],
+      channel_binding_configs: baseline.channel_binding_configs,
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline,
+      local: { notification_level: 'silent', notification_channel_ids: [410] },
+      incoming: incoming!,
+    })
+
+    expect(merged).toEqual({
+      status: 'applied',
+      snapshot: {
+        notification_level: 'silent',
+        notification_channel_ids: [410, 430],
+        channel_binding_configs: baseline.channel_binding_configs,
+        channel_binding_revision: 5,
+      },
+    })
+  })
+
+  test('binding events accept matching concurrent changes', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      notification_level: 'default',
+      notification_channel_ids: [410, 420],
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline,
+      local: { notification_level: 'default', notification_channel_ids: [420, 410] },
+      incoming: incoming!,
+    })
+
+    expect(merged).toEqual({ status: 'applied', snapshot: incoming })
+  })
+
+  test('binding events reject conflicting changes to the same level', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      notification_level: 'default',
+      channel_binding_revision: 5,
+    })
+
+    expect(
+      mergeBindingNotificationSettingsSnapshot({
+        baseline,
+        local: { notification_level: 'silent', notification_channel_ids: [410] },
+        incoming: incoming!,
+      })
+    ).toEqual({ status: 'conflict' })
+  })
+
+  test('binding events reject conflicting changes to the same channel set', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      notification_channel_ids: [410, 430],
+      channel_binding_revision: 5,
+    })
+
+    expect(
+      mergeBindingNotificationSettingsSnapshot({
+        baseline,
+        local: { notification_level: 'notify', notification_channel_ids: [410, 420] },
+        incoming: incoming!,
+      })
+    ).toEqual({ status: 'conflict' })
+  })
+
+  test('adopts a rejected stale-session snapshot without clearing its latest group', () => {
+    const operationToken = Symbol('operation')
+
+    expect(
+      selectLatestNotificationSettingsSnapshot(4, {
+        ...baseline,
+        channel_binding_revision: 5,
+      })
+    ).not.toBeNull()
+    expect(shouldApplyBindingCancellation(operationToken, operationToken, false, true, true)).toBe(
+      false
+    )
+  })
+
+  test('blocks an existing form save when notification settings failed to load', () => {
+    expect(
+      shouldBlockDeveloperSettingsSave({
+        notificationSettingsRequired: true,
+        hasPersistedSubscription: true,
+        snapshotLoaded: false,
+      })
+    ).toBe(true)
+    expect(
+      shouldBlockDeveloperSettingsSave({
+        notificationSettingsRequired: true,
+        hasPersistedSubscription: false,
+        snapshotLoaded: true,
+      })
+    ).toBe(false)
+    expect(
+      shouldBlockDeveloperSettingsSave({
+        notificationSettingsRequired: false,
+        hasPersistedSubscription: true,
+        snapshotLoaded: false,
+      })
+    ).toBe(false)
   })
 })

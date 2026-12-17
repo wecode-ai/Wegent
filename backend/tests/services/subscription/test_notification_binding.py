@@ -10,13 +10,25 @@ import json
 from fnmatch import fnmatch
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import event
 
+from app.api.endpoints.adapter.subscription_follows import (
+    update_follow_settings as update_follow_settings_endpoint,
+)
 from app.models.kind import Kind
+from app.models.subscription_follow import (
+    FollowType,
+    InvitationStatus,
+    SubscriptionFollow,
+)
+from app.models.user import User
 from app.schemas.subscription import (
     DeveloperBindingSessionResponse,
     NotificationChannelBindingConfig,
     NotificationLevel,
+    SubscriptionFollowConfig,
+    UpdateFollowSettingsRequest,
 )
 from app.services.subscription.notification_service import (
     NotificationBindingConflictError,
@@ -126,6 +138,9 @@ def _persist_channel_binding(
     group_name: str | None,
     channel_id: int = 123,
 ) -> None:
+    current = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=subscription_id, user_id=user_id
+    )
     subscription_notification_service.update_developer_settings(
         test_db,
         subscription_id=subscription_id,
@@ -141,6 +156,7 @@ def _persist_channel_binding(
                 "group_name": group_name,
             }
         ],
+        expected_channel_binding_revision=current.channel_binding_revision,
     )
 
 
@@ -374,13 +390,42 @@ def test_group_message_persists_new_group_and_emits_subscription_id(
         emit_binding_mock.call_args.kwargs["payload"]["session_id"]
         == started["session_id"]
     )
-    emit_group_info_mock.assert_called_once_with(
-        user_id=test_user.id,
-        channel_id=123,
-        group_name="Test Group",
-        group_conversation_id="new-group-id",
-        subscription_id=1002,
-        session_id=started["session_id"],
+    binding_payload = emit_binding_mock.call_args.kwargs["payload"]
+    group_info_payload = emit_group_info_mock.call_args.kwargs
+    emit_group_info_mock.assert_called_once()
+    assert group_info_payload["user_id"] == test_user.id
+    assert group_info_payload["channel_id"] == 123
+    assert group_info_payload["group_name"] == "Test Group"
+    assert group_info_payload["group_conversation_id"] == "new-group-id"
+    assert group_info_payload["subscription_id"] == 1002
+    assert group_info_payload["session_id"] == started["session_id"]
+    assert binding_payload["channel_binding_revision"] > 0
+    assert binding_payload["notification_level"] == NotificationLevel.NOTIFY.value
+    assert binding_payload["notification_channel_ids"] == [123]
+    assert binding_payload["channel_binding_configs"] == [
+        {
+            "channel_id": 123,
+            "bind_private": True,
+            "bind_group": True,
+            "group_conversation_id": "new-group-id",
+            "group_name": "Test Group",
+        }
+    ]
+    assert (
+        group_info_payload["channel_binding_revision"]
+        == binding_payload["channel_binding_revision"]
+    )
+    assert (
+        group_info_payload["channel_binding_configs"]
+        == binding_payload["channel_binding_configs"]
+    )
+    assert (
+        group_info_payload["notification_level"]
+        == binding_payload["notification_level"]
+    )
+    assert (
+        group_info_payload["notification_channel_ids"]
+        == binding_payload["notification_channel_ids"]
     )
     binding = _get_persisted_binding(test_db, subscription_id=1002)
     assert binding["bind_private"] is True
@@ -400,6 +445,18 @@ def test_group_info_websocket_payload_includes_subscription_id(mocker):
         group_conversation_id="new-group-id",
         subscription_id=1002,
         session_id="attempt-1",
+        notification_level=NotificationLevel.NOTIFY.value,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "new-group-id",
+                "group_name": "Test Group",
+            }
+        ],
+        channel_binding_revision=7,
     )
 
     assert len(fake_redis.published) == 1
@@ -413,6 +470,18 @@ def test_group_info_websocket_payload_includes_subscription_id(mocker):
         "group_conversation_id": "new-group-id",
         "subscription_id": 1002,
         "session_id": "attempt-1",
+        "notification_level": NotificationLevel.NOTIFY.value,
+        "notification_channel_ids": [123],
+        "channel_binding_configs": [
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "new-group-id",
+                "group_name": "Test Group",
+            }
+        ],
+        "channel_binding_revision": 7,
     }
 
 
@@ -703,6 +772,7 @@ def test_stale_binding_snapshot_cannot_restore_old_group(test_db, test_user):
                 "group_name": "Old Group",
             }
         ],
+        expected_channel_binding_revision=0,
     )
     current = subscription_notification_service.update_developer_settings(
         test_db,
@@ -745,6 +815,606 @@ def test_stale_binding_snapshot_cannot_restore_old_group(test_db, test_user):
     binding = _get_persisted_binding(test_db, subscription_id=subscription_id)
     assert binding["group_conversation_id"] == "new-group"
     assert binding["group_name"] == "New Group"
+
+
+def test_update_rejects_unversioned_overwrite_of_existing_bindings(test_db, test_user):
+    subscription_id = 1030
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    persisted = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "bound-group",
+                "group_name": "Bound Group",
+            }
+        ],
+        expected_channel_binding_revision=0,
+    )
+
+    with pytest.raises(NotificationBindingConflictError) as exc_info:
+        subscription_notification_service.update_developer_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.NOTIFY,
+            notification_channel_ids=[123],
+            channel_binding_configs=[],
+        )
+
+    assert exc_info.value.current_revision == persisted.channel_binding_revision
+    assert exc_info.value.notification_level == persisted.notification_level.value
+    assert exc_info.value.notification_channel_ids == [123]
+    assert exc_info.value.channel_binding_configs == [
+        item.model_dump() for item in persisted.channel_binding_configs
+    ]
+    binding = _get_persisted_binding(test_db, subscription_id=subscription_id)
+    assert binding["group_conversation_id"] == "bound-group"
+
+
+def test_update_rejects_missing_revision_for_fresh_subscription(test_db, test_user):
+    subscription_id = 1031
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+
+    with pytest.raises(NotificationBindingConflictError) as exc_info:
+        subscription_notification_service.update_developer_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.NOTIFY,
+            notification_channel_ids=[123],
+            channel_binding_configs=[
+                {
+                    "channel_id": 123,
+                    "bind_private": True,
+                    "bind_group": False,
+                }
+            ],
+        )
+
+    assert exc_info.value.current_revision == 0
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": False,
+            }
+        ],
+        expected_channel_binding_revision=0,
+    )
+
+    assert updated.channel_binding_revision == 1
+    assert updated.channel_binding_configs[0].channel_id == 123
+
+
+def test_stale_channel_selection_conflict_returns_complete_latest_snapshot(
+    test_db, test_user
+):
+    subscription_id = 1032
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    page_a = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": False,
+            }
+        ],
+        expected_channel_binding_revision=0,
+    )
+    page_b = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123, 456],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": False,
+            },
+            {
+                "channel_id": 456,
+                "bind_private": True,
+                "bind_group": False,
+            },
+        ],
+        expected_channel_binding_revision=page_a.channel_binding_revision,
+    )
+
+    with pytest.raises(NotificationBindingConflictError) as exc_info:
+        subscription_notification_service.update_developer_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.NOTIFY,
+            notification_channel_ids=[123],
+            channel_binding_configs=[
+                {
+                    "channel_id": 123,
+                    "bind_private": True,
+                    "bind_group": False,
+                }
+            ],
+            expected_channel_binding_revision=page_a.channel_binding_revision,
+        )
+
+    conflict = exc_info.value
+    assert conflict.current_revision == page_b.channel_binding_revision
+    assert conflict.notification_level == NotificationLevel.NOTIFY.value
+    assert conflict.notification_channel_ids == [123, 456]
+    assert {item["channel_id"] for item in conflict.channel_binding_configs} == {
+        123,
+        456,
+    }
+
+    retried = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=conflict.notification_channel_ids,
+        channel_binding_configs=conflict.channel_binding_configs,
+        expected_channel_binding_revision=conflict.current_revision,
+    )
+    assert retried.notification_channel_ids == [123, 456]
+    assert {item.channel_id for item in retried.channel_binding_configs} == {123, 456}
+
+
+def test_update_without_binding_configs_still_requires_revision(test_db, test_user):
+    subscription_id = 1033
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    initial = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        expected_channel_binding_revision=0,
+    )
+
+    with pytest.raises(NotificationBindingConflictError):
+        subscription_notification_service.update_developer_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.DEFAULT,
+            notification_channel_ids=[456],
+        )
+
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.DEFAULT,
+        notification_channel_ids=[456],
+        expected_channel_binding_revision=initial.channel_binding_revision,
+    )
+    assert updated.notification_channel_ids == [456]
+    assert updated.channel_binding_revision == initial.channel_binding_revision + 1
+
+
+def test_owner_follow_settings_use_shared_revision_and_return_latest_snapshot(
+    test_db, test_user
+):
+    subscription_id = 1034
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "owner-group",
+                "group_name": "Owner Group",
+            }
+        ],
+        expected_channel_binding_revision=0,
+    )
+    page_a = subscription_notification_service.get_follow_settings(
+        test_db, subscription_id=subscription_id, user_id=test_user.id
+    )
+    updated = subscription_notification_service.update_follow_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123, 456],
+        expected_notification_settings_revision=page_a.notification_settings_revision,
+    )
+    assert updated.notification_settings_revision == (
+        page_a.notification_settings_revision + 1
+    )
+
+    with pytest.raises(NotificationBindingConflictError) as exc_info:
+        subscription_notification_service.update_follow_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.DEFAULT,
+            notification_channel_ids=[123],
+            expected_notification_settings_revision=(
+                page_a.notification_settings_revision
+            ),
+        )
+    conflict = exc_info.value
+    assert conflict.current_revision == updated.notification_settings_revision
+    assert conflict.notification_level == NotificationLevel.NOTIFY.value
+    assert conflict.notification_channel_ids == [123, 456]
+    assert conflict.channel_binding_configs[0]["group_conversation_id"] == (
+        "owner-group"
+    )
+
+    retried = subscription_notification_service.update_follow_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.DEFAULT,
+        notification_channel_ids=conflict.notification_channel_ids,
+        expected_notification_settings_revision=conflict.current_revision,
+    )
+    assert retried.notification_settings_revision == conflict.current_revision + 1
+    binding = _get_persisted_binding(test_db, subscription_id=subscription_id)
+    assert binding["group_conversation_id"] == "owner-group"
+
+
+def test_non_owner_follow_settings_have_independent_revisions(test_db, test_user):
+    subscription_id = 1035
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    followers = []
+    for name in ("follower-one", "follower-two"):
+        follower = User(
+            user_name=name,
+            email=f"{name}@example.com",
+            password_hash="synthetic-test-hash",
+            is_active=True,
+        )
+        test_db.add(follower)
+        test_db.flush()
+        test_db.add(
+            SubscriptionFollow(
+                subscription_id=subscription_id,
+                follower_user_id=follower.id,
+                follow_type=FollowType.DIRECT.value,
+                invitation_status=InvitationStatus.ACCEPTED.value,
+                config=SubscriptionFollowConfig().model_dump_json(),
+            )
+        )
+        followers.append(follower)
+    test_db.commit()
+
+    first = subscription_notification_service.update_follow_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=followers[0].id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        expected_notification_settings_revision=0,
+    )
+    second_for_first = subscription_notification_service.update_follow_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=followers[0].id,
+        notification_level=NotificationLevel.DEFAULT,
+        notification_channel_ids=[456],
+        expected_notification_settings_revision=first.notification_settings_revision,
+    )
+    second_follower = subscription_notification_service.update_follow_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=followers[1].id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[789],
+        expected_notification_settings_revision=0,
+    )
+
+    assert first.notification_settings_revision == 1
+    assert second_for_first.notification_settings_revision == 2
+    assert second_follower.notification_settings_revision == 1
+    assert (
+        subscription_notification_service.get_follow_settings(
+            test_db, subscription_id=subscription_id, user_id=followers[0].id
+        ).notification_settings_revision
+        == 2
+    )
+    assert subscription_notification_service.get_follow_settings(
+        test_db, subscription_id=subscription_id, user_id=followers[1].id
+    ).notification_channel_ids == [789]
+
+
+def test_follow_settings_update_requires_expected_revision(test_db, test_user):
+    subscription_id = 1036
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    test_db.add(
+        SubscriptionFollow(
+            subscription_id=subscription_id,
+            follower_user_id=test_user.id,
+            follow_type=FollowType.DIRECT.value,
+            invitation_status=InvitationStatus.ACCEPTED.value,
+            config=SubscriptionFollowConfig().model_dump_json(),
+        )
+    )
+    test_db.commit()
+
+    with pytest.raises(NotificationBindingConflictError) as exc_info:
+        subscription_notification_service.update_follow_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.NOTIFY,
+            notification_channel_ids=[123],
+        )
+    assert exc_info.value.current_revision == 0
+
+
+def test_follow_settings_409_exposes_both_revision_keys(test_db, test_user, mocker):
+    conflict = NotificationBindingConflictError(
+        current_notification_level=NotificationLevel.NOTIFY.value,
+        current_notification_channel_ids=[123, 456],
+        current_revision=7,
+        channel_binding_configs=[],
+    )
+    mocker.patch.object(
+        subscription_notification_service,
+        "update_follow_settings",
+        side_effect=conflict,
+    )
+    request = UpdateFollowSettingsRequest(
+        notification_level=NotificationLevel.DEFAULT,
+        notification_channel_ids=[123],
+        expected_notification_settings_revision=6,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        update_follow_settings_endpoint(
+            subscription_id=1037,
+            request=request,
+            db=test_db,
+            current_user=test_user,
+        )
+
+    assert exc_info.value.status_code == 409
+    detail = exc_info.value.detail
+    assert detail["notification_settings_revision"] == 7
+    assert detail["channel_binding_revision"] == 7
+    assert detail["notification_channel_ids"] == [123, 456]
+
+
+def test_non_owner_follow_update_locks_follow_row_and_rejects_stale_revision(
+    test_db, test_user
+):
+    subscription_id = 1038
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    follower = User(
+        user_name="locked-follower",
+        email="locked-follower@example.com",
+        password_hash="synthetic-test-hash",
+        is_active=True,
+    )
+    test_db.add(follower)
+    test_db.flush()
+    test_db.add(
+        SubscriptionFollow(
+            subscription_id=subscription_id,
+            follower_user_id=follower.id,
+            follow_type=FollowType.DIRECT.value,
+            invitation_status=InvitationStatus.ACCEPTED.value,
+            config=SubscriptionFollowConfig().model_dump_json(),
+        )
+    )
+    test_db.commit()
+
+    follow_locks: list[bool] = []
+    subscription_accesses: list[tuple[bool, bool]] = []
+
+    def capture_follow_lock(orm_execute_state):
+        statement = orm_execute_state.statement
+        if not getattr(statement, "is_select", False):
+            return
+        compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        if (
+            any(
+                description.get("entity") is Kind
+                for description in statement.column_descriptions
+            )
+            and f"kinds.id = {subscription_id}" in compiled
+            and "kinds.kind = 'Subscription'" in compiled
+        ):
+            subscription_accesses.append(
+                (
+                    statement._for_update_arg is not None,
+                    "kinds.json" in compiled,
+                )
+            )
+        if any(
+            description.get("entity") is SubscriptionFollow
+            for description in statement.column_descriptions
+        ):
+            follow_locks.append(statement._for_update_arg is not None)
+
+    event.listen(test_db, "do_orm_execute", capture_follow_lock)
+    try:
+        first = subscription_notification_service.update_follow_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=follower.id,
+            notification_level=NotificationLevel.NOTIFY,
+            notification_channel_ids=[123],
+            expected_notification_settings_revision=0,
+        )
+        with pytest.raises(NotificationBindingConflictError):
+            subscription_notification_service.update_follow_settings(
+                test_db,
+                subscription_id=subscription_id,
+                user_id=follower.id,
+                notification_level=NotificationLevel.DEFAULT,
+                notification_channel_ids=[456],
+                expected_notification_settings_revision=0,
+            )
+        retried = subscription_notification_service.update_follow_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=follower.id,
+            notification_level=NotificationLevel.DEFAULT,
+            notification_channel_ids=[456],
+            expected_notification_settings_revision=(
+                first.notification_settings_revision
+            ),
+        )
+    finally:
+        event.remove(test_db, "do_orm_execute", capture_follow_lock)
+
+    assert any(follow_locks)
+    assert subscription_accesses
+    assert all(access == (False, False) for access in subscription_accesses)
+    assert first.notification_settings_revision == 1
+    assert retried.notification_settings_revision == 2
+
+
+def test_owner_follow_update_uses_one_locked_subscription_query(test_db, test_user):
+    subscription_id = 1039
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    initial = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        expected_channel_binding_revision=0,
+    )
+    subscription_queries: list[tuple[bool, bool]] = []
+
+    def capture_subscription_query(orm_execute_state):
+        statement = orm_execute_state.statement
+        if not getattr(statement, "is_select", False):
+            return
+        if not any(
+            description.get("entity") is Kind
+            for description in statement.column_descriptions
+        ):
+            return
+        compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        if (
+            f"kinds.id = {subscription_id}" in compiled
+            and "kinds.kind = 'Subscription'" in compiled
+        ):
+            subscription_queries.append(
+                (
+                    statement._for_update_arg is not None,
+                    "kinds.json" in compiled,
+                )
+            )
+
+    event.listen(test_db, "do_orm_execute", capture_subscription_query)
+    try:
+        subscription_notification_service.update_follow_settings(
+            test_db,
+            subscription_id=subscription_id,
+            user_id=test_user.id,
+            notification_level=NotificationLevel.DEFAULT,
+            notification_channel_ids=[456],
+            expected_notification_settings_revision=(initial.channel_binding_revision),
+        )
+    finally:
+        event.remove(test_db, "do_orm_execute", capture_subscription_query)
+
+    assert subscription_queries == [(False, False), (True, True)]
+
+
+def test_non_owner_follow_get_does_not_read_subscription_json(test_db, test_user):
+    subscription_id = 1040
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    follower = User(
+        user_name="narrow-get-follower",
+        email="narrow-get-follower@example.com",
+        password_hash="synthetic-test-hash",
+        is_active=True,
+    )
+    test_db.add(follower)
+    test_db.flush()
+    test_db.add(
+        SubscriptionFollow(
+            subscription_id=subscription_id,
+            follower_user_id=follower.id,
+            follow_type=FollowType.DIRECT.value,
+            invitation_status=InvitationStatus.ACCEPTED.value,
+            config=SubscriptionFollowConfig().model_dump_json(),
+        )
+    )
+    test_db.commit()
+    subscription_accesses: list[tuple[bool, bool]] = []
+
+    def capture_subscription_access(orm_execute_state):
+        statement = orm_execute_state.statement
+        if not getattr(statement, "is_select", False):
+            return
+        if not any(
+            description.get("entity") is Kind
+            for description in statement.column_descriptions
+        ):
+            return
+        compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        if (
+            f"kinds.id = {subscription_id}" in compiled
+            and "kinds.kind = 'Subscription'" in compiled
+        ):
+            subscription_accesses.append(
+                (statement._for_update_arg is not None, "kinds.json" in compiled)
+            )
+
+    event.listen(test_db, "do_orm_execute", capture_subscription_access)
+    try:
+        settings = subscription_notification_service.get_follow_settings(
+            test_db, subscription_id=subscription_id, user_id=follower.id
+        )
+    finally:
+        event.remove(test_db, "do_orm_execute", capture_subscription_access)
+
+    assert settings.notification_settings_revision == 0
+    assert subscription_accesses == [(False, False)]
 
 
 def test_group_message_from_another_channel_does_not_touch_pending_session(
@@ -1118,6 +1788,13 @@ def test_stale_explicit_cancel_does_not_clear_confirmed_group(
     binding = _get_persisted_binding(test_db, subscription_id=1022)
     assert binding["bind_group"] is True
     assert binding["group_conversation_id"] == "confirmed-group"
+    latest = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=1022, user_id=test_user.id
+    )
+    assert cancelled["channel_binding_revision"] == latest.channel_binding_revision
+    assert cancelled["channel_binding_configs"] == [
+        item.model_dump() for item in latest.channel_binding_configs
+    ]
 
 
 def test_cancel_clears_expired_orphan_generation(test_db, test_user, mocker):
@@ -1174,6 +1851,9 @@ def test_developer_settings_save_preserves_pending_session_generation(
     session_id = _get_persisted_binding(test_db, subscription_id=1015)[
         "binding_session_id"
     ]
+    current_revision = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=1015, user_id=test_user.id
+    ).channel_binding_revision
 
     subscription_notification_service.update_developer_settings(
         test_db,
@@ -1190,6 +1870,7 @@ def test_developer_settings_save_preserves_pending_session_generation(
                 "group_name": None,
             }
         ],
+        expected_channel_binding_revision=current_revision,
     )
 
     binding = _get_persisted_binding(test_db, subscription_id=1015)
@@ -1224,6 +1905,7 @@ def test_update_developer_settings_preserves_group_name(test_db, test_user):
                 "group_name": "测试机器人",
             }
         ],
+        expected_channel_binding_revision=0,
     )
 
     assert [item.model_dump() for item in updated.channel_binding_configs] == [
@@ -1288,6 +1970,7 @@ def test_update_developer_settings_drops_legacy_group_mentions(test_db, test_use
                 ],
             }
         ],
+        expected_channel_binding_revision=0,
     )
 
     config = updated.channel_binding_configs[0].model_dump()
@@ -1322,7 +2005,11 @@ def test_update_developer_settings_disables_group_without_mentions(test_db, test
                 "group_mention_user_ids": ["user-1"],
             }
         ],
+        expected_channel_binding_revision=0,
     )
+    current_revision = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=subscription.id, user_id=test_user.id
+    ).channel_binding_revision
 
     updated = subscription_notification_service.update_developer_settings(
         test_db,
@@ -1339,6 +2026,7 @@ def test_update_developer_settings_disables_group_without_mentions(test_db, test
                 "group_mention_user_ids": ["stale-user"],
             }
         ],
+        expected_channel_binding_revision=current_revision,
     )
 
     assert updated.channel_binding_configs[0].bind_group is False
@@ -1374,7 +2062,11 @@ def test_update_developer_settings_accepts_omitted_group_fields(test_db, test_us
                 "group_mention_user_ids": ["user-1"],
             }
         ],
+        expected_channel_binding_revision=0,
     )
+    current_revision = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=subscription.id, user_id=test_user.id
+    ).channel_binding_revision
 
     updated = subscription_notification_service.update_developer_settings(
         test_db,
@@ -1391,6 +2083,7 @@ def test_update_developer_settings_accepts_omitted_group_fields(test_db, test_us
                 group_name="测试机器人",
             )
         ],
+        expected_channel_binding_revision=current_revision,
     )
 
     config = updated.channel_binding_configs[0].model_dump()
@@ -1418,7 +2111,11 @@ def test_update_developer_settings_changes_group_without_mentions(test_db, test_
                 "group_mention_user_ids": ["user-1"],
             }
         ],
+        expected_channel_binding_revision=0,
     )
+    current_revision = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=subscription.id, user_id=test_user.id
+    ).channel_binding_revision
 
     updated = subscription_notification_service.update_developer_settings(
         test_db,
@@ -1434,6 +2131,7 @@ def test_update_developer_settings_changes_group_without_mentions(test_db, test_
                 group_conversation_id="conversation-456",
             )
         ],
+        expected_channel_binding_revision=current_revision,
     )
 
     config = updated.channel_binding_configs[0].model_dump()
@@ -1463,6 +2161,7 @@ def test_binding_session_responses_include_current_revision(test_db, test_user, 
                 "group_name": "Initial Group",
             }
         ],
+        expected_channel_binding_revision=0,
     )
 
     started = subscription_notification_service.start_developer_binding_session(
@@ -1479,6 +2178,17 @@ def test_binding_session_responses_include_current_revision(test_db, test_user, 
     assert started_response["channel_binding_revision"] == (
         initial.channel_binding_revision + 1
     )
+    assert started_response["notification_level"] == NotificationLevel.NOTIFY.value
+    assert started_response["notification_channel_ids"] == [123]
+    assert started_response["channel_binding_configs"] == [
+        {
+            "channel_id": 123,
+            "bind_private": True,
+            "bind_group": False,
+            "group_conversation_id": None,
+            "group_name": None,
+        }
+    ]
 
     cancelled = subscription_notification_service.cancel_developer_binding_session(
         test_db,
@@ -1493,12 +2203,18 @@ def test_binding_session_responses_include_current_revision(test_db, test_user, 
     assert cancelled_response["channel_binding_revision"] == (
         started_response["channel_binding_revision"] + 1
     )
-    assert (
-        subscription_notification_service.get_developer_settings(
-            test_db, subscription_id=1026, user_id=test_user.id
-        ).channel_binding_revision
-        == cancelled_response["channel_binding_revision"]
+    latest = subscription_notification_service.get_developer_settings(
+        test_db, subscription_id=1026, user_id=test_user.id
     )
+    assert (
+        cancelled_response["channel_binding_revision"]
+        == latest.channel_binding_revision
+    )
+    assert cancelled_response["notification_level"] == latest.notification_level.value
+    assert cancelled_response["notification_channel_ids"] == [123]
+    assert cancelled_response["channel_binding_configs"] == [
+        item.model_dump() for item in latest.channel_binding_configs
+    ]
 
 
 def test_binding_revision_update_locks_subscription_row(test_db, test_user):
@@ -1533,6 +2249,7 @@ def test_binding_revision_update_locks_subscription_row(test_db, test_user):
                     "bind_group": False,
                 }
             ],
+            expected_channel_binding_revision=0,
         )
     finally:
         event.remove(test_db, "do_orm_execute", capture_subscription_select)

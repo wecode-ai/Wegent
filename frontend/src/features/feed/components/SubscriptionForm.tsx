@@ -69,7 +69,13 @@ import {
   bindingScopeForChannel,
   getChannelBindingConflictSnapshot,
   isSubscriptionEventForForm,
+  isCurrentBindingOperation,
+  mergeBindingNotificationSettingsSnapshot,
+  selectLatestNotificationSettingsSnapshot,
   shouldApplyBindingCancellation,
+  shouldBlockDeveloperSettingsSave,
+  type NotificationSettingsSnapshot,
+  type NotificationSettingsSnapshotInput,
   waitForPendingBindingOperations,
 } from './subscription-form/binding-feedback'
 
@@ -362,8 +368,11 @@ export function SubscriptionForm({
   const [submitting, setSubmitting] = useState(false)
 
   // Developer notification settings state
-  const [devNotificationLevel, setDevNotificationLevel] = useState<NotificationLevel>('notify')
-  const [devNotificationChannels, setDevNotificationChannels] = useState<number[]>([])
+  const [devNotificationLevel, setDevNotificationLevelState] = useState<NotificationLevel>('notify')
+  const [devNotificationChannels, setDevNotificationChannelsState] = useState<number[]>([])
+  const notificationLevelRef = useRef<NotificationLevel>('notify')
+  const notificationChannelsRef = useRef<number[]>([])
+  const developerSettingsBaselineRef = useRef<NotificationSettingsSnapshot | null>(null)
   const [devAvailableChannels, setDevAvailableChannels] = useState<NotificationChannelInfo[]>([])
   const [channelBindingConfigs, setChannelBindingConfigsState] = useState<
     NotificationChannelBindingConfig[]
@@ -373,6 +382,7 @@ export function SubscriptionForm({
     new Map()
   )
   const channelBindingRevisionRef = useRef<number | undefined>(undefined)
+  const developerSettingsSnapshotLoadedRef = useRef(false)
   const pendingBindingOperationsRef = useRef<Set<Promise<unknown>>>(new Set())
   const bindingSessionScopesRef = useRef<Map<number, number | null>>(new Map())
   const bindingSessionTokensRef = useRef<Map<number, symbol>>(new Map())
@@ -388,6 +398,17 @@ export function SubscriptionForm({
 
   // Notification webhooks state
   const [notificationWebhooks, setNotificationWebhooks] = useState<NotificationWebhook[]>([])
+
+  const setDevNotificationLevel = useCallback((value: NotificationLevel) => {
+    notificationLevelRef.current = value
+    setDevNotificationLevelState(value)
+  }, [])
+
+  const setDevNotificationChannels = useCallback((update: SetStateAction<number[]>) => {
+    const next = typeof update === 'function' ? update(notificationChannelsRef.current) : update
+    notificationChannelsRef.current = next
+    setDevNotificationChannelsState(next)
+  }, [])
 
   const setChannelBindingConfigs = useCallback(
     (update: SetStateAction<NotificationChannelBindingConfig[]>) => {
@@ -441,37 +462,101 @@ export function SubscriptionForm({
     []
   )
 
+  const applyAuthoritativeNotificationSettingsSnapshot = useCallback(
+    (incoming: NotificationSettingsSnapshotInput): boolean => {
+      const snapshot = selectLatestNotificationSettingsSnapshot(
+        channelBindingRevisionRef.current,
+        incoming
+      )
+      if (!snapshot) return false
+
+      setDevNotificationLevel(snapshot.notification_level)
+      setDevNotificationChannels(snapshot.notification_channel_ids)
+      setChannelBindingConfigs(snapshot.channel_binding_configs)
+      developerSettingsBaselineRef.current = snapshot
+      channelBindingRevisionRef.current = snapshot.channel_binding_revision
+      developerSettingsSnapshotLoadedRef.current = true
+      return true
+    },
+    [setChannelBindingConfigs, setDevNotificationChannels, setDevNotificationLevel]
+  )
+
+  const applyBindingNotificationSettingsSnapshot = useCallback(
+    (incoming: NotificationSettingsSnapshotInput): 'applied' | 'conflict' | 'stale' | 'missing' => {
+      const completeSnapshot =
+        Boolean(incoming.notification_level) &&
+        Array.isArray(incoming.notification_channel_ids) &&
+        Array.isArray(incoming.channel_binding_configs) &&
+        incoming.channel_binding_revision !== undefined
+      const snapshot = selectLatestNotificationSettingsSnapshot(
+        channelBindingRevisionRef.current,
+        incoming
+      )
+      if (!snapshot) return completeSnapshot ? 'stale' : 'missing'
+
+      const merged = mergeBindingNotificationSettingsSnapshot({
+        baseline: developerSettingsBaselineRef.current,
+        local: {
+          notification_level: notificationLevelRef.current,
+          notification_channel_ids: notificationChannelsRef.current,
+        },
+        incoming: snapshot,
+      })
+      if (merged.status === 'conflict') return 'conflict'
+
+      setDevNotificationLevel(merged.snapshot.notification_level)
+      setDevNotificationChannels(merged.snapshot.notification_channel_ids)
+      setChannelBindingConfigs(merged.snapshot.channel_binding_configs)
+      developerSettingsBaselineRef.current = snapshot
+      channelBindingRevisionRef.current = merged.snapshot.channel_binding_revision
+      developerSettingsSnapshotLoadedRef.current = true
+      return 'applied'
+    },
+    [setChannelBindingConfigs, setDevNotificationChannels, setDevNotificationLevel]
+  )
+
   const applyGroupConfirmation = useCallback(
     (payload: SubscriptionGroupInfoPayload) => {
-      if (payload.channel_binding_revision !== undefined) {
-        channelBindingRevisionRef.current = payload.channel_binding_revision
-      }
-      updateChannelBinding(payload.channel_id, current => {
-        if (!current) {
+      const snapshotResult = applyBindingNotificationSettingsSnapshot({
+        notification_level: payload.notification_level,
+        notification_channel_ids: payload.notification_channel_ids,
+        channel_binding_configs: payload.channel_binding_configs,
+        channel_binding_revision: payload.channel_binding_revision,
+      })
+      if (snapshotResult === 'missing') {
+        updateChannelBinding(payload.channel_id, current => {
+          if (!current) {
+            return {
+              channel_id: payload.channel_id,
+              bind_private: true,
+              bind_group: true,
+              group_conversation_id: payload.group_conversation_id,
+              group_name: payload.group_name,
+            }
+          }
+          if (current.group_conversation_id === payload.group_conversation_id) {
+            return current
+          }
           return {
-            channel_id: payload.channel_id,
-            bind_private: true,
-            bind_group: true,
+            ...current,
             group_conversation_id: payload.group_conversation_id,
             group_name: payload.group_name,
           }
-        }
-        if (current.group_conversation_id === payload.group_conversation_id) {
-          return current
-        }
-        return {
-          ...current,
-          group_conversation_id: payload.group_conversation_id,
-          group_name: payload.group_name,
-        }
-      })
+        })
+      }
       setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
     },
-    [updateChannelBinding]
+    [applyBindingNotificationSettingsSnapshot, updateChannelBinding]
   )
 
   const applyBindingUpdate = useCallback(
     (payload: SubscriptionBindingUpdatePayload) => {
+      applyBindingNotificationSettingsSnapshot({
+        notification_level: payload.notification_level,
+        notification_channel_ids: payload.notification_channel_ids,
+        channel_binding_configs: payload.channel_binding_configs,
+        channel_binding_revision: payload.channel_binding_revision,
+      })
       setDevAvailableChannels(prev =>
         prev.map(channel =>
           channel.id === payload.channel_id && payload.private_bound
@@ -486,11 +571,8 @@ export function SubscriptionForm({
           toast.success(t('notification_settings.binding_success'))
         }
       }
-      if (payload.channel_binding_revision !== undefined) {
-        channelBindingRevisionRef.current = payload.channel_binding_revision
-      }
     },
-    [clearBindingAttemptRefs, t]
+    [applyBindingNotificationSettingsSnapshot, clearBindingAttemptRefs, t]
   )
 
   // Load developer notification settings
@@ -499,20 +581,23 @@ export function SubscriptionForm({
       if (isRental) return
 
       setDevSettingsLoading(true)
+      developerSettingsSnapshotLoadedRef.current = false
       try {
         if (isEditing && subscription) {
-          const response = await subscriptionApis.getDeveloperNotificationSettings(subscription.id)
-          const loadedBindings = response.channel_binding_configs || []
-          setDevNotificationLevel(response.notification_level)
-          setDevNotificationChannels(response.notification_channel_ids || [])
-          setDevAvailableChannels(response.available_channels || [])
-          setChannelBindingConfigs(loadedBindings)
-          channelBindingRevisionRef.current = response.channel_binding_revision
-        } else {
-          setDevNotificationLevel('notify')
-          setDevNotificationChannels([])
-          setChannelBindingConfigs([])
           channelBindingRevisionRef.current = undefined
+          developerSettingsBaselineRef.current = null
+          const response = await subscriptionApis.getDeveloperNotificationSettings(subscription.id)
+          setDevAvailableChannels(response.available_channels || [])
+          applyAuthoritativeNotificationSettingsSnapshot(response)
+        } else {
+          channelBindingRevisionRef.current = undefined
+          developerSettingsBaselineRef.current = null
+          applyAuthoritativeNotificationSettingsSnapshot({
+            notification_level: 'notify',
+            notification_channel_ids: [],
+            channel_binding_configs: [],
+            channel_binding_revision: 0,
+          })
           try {
             // Use the new API to get available channels without requiring a subscription
             const availableChannels = await userApis.getAvailableChannels()
@@ -533,7 +618,14 @@ export function SubscriptionForm({
     if (open) {
       loadDeveloperSettings()
     }
-  }, [isEditing, setChannelBindingConfigs, subscription, isRental, open])
+  }, [
+    applyAuthoritativeNotificationSettingsSnapshot,
+    isEditing,
+    setChannelBindingConfigs,
+    subscription,
+    isRental,
+    open,
+  ])
 
   const selectableTeams = useMemo(
     () => filterSubscriptionTeamsByExecutionTarget(teams, executionTarget),
@@ -923,6 +1015,16 @@ export function SubscriptionForm({
 
       const marketWhitelistUserIds = Array.from(new Set(marketWhitelistUsers.map(user => user.id)))
       const subscriptionToUpdate = subscription ?? createdSubscriptionRef.current
+      if (
+        shouldBlockDeveloperSettingsSave({
+          notificationSettingsRequired: !isRental,
+          hasPersistedSubscription: Boolean(subscriptionToUpdate),
+          snapshotLoaded: developerSettingsSnapshotLoadedRef.current,
+        })
+      ) {
+        toast.error(t('save_failed'))
+        return
+      }
       const currentChannelBindingConfigs = channelBindingConfigsRef.current
 
       if (subscriptionToUpdate) {
@@ -977,13 +1079,13 @@ export function SubscriptionForm({
           const savedSettings = await subscriptionApis.updateDeveloperNotificationSettings(
             subscriptionToUpdate.id,
             {
-              notification_level: devNotificationLevel,
-              notification_channel_ids: devNotificationChannels,
+              notification_level: notificationLevelRef.current,
+              notification_channel_ids: notificationChannelsRef.current,
               channel_binding_configs: currentChannelBindingConfigs,
               expected_channel_binding_revision: expectedChannelBindingRevision,
             }
           )
-          channelBindingRevisionRef.current = savedSettings.channel_binding_revision
+          applyAuthoritativeNotificationSettingsSnapshot(savedSettings)
         }
 
         toast.success(isEditing ? t('update_success') : t('create_success'))
@@ -1031,12 +1133,13 @@ export function SubscriptionForm({
         const createdSettings = await subscriptionApis.updateDeveloperNotificationSettings(
           createdSubscription.id,
           {
-            notification_level: devNotificationLevel,
-            notification_channel_ids: devNotificationChannels,
+            notification_level: notificationLevelRef.current,
+            notification_channel_ids: notificationChannelsRef.current,
             channel_binding_configs: currentChannelBindingConfigs,
+            expected_channel_binding_revision: 0,
           }
         )
-        channelBindingRevisionRef.current = createdSettings.channel_binding_revision
+        applyAuthoritativeNotificationSettingsSnapshot(createdSettings)
 
         toast.success(t('create_success'))
       }
@@ -1045,12 +1148,7 @@ export function SubscriptionForm({
     } catch (error: unknown) {
       console.error('Failed to save subscription:', error)
       const conflict = getChannelBindingConflictSnapshot(error)
-      if (conflict?.channel_binding_configs) {
-        setChannelBindingConfigs(conflict.channel_binding_configs)
-      }
-      if (conflict?.channel_binding_revision !== undefined) {
-        channelBindingRevisionRef.current = conflict.channel_binding_revision
-      }
+      if (conflict) applyAuthoritativeNotificationSettingsSnapshot(conflict)
       toast.error(t('save_failed'))
     } finally {
       setSubmitting(false)
@@ -1085,12 +1183,10 @@ export function SubscriptionForm({
     onOpenChange,
     t,
     selectableTeams,
-    devNotificationLevel,
-    devNotificationChannels,
     expirationType,
     expirationDate,
     durationDays,
-    setChannelBindingConfigs,
+    applyAuthoritativeNotificationSettingsSnapshot,
   ])
 
   const startBindingSession = useCallback(
@@ -1114,14 +1210,19 @@ export function SubscriptionForm({
               bind_group: bindGroup,
             }
           )
-          if (bindingSessionTokensRef.current.get(channelId) !== sessionToken) {
+          if (
+            !isCurrentBindingOperation(bindingSessionTokensRef.current.get(channelId), sessionToken)
+          ) {
             return
           }
+          applyBindingNotificationSettingsSnapshot({
+            notification_level: response.notification_level,
+            notification_channel_ids: response.notification_channel_ids,
+            channel_binding_configs: response.channel_binding_configs,
+            channel_binding_revision: response.channel_binding_revision,
+          })
           if (response.session_id) {
             bindingSessionIdsRef.current.set(channelId, response.session_id)
-          }
-          if (response.channel_binding_revision !== undefined) {
-            channelBindingRevisionRef.current = response.channel_binding_revision
           }
 
           const bufferedGroup = response.session_id
@@ -1174,6 +1275,7 @@ export function SubscriptionForm({
     },
     [
       activeSubscriptionId,
+      applyBindingNotificationSettingsSnapshot,
       applyBindingUpdate,
       applyGroupConfirmation,
       clearBindingAttemptRefs,
@@ -1194,17 +1296,25 @@ export function SubscriptionForm({
             clear_group_binding: clearGroupBinding,
           }
         )
+        if (
+          !isCurrentBindingOperation(bindingSessionTokensRef.current.get(channelId), sessionToken)
+        ) {
+          return false
+        }
+        applyBindingNotificationSettingsSnapshot({
+          notification_level: response.notification_level,
+          notification_channel_ids: response.notification_channel_ids,
+          channel_binding_configs: response.channel_binding_configs,
+          channel_binding_revision: response.channel_binding_revision,
+        })
         const stillCurrent = shouldApplyBindingCancellation(
           bindingSessionTokensRef.current.get(channelId),
           sessionToken,
           response.applied,
-          clearGroupBinding
+          clearGroupBinding,
+          Boolean(activeSubscriptionId)
         )
         if (!stillCurrent) return false
-
-        if (response.channel_binding_revision !== undefined) {
-          channelBindingRevisionRef.current = response.channel_binding_revision
-        }
 
         if (clearGroupBinding) {
           updateChannelBinding(channelId, current =>
@@ -1229,7 +1339,13 @@ export function SubscriptionForm({
       const tracked = trackBindingOperation(operation)
       return tracked
     },
-    [activeSubscriptionId, clearBindingAttemptRefs, trackBindingOperation, updateChannelBinding]
+    [
+      activeSubscriptionId,
+      applyBindingNotificationSettingsSnapshot,
+      clearBindingAttemptRefs,
+      trackBindingOperation,
+      updateChannelBinding,
+    ]
   )
 
   // Listen for group info received event from WebSocket

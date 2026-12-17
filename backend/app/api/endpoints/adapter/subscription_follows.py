@@ -181,6 +181,23 @@ def update_follow_settings(
             user_id=current_user.id,
             notification_level=request.notification_level,
             notification_channel_ids=request.notification_channel_ids,
+            expected_notification_settings_revision=(
+                request.expected_notification_settings_revision
+            ),
+        )
+    except NotificationBindingConflictError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(e),
+                "notification_level": e.notification_level,
+                "notification_channel_ids": e.notification_channel_ids,
+                "notification_settings_revision": e.current_revision,
+                "channel_binding_revision": e.current_revision,
+                "channel_binding_configs": e.channel_binding_configs,
+            },
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -249,6 +266,8 @@ def update_developer_notification_settings(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "message": str(e),
+                "notification_level": e.notification_level,
+                "notification_channel_ids": e.notification_channel_ids,
                 "channel_binding_revision": e.current_revision,
                 "channel_binding_configs": e.channel_binding_configs,
             },

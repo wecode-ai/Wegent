@@ -1,4 +1,4 @@
-"""Drive the real subscription binding paths for browser notification E2E."""
+"""Drive real subscription binding paths for browser notification E2E."""
 
 import json
 import os
@@ -32,23 +32,68 @@ def owned_subscription(db: Any, data: dict[str, Any]) -> tuple[Any, Any]:
     return owner, subscription
 
 
-def binding_snapshot(subscription: Any, channel_id: int) -> dict[str, Any]:
+def binding_configs(subscription: Any) -> list[dict[str, Any]]:
     internal = (subscription.json or {}).get("_internal", {})
-    binding = deepcopy(
-        internal.get("notification_channel_bindings", {}).get(str(channel_id), {})
+    bindings = internal.get("notification_channel_bindings", {})
+    return [
+        {
+            "channel_id": int(channel_id),
+            "bind_private": bool(binding.get("bind_private", False)),
+            "bind_group": bool(binding.get("bind_group", False)),
+            "group_conversation_id": binding.get("group_conversation_id"),
+            "group_name": binding.get("group_name"),
+        }
+        for channel_id, binding in sorted(
+            bindings.items(), key=lambda item: int(item[0])
+        )
+    ]
+
+
+def binding_snapshot(
+    db: Any, subscription: Any, channel_id: int | None = None
+) -> dict[str, Any]:
+    from app.models.subscription_follow import SubscriptionFollow
+
+    follow = (
+        db.query(SubscriptionFollow)
+        .filter_by(
+            subscription_id=subscription.id,
+            follower_user_id=subscription.user_id,
+        )
+        .one_or_none()
     )
-    return {
+    follow_config = json.loads(follow.config or "{}") if follow else {}
+    internal = (subscription.json or {}).get("_internal", {})
+    bindings = internal.get("notification_channel_bindings", {})
+    result: dict[str, Any] = {
         "subscription_id": subscription.id,
-        "channel_id": channel_id,
+        "notification_level": follow_config.get("notification_level", "notify"),
+        "notification_channel_ids": follow_config.get("notification_channel_ids", []),
         "channel_binding_revision": internal.get(
             "notification_channel_binding_revision", 0
         ),
-        "bind_private": bool(binding.get("bind_private", False)),
-        "bind_group": bool(binding.get("bind_group", False)),
-        "group_conversation_id": binding.get("group_conversation_id"),
-        "group_name": binding.get("group_name"),
-        "binding_session_id": binding.get("binding_session_id"),
+        "channel_binding_configs": binding_configs(subscription),
+        "channel_bindings": [
+            {
+                "channel_id": int(key),
+                **deepcopy(value),
+            }
+            for key, value in sorted(bindings.items(), key=lambda item: int(item[0]))
+        ],
     }
+    if channel_id is not None:
+        binding = deepcopy(bindings.get(str(channel_id), {}))
+        result.update(
+            {
+                "channel_id": channel_id,
+                "bind_private": bool(binding.get("bind_private", False)),
+                "bind_group": bool(binding.get("bind_group", False)),
+                "group_conversation_id": binding.get("group_conversation_id"),
+                "group_name": binding.get("group_name"),
+                "binding_session_id": binding.get("binding_session_id"),
+            }
+        )
+    return result
 
 
 def prepare(data: dict[str, Any]) -> dict[str, Any]:
@@ -62,39 +107,48 @@ def prepare(data: dict[str, Any]) -> dict[str, Any]:
 
     with SessionLocal() as db:
         owner, subscription = owned_subscription(db, data)
-        name = f"{owner.user_name}-dingtalk"
-        channel = (
-            db.query(Kind)
-            .filter_by(user_id=0, kind="Messager", name=name, namespace="default")
-            .one_or_none()
-        )
-        if channel is None:
-            channel = Kind(
-                user_id=0,
-                kind="Messager",
-                name=name,
-                namespace="default",
-                is_active=True,
-                json={
-                    "kind": "Messager",
-                    "metadata": {"name": name, "namespace": "default"},
-                    "spec": {
-                        "channelType": "dingtalk",
-                        "isEnabled": True,
-                        "config": {},
-                    },
-                },
+        channel_count = int(data.get("channel_count", 1))
+        if channel_count < 1 or channel_count > 2:
+            raise ValueError("Expected one or two notification channels")
+        channels = []
+        for index in range(channel_count):
+            suffix = "" if channel_count == 1 else f"-{index + 1}"
+            name = f"{owner.user_name}-dingtalk{suffix}"
+            channel = (
+                db.query(Kind)
+                .filter_by(user_id=0, kind="Messager", name=name, namespace="default")
+                .one_or_none()
             )
-            db.add(channel)
-            db.flush()
+            if channel is None:
+                channel = Kind(
+                    user_id=0,
+                    kind="Messager",
+                    name=name,
+                    namespace="default",
+                    is_active=True,
+                    json={
+                        "kind": "Messager",
+                        "metadata": {"name": name, "namespace": "default"},
+                        "spec": {
+                            "channelType": "dingtalk",
+                            "isEnabled": True,
+                            "config": {},
+                        },
+                    },
+                )
+                db.add(channel)
+                db.flush()
+            channels.append(channel)
 
         preferences = json.loads(owner.preferences or "{}")
-        preferences.setdefault("im_channels", {})[str(channel.id)] = {
-            "channel_type": "dingtalk",
-            "sender_id": str(owner.id),
-            "sender_staff_id": str(owner.id),
-            "last_conversation_id": f"private-{owner.id}",
-        }
+        im_channels = preferences.setdefault("im_channels", {})
+        for channel in channels:
+            im_channels[str(channel.id)] = {
+                "channel_type": "dingtalk",
+                "sender_id": str(owner.id),
+                "sender_staff_id": str(owner.id),
+                "last_conversation_id": f"private-{owner.id}-{channel.id}",
+            }
         owner.preferences = json.dumps(preferences)
 
         follow = (
@@ -113,23 +167,35 @@ def prepare(data: dict[str, Any]) -> dict[str, Any]:
             )
             db.add(follow)
         follow.config = json.dumps(
-            {"notification_level": "notify", "notification_channel_ids": [channel.id]}
+            {
+                "notification_level": "notify",
+                "notification_channel_ids": [channels[0].id],
+            }
         )
 
         subscription_json = deepcopy(subscription.json or {})
         internal = subscription_json.setdefault("_internal", {})
-        internal["notification_channel_bindings"] = {
-            str(channel.id): {
+        bindings = {}
+        for index, channel in enumerate(channels):
+            bindings[str(channel.id)] = {
                 "bind_private": True,
                 "bind_group": True,
-                "group_conversation_id": f"old-group-{owner.user_name}",
-                "group_name": "Old E2E Group",
+                "group_conversation_id": (
+                    f"old-group-{owner.user_name}"
+                    if channel_count == 1
+                    else f"old-group-{index + 1}-{owner.user_name}"
+                ),
+                "group_name": (
+                    "Old E2E Group" if index == 0 else f"Old E2E Group {index + 1}"
+                ),
             }
-        }
+        internal["notification_channel_bindings"] = bindings
         internal["notification_channel_binding_revision"] = 10
         subscription.json = subscription_json
         db.commit()
-        return binding_snapshot(subscription, channel.id)
+        result = binding_snapshot(db, subscription, channels[0].id)
+        result["channel_ids"] = [channel.id for channel in channels]
+        return result
 
 
 def start(data: dict[str, Any]) -> dict[str, Any]:
@@ -145,12 +211,12 @@ def start(data: dict[str, Any]) -> dict[str, Any]:
             subscription_id=subscription.id,
             user_id=owner.id,
             channel_id=data["channel_id"],
-            bind_private=True,
-            bind_group=True,
+            bind_private=data.get("bind_private", True),
+            bind_group=data.get("bind_group", True),
         )
         return {
             "started": started,
-            "snapshot": binding_snapshot(subscription, data["channel_id"]),
+            "snapshot": binding_snapshot(db, subscription, data["channel_id"]),
         }
 
 
@@ -176,7 +242,7 @@ def confirm(data: dict[str, Any]) -> dict[str, Any]:
         )
         return {
             "completed": completed,
-            "snapshot": binding_snapshot(subscription, data["channel_id"]),
+            "snapshot": binding_snapshot(db, subscription, data["channel_id"]),
         }
 
 
@@ -194,8 +260,7 @@ def emit_stale(data: dict[str, Any]) -> dict[str, Any]:
             subscription_id=subscription.id,
             session_id=data["session_id"],
         )
-        db.expire_all()
-        return binding_snapshot(subscription, data["channel_id"])
+        return binding_snapshot(db, subscription, data["channel_id"])
 
 
 def snapshot(data: dict[str, Any]) -> dict[str, Any]:
@@ -203,7 +268,7 @@ def snapshot(data: dict[str, Any]) -> dict[str, Any]:
 
     with SessionLocal() as db:
         _, subscription = owned_subscription(db, data)
-        return binding_snapshot(subscription, data["channel_id"])
+        return binding_snapshot(db, subscription, data.get("channel_id"))
 
 
 def cleanup(data: dict[str, Any]) -> dict[str, Any]:
@@ -216,11 +281,11 @@ def cleanup(data: dict[str, Any]) -> dict[str, Any]:
     with SessionLocal() as db:
         owner, _ = owned_subscription(db, data)
         user_id = owner.id
+        channel_ids = data.get("channel_ids") or [data["channel_id"]]
         db.query(Kind).filter(
-            Kind.id == data["channel_id"],
+            Kind.id.in_(channel_ids),
             Kind.user_id == 0,
             Kind.kind == "Messager",
-            Kind.name == f"{owner.user_name}-dingtalk",
         ).delete(synchronize_session=False)
         db.commit()
 
@@ -229,7 +294,7 @@ def cleanup(data: dict[str, Any]) -> dict[str, Any]:
             f"subscription:binding:pending:{user_id}",
             f"subscription:binding:pending:index:{user_id}",
         )
-    return {"removed_channel_id": data["channel_id"]}
+    return {"removed_channel_ids": channel_ids}
 
 
 def main() -> None:
