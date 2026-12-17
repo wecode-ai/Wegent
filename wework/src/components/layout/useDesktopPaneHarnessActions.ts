@@ -442,6 +442,7 @@ export function useDesktopPaneHarnessActions({
         : null,
     })
   }
+  const workspaceSupportsHarness = preferLocalWorkspaceTerminal && canPrepareHarnessWorktree
   const startAdditionalHarnessSession = useCallback(
     async (
       harnessId: LocalHarnessId,
@@ -458,9 +459,7 @@ export function useDesktopPaneHarnessActions({
       if (
         !preference ||
         !installed ||
-        !centralHarnessCwd ||
-        !preferLocalWorkspaceTerminal ||
-        !canPrepareHarnessWorktree ||
+        !workspaceSupportsHarness ||
         (model && !services?.localHarnessModelApi)
       ) {
         setCentralHarnessError(
@@ -505,15 +504,13 @@ export function useDesktopPaneHarnessActions({
     },
     [
       activeLocalHarnessSession,
-      canPrepareHarnessWorktree,
       captureScope,
-      centralHarnessCwd,
       centralHarnessStarting,
       currentProject,
       enabledLocalHarnesses,
       launchHarnessSession,
       localHarnesses,
-      preferLocalWorkspaceTerminal,
+      workspaceSupportsHarness,
       resolvePrimaryHarnessCwd,
       services,
       setAdditionalHarnessError,
@@ -524,12 +521,6 @@ export function useDesktopPaneHarnessActions({
       t,
     ]
   )
-  const canStartHarness = Boolean(
-    !centralHarnessStarting &&
-    centralHarnessCwd &&
-    preferLocalWorkspaceTerminal &&
-    canPrepareHarnessWorktree
-  )
   const harnessSessionPickerOptions = useMemo(() => {
     if (!pickerOpen) return []
     return enabledLocalHarnesses.map(preference => {
@@ -537,7 +528,8 @@ export function useDesktopPaneHarnessActions({
       return {
         id: preference.id,
         disabled:
-          !canStartHarness ||
+          centralHarnessStarting ||
+          !workspaceSupportsHarness ||
           !localHarnesses.some(harness => harness.id === preference.id && harness.installed),
         models,
         selectedModel: getSelectedHarnessModel(preference, models),
@@ -545,7 +537,8 @@ export function useDesktopPaneHarnessActions({
     })
   }, [
     pickerOpen,
-    canStartHarness,
+    centralHarnessStarting,
+    workspaceSupportsHarness,
     enabledLocalHarnesses,
     getHarnessModelOptions,
     getSelectedHarnessModel,
@@ -554,19 +547,25 @@ export function useDesktopPaneHarnessActions({
   ])
   const createHarnessWorkspaceActions = useCallback(
     (target: 'main' | 'right'): WorkspaceAddMenuItem[] =>
-      enabledLocalHarnesses.length > 0
+      workspaceSupportsHarness && enabledLocalHarnesses.length > 0
         ? [
             {
               id: 'harness',
               testId: 'workspace-add-harness-option',
               icon: Bot,
               label: t('workbench.harness_session_picker_title', '新建编码会话'),
-              disabled: !canStartHarness,
+              disabled: centralHarnessStarting,
               onSelect: () => setHarnessSessionPickerTarget(target),
             },
           ]
         : [],
-    [enabledLocalHarnesses.length, canStartHarness, setHarnessSessionPickerTarget, t]
+    [
+      enabledLocalHarnesses.length,
+      workspaceSupportsHarness,
+      centralHarnessStarting,
+      setHarnessSessionPickerTarget,
+      t,
+    ]
   )
   const rightHarnessWorkspaceActions = useMemo(
     () => createHarnessWorkspaceActions('right'),
