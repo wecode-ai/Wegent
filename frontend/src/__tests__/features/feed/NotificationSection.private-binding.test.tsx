@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 
@@ -444,5 +444,90 @@ describe('NotificationSection private binding dialog', () => {
     expect(configs[0]).toMatchObject({ bind_group: false })
     expect(configs[0].group_conversation_id).toBeUndefined()
     expect(configs[0]).not.toHaveProperty('group_mention_user_ids')
+  })
+
+  test('preserves a new confirmation that arrives while rebind start is pending', async () => {
+    const user = userEvent.setup()
+    let resolveStart: (() => void) | undefined
+    const onStartBinding = jest.fn(
+      () =>
+        new Promise<void>(resolve => {
+          resolveStart = resolve
+        })
+    )
+
+    function RebindRaceHarness() {
+      const [devNotificationLevel, setDevNotificationLevel] = useState<NotificationLevel>('notify')
+      const [devNotificationChannels, setDevNotificationChannels] = useState<number[]>([410])
+      const [notificationWebhooks, setNotificationWebhooks] = useState<NotificationWebhook[]>([])
+      const [channelBindingConfigs, setChannelBindingConfigs] = useState<
+        NotificationChannelBindingConfig[]
+      >([
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'old-group',
+          group_name: 'Old Group',
+        },
+      ])
+
+      return (
+        <>
+          <NotificationSection
+            devNotificationLevel={devNotificationLevel}
+            setDevNotificationLevel={setDevNotificationLevel}
+            devNotificationChannels={devNotificationChannels}
+            setDevNotificationChannels={setDevNotificationChannels}
+            devAvailableChannels={[
+              { id: 410, name: '钉钉', channel_type: 'dingtalk', is_bound: true },
+            ]}
+            devSettingsLoading={false}
+            notificationWebhooks={notificationWebhooks}
+            setNotificationWebhooks={setNotificationWebhooks}
+            channelBindingConfigs={channelBindingConfigs}
+            setChannelBindingConfigs={setChannelBindingConfigs}
+            onStartBinding={onStartBinding}
+            onCancelBinding={jest.fn().mockResolvedValue(undefined)}
+            bindingWaitingState={{}}
+          />
+          <button
+            type="button"
+            onClick={() =>
+              setChannelBindingConfigs(current =>
+                current.map(config =>
+                  config.channel_id === 410
+                    ? {
+                        ...config,
+                        group_conversation_id: 'new-group',
+                        group_name: 'New Group',
+                      }
+                    : config
+                )
+              )
+            }
+          >
+            confirm-new-group
+          </button>
+          <output data-testid="race-binding-configs">
+            {JSON.stringify(channelBindingConfigs)}
+          </output>
+        </>
+      )
+    }
+
+    render(<RebindRaceHarness />)
+    await user.click(screen.getByRole('button', { name: '重新绑定' }))
+    await waitFor(() => expect(onStartBinding).toHaveBeenCalled())
+
+    await user.click(screen.getByRole('button', { name: 'confirm-new-group' }))
+    await act(async () => resolveStart?.())
+
+    expect(screen.getByText('已绑定至：New Group')).toBeInTheDocument()
+    const configs = JSON.parse(screen.getByTestId('race-binding-configs').textContent || '[]')
+    expect(configs[0]).toMatchObject({
+      group_conversation_id: 'new-group',
+      group_name: 'New Group',
+    })
   })
 })

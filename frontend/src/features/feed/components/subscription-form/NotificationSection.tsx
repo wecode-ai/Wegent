@@ -236,12 +236,19 @@ export function NotificationSection({
     })
   }
 
-  const clearGroupBinding = (channelId: number) => {
+  const clearGroupBinding = (
+    channelId: number,
+    expectedGroupConversationId?: string,
+    onlyIfMatches = false
+  ) => {
     setChannelBindingConfigs((prev: NotificationChannelBindingConfig[]) => {
       const existing = prev.find(
         (cfg: NotificationChannelBindingConfig) => cfg.channel_id === channelId
       )
       if (!existing) {
+        return prev
+      }
+      if (onlyIfMatches && existing.group_conversation_id !== expectedGroupConversationId) {
         return prev
       }
 
@@ -297,6 +304,7 @@ export function NotificationSection({
 
   const handleRebind = async (channelId: number) => {
     const config = getBindingConfig(channelId)
+    const previousGroupConversationId = config.group_conversation_id
     const started = await startBindingSession(
       channelId,
       config.bind_private,
@@ -304,7 +312,7 @@ export function NotificationSection({
       () => undefined
     )
     if (started) {
-      clearGroupBinding(channelId)
+      clearGroupBinding(channelId, previousGroupConversationId, true)
     }
   }
 

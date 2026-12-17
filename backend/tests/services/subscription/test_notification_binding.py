@@ -119,6 +119,10 @@ def _get_persisted_binding(
     ]
 
 
+def _pending_key(user_id: int, channel_id: int = 123) -> str:
+    return f"subscription:binding:pending:{user_id}:{channel_id}"
+
+
 def test_cancel_binding_session_preserves_group_by_default(test_db, test_user, mocker):
     fake_redis = _FakeRedis()
     mocker.patch(
@@ -407,6 +411,258 @@ def test_group_message_can_also_complete_private_binding(test_db, test_user, moc
     assert channel_binding is not None
     assert channel_binding.sender_id == "ding-user-2"
     assert channel_binding.sender_staff_id == "staff-2"
+
+
+def test_group_message_from_another_channel_does_not_touch_pending_session(
+    test_db, test_user, mocker
+):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+    emit_group_info_mock = mocker.patch(
+        "app.services.subscription.notification_service.emit_subscription_group_info"
+    )
+    update_private_mock = mocker.patch.object(
+        subscription_notification_service, "update_user_im_binding"
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1012)
+    subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=1012,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=True,
+        bind_group=True,
+    )
+    pending_key = _pending_key(test_user.id)
+    pending_before = fake_redis.get(pending_key)
+
+    result = subscription_notification_service.handle_dingtalk_binding_from_message(
+        test_db,
+        user_id=test_user.id,
+        channel_id=456,
+        conversation_type="group",
+        conversation_id="wrong-channel-group",
+        sender_id="ding-user",
+        sender_staff_id="staff",
+    )
+
+    assert result == {"matched": False, "completed": False}
+    assert fake_redis.get(pending_key) == pending_before
+    assert (
+        fake_redis.get(f"subscription:binding:pending:index:{test_user.id}")
+        == pending_key
+    )
+    update_private_mock.assert_not_called()
+    emit_group_info_mock.assert_not_called()
+
+
+def test_replaced_binding_session_cannot_persist_or_delete_new_session(
+    test_db, test_user, mocker
+):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+    emit_group_info_mock = mocker.patch(
+        "app.services.subscription.notification_service.emit_subscription_group_info"
+    )
+    mocker.patch(
+        "app.services.subscription.notification_service.emit_subscription_binding_update"
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1013)
+    subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=1013,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+
+    original_get_owner = subscription_notification_service._get_subscription_for_owner
+    replaced = False
+
+    def replace_before_handler_lock(*args, **kwargs):
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            subscription_notification_service.start_developer_binding_session(
+                test_db,
+                subscription_id=1013,
+                user_id=test_user.id,
+                channel_id=123,
+                bind_private=False,
+                bind_group=True,
+            )
+        return original_get_owner(*args, **kwargs)
+
+    mocker.patch.object(
+        subscription_notification_service,
+        "_get_subscription_for_owner",
+        side_effect=replace_before_handler_lock,
+    )
+    pending_key = _pending_key(test_user.id)
+    result = subscription_notification_service.handle_dingtalk_binding_from_message(
+        test_db,
+        user_id=test_user.id,
+        channel_id=123,
+        conversation_type="group",
+        conversation_id="stale-group",
+        sender_id="ding-user",
+        sender_staff_id="staff",
+        group_name="Stale Group",
+    )
+
+    assert result["superseded"] is True
+    replacement_after = json.loads(fake_redis.get(pending_key))
+    binding = _get_persisted_binding(test_db, subscription_id=1013)
+    assert replacement_after["session_id"] == binding["binding_session_id"]
+    assert binding["bind_group"] is False
+    assert binding["group_conversation_id"] is None
+    emit_group_info_mock.assert_not_called()
+
+
+def test_cancel_cannot_overwrite_replacement_session(test_db, test_user, mocker):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1014)
+    subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=1014,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+
+    original_get_owner = subscription_notification_service._get_subscription_for_owner
+    replaced = False
+
+    def replace_before_cancel_lock(*args, **kwargs):
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            subscription_notification_service.start_developer_binding_session(
+                test_db,
+                subscription_id=1014,
+                user_id=test_user.id,
+                channel_id=123,
+                bind_private=False,
+                bind_group=True,
+            )
+        return original_get_owner(*args, **kwargs)
+
+    mocker.patch.object(
+        subscription_notification_service,
+        "_get_subscription_for_owner",
+        side_effect=replace_before_cancel_lock,
+    )
+    pending_key = _pending_key(test_user.id)
+    subscription_notification_service.cancel_developer_binding_session(
+        test_db,
+        subscription_id=1014,
+        user_id=test_user.id,
+        channel_id=123,
+        clear_group_binding=True,
+    )
+
+    replacement_after = json.loads(fake_redis.get(pending_key))
+    binding = _get_persisted_binding(test_db, subscription_id=1014)
+    assert binding["bind_group"] is False
+    assert binding["binding_session_id"] == replacement_after["session_id"]
+
+
+def test_cancel_clears_expired_orphan_generation(test_db, test_user, mocker):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1016)
+    subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=1016,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+    fake_redis.delete(_pending_key(test_user.id))
+    fake_redis.delete(f"subscription:binding:pending:index:{test_user.id}")
+
+    subscription_notification_service.cancel_developer_binding_session(
+        test_db,
+        subscription_id=1016,
+        user_id=test_user.id,
+        channel_id=123,
+        clear_group_binding=True,
+    )
+
+    binding_after = _get_persisted_binding(test_db, subscription_id=1016)
+    assert "binding_session_id" not in binding_after
+    assert binding_after["bind_group"] is False
+    assert binding_after["group_conversation_id"] is None
+
+
+def test_developer_settings_save_preserves_pending_session_generation(
+    test_db, test_user, mocker
+):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1015)
+    subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=1015,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+    session_id = _get_persisted_binding(test_db, subscription_id=1015)[
+        "binding_session_id"
+    ]
+
+    subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=1015,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": False,
+                "bind_group": False,
+                "group_conversation_id": None,
+                "group_name": None,
+            }
+        ],
+    )
+
+    binding = _get_persisted_binding(test_db, subscription_id=1015)
+    assert binding["binding_session_id"] == session_id
+    assert "binding_session_id" not in (
+        subscription_notification_service.get_developer_settings(
+            test_db, subscription_id=1015, user_id=test_user.id
+        )
+        .channel_binding_configs[0]
+        .model_dump()
+    )
 
 
 def test_update_developer_settings_preserves_group_name(test_db, test_user):
