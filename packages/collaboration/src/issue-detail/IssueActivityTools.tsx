@@ -49,7 +49,7 @@ export function IssueActivityTools({
         variant="unstyled"
         type="button"
         data-testid={`cloud-task-activity-rerun-${task.id}`}
-        title={t('workbench.task_activity_rerun')}
+        aria-label={t('workbench.task_activity_rerun')}
         disabled={running}
         onClick={onRun}
         className="task-detail-activity-icon-button"
@@ -117,7 +117,7 @@ export function IssueActivityTools({
           variant="unstyled"
           type="button"
           data-testid={`cloud-task-activity-run-now-${task.id}`}
-          title={t('workbench.task_activity_run_now')}
+          aria-label={t('workbench.task_activity_run_now')}
           disabled={running}
           onClick={onRun}
           className="task-detail-activity-icon-button"
@@ -138,7 +138,7 @@ export function IssueActivityTools({
               size="sm"
               type="button"
               data-testid={`cloud-task-activity-accept-${task.id}`}
-              title={t('workbench.task_activity_accept_hint')}
+              tooltip={t('workbench.task_activity_accept_hint')}
               disabled={running}
               onClick={onAccept}
               className="max-md:min-h-11 max-md:min-w-11 rounded-lg bg-text-primary px-3 py-1.5 text-xs font-medium text-background"

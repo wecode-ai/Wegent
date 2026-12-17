@@ -98,7 +98,7 @@ describe('BrowserAgentApprovalNotice', () => {
     expect(screen.getByRole('status')).toBe(status)
     expect(status).toHaveTextContent(title)
     expect(notice).toHaveTextContent('monitor.example.test/login')
-    expect(screen.getByTitle('Password')).toBeInTheDocument()
+    expect(notice.querySelector('[data-tooltip-label="Password"]')).toBeInTheDocument()
     act(() => mocks.emitAgentState(makeApprovalEvent({ status: 'closed', approval: null })))
     expect(screen.getByRole('status')).toBe(status)
     expect(status).toBeEmptyDOMElement()

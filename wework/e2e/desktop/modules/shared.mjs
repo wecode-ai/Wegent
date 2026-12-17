@@ -1415,6 +1415,19 @@ async function waitForLogPattern(
   while (Date.now() - startedAt < timeoutMs) {
     const content = await readFile(logPath, 'utf8').catch(() => '')
     if (pattern.test(content.slice(fromOffset))) return content
+    // Logs rotate at 5 MiB into `<logPath>.1`; when scanning from the start,
+    // check the immediately rotated segment so lines emitted right before
+    // rotation are not missed.
+    if (fromOffset === 0) {
+      const rotatedPath = `${logPath}.1`
+      const rotatedExists = await access(rotatedPath)
+        .then(() => true)
+        .catch(() => false)
+      if (rotatedExists) {
+        const rotated = await readFile(rotatedPath, 'utf8').catch(() => '')
+        if (pattern.test(rotated)) return rotated
+      }
+    }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
   throw new Error(`Timed out waiting for ${pattern} in ${logPath} after offset ${fromOffset}`)

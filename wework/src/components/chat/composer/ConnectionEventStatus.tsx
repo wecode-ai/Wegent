@@ -9,6 +9,7 @@ import type { RuntimeTaskInteractionStatus } from '@/types/api'
 import { ChevronRight, CircleAlert, CircleArrowDown, Radio } from 'lucide-react'
 import { useCallback, useId, useState, useSyncExternalStore } from 'react'
 import { createConnectionEventStatusSource } from './connectionEventStatusSource'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function ConnectionEventStatus({
   subscriptions,
@@ -57,17 +58,18 @@ export function ConnectionEventStatus({
   )
   if (!items.length) {
     return announcement ? (
-      <div
-        ref={bindContainer}
-        tabIndex={-1}
-        onBlur={() => source.clearAnnouncement()}
-        data-testid="connection-event-cancel-feedback"
-        role="status"
-        className="col-span-full min-h-8 min-w-0 truncate px-2.5 py-1 text-xs text-text-secondary"
-        title={announcement}
-      >
-        {announcement}
-      </div>
+      <Tooltip label={announcement ?? ''} onlyWhenTruncated="not-full">
+        <div
+          ref={bindContainer}
+          tabIndex={-1}
+          onBlur={() => source.clearAnnouncement()}
+          data-testid="connection-event-cancel-feedback"
+          role="status"
+          className="col-span-full min-h-8 min-w-0 truncate px-2.5 py-1 text-xs text-text-secondary"
+        >
+          {announcement}
+        </div>
+      </Tooltip>
     ) : null
   }
   const cancel = (key: string, sourceName: string) => {
@@ -90,9 +92,11 @@ export function ConnectionEventStatus({
       className="col-span-full w-full min-w-0 basis-full px-2.5 text-xs text-text-secondary"
     >
       {announcement && (
-        <div role="status" className="min-h-8 min-w-0 truncate py-1" title={announcement}>
-          {announcement}
-        </div>
+        <Tooltip label={announcement ?? ''} onlyWhenTruncated="not-full">
+          <div role="status" className="min-h-8 min-w-0 truncate py-1">
+            {announcement}
+          </div>
+        </Tooltip>
       )}
       {items.map((item, index) => {
         const conditionOpen = expanded.includes(item.subscription_key)
@@ -168,10 +172,12 @@ export function ConnectionEventStatus({
                 ) : (
                   <span>{label}</span>
                 )}
-                <span title={sourceName}>
-                  {' · '}
-                  {sourceName}
-                </span>
+                <Tooltip label={sourceName ?? ''} onlyWhenTruncated="not-full">
+                  <span>
+                    {' · '}
+                    {sourceName}
+                  </span>
+                </Tooltip>
               </div>
               <Button
                 type="button"

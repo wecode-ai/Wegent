@@ -11,6 +11,7 @@ import {
 } from '../controls/model-ui'
 import { modelProviderId } from '../controls/model-selector-utils'
 import type { CollaborationTranslate } from '../i18n'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface SlashModelMenuProps {
   translate: CollaborationTranslate
@@ -175,30 +176,32 @@ export function SlashModelMenu({
               const description = disabledMessage || modelDescription(model, resolveLabel)
 
               return (
-                <ComboboxItem
-                  key={key}
-                  render={<button type="button" />}
-                  value={key}
-                  label={getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
-                  data-testid={`slash-model-option-${model.name}`}
-                  data-model-provider-id={modelProviderId(model)}
-                  aria-disabled={disabled}
-                  title={disabledMessage}
-                  onClick={() => {
-                    if (disabled) handleSelect(model)
-                  }}
-                  className={[controlOption, disabled && 'cursor-not-allowed opacity-55'].join(' ')}
-                >
-                  <span className="min-w-0 flex-1 truncate text-sm font-normal leading-5 text-text-primary">
-                    {getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
-                  </span>
-                  {description && (
-                    <span className="hidden min-w-0 flex-[1.35] truncate text-sm leading-5 text-text-muted sm:block">
-                      {description}
+                <Tooltip key={key} label={disabledMessage ?? ''} onlyWhenTruncated="not-full">
+                  <ComboboxItem
+                    render={<button type="button" />}
+                    value={key}
+                    label={getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
+                    data-testid={`slash-model-option-${model.name}`}
+                    data-model-provider-id={modelProviderId(model)}
+                    aria-disabled={disabled}
+                    onClick={() => {
+                      if (disabled) handleSelect(model)
+                    }}
+                    className={[controlOption, disabled && 'cursor-not-allowed opacity-55'].join(
+                      ' '
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-sm font-normal leading-5 text-text-primary">
+                      {getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
                     </span>
-                  )}
-                  {selected && <Check className="h-4 w-4 shrink-0 text-text-secondary" />}
-                </ComboboxItem>
+                    {description && (
+                      <span className="hidden min-w-0 flex-[1.35] truncate text-sm leading-5 text-text-muted sm:block">
+                        {description}
+                      </span>
+                    )}
+                    {selected && <Check className="h-4 w-4 shrink-0 text-text-secondary" />}
+                  </ComboboxItem>
+                </Tooltip>
               )
             })}
           </ComboboxList>

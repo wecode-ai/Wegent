@@ -308,7 +308,7 @@ export function createDesktopScenario({
       const parentLink = `${activeHome} [data-testid="issue-parent-link"]`
       await wait(control, parentLink, { text: homeIssue.id, visible: true })
       assert.equal(
-        await control.command('getAttribute', parentLink, { value: 'title' }),
+        await control.command('getAttribute', parentLink, { value: 'data-tooltip-label' }),
         homeIssue.title
       )
       await captureScreenshot(control, 'independent-issue-child-opened.png')

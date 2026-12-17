@@ -143,7 +143,7 @@ function ConnectorSourceDialog({
           size="sm"
           type="button"
           data-testid="plugin-connector-source-continue"
-          title={
+          tooltip={
             managed
               ? t(
                   progress
@@ -251,7 +251,7 @@ export function PluginConnectorSection({
                   disabled={!installed || Boolean(busySlug)}
                   aria-busy={group.connectors.some(item => item.slug === busySlug)}
                   data-testid={`plugin-connection-manage-${group.key}`}
-                  title={
+                  tooltip={
                     connector.accountAuth
                       ? t(
                           progress

@@ -32,6 +32,7 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from '@/components/settings/settings-ui'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export const BROWSER_HISTORY_SETTINGS_PATH = '/settings/browser/history'
 
@@ -247,9 +248,9 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
           <SettingsRow
             label={t('workbench.browser_settings_download_location')}
             description={
-              <span className="block max-w-[480px] truncate" title={downloadLocation}>
-                {downloadLocation}
-              </span>
+              <Tooltip label={downloadLocation ?? ''} onlyWhenTruncated="not-full">
+                <span className="block max-w-[480px] truncate">{downloadLocation}</span>
+              </Tooltip>
             }
             children={
               <div className="flex items-center gap-1.5">

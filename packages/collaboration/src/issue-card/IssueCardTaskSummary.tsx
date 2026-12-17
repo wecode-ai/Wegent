@@ -3,6 +3,7 @@ import { ListTodo, Target } from 'lucide-react'
 import type { CollaborationTranslate } from '../i18n'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { ActivityShimmerText } from './ActivityShimmerText'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface IssueCardLiveActivity {
   active: boolean
@@ -52,13 +53,14 @@ export function IssueCardTaskSummary({
       {!compact ? (
         <div className="flex min-w-0 items-center gap-2 text-xs text-text-secondary">
           {!hideTaskIcon ? <ListTodo className="h-3.5 w-3.5" /> : null}
-          <span
-            data-testid={`cloud-todo-card-task-${itemId}-${bindingId}`}
-            className="min-w-0 flex-1 truncate"
-            title={title}
-          >
-            {title}
-          </span>
+          <Tooltip label={title ?? ''} onlyWhenTruncated="not-full">
+            <span
+              data-testid={`cloud-todo-card-task-${itemId}-${bindingId}`}
+              className="min-w-0 flex-1 truncate"
+            >
+              {title}
+            </span>
+          </Tooltip>
         </div>
       ) : null}
       {!compact && goal?.trim() ? (
@@ -169,14 +171,15 @@ export function IssueCardGoalSummary({
 
   if (compact) {
     return (
-      <span
-        data-testid={`cloud-todo-card-goal-${itemId}-${bindingId}`}
-        className="inline-flex shrink-0 items-center text-text-secondary"
-        title={`${label}: ${objective}`}
-        aria-label={`${label}: ${objective}`}
-      >
-        <Target className="h-4 w-4" aria-hidden="true" />
-      </span>
+      <Tooltip label={`${label}: ${objective}`} onlyWhenTruncated="not-full">
+        <span
+          data-testid={`cloud-todo-card-goal-${itemId}-${bindingId}`}
+          className="inline-flex shrink-0 items-center text-text-secondary"
+          aria-label={`${label}: ${objective}`}
+        >
+          <Target className="h-4 w-4" aria-hidden="true" />
+        </span>
+      </Tooltip>
     )
   }
 

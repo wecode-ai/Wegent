@@ -6,7 +6,7 @@
 
 from typing import Any, Iterator, Mapping, Optional
 
-from sqlalchemy import Text, cast, func, or_
+from sqlalchemy import Text, and_, case, cast, func, or_
 from sqlalchemy.orm import Query, Session, load_only
 
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
@@ -40,16 +40,52 @@ class SubtaskRuntimeReads:
     ) -> tuple[Any, Query]:
         raise NotImplementedError
 
-    def list_pending_executor_refs_for_task(
-        self, db: Session, *, task_id: int, owner_user_id: int
-    ) -> list[tuple[str | None, str]]:
+    def project_deletion_runtime_refs(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        chat_executor: tuple[str, str],
+    ) -> tuple[list[tuple[str | None, str]], bool]:
+        """Read pending executor refs and verify Chat-only history in one query."""
         model, query = self._runtime_read_query(db, task_id, owner_user_id)
-        refs = (
-            query.with_entities(model.executor_namespace, model.executor_name)
-            .filter(model.executor_name != "", model.executor_deleted_at.is_not(True))
-            .distinct()
+        terminal = (
+            SubtaskStatus.COMPLETED,
+            SubtaskStatus.FAILED,
+            SubtaskStatus.CANCELLED,
+            SubtaskStatus.DELETE,
         )
-        return [(namespace, name) for namespace, name in refs]
+        has_executor = model.executor_name != ""
+        unfinished = model.status.notin_(terminal)
+        pending = and_(has_executor, model.executor_deleted_at.is_not(True))
+        pending_namespace = case((pending, model.executor_namespace))
+        pending_name = case((pending, model.executor_name))
+        chat_namespace, chat_name = chat_executor
+        other_executor = and_(
+            has_executor,
+            or_(
+                model.executor_namespace.is_distinct_from(chat_namespace),
+                model.executor_name != chat_name,
+            ),
+        )
+        rows = (
+            query.with_entities(
+                pending_namespace,
+                pending_name,
+                func.max(case((or_(unfinished, other_executor), 1), else_=0)),
+            )
+            .filter(or_(has_executor, unfinished))
+            .group_by(pending_namespace, pending_name)
+        )
+        pending_refs = []
+        chat_only = True
+        for namespace, name, ineligible in rows:
+            if name:
+                pending_refs.append((namespace, name))
+            if ineligible:
+                chat_only = False
+        return pending_refs, chat_only and pending_refs == [chat_executor]
 
     def ids_query_by_task(
         self,

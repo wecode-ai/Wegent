@@ -24,6 +24,7 @@ import type { IssueDetailModel } from './useSharedIssueDetailModel'
 import { createIssueDetailProperties } from './issueDetailProperties'
 import { IssueDetailExecutionRail } from './IssueDetailExecutionRail'
 import { IssueDetailDocumentView } from './IssueDetailDocumentView'
+import { Tooltip } from '../controls/Tooltip'
 
 function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) {
   const { copyText } = useMarkdownServices()
@@ -57,7 +58,6 @@ function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) 
       type="button"
       data-testid="issue-copy-id"
       aria-label={label}
-      title={label}
       onClick={() => void copy()}
       className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
     >
@@ -240,9 +240,11 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               {!workspacePanel && <Folder className="h-3.5 w-3.5" />}
               {workspacePanel && item ? (
                 <>
-                  <span className="truncate" title={editProps?.project?.name}>
-                    {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
-                  </span>
+                  <Tooltip label={editProps?.project?.name ?? ''} onlyWhenTruncated="not-full">
+                    <span className="truncate">
+                      {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
+                    </span>
+                  </Tooltip>
                   <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                   {parentItem &&
                   parentItem.can_view_detail !== false &&
@@ -257,33 +259,36 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                         onClick={() =>
                           (props.onOpenRelatedIssue ?? props.onOpenChildTask)?.(parentItem)
                         }
-                        title={parentItem.title}
+                        tooltip={parentItem.title}
                       >
                         {parentItem.id}
                       </ControlButton>
                       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                     </>
                   ) : null}
-                  <span
-                    className={
-                      item.sequence_number > 0 ? 'shrink-0 font-mono' : 'truncate font-mono'
-                    }
-                    title={item.id}
-                  >
-                    {item.sequence_number > 0 ? `#${item.sequence_number}` : item.id}
-                  </span>
+                  <Tooltip label={item.id ?? ''} onlyWhenTruncated="not-full">
+                    <span
+                      className={
+                        item.sequence_number > 0 ? 'shrink-0 font-mono' : 'truncate font-mono'
+                      }
+                    >
+                      {item.sequence_number > 0 ? `#${item.sequence_number}` : item.id}
+                    </span>
+                  </Tooltip>
                 </>
               ) : (
-                <span className="truncate" title={item?.id}>
-                  {item
-                    ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.cloud_project_id ? item.id : item.title}`
-                    : (draftForm?.heading ??
-                      `${createProps?.project?.name ?? ''} · ${
-                        createProps?.initialParent
-                          ? t('todo.new_sub_issue', '新建子任务')
-                          : t('todo.new_issue', '新建任务')
-                      }`)}
-                </span>
+                <Tooltip label={item?.id ?? ''} onlyWhenTruncated="not-full">
+                  <span className="truncate">
+                    {item
+                      ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.cloud_project_id ? item.id : item.title}`
+                      : (draftForm?.heading ??
+                        `${createProps?.project?.name ?? ''} · ${
+                          createProps?.initialParent
+                            ? t('todo.new_sub_issue', '新建子任务')
+                            : t('todo.new_issue', '新建任务')
+                        }`)}
+                  </span>
+                </Tooltip>
               )}
             </span>
           </IssueHeaderContext>

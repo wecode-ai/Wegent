@@ -340,7 +340,6 @@ export function IssueDetailAttachments({
                   className={
                     compact ? 'task-detail-rail-download' : 'shared-issue-detail-attachment-open'
                   }
-                  title={attachment.displayName}
                   aria-label={
                     onOpen
                       ? (labels.open?.(attachment.displayName) ??

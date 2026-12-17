@@ -117,7 +117,7 @@ export function reviseTeamRoles(
     if (!role.assignee) continue
     const key = participantKey(role.assignee)
     if (key === lead) throw new Error('The lead cannot execute a role')
-    people.set(key, role.assignee)
+    if (role === next || !people.has(key)) people.set(key, role.assignee)
     const assignments = duties.get(key) ?? []
     assignments.push(role.description)
     duties.set(key, assignments)
@@ -132,7 +132,15 @@ export function reviseTeamRoles(
   if (before && !people.has(before)) roster.delete(before)
   for (const [key, person] of people) {
     if (key === before || key === after)
-      roster.set(key, { ...person, responsibility: duties.get(key)!.filter(Boolean).join('\n') })
+      roster.set(key, {
+        ...person,
+        model_override: key === after ? person.model_override : roster.get(key)?.model_override,
+        responsibility: duties.get(key)!.filter(Boolean).join('\n'),
+      })
+  }
+  const stageAssignee = (id: string) => {
+    const { model_override: _model, ...member } = roster.get(id)!
+    return member
   }
   const named = new Map<string, CollaborationGroupStage>()
   for (const role of updated.values()) {
@@ -142,7 +150,7 @@ export function reviseTeamRoles(
     named.set(id, {
       ...role,
       id,
-      assignee: key ? roster.get(key)! : null,
+      assignee: key ? stageAssignee(key) : null,
     })
   }
   // Role edits must not move any existing reference stages.
@@ -160,7 +168,7 @@ export function reviseTeamRoles(
       stage.assignee &&
       participantKey(stage.assignee) === before
     )
-      stages.push({ ...stage, assignee: after ? roster.get(after)! : null })
+      stages.push({ ...stage, assignee: after ? stageAssignee(after) : null })
     else stages.push(stage)
   }
   stages.push(...named.values())

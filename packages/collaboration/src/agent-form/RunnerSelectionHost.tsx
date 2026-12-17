@@ -1,19 +1,19 @@
-import { Button } from '@/components/ui/button'
-import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
-import { useTranslation } from '@/hooks/useTranslation'
-import { runnerSupportsModel } from '@wegent/collaboration'
-import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { Button } from '../markdown/Button'
+import { useAgentRouting } from './useAgentRouting'
+import { useRunnerUi } from './runnerUi'
+import { runnerSupportsModel } from './runnerRouting'
+import { DialogSurface } from '../controls/DialogSurface'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
 import type { PendingRunnerSelection as Pending } from './runnerSelectionSource'
 import { createRunnerSelectionSource } from './runnerSelectionSource'
 
 function SelectionDialog({ pending, close }: { pending: Pending; close(): void }) {
-  const { t } = useTranslation('common')
+  const { t } = useRunnerUi()
   const api = useMemo(
     () => ({
       listEnvironments: async () => pending.request.environments,
-      listNativeModels: async (environment: import('@wegent/collaboration').RunnerEnvironment) =>
+      listNativeModels: async (environment: import('./runnerRouting').RunnerEnvironment) =>
         environment,
       listModels: async () => {
         const models = pending.request.cloud_models
@@ -111,7 +111,12 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
           <Button variant="ghost" data-testid="runner-selection-cancel" onClick={cancel}>
             {t('workbench.cancel')}
           </Button>
-          <Button disabled={!valid} data-testid="runner-selection-confirm" onClick={confirm}>
+          <Button
+            variant="primary"
+            disabled={!valid}
+            data-testid="runner-selection-confirm"
+            onClick={confirm}
+          >
             {t('workbench.runner_selection_confirm')}
           </Button>
         </div>
@@ -121,8 +126,7 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
 }
 export function RunnerSelectionHost() {
   const [source] = useState(createRunnerSelectionSource)
-  const queue = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
-  const current = queue[0]
+  const current = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
   return current ? (
     <SelectionDialog key={current.id} pending={current} close={() => source.close(current)} />
   ) : null

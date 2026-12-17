@@ -1,5 +1,6 @@
 import { useClock } from '@wegent/collaboration/clock'
 import { useTranslation } from '@/hooks/useTranslation'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function IssueWaitingTime({ since }: { since: string | null }) {
   const { t } = useTranslation('common')
@@ -16,13 +17,17 @@ export function IssueWaitingTime({ since }: { since: string | null }) {
       ? t('issueParticipation.hours', { count: hours, minutes: minutes % 60 })
       : t('issueParticipation.minutes', { count: minutes })
   return (
-    <time
-      dateTime={since!}
-      title={t('issueParticipation.since', { time: new Date(start).toLocaleString() })}
-      className="text-xs text-text-secondary"
-      data-testid="issue-waiting-time"
+    <Tooltip
+      label={t('issueParticipation.since', { time: new Date(start).toLocaleString() }) ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      {t('issueParticipation.waiting_duration', { duration })}
-    </time>
+      <time
+        dateTime={since!}
+        className="text-xs text-text-secondary"
+        data-testid="issue-waiting-time"
+      >
+        {t('issueParticipation.waiting_duration', { duration })}
+      </time>
+    </Tooltip>
   )
 }

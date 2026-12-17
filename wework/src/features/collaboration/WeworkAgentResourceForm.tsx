@@ -6,8 +6,6 @@ import {
 } from '@/providers'
 import { Button } from '@/components/ui/button'
 import { formatOperationError } from '@/lib/operation-error'
-import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
-import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
 import { useAgentRuntimeSettings } from './useAgentRuntimeSettings'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import {
@@ -15,8 +13,12 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { createAgentResourceSaveOperation } from './agentResourceSaveOperation'
 import {
+  useAgentRouting,
+  AgentEnvironmentFields,
+  AgentModelFields,
+  createAgentResourceSaveOperation,
+  AgentResourceCreator,
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
@@ -48,7 +50,6 @@ import { parseAgentMcpServers } from './agentFormModel'
 import { useCurrentAgentDevice } from './useCurrentAgentDevice'
 
 type AgentResourceApi = ReturnType<typeof createAgentResourceApi>
-const SELECT_AT_RUNTIME = { mode: 'user_select' } as const
 const EMPTY_SKILLS: UnifiedSkill[] = []
 const EMPTY_PLUGIN_REFS: AgentResourceDetail['plugins'] = []
 const skillId = (skill: { id: number }) => String(skill.id)
@@ -68,6 +69,31 @@ interface WeworkAgentResourceFormProps {
 }
 
 export function WeworkAgentResourceForm(props: WeworkAgentResourceFormProps) {
+  const { t, i18n } = useTranslation('common')
+  if (props.editingTeamId == null)
+    return (
+      <AgentResourceCreator
+        api={props.api}
+        projectId={props.projectId}
+        namespace={props.namespace}
+        workspaceName={props.workspaceName}
+        ownerOptions={props.ownerOptions}
+        pluginApi={props.pluginApi}
+        onClose={props.onClose}
+        onCreated={props.onSaved}
+        prefix="wework-agent"
+        language={i18n.language}
+        formatError={formatOperationError}
+        translate={(key, fallback, options) =>
+          String(t(key, { ...options, defaultValue: fallback ?? key }))
+        }
+      />
+    )
+  return <AgentResourceEditor {...props} editingTeamId={props.editingTeamId} />
+}
+
+type EditorProps = WeworkAgentResourceFormProps & { editingTeamId: number }
+function AgentResourceEditor(props: EditorProps) {
   const [owner, setOwner] = useState({ api: props.api, revision: 0 })
   if (owner.api !== props.api) setOwner({ api: props.api, revision: owner.revision + 1 })
   return (
@@ -86,14 +112,11 @@ function AgentResourceFormContent({
   namespace,
   onClose,
   onSaved,
-  ownerOptions,
   pluginApi,
   workspaceName,
-}: WeworkAgentResourceFormProps) {
+}: EditorProps) {
   const { t, i18n } = useTranslation('common')
   const copy = agentEditorMessages[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']
-  const editing = editingTeamId != null
-  const [selectedNamespace, setSelectedNamespace] = useState(namespace)
   const [name, setName] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
   const [description, setDescription] = useState('')
@@ -107,10 +130,7 @@ function AgentResourceFormContent({
   const routing = useAgentRouting(api, runtimeProvider.id, projectId, { defer: true })
   const runtimeSettings = useAgentRuntimeSettings(routing)
   const loadRouting = routing.load
-  // Reusable definitions have no provider instance until delegation. Preserve
-  // both policies when editing a resource that already has a binding.
-  const executionPolicy = editing ? routing.executionPolicy : SELECT_AT_RUNTIME
-  const modelPolicy = editing ? routing.modelPolicy : SELECT_AT_RUNTIME
+  const { executionPolicy, modelPolicy } = routing
   const runtimeChoice =
     executionPolicy?.mode === 'user_select' && modelPolicy?.mode === 'user_select'
   const routingReady =
@@ -136,11 +156,9 @@ function AgentResourceFormContent({
   )
   const detailResource = useMemo(
     () =>
-      editingTeamId != null
-        ? createAsyncResource(JSON.stringify(['agent', editingTeamId]), () =>
-            api.getAgent(editingTeamId)
-          )
-        : null,
+      createAsyncResource(JSON.stringify(['agent', editingTeamId]), () =>
+        api.getAgent(editingTeamId)
+      ),
     [api, editingTeamId]
   )
   const skillSnapshot = useSyncExternalStore(
@@ -154,16 +172,14 @@ function AgentResourceFormContent({
     getIdleResourceSnapshot
   )
   const detailSnapshot = useSyncExternalStore(
-    detailResource?.subscribe ?? subscribeIdleResource,
-    detailResource?.getSnapshot ?? getIdleResourceSnapshot,
+    detailResource.subscribe,
+    detailResource.getSnapshot,
     getIdleResourceSnapshot
   )
   const skills = skillSnapshot.data ?? EMPTY_SKILLS
   const plugins = pluginSnapshot.data ?? EMPTY_PLUGIN_REFS
   const detail = detailSnapshot.data ?? null
-  const loadingDetail = Boolean(
-    editing && (!detailSnapshot.settled || detailSnapshot.status === 'loading')
-  )
+  const loadingDetail = Boolean(!detailSnapshot.settled || detailSnapshot.status === 'loading')
   const loadingSkills = !skillSnapshot.settled || skillSnapshot.status === 'loading'
   const loadingPlugins = Boolean(
     pluginsResource && (!pluginSnapshot.settled || pluginSnapshot.status === 'loading')
@@ -249,7 +265,7 @@ function AgentResourceFormContent({
   const deviceState = useCurrentAgentDevice(
     deviceApi,
     pluginApi,
-    editing && previewActive && capabilityMode === 'follow_device'
+    previewActive && capabilityMode === 'follow_device'
   )
   const effectiveSelectedPluginSet = useMemo(
     () => new Set([...selectedPluginIds, ...promptCapabilities.pluginIds]),
@@ -261,6 +277,7 @@ function AgentResourceFormContent({
   )
 
   const saveAgent = async () => {
+    if (!detail) return
     const technicalName = name
     if (!routingReady || !executionPolicy || !modelPolicy) {
       setError(t('workbench.agent_creator_model_required', '请选择模型'))
@@ -282,7 +299,7 @@ function AgentResourceFormContent({
       displayName,
       description,
       category,
-      namespace: detail?.namespace ?? selectedNamespace,
+      namespace: detail?.namespace ?? namespace,
       capabilityMode,
       runtime,
       executionPolicy,
@@ -319,9 +336,7 @@ function AgentResourceFormContent({
     const token = saveOperation.begin()
     if (!token) return
     try {
-      const saved = detail
-        ? await api.updateAgent({ teamId: detail.teamId, botId: detail.botId }, spec)
-        : await api.createAgent(spec)
+      const saved = await api.updateAgent({ teamId: detail.teamId, botId: detail.botId }, spec)
       if (!saveOperation.owns(token)) return
       await onSaved({
         name: saved.displayName || saved.name,
@@ -329,14 +344,7 @@ function AgentResourceFormContent({
       })
     } catch (cause) {
       if (!saveOperation.owns(token)) return
-      setError(
-        formatOperationError(
-          cause,
-          editing
-            ? t('workbench.agent_editor_save_failed')
-            : t('workbench.agent_creator_create_failed')
-        )
-      )
+      setError(formatOperationError(cause, t('workbench.agent_editor_save_failed')))
     } finally {
       saveOperation.finish(token)
     }
@@ -390,22 +398,18 @@ function AgentResourceFormContent({
         setCapabilitiesActive(true)
         setPreviewActive(true)
       }}
-      runtimeSettings={
-        editing
-          ? {
-              ...runtimeSettings,
-              label: `${copy.runtime} · ${runtimeProvider.label}`,
-              environment: {
-                ...runtimeSettings.environment,
-                label: t('workbench.project_automation_device'),
-                value: deviceSummary,
-              },
-              model: { ...runtimeSettings.model, value: modelSummary },
-              hint: routingHint,
-              error: routing.valid ? routing.error : runtimeSettings.error,
-            }
-          : undefined
-      }
+      runtimeSettings={{
+        ...runtimeSettings,
+        label: `${copy.runtime} · ${runtimeProvider.label}`,
+        environment: {
+          ...runtimeSettings.environment,
+          label: t('workbench.project_automation_device'),
+          value: deviceSummary,
+        },
+        model: { ...runtimeSettings.model, value: modelSummary },
+        hint: routingHint,
+        error: routing.valid ? routing.error : runtimeSettings.error,
+      }}
       advanced={
         <>
           {unsupportedRuntime ? (
@@ -484,7 +488,7 @@ function AgentResourceFormContent({
                         size="sm"
                         data-testid={`wework-agent-retained-skill-remove-${skill.name}`}
                         disabled={saving || promptCapabilities.retainedSkillNames.has(skill.name)}
-                        title={
+                        tooltip={
                           promptCapabilities.retainedSkillNames.has(skill.name)
                             ? copy.referenceRequired
                             : undefined
@@ -530,9 +534,7 @@ function AgentResourceFormContent({
       description={
         detail?.botCount && detail.botCount > 1
           ? copy.leadOnly
-          : editing
-            ? t('workbench.agent_editor_description', '修改执行环境、模型和提示词。')
-            : t('workbench.agent_creator_description', '定义智能体的职责，按需调整运行设置。')
+          : t('workbench.agent_editor_description', '修改执行环境、模型和提示词。')
       }
       introduction={{
         label: copy.introduction,
@@ -620,17 +622,13 @@ function AgentResourceFormContent({
           : undefined
       }
       executionControl={
-        editing ? (
-          <AgentEnvironmentFields
-            routing={routing}
-            disabled={busy}
-            label={t('workbench.project_automation_device')}
-            prefix="wework-agent"
-            fixedOnly={instanceBound}
-          />
-        ) : (
-          <p className="text-sm text-text-secondary">{copy.runtimeChoice}</p>
-        )
+        <AgentEnvironmentFields
+          routing={routing}
+          disabled={busy}
+          label={t('workbench.project_automation_device')}
+          prefix="wework-agent"
+          fixedOnly={instanceBound}
+        />
       }
       runtime={{
         label: t('workbench.agent_creator_runtime'),
@@ -645,7 +643,6 @@ function AgentResourceFormContent({
           if (!nextProvider) return
           if (nextProvider.shellType === runtime) return
           setRuntime(nextProvider.shellType)
-          if (!editing) return
           if (
             nextProvider.capabilities.isInstanceBound &&
             routing.executionPolicy?.mode !== 'fixed'
@@ -659,29 +656,16 @@ function AgentResourceFormContent({
         },
       }}
       modelControl={
-        editing && (
-          <AgentModelFields
-            routing={routing}
-            selectionOnly={instanceBound}
-            disabled={busy}
-            prefix="wework-agent"
-          />
-        )
+        <AgentModelFields
+          routing={routing}
+          selectionOnly={instanceBound}
+          disabled={busy}
+          prefix="wework-agent"
+        />
       }
-      namespace={detail?.namespace ?? selectedNamespace}
+      namespace={detail?.namespace ?? namespace}
       onClose={onClose}
       onSave={() => void saveAgent()}
-      owner={
-        !editing && ownerOptions?.length
-          ? {
-              label: t('workbench.agent_creator_owner', '保存位置'),
-              onChange: setSelectedNamespace,
-              options: ownerOptions,
-              testId: 'wework-agent-owner',
-              value: selectedNamespace,
-            }
-          : undefined
-      }
       ownerLabel={workspaceName}
       prompt={prompt}
       promptEditor={
@@ -714,23 +698,15 @@ function AgentResourceFormContent({
         !routingReady ||
         unsupportedRuntime ||
         pluginConflict ||
-        (editing && !detail) ||
+        !detail ||
         (capabilityMode === 'manual' &&
           capabilitiesActive &&
           (loadingSkills ||
             (supportsPlugins && loadingPlugins) ||
-            (editing && Boolean(skillLoadError || (supportsPlugins && pluginLoadError)))))
+            Boolean(skillLoadError || (supportsPlugins && pluginLoadError))))
       }
-      saveLabel={
-        editing
-          ? t('workbench.agent_editor_save', '保存')
-          : t('workbench.agent_creator_create', '创建智能体')
-      }
-      savingLabel={
-        editing
-          ? t('workbench.agent_editor_saving', '保存中…')
-          : t('workbench.agent_creator_creating', '创建中…')
-      }
+      saveLabel={t('workbench.agent_editor_save', '保存')}
+      savingLabel={t('workbench.agent_editor_saving', '保存中…')}
       testIds={{
         backdrop: 'wework-agent-resource-creator-backdrop',
         close: 'wework-agent-resource-creator-close',
@@ -738,11 +714,7 @@ function AgentResourceFormContent({
         error: 'wework-agent-resource-creator-error',
         save: 'wework-agent-resource-create',
       }}
-      title={
-        editing
-          ? t('workbench.agent_editor_title', '编辑智能体')
-          : t('workbench.agent_creator_title', '新建智能体')
-      }
+      title={t('workbench.agent_editor_title', '编辑智能体')}
     />
   )
 }

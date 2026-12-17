@@ -26,6 +26,8 @@ import {
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   CollaborationPlatformApp,
+  RunnerUiContext,
+  RunnerSelectionHost,
   saveBrowserIssueAttachment,
   type CollaborationLocale,
   type CollaborationPlatformHostAdapter,
@@ -38,6 +40,10 @@ import {
   BrowserPersonalHomeIssue,
   createPersonalIssueTranslator,
   IndependentIssueDialog,
+  type IndependentIssueDialogProps,
+  type IssueBindingHost,
+  IssueBindingFields,
+  useIssueBindings,
   PersonalIssuesView,
   PersonalIssueTranslation,
 } from '@wegent/collaboration/platform'
@@ -484,7 +490,8 @@ export function CollaborationPage({
             select: open,
           }}
           renderIndependentIssue={drawer => (
-            <IndependentIssueDialog
+            <WebIndependentIssueDialog
+              locale={locale}
               key={drawer.issueId}
               {...drawer}
               api={webPersonalIssuesApi}
@@ -750,6 +757,11 @@ export function CollaborationPage({
           }
         >
           <PersonalIssueTranslation.Provider value={issueTranslate}>
+            {user && (
+              <RunnerUiContext.Provider value={{ t }}>
+                <RunnerSelectionHost key={accountScope} />
+              </RunnerUiContext.Provider>
+            )}
             <CollaborationPlatformApp
               api={api}
               host={platformHost}
@@ -757,7 +769,8 @@ export function CollaborationPage({
               renderShell={shell => <CollaborationWebShell {...shell} />}
             />
             {user && issueCreation?.scope === accountScope ? (
-              <IndependentIssueDialog
+              <WebIndependentIssueDialog
+                locale={locale}
                 api={webPersonalIssuesApi}
                 collaborationApi={api}
                 issueId={null}
@@ -784,5 +797,43 @@ export function CollaborationPage({
         </IssueWorkbenchScope>
       </GitAccountConfigurationProvider>
     </CollaborationTheme>
+  )
+}
+
+const issueBindingHost: IssueBindingHost = {
+  models: webProjectAgentConfigurationHost,
+  devices: async () => (await deviceApis.getAllDevices()).items,
+  offers: team => apiClient.get('/v1/collaboration-agents/' + team + '/routing'),
+}
+
+function WebIndependentIssueDialog(props: IndependentIssueDialogProps) {
+  const { bindings, bind, clear } = useIssueBindings(props.issueId)
+  return (
+    <IndependentIssueDialog
+      {...props}
+      bindings={bindings}
+      clearBindings={clear}
+      onSaved={issue => {
+        clear()
+        props.onSaved(issue)
+      }}
+      renderExecutionSettings={(projectId, busy, resource, _fixed, bindingIssueId) => {
+        if (projectId || resource?.kind !== 'agent' || !resource.team_id) return null
+        const team = resource.team_id
+        return (
+          <IssueBindingFields
+            key={team}
+            team={team}
+            issueId={bindingIssueId ?? null}
+            api={props.api}
+            host={issueBindingHost}
+            locale={props.locale ?? 'en'}
+            busy={busy}
+            value={bindings?.get(team)}
+            onChange={value => bind(team, value)}
+          />
+        )
+      }}
+    />
   )
 }

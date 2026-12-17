@@ -3,11 +3,18 @@ import { TransferContext, type Item } from './projectBoardTransferContext'
 import { useCollaborationPortalTheme } from '../theme'
 import { applyCollaborationPortalTheme } from '../theme/applyPortalTheme'
 import { usePart, usePrimitive } from '@ui-sdk/react/primitive'
-import { useCallback, useRef, useState, type ReactNode } from 'react'
-import { keepFocus, type TransferLists } from '@ui-sdk/core'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { keepFocus, type TransferDraft, type TransferLists } from '@ui-sdk/core'
 import { boardTransferPrimitive } from './boardTransferPrimitive'
 import type { ProjectBoardDrop, ProjectBoardDragItem } from './projectBoardDnd'
 import { projectBoardDrop } from './projectBoardDnd'
+
+function nextCard({ lists, key }: TransferDraft) {
+  for (const list of Object.values(lists)) {
+    const index = list.indexOf(key)
+    if (index >= 0) return list[index + 1]
+  }
+}
 
 export interface ProjectBoardTransferEvents {
   onDragStart?(source: ProjectBoardDragItem): void
@@ -24,29 +31,32 @@ export function ProjectBoardTransfer({
   const theme = useCollaborationPortalTheme()
   const destinationRef = useRef<{ itemId: string; list: string } | null>(null)
   const release = useRef<globalThis.PointerEvent | null>(null)
-  const [items, setItems] = useState<ReadonlyMap<string, Item>>(() => new Map())
-  const [containers, setContainers] = useState<ReadonlyMap<string, HTMLElement>>(() => new Map())
-  const registerItem = useCallback((key: string, item: Item) => {
-    setItems(current => new Map(current).set(key, item))
-    return () =>
-      setItems(current => {
-        const next = new Map(current)
-        next.delete(key)
-        return next
-      })
-  }, [])
-  const registerList = useCallback((key: string, node: HTMLElement) => {
-    node.dataset.issueBoardTransferList = key
-    setContainers(current => new Map(current).set(key, node))
-    return () => {
-      delete node.dataset.issueBoardTransferList
-      setContainers(current => {
-        const next = new Map(current)
-        next.delete(key)
-        return next
-      })
-    }
-  }, [])
+  const [moving, setMoving] = useState(false)
+  const [ownerWindow, setOwnerWindow] = useState<Window | null>(null)
+  const [items] = useState(() => new Map<string, Item>())
+  const [containers] = useState(() => new Map<string, HTMLElement>())
+  const registerItem = useCallback(
+    (key: string, item: Item) => {
+      items.set(key, item)
+      if (items.size === 1) setOwnerWindow(item.node.ownerDocument.defaultView)
+      return () => {
+        if (items.get(key) === item) items.delete(key)
+        if (!items.size) setOwnerWindow(null)
+      }
+    },
+    [items]
+  )
+  const registerList = useCallback(
+    (key: string, node: HTMLElement) => {
+      node.dataset.issueBoardTransferList = key
+      containers.set(key, node)
+      return () => {
+        delete node.dataset.issueBoardTransferList
+        if (containers.get(key) === node) containers.delete(key)
+      }
+    },
+    [containers]
+  )
   const readLists = useCallback(() => {
     const next: TransferLists = {}
     for (const key of containers.keys()) next[key] = []
@@ -65,8 +75,10 @@ export function ProjectBoardTransfer({
     ...items.get(key)?.data,
   })
   const handle = usePrimitive(boardTransferPrimitive, {
+    active: moving,
     readLists,
     onStart: ({ key, pointer }) => {
+      setMoving(true)
       release.current = null
       if (pointer) {
         const source = items.get(key)?.node
@@ -84,7 +96,10 @@ export function ProjectBoardTransfer({
       }
       onDragStart?.(active(key))
     },
-    onCancel: () => onDragCancel?.(),
+    onEnd: committed => {
+      setMoving(false)
+      if (!committed) onDragCancel?.()
+    },
     recover: itemId => {
       const destination = destinationRef.current
       if (!destination || destination.itemId !== itemId) return undefined
@@ -110,8 +125,7 @@ export function ProjectBoardTransfer({
         )
           return false
       }
-      const destination = (nextLists[details.to] ?? []).filter(key => key !== details.key)
-      const before = destination[details.index]
+      const before = nextLists[details.to]?.[details.index + 1]
       const source = items.get(details.key)
       const itemId = source?.data.itemId
       const followsFocus = Boolean(source?.node.contains(source.node.ownerDocument.activeElement))
@@ -136,9 +150,13 @@ export function ProjectBoardTransfer({
       return true
     },
   })
-  const ownerWindow = items.values().next().value?.node.ownerDocument.defaultView
+  const { instance } = handle
+  const idle = useMemo(
+    () => ({ instance, moving: null, registerItem, registerList }),
+    [instance, registerItem, registerList]
+  )
   useDOMEvent<globalThis.PointerEvent>(
-    ownerWindow ?? null,
+    ownerWindow,
     'pointerup',
     event => {
       if (handle.instance.get().moving?.pointer) release.current = event
@@ -152,13 +170,11 @@ export function ProjectBoardTransfer({
     {
       render: (_props, state) => (
         <TransferContext.Provider
-          value={{
-            handle,
-            moving: state.moving,
-            items,
-            registerItem,
-            registerList,
-          }}
+          value={
+            state.moving
+              ? { ...idle, moving: state.moving, afterMoving: nextCard(state.moving) }
+              : idle
+          }
         >
           {children}
         </TransferContext.Provider>

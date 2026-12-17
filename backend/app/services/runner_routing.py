@@ -595,7 +595,9 @@ def _resolve_model(
         )
     if model.runtime != runtime:
         raise routing_error(
-            "RUNNER_RUNTIME_MISMATCH", "The model does not support the agent's runtime"
+            "RUNNER_RUNTIME_MISMATCH",
+            f"The selected model targets {model.runtime}, but this agent requires "
+            f"{runtime}. Choose a compatible model for each runtime.",
         )
     return ModelIdentity.model_validate(
         model.model_dump(

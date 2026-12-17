@@ -25,6 +25,7 @@ import type { WorkspaceBrowserPanelProps } from './workspaceBrowserSessionTypes'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight, Globe, Search, PanelsTopLeft, X } from 'lucide-react'
 import { useRef, useState, type Ref } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const retryHistoryValue = '__retry_browser_history__'
 
@@ -243,43 +244,42 @@ export function BrowserAddressBar({
             {entries
               .filter(entry => entry.url !== action.url)
               .map(entry => (
-                <AutocompleteItem
-                  key={entry.url}
-                  data-testid="workspace-browser-address-history-option"
-                  data-url={entry.url}
-                  data-history-id={entry.id}
-                  value={entry.url}
-                  label={entry.url}
-                  title={entry.url}
-                  className={controlOption}
-                >
-                  <Globe className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
-                  {entry.title && <span className="max-w-[55%] truncate">{entry.title}</span>}
-                  <span className={cn('min-w-0 truncate', entry.title && 'text-text-secondary')}>
-                    {entry.url}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    type="button"
-                    tabIndex={-1}
-                    className="ml-auto size-7 shrink-0 [@media(pointer:coarse)]:size-11"
-                    aria-label={t('workbench.browser_bar_remove')}
-                    title={t('workbench.browser_bar_remove')}
-                    data-testid="workspace-browser-history-remove"
-                    onPointerDown={event => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                    }}
-                    onClick={event => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      remove(entry.id)
-                    }}
+                <Tooltip key={entry.url} label={entry.url ?? ''} onlyWhenTruncated="not-full">
+                  <AutocompleteItem
+                    data-testid="workspace-browser-address-history-option"
+                    data-url={entry.url}
+                    data-history-id={entry.id}
+                    value={entry.url}
+                    label={entry.url}
+                    className={controlOption}
                   >
-                    <X className="size-4" />
-                  </Button>
-                </AutocompleteItem>
+                    <Globe className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
+                    {entry.title && <span className="max-w-[55%] truncate">{entry.title}</span>}
+                    <span className={cn('min-w-0 truncate', entry.title && 'text-text-secondary')}>
+                      {entry.url}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      type="button"
+                      tabIndex={-1}
+                      className="ml-auto size-7 shrink-0 [@media(pointer:coarse)]:size-11"
+                      aria-label={t('workbench.browser_bar_remove')}
+                      data-testid="workspace-browser-history-remove"
+                      onPointerDown={event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                      }}
+                      onClick={event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        remove(entry.id)
+                      }}
+                    >
+                      <X className="size-4" />
+                    </Button>
+                  </AutocompleteItem>
+                </Tooltip>
               ))}
             {action.alternateHostUrl &&
               !entries.some(entry => entry.url === action.alternateHostUrl) && (

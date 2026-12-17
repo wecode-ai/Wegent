@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgentMemberModel, type MemberModelContext } from './AgentMemberModel'
+import { runnerModelKey, type RunnerModelIdentity } from '../agent-form/runnerRouting'
 import { Bot, UserRound, X } from 'lucide-react'
 import { memo, useMemo, useRef, useState } from 'react'
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
@@ -13,6 +15,7 @@ import { participantKey, roleId } from './agentTeamRoles'
 import styles from './AgentTeamPanel.module.css'
 
 interface RoleProps {
+  modelContext?: MemberModelContext
   role?: CollaborationGroupStage
   candidates: ReadonlyMap<string, CollaborationGroupMember>
   leaderKey: string
@@ -79,6 +82,7 @@ const RoleAssignee = memo(function RoleAssignee({
 })
 
 export function AgentTeamRoleEditor({
+  modelContext,
   role,
   candidates,
   leaderKey,
@@ -95,7 +99,12 @@ export function AgentTeamRoleEditor({
   const [error, setError] = useState('')
   const busy = useRef(false)
   const assignee = candidates.get(person) ?? null
+  const agent = assignee?.kind === 'agent' && modelContext?.agents.get(assignee.id)
+  const saved = agent ? modelContext?.saved.get(agent.id) : undefined
+  const [pick, setPick] = useState<RunnerModelIdentity | null>()
+  const model = pick === undefined ? saved : (pick ?? undefined)
   const changed =
+    (model && runnerModelKey(model)) !== (saved && runnerModelKey(saved)) ||
     !role ||
     name.trim() !== role.name ||
     duty.trim() !== role.description ||
@@ -114,7 +123,7 @@ export function AgentTeamRoleEditor({
               id: roleId(role),
               name: name.trim(),
               description: duty.trim(),
-              assignee,
+              assignee: assignee && model ? { ...assignee, model_override: model } : assignee,
             }
       )
       setRemoving(false)
@@ -161,10 +170,24 @@ export function AgentTeamRoleEditor({
           copy={copy}
           disabled={!editable || pending}
           value={person}
-          onChange={choose}
+          onChange={id => {
+            if (id !== person) setPick(undefined)
+            choose(id)
+          }}
         />
         {person === 'project' && <p className={styles.hint}>{copy.assignedLater}</p>}
       </div>
+      {agent && modelContext && (
+        <AgentMemberModel
+          key={agent.id}
+          context={modelContext}
+          agent={agent}
+          copy={copy}
+          disabled={!editable || pending}
+          value={model}
+          onChange={v => setPick(v ?? null)}
+        />
+      )}
       {error && (
         <p role="alert" className="text-destructive">
           {error}

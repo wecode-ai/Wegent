@@ -299,7 +299,10 @@ it('uses scoped project IDs and never grants access to a workspace with the same
     agents: {
       list: async () => [
         { ...lead, id: 'bound-lead', status: 'active' },
-        { id: 'bound-helper', team_id: 8, name: 'Helper', status: 'active' },
+        {
+          id: 'bound-helper', team_id: 8, name: 'Helper', status: 'active',
+          can_edit: false, modelPolicy: { mode: 'fixed', model: { model_id: 'shared-model' } },
+        },
       ],
     },
     workspaces: {
@@ -314,7 +317,7 @@ it('uses scoped project IDs and never grants access to a workspace with the same
       <AgentTeamPanel
         api={api}
         locale="en"
-        host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
+        host={{ currentUser: { id: 7 }, projectAgentConfiguration: {} } as CollaborationPlatformHostAdapter}
         workspaces={workspaces}
         agent={{ ...lead, workspaceIds: [workspace.id] }}
         onSaved={vi.fn()}
@@ -326,6 +329,8 @@ it('uses scoped project IDs and never grants access to a workspace with the same
   await editRole('role-duty', 'Provide a mockup')
   await act(async () => teamControl('assignee').click())
   await act(async () => teamControl('assign-agent-bound-helper').click())
+  expect(document.body.textContent).toContain('shared-model')
+  expect(document.querySelector('[data-testid="agent-team-model"]')).toBeNull()
   await act(async () => teamControl('save-role').click())
   expect(createCollaborationGroup).toHaveBeenCalledExactlyOnceWith(
     workspace.id,

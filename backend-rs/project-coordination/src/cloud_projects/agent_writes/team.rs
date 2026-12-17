@@ -281,7 +281,19 @@ pub(super) async fn authorize(
                 "Bot '{label}' Shell '{sn}/{shell}' configuration is invalid"
             )));
         }
-        if spec["execution_policy"].is_null() {
+        if input.changes_policy() {
+            if members.len() != 1 || team.json.0["spec"]["collaborationModel"] != "solo" {
+                return Err(invalid("Runner policies require a single native executor"));
+            }
+            let runtime = match shell_row["spec"]["shellType"].as_str() {
+                Some("Codex") => "codex",
+                Some("ClaudeCode") => "claude_code",
+                Some("ACP") => "acp",
+                _ => return Err(invalid("Runner policies require a native executor")),
+            };
+            binding::validate_policies(mysql, scope, meta, &json!(runtime)).await?;
+        }
+        if spec["execution_policy"].is_null() && meta["execution_policy"].is_null() {
             let unavailable =
                 |message: String| invalid(format!("Bot '{label}' model is unavailable: {message}"));
             let model = resolve_model_name(spec, false, None)

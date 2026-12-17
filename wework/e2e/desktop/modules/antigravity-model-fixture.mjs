@@ -20,17 +20,24 @@ function promptText(message) {
   return (message.content ?? []).map(part => part.text ?? '').join('\n')
 }
 
-function shellCall(tools, command) {
+function shellCall(tools, command, bypassSandbox = false, id = 'call_wework_shell') {
   const shell = tools.find(({ function: tool }) => tool?.name === 'run_command')?.function
   assert.ok(shell?.parameters?.properties?.CommandLine, 'Antigravity must advertise run_command')
+  if (bypassSandbox) {
+    assert.ok(
+      shell?.parameters?.properties?.BypassSandbox,
+      'Antigravity auto mode must advertise run_command.BypassSandbox'
+    )
+  }
   return {
     index: 0,
-    id: 'call_wework_shell',
+    id,
     type: 'function',
     function: {
       name: shell.name,
       arguments: JSON.stringify({
         CommandLine: command,
+        ...(bypassSandbox ? { BypassSandbox: true } : {}),
         toolSummary: 'Write test file',
         WaitMsBeforeAsync: 5000,
       }),
@@ -84,6 +91,9 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
   const requests = []
   const models = new Set()
   const toolResults = new Set()
+  const reviewDecisions = new Set()
+  let shellCallCount = 0
+  let lastBypassCommandRisky = false
   return {
     requests,
     set desktopUrl(url) {
@@ -91,6 +101,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
     },
     receivedModel: (marker, model) => models.has(`${marker}:${model}`),
     receivedShellResult: marker => toolResults.has(marker),
+    receivedReviewDecision: decision => reviewDecisions.has(decision),
     async handleHttp(request, response, url) {
       if (serveBrowserFixture(request, response, url)) return true
       if (request.method !== 'POST') return false
@@ -113,11 +124,20 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
         )
       }
       const messages = body.messages ?? []
+      if (body.tools?.some(tool => tool.function?.name === 'submit_verdict')) {
+        const risky = lastBypassCommandRisky
+        reviewDecisions.add(risky ? 'escalate' : 'approve')
+        writeTool(response, body, 'call_wework_review_verdict', 'submit_verdict', {
+          reversible: !risky,
+          reason: risky ? 'E2E risky bypass check' : 'E2E safe bypass check',
+        })
+        return true
+      }
       // Antigravity appends its own user-role instructions after a resumed prompt.
       const commandPattern =
-        /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic)-[a-f0-9]+\.txt'/
+        /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic|ai-safe|ai-risky|ai-bypass)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE|CATALOG|RECOVERY)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK|ASSISTANT|ISSUE|CATALOG|RECOVERY)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)
@@ -185,13 +205,26 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
       }
       if (marker) {
         models.add(`${marker}:${body.model}`)
-        if (toolResult?.tool_call_id === 'call_wework_shell') toolResults.add(marker)
+        if (toolResult?.tool_call_id?.startsWith('call_wework_shell')) toolResults.add(marker)
       }
       if (command && !toolResult && body.tools?.length) {
+        const riskyBypass = Boolean(marker?.startsWith('ANTIGRAVITY_AI_RISKY_'))
+        const bypassSandbox =
+          riskyBypass || Boolean(marker?.startsWith('ANTIGRAVITY_AI_BYPASS_OK_'))
+        if (bypassSandbox) lastBypassCommandRisky = riskyBypass
         writeCompletion(
           response,
           body,
-          { tool_calls: [shellCall(body.tools, command)] },
+          {
+            tool_calls: [
+              shellCall(
+                body.tools,
+                command,
+                bypassSandbox,
+                `call_wework_shell_${++shellCallCount}`
+              ),
+            ],
+          },
           'tool_calls'
         )
       } else {

@@ -3,6 +3,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AtSign, Bell, Bot, ClipboardCheck, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { formatNotificationTime } from './notificationTime'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const KIND_ICONS: Record<string, LucideIcon> = {
   mention: AtSign,
@@ -105,22 +106,24 @@ export function NotificationFeedRow({
             </span>
           )}
           {body && (
-            <span
-              data-testid={`${testId}-body`}
-              className="mt-2 block line-clamp-2 whitespace-pre-wrap text-sm text-text-primary"
-              title={body}
-            >
-              {body}
-            </span>
+            <Tooltip label={body ?? ''} onlyWhenTruncated="not-full">
+              <span
+                data-testid={`${testId}-body`}
+                className="mt-2 block line-clamp-2 whitespace-pre-wrap text-sm text-text-primary"
+              >
+                {body}
+              </span>
+            </Tooltip>
           )}
           {summary && (
-            <span
-              data-testid={`${testId}-summary`}
-              className="mt-1 block truncate text-xs text-text-secondary"
-              title={summary}
-            >
-              {summary}
-            </span>
+            <Tooltip label={summary ?? ''} onlyWhenTruncated="not-full">
+              <span
+                data-testid={`${testId}-summary`}
+                className="mt-1 block truncate text-xs text-text-secondary"
+              >
+                {summary}
+              </span>
+            </Tooltip>
           )}
           {replyPreview && (
             <span

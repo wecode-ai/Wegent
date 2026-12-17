@@ -497,7 +497,6 @@ export function useImagePreviewEditor(
                 data-testid={`attachment-image-tool-${id}`}
                 className={actionClass}
                 aria-label={t(`image_preview.${id}`)}
-                title={compact ? t(`image_preview.${id}`) : undefined}
                 disabled={busy}
                 onClick={() => (id === 'background' ? onSubmit({ kind: id }) : selectMode(id))}
               >

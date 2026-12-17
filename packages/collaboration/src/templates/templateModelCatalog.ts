@@ -9,11 +9,12 @@ import type { TemplateModelConfiguration } from './TemplateModelSelection'
 
 export function createTemplateModelSources(
   runtime: TemplateAgent['runtime'],
-  { host, projectId, environmentId, location }: TemplateModelConfiguration
+  { host, projectId, environmentId, location, workspaceEnvironment }: TemplateModelConfiguration
 ) {
   const native = createAsyncResource('template-native-models', () =>
     environmentId
       ? host.listTemplateAgentModels!(runtime, {
+          ...(workspaceEnvironment ? { workspaceEnvironment } : {}),
           projectId,
           environmentId,
           location,
@@ -23,7 +24,7 @@ export function createTemplateModelSources(
   const cloud = createAsyncResource(
     'template-cloud-models',
     () =>
-      (runtime !== 'acp' && host.listTemplateCloudAgentModels?.(runtime, projectId)) ||
+      (runtime !== 'acp' && host.listTemplateCloudAgentModels?.(runtime, projectId, location)) ||
       Promise.resolve([] as RunnerModel[])
   )
   let previousNative: RunnerModel[] | undefined

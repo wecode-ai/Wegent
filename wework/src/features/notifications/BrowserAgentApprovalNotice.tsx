@@ -15,6 +15,7 @@ import {
   browserAgentApprovalSource,
   type BrowserAgentApprovalNoticeItem,
 } from './browserAgentApprovalSource'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const BROWSER_SETTINGS_PATH = '/settings/browser'
 
@@ -160,9 +161,9 @@ function BrowserAgentApprovalNoticeCard({
           {page ? (
             <div className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary">
               <Globe2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate" title={page.fullUrl ?? page.display}>
-                {page.display}
-              </span>
+              <Tooltip label={page.fullUrl ?? page.display ?? ''} onlyWhenTruncated="not-full">
+                <span className="min-w-0 truncate">{page.display}</span>
+              </Tooltip>
             </div>
           ) : null}
           <p
@@ -172,9 +173,11 @@ function BrowserAgentApprovalNoticeCard({
             {reason}
           </p>
           {targetName && !reason?.includes(targetName) ? (
-            <p className="mt-1 truncate text-xs text-text-secondary" title={targetName}>
-              {t('workbench.browser_agent_approval_target', { target: targetName })}
-            </p>
+            <Tooltip label={targetName ?? ''} onlyWhenTruncated="not-full">
+              <p className="mt-1 truncate text-xs text-text-secondary">
+                {t('workbench.browser_agent_approval_target', { target: targetName })}
+              </p>
+            </Tooltip>
           ) : null}
           <p className="mt-2 text-xs text-text-secondary">
             {t('workbench.browser_agent_approval_protection_hint')}

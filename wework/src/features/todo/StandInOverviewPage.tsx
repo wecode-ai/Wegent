@@ -149,6 +149,10 @@ export function StandInOverviewPage({
     { active }
   )
   const { saved, reload } = state
+  const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
+  const manualCreate = Boolean(
+    primaryDefinition?.stopped || primaryDefinition?.startPending || props.stoppedContent
+  )
   const [overview] = useState(() =>
     createStandInOverviewSource({
       roleId:
@@ -157,15 +161,17 @@ export function StandInOverviewPage({
           : (props.initialProfileId ??
             (initialSelectedRoleId === '@primary' ? undefined : initialSelectedRoleId)),
       profile:
-        initialWorkView === 'scheduled'
-          ? props.initialProfileId && props.initialProfileId !== '@primary'
-            ? 'role'
-            : 'primary'
-          : initialPrimaryProfile || props.initialProfileId === '@primary'
-            ? 'primary'
-            : props.initialProfileId
+        initialWorkView === 'create' && manualCreate
+          ? 'create'
+          : initialWorkView === 'scheduled'
+            ? props.initialProfileId && props.initialProfileId !== '@primary'
               ? 'role'
-              : null,
+              : 'primary'
+            : initialPrimaryProfile || props.initialProfileId === '@primary'
+              ? 'primary'
+              : props.initialProfileId
+                ? 'role'
+                : null,
       calendarRequest: initialWorkView === 'scheduled' ? 1 : 0,
       settingsRequestKey,
       entryRequestKey,
@@ -206,7 +212,7 @@ export function StandInOverviewPage({
         previousMode?: 'templates' | 'collapsed'
       }
     | undefined
-  >(() => (initialWorkView === 'create' ? { mode: 'create' } : undefined))
+  >(() => (initialWorkView === 'create' && !manualCreate ? { mode: 'create' } : undefined))
   const [createViaChat, setCreateViaChat] = useState(false)
   const clearStarter = () => {
     onStarterRequestChange?.()
@@ -244,6 +250,30 @@ export function StandInOverviewPage({
     setDetailsTarget(null)
   }
   const deviceStopped = Boolean(props.stoppedContent && deviceId === primaryDeviceId)
+  const openProfile = (
+    target: NonNullable<Parameters<typeof setProfile>[0]>,
+    trigger?: HTMLElement
+  ) => {
+    if (linkedRole && target === 'primary' && primaryDeviceId) {
+      onSelectLocation?.(primaryDeviceId)
+      return
+    }
+    focusConversation.current = false
+    rememberProfileTrigger(trigger)
+    setProfile(target)
+  }
+  const openCreate = useStableEvent((trigger?: HTMLElement) => {
+    setCalendarRequest(0)
+    if (manualCreate) {
+      openProfile('create', trigger)
+      return
+    }
+    setChooser(current => ({
+      mode: 'create',
+      trigger,
+      previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
+    }))
+  })
   const live = active && !deviceStopped
   const processing = useStandInProcessingStatus(
     api,
@@ -297,11 +327,7 @@ export function StandInOverviewPage({
         setSelectedTeam(null)
         setSelectedShare(null)
       },
-      openCreateChooser: () =>
-        setChooser(current => ({
-          mode: 'create',
-          previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
-        })),
+      openCreateChooser: openCreate,
     }),
     [
       api,
@@ -325,6 +351,7 @@ export function StandInOverviewPage({
       reload,
       inbox.refresh,
       rememberProfileTrigger,
+      openCreate,
     ]
   )
   const subscribe = useCallback(
@@ -336,7 +363,6 @@ export function StandInOverviewPage({
   const creatingAssistant = chooser?.mode === 'create'
   const conversationRole = shared ? undefined : team ? teamLead : roleId
   const conversationScope = sharedScope ?? teamScope
-  const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
   const definition = account?.definitions.find(entry => entry.roleId === (roleId ?? '@primary'))
   const deviceManagedByRecovery = deviceStopped && (roleId ?? '@primary') === '@primary'
   const primaryBoundDevice =
@@ -367,6 +393,9 @@ export function StandInOverviewPage({
   const activeConversationDevice = creatingAssistant
     ? primaryConversationDevice
     : conversationDevice
+  const conversationDefinition = account?.definitions.find(
+    item => item.roleId === (activeConversationRole ?? '@primary')
+  )
   const conversationUser = props.userId
   const [bindingPending, setBindingPending] = useState(false)
   const [bindingError, setBindingError] = useState('')
@@ -377,15 +406,6 @@ export function StandInOverviewPage({
   const proposalError = sameOwner ? view.proposalError : null
   const proposalSaveError = sameOwner ? view.proposalSaveError : null
   const resolving = sameOwner && view.resolving
-  const openProfile = (target: NonNullable<typeof profile>, trigger?: HTMLElement) => {
-    if (linkedRole && target === 'primary' && primaryDeviceId) {
-      onSelectLocation?.(primaryDeviceId)
-      return
-    }
-    focusConversation.current = false
-    rememberProfileTrigger(trigger)
-    setProfile(target)
-  }
   const focusTarget = useMemo(
     () => ({
       get current() {
@@ -962,16 +982,7 @@ export function StandInOverviewPage({
             retiredRoles={retiredRoles}
             matchDevice={!!roleLocations}
             chooseRole={chooseRole}
-            onCreate={trigger =>
-              leavePanel(() => {
-                setCalendarRequest(0)
-                setChooser(current => ({
-                  mode: 'create',
-                  trigger,
-                  previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
-                }))
-              })
-            }
+            onCreate={trigger => leavePanel(() => openCreate(trigger))}
           />
           {!deviceStopped && !linkedRole && api && saved && (
             <StandInTeamAndShareControls
@@ -993,7 +1004,12 @@ export function StandInOverviewPage({
             />
           )}
           {delegationAvailable && (
-            <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
+            <Tooltip
+              label={t('standIn.delegation.panel')}
+              side="bottom"
+              align="end"
+              onlyWhenTruncated
+            >
               <ControlButton
                 variant="unstyled"
                 type="button"
@@ -1206,20 +1222,14 @@ export function StandInOverviewPage({
                 roleId={activeConversationRole}
                 scope={activeConversationScope}
                 roleStopped={
-                  conversationUser === props.userId &&
-                  account?.definitions.some(
-                    item =>
-                      item.roleId === (activeConversationRole ?? '@primary') &&
-                      (item.stopped || item.startPending)
-                  )
+                  conversationDefinition?.stopped || conversationDefinition?.startPending
                 }
-                definition={
-                  activeConversationScope
-                    ? undefined
-                    : account?.definitions.find(
-                        item => item.roleId === (activeConversationRole ?? '@primary')
-                      )
+                stoppedActions={
+                  !profile && !stoppedConversation && conversationDefinition
+                    ? roleLifecycleActions?.(conversationDefinition)
+                    : undefined
                 }
+                definition={activeConversationScope ? undefined : conversationDefinition}
                 settings={
                   activeConversationDevice !== deviceId
                     ? undefined
@@ -1542,7 +1552,9 @@ export function StandInOverviewPage({
                     onOpenChat={
                       chatAvailable &&
                       (profile !== 'create' ||
-                        (!linkedRole && (!primaryDeviceId || deviceId === primaryDeviceId)))
+                        (!manualCreate &&
+                          !linkedRole &&
+                          (!primaryDeviceId || deviceId === primaryDeviceId)))
                         ? () => openChatFromProfile(profile === 'create')
                         : undefined
                     }

@@ -6,8 +6,11 @@ import type { Attachment } from '@wegent/chat-core/runtime'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import { ModelSelector } from '../controls/ModelSelector'
 import { PermissionModeSelector } from '../controls/PermissionModeSelector'
@@ -83,6 +86,13 @@ export function BrowserIssueCommentComposer({
     agent => agent.id === issue.assignee_agent_id && agent.status === 'active'
   )
   const selectedModel = draft.selection?.model ?? null
+  const effectiveModel = useMemo(
+    () => selectedModel ?? resolveAutomaticModel(execution.models),
+    [execution.models, selectedModel]
+  )
+  const supportedPermissionModes = restrictedRuntimePermissionModes(effectiveModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(effectiveModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(effectiveModel, t)
   const options = draft.selection?.options ?? {}
   const images = useMemo<AttachmentImageServices<Attachment>>(
     () => ({
@@ -328,8 +338,15 @@ export function BrowserIssueCommentComposer({
               <PermissionModeSelector
                 translate={t}
                 value={runtimePermissionMode(options)}
+                supportedModes={supportedPermissionModes}
+                supportedCommandApprovals={commandApprovals}
+                aiCommandApprovalHelp={aiCommandApprovalHelp}
                 commandApproval={runtimeCommandApprovalMode(options)}
-                onCommandApprovalChange={mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)}
+                onCommandApprovalChange={
+                  commandApprovals?.length === 0
+                    ? undefined
+                    : mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)
+                }
                 disabled={draft.busy}
                 onChange={(mode, approval) =>
                   draft.setSelection({

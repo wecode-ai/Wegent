@@ -18,7 +18,63 @@ use crate::{
     workbench_control,
 };
 
+#[derive(Clone, Copy)]
+enum ToolClassifier {
+    Antigravity,
+    Standard,
+}
+
+enum ClassifiedToolCall<'a> {
+    LocalFile,
+    ShellCommand,
+    McpTool { server: &'a str },
+    Other,
+}
+
+impl ToolClassifier {
+    fn for_launch(launch: &Launch) -> Self {
+        if launch.is_antigravity() {
+            Self::Antigravity
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn classify<'a>(self, call: &'a Value) -> ClassifiedToolCall<'a> {
+        match self {
+            Self::Antigravity => classify_antigravity_tool_call(call),
+            Self::Standard => ClassifiedToolCall::Other,
+        }
+    }
+}
+
+fn classify_antigravity_tool_call(call: &Value) -> ClassifiedToolCall<'_> {
+    let input = &call["rawInput"];
+    match (call["kind"].as_str(), call["name"].as_str()) {
+        // A path distinguishes local file searches from web searches.
+        (Some("read" | "search" | "edit" | "move" | "delete"), _)
+            if input["Path"].as_str().is_some_and(|path| !path.is_empty()) =>
+        {
+            ClassifiedToolCall::LocalFile
+        }
+        // Antigravity reports both terminal and MCP calls as execute.
+        (Some("execute"), Some("run_command"))
+            if input["CommandLine"].as_str().is_some_and(|s| !s.is_empty()) =>
+        {
+            ClassifiedToolCall::ShellCommand
+        }
+        (Some("execute"), Some("call_mcp_tool")) => input["ServerName"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map_or(ClassifiedToolCall::Other, |server| {
+                ClassifiedToolCall::McpTool { server }
+            }),
+        _ => ClassifiedToolCall::Other,
+    }
+}
+
 pub(crate) struct DesktopTools {
+    classifier: ToolClassifier,
     automatic_commands: bool,
     automatic: BTreeSet<String>,
     handles: Vec<String>,
@@ -26,8 +82,9 @@ pub(crate) struct DesktopTools {
 }
 
 impl DesktopTools {
-    fn full_access(automatic_commands: bool) -> Self {
+    fn full_access(classifier: ToolClassifier, automatic_commands: bool) -> Self {
         Self {
+            classifier,
             automatic_commands,
             automatic: BTreeSet::new(),
             handles: Vec::new(),
@@ -40,21 +97,11 @@ impl DesktopTools {
     }
 
     pub(crate) fn approves(&self, call: &Value) -> bool {
-        let input = &call["rawInput"];
-        match (call["kind"].as_str(), call["name"].as_str()) {
-            // A path distinguishes local file searches from web searches.
-            (Some("read" | "search" | "edit" | "move" | "delete"), _) => {
-                input["Path"].as_str().is_some_and(|path| !path.is_empty())
-            }
-            // Antigravity reports both terminal and MCP calls as execute.
-            (Some("execute"), Some("run_command")) => {
-                self.automatic_commands
-                    && input["CommandLine"].as_str().is_some_and(|s| !s.is_empty())
-            }
-            (Some("execute"), Some("call_mcp_tool")) => input["ServerName"]
-                .as_str()
-                .is_some_and(|name| self.automatic.contains(name)),
-            _ => false,
+        match self.classifier.classify(call) {
+            ClassifiedToolCall::LocalFile => true,
+            ClassifiedToolCall::ShellCommand => self.automatic_commands,
+            ClassifiedToolCall::McpTool { server } => self.automatic.contains(server),
+            ClassifiedToolCall::Other => false,
         }
     }
 
@@ -99,7 +146,10 @@ pub(crate) async fn bind(
     request: &ExecutionRequest,
     launch: &mut Launch,
 ) -> Result<DesktopTools, String> {
-    let mut tools = DesktopTools::full_access(codex::codex_auto_approve_commands(request));
+    let mut tools = DesktopTools::full_access(
+        ToolClassifier::for_launch(launch),
+        codex::codex_auto_approve_commands(request),
+    );
     codex::ensure_codex_mcp_endpoints().await?;
     if let Some(endpoint) =
         browser_mcp_http_endpoint().filter(|_| crate::browser_mcp::bridge_is_available())
@@ -175,7 +225,7 @@ mod tests {
 
     #[test]
     fn full_access_files_are_independent_of_command_approval() {
-        let tools = DesktopTools::full_access(false);
+        let tools = DesktopTools::full_access(ToolClassifier::Antigravity, false);
         for (kind, name) in [
             ("read", "read_file"),
             ("edit", "write_file"),
@@ -196,7 +246,7 @@ mod tests {
 
     #[test]
     fn command_approval_cannot_grant_mcp_permissions() {
-        let mut tools = DesktopTools::full_access(true);
+        let mut tools = DesktopTools::full_access(ToolClassifier::Antigravity, true);
         let call = json!({"kind":"execute","name":"call_mcp_tool","rawInput":{"ServerName":"wework_browser","ToolName":"browser_open"}});
         let shell = json!({"kind":"execute","name":"run_command","rawInput":{"CommandLine":"pwd"}});
         assert!(!tools.approves(&call));
@@ -209,5 +259,9 @@ mod tests {
         assert!(!tools.approves(&shell));
         tools.automatic_commands = true;
         assert!(!tools.approves(&json!({"kind":"execute"})));
+
+        let standard = DesktopTools::full_access(ToolClassifier::Standard, true);
+        assert!(!standard.approves(&shell));
+        assert!(!standard.approves(&call));
     }
 }

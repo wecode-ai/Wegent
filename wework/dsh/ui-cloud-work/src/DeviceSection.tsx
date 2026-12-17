@@ -54,6 +54,7 @@ import {
   createSettingsDeviceApi,
   createSettingsRemoteTerminalClientFactory,
 } from '@/components/settings/settings-cloud-api'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 const DeviceSurfaceDeviceAction = deviceSurfaceExtension.DeviceAction
 const keepConnectionsSettingsOpen = () => undefined
@@ -566,19 +567,17 @@ function DeviceCard({
               </div>
             ) : (
               <div className="flex min-w-0 items-center gap-1">
-                <h3
-                  className="truncate text-sm font-semibold text-text-primary"
-                  title={displayName}
-                >
-                  {displayName}
-                </h3>
+                <Tooltip label={displayName ?? ''} onlyWhenTruncated="not-full">
+                  <h3 className="truncate text-sm font-semibold text-text-primary">
+                    {displayName}
+                  </h3>
+                </Tooltip>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   onClick={handleStartEdit}
                   data-testid={`connection-rename-button-${deviceId}`}
                   aria-label={t('workbench.connection_rename_action')}
-                  title={t('workbench.connection_rename_action')}
                   className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted hover:text-text-primary md:h-8 md:w-8"
                 >
                   <Pencil className="h-3 w-3" />
@@ -684,7 +683,6 @@ function DeviceCard({
                 density="compact"
                 data-testid={`connection-delete-button-${device.device_id}`}
                 aria-label={t('workbench.connection_delete_action')}
-                title={t('workbench.connection_delete_action')}
                 onClick={openDeleteDialog}
                 disabled={deleting}
               />

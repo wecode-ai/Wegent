@@ -55,6 +55,7 @@ export interface RunnerModel extends RunnerModelIdentity {
   default_reasoning_effort?: string | null
   supported_reasoning_efforts?: string[] | null
   supported_permission_modes?: string[]
+  supported_command_approvals?: string[]
 }
 
 export interface RunnerEnvironment {
@@ -343,4 +344,15 @@ export function resolveRunnerSelection(input: {
           : 'environment_default',
     ...(recovery ? { recovery_from_environment_id: input.boundEnvironmentId } : {}),
   }
+}
+
+// A group override only changes the member's execution copy, never its source.
+export function groupAgentModels(group: import('../types').CollaborationGroup) {
+  const members = new Map<string, RunnerModelIdentity | undefined>()
+  if (group.leader.kind === 'agent') members.set(group.leader.id, undefined)
+  for (const member of group.members) {
+    if (member.kind === 'agent' && !members.has(member.id))
+      members.set(member.id, member.model_override)
+  }
+  return members
 }

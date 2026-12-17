@@ -595,7 +595,7 @@ describe('DesktopSidebar running projects', () => {
     const status = screen.getByTestId('project-running-status-7')
     expect(status).toBeVisible()
     expect(status).toHaveAccessibleName('有任务运行中')
-    expect(status).toHaveAttribute('title', '有任务运行中')
+    expect(status).toHaveAttribute('data-tooltip-label', '有任务运行中')
     expect(status).toHaveTextContent(/^$/)
     expect(status.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
     expect(status.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)

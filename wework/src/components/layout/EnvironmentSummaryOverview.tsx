@@ -15,6 +15,7 @@ import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Check, CircleAlert, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
 import { memo, useRef, useState } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const COPIED_PATH_DURATION_MS = 2000
 
@@ -143,7 +144,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                     : `environment-workspace-root-button-${index}`
                 }
                 onClick={() => void handleCopyWorkspacePath(workspacePath)}
-                title={`${workspacePath}${failureLabel}`}
+                tooltip={`${workspacePath}${failureLabel}`}
                 aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}${failureLabel}`}
                 className="-mx-1.5 -my-1 flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-7"
               >
@@ -192,22 +193,26 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
             </div>
           )
         })}
-        <div
-          data-testid="environment-execution-target-row"
-          title={`${executionTargetLabel} · ${executionLabel}; ${deviceTitle}`}
-          className="flex h-7 min-w-0 items-center gap-2 text-xs text-text-secondary"
+        <Tooltip
+          label={`${executionTargetLabel} · ${executionLabel}; ${deviceTitle}`}
+          onlyWhenTruncated="not-full"
         >
-          <ExecutorIcon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
-          <span className="sr-only">
-            {executionTargetLabel} · {executionLabel} ·{' '}
-          </span>
-          <div data-testid="environment-device-button" className="min-w-0 truncate">
-            <span className="sr-only">{deviceLabel}</span>
-            <span data-testid="environment-device-name" className="whitespace-nowrap">
-              {executorDisplayName}
+          <div
+            data-testid="environment-execution-target-row"
+            className="flex h-7 min-w-0 items-center gap-2 text-xs text-text-secondary"
+          >
+            <ExecutorIcon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <span className="sr-only">
+              {executionTargetLabel} · {executionLabel} ·{' '}
             </span>
+            <div data-testid="environment-device-button" className="min-w-0 truncate">
+              <span className="sr-only">{deviceLabel}</span>
+              <span data-testid="environment-device-name" className="whitespace-nowrap">
+                {executorDisplayName}
+              </span>
+            </div>
           </div>
-        </div>
+        </Tooltip>
       </section>
       {displayError && (
         <p

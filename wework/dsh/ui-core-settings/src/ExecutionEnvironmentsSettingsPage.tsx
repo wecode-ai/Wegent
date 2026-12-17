@@ -7,6 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { chooseNodeExecutable, useBuiltinNode } from '@/desktop/executionEnvironments'
 
 import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 function formatBytes(bytes: number) {
   if (bytes <= 0) return null
@@ -167,9 +168,9 @@ export function ExecutionEnvironmentsSettingsPage() {
                     </p>
                   )}
                   {installed && environment.path && (
-                    <p className="mt-2 truncate text-xs text-text-muted" title={environment.path}>
-                      {environment.path}
-                    </p>
+                    <Tooltip label={environment.path ?? ''} onlyWhenTruncated="not-full">
+                      <p className="mt-2 truncate text-xs text-text-muted">{environment.path}</p>
+                    </Tooltip>
                   )}
                   {environment.restartRequired && (
                     <div

@@ -14,6 +14,7 @@ from executor_manager.common.config import reset_config
 from executor_manager.common.singleton import SingletonMeta
 from executor_manager.services.sandbox.repository import (
     LEGACY_ACTIVE_SANDBOXES_ZSET,
+    ExecutionStorageUnavailable,
     SandboxRepository,
     _build_active_sandboxes_zset,
 )
@@ -174,7 +175,10 @@ def test_conditional_delete_preserves_a_replacement(
         pipe.execute.side_effect = redis.WatchError
 
     assert not repository.delete_sandbox_if_current(
-        "12345", sample_sandbox, lease_owner=("task-lifecycle:12345", "owner")
+        "12345",
+        sample_sandbox,
+        lease_owner=("task-lifecycle:12345", "owner"),
+        require_definitive_result=True,
     )
     pipe.watch.assert_called_once_with(
         "wegent-sandbox:lock:task-lifecycle:12345", "wegent-sandbox-session:12345"
@@ -184,6 +188,24 @@ def test_conditional_delete_preserves_a_replacement(
     else:
         pipe.delete.assert_not_called()
         pipe.zrem.assert_not_called()
+
+
+def test_conditional_delete_reports_disconnected_watch(mocker, mock_redis_client):
+    repository = _create_repository(mocker, mock_redis_client)
+    pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
+    pipe.get.return_value = "owner"
+    pipe.hget.return_value = None
+    disconnected = redis.WatchError("Connection lost while watching")
+    disconnected.__cause__ = redis.ConnectionError()
+    pipe.execute.side_effect = disconnected
+
+    with pytest.raises(ExecutionStorageUnavailable):
+        repository.delete_sandbox_if_current(
+            "12345",
+            None,
+            lease_owner=("task-lifecycle:12345", "owner"),
+            require_definitive_result=True,
+        )
 
 
 def test_conditional_cleanup_keeps_pending_restore_until_recreation(

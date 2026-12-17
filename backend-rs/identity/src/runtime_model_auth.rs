@@ -225,7 +225,7 @@ fn runtime_model_jwt(
                 && run.team > 0
                 && !run.issue.is_empty()
                 && !run.run.is_empty()
-                && run.model_grant.or(run.device_grant).is_some()
+                // Personal resources still require a live Issue run and actor checks.
                 && run.model_grant.is_none_or(|id| id > 0)
                 && run.device_grant.is_none_or(|id| id > 0) =>
         {
@@ -378,6 +378,17 @@ mod tests {
         claims["project_model_grant"] = serde_json::json!(6);
         assert!(runtime_model_jwt(&config, &sign(claims.clone())).is_err());
         claims["project_model_grant"] = serde_json::Value::Null;
+        claims["issue_model_run"]["device_grant"] = serde_json::Value::Null;
+        claims["issue_model_run"]["model_grant"] = serde_json::Value::Null;
+        assert!(matches!(
+            runtime_model_jwt(&config, &sign(claims.clone())).unwrap().1,
+            Some((7, Some(InferenceGrant::Issue(_))))
+        ));
+        assert!(
+            verify_runtime_model_token(&config, &Keys, &sign(claims.clone()))
+                .await
+                .is_err()
+        );
         claims["issue_model_run"]["actor"] = serde_json::json!(0);
         assert!(runtime_model_jwt(&config, &sign(claims)).is_err());
     }

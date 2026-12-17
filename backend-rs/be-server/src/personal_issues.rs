@@ -776,6 +776,7 @@ async fn update_issue(
         metadata.set_resource_participants(resources);
         if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
         invitations::sync(tx, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
+        agent_runs::binding::remove_departed(tx, issue_id, row.creator_id, &row.metadata.0, &metadata).await?;
         metadata.status_history = row.metadata.0.status_history;
         if row.status != body.status {
             metadata.status_history.push(issue_status_event(

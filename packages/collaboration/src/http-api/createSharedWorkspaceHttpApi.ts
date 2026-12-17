@@ -229,6 +229,7 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
         kind: value.kind === "human" ? "human" : "agent",
         id: String(value.id),
         ...(value.name ? { name: String(value.name) } : {}),
+        ...(value.model_override ? { model_override: value.model_override as import('../agent-form/runnerRouting').RunnerModelIdentity } : {}),
         responsibility: String(value.responsibility ?? ""),
       };
     }),
@@ -262,8 +263,8 @@ function mapProjectAgentDto(input: unknown): WorkspaceProjectAgent {
 
 export function createSharedWorkspaceHttpApi(
   transport: SharedWorkspaceHttpTransport,
+  cache = getClientRequestCache(transport),
 ): SharedWorkspaceHttpApi {
-  const cache = getClientRequestCache(transport);
   const invalidateExecutionEnvironments = () =>
     cache.invalidate("/v1/resources/execution-environments");
   const get = <T>(endpoint: string, maxAgeMs?: number) => {

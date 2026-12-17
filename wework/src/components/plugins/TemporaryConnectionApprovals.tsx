@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { WorkbenchMessage } from '@/types/workbench'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function TemporaryConnectionApprovals({
   api,
@@ -97,9 +98,11 @@ const ConversationApprovals = memo(function ConversationApprovals({
     <div className="mx-auto w-full max-w-[760px] space-y-2 px-4 pb-4">
       {requests.map(request => (
         <div key={request.approvalId} className="flex items-center justify-between gap-3 text-sm">
-          <span className="min-w-0 truncate" title={`${request.name}@${request.version}`}>
-            {request.name}@{request.version}
-          </span>
+          <Tooltip label={`${request.name}@${request.version}`} onlyWhenTruncated="not-full">
+            <span className="min-w-0 truncate">
+              {request.name}@{request.version}
+            </span>
+          </Tooltip>
           <Button
             size="sm"
             disabled={confirming}

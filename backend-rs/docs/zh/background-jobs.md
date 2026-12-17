@@ -43,6 +43,12 @@ allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。P
 
 原 Python 的 managed Team queue 没有可达的服务端消费者；本迁移保留该边界，不额外构造消费路径。已有 Task 的 managed execution 仍按原任务入口执行。
 
+## 排查设备未认领的任务
+
+先检查启动日志 `Runtime queue refresh configuration`。设备从 Redis 就绪队列拉取任务。跨进程入队和重新派发需要调度器和工作进程运行 `robot_queue.refresh_ready`，或由已启用的 `app.tasks.robot_queue_tasks.scan_robot_queue` 执行刷新。显式配置作业列表时，请核对承担刷新职责的实例。
+
+按 `execution_id` 对照 `Runtime dispatch ready` 和 `Queued Runtime execution claimed`。前者在派发目标变化且写入就绪队列后记录。需要查看重复派发受阻或拉取跳过的原因时，对 `robot::wake` 和 `socketio::device_pull` 相关模块启用 DEBUG。空队列拉取只能按设备关联。
+
 ## 数据与失败语义
 
 业务表、Task/Subtask JSON、文档 generation、现有游标、取消标记和业务锁完整键保持兼容。Rust 原生任务存储使用独立命名空间 `wegent:rs:schedule:v1`。Python 任务继续进入原有 Celery 队列，Rust worker 不消费这些队列，也不解释 Celery 消息协议；Celery worker 不消费 Rust 原生任务存储。

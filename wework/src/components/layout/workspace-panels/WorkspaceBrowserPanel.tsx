@@ -343,7 +343,6 @@ function WorkspaceBrowserSession({
             data-testid="workspace-browser-annotation-original-view-button"
             aria-pressed={originalViewEnabled}
             aria-label={t('workbench.browser_annotation_hold_to_view_original')}
-            title={t('workbench.browser_annotation_hold_to_view_original')}
             disabled={!hasQueuedTweaks}
             onBlur={blurOriginalView}
             onKeyDown={handleOriginalViewKeyDown}

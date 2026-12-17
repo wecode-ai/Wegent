@@ -259,3 +259,32 @@ fn runtime_reader_uses_the_desktop_socket_route_only_for_the_same_backend() {
         "backend_connection_unavailable"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn disconnected_role_target_leaves_time_for_the_next_result() {
+    use std::sync::Arc;
+
+    let relay: Arc<DeviceRoleRelay> = Arc::new(|request, timeout| {
+        Box::pin(async move {
+            if request["device_id"] == "disconnected" {
+                tokio::time::sleep(timeout).await;
+                return Err("device timed out".into());
+            }
+            Ok(json!({"id": request["id"], "ok": true, "result": {"status": "done"}}))
+        })
+    });
+    let reader = RuntimeReader::on_device(
+        DeviceRoleConnection {
+            backend: "https://example.com".into(),
+            relay: Arc::downgrade(&relay),
+        },
+        ReadBudget::new(Duration::from_secs(45)),
+    );
+    let error = reader
+        .role_task_status("disconnected", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "device_timeout");
+    let next = reader.role_task_status("online", json!({})).await.unwrap();
+    assert_eq!(next["status"], "done");
+}

@@ -30,6 +30,7 @@ import type {
   CollaborationPlatformLocation,
   CollaborationPlatformRootView,
 } from './types'
+import { Tooltip } from '../controls/Tooltip'
 
 type NavigationProps = {
   domain: CollaborationDomain
@@ -72,7 +73,10 @@ export function ProjectWorkbench({
   const navigation = useMemo(
     () =>
       enabled
-        ? { projectsLabel, openProjects: () => navigate(rootLocation(domain, 'projects')) }
+        ? {
+            projectsLabel,
+            openProjects: () => navigate(rootLocation(domain, 'projects')),
+          }
         : null,
     [enabled, projectsLabel, navigate, domain]
   )
@@ -150,12 +154,13 @@ function MyWorkNavigation({ host, domain, messages, locale, homeLabel }: Primary
         {active ? (
           <ChevronRight aria-hidden="true" className="size-4 rotate-90 place-self-center" />
         ) : (
-          <CollapsibleTrigger
-            className="collaboration-my-work-toggle"
-            data-testid="collaboration-my-work-toggle"
-            aria-label={toggleLabel}
-            title={toggleLabel}
-          />
+          <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
+            <CollapsibleTrigger
+              className="collaboration-my-work-toggle"
+              data-testid="collaboration-my-work-toggle"
+              aria-label={toggleLabel}
+            />
+          </Tooltip>
         )}
       </div>
       <CollapsiblePanel>

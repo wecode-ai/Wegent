@@ -588,8 +588,10 @@ describe('ProjectExecutionEnvironments', () => {
     const shown = container?.querySelector(`[data-testid="${prefix}-environment-error"]`)
     expect(api.projects.initializeExecutionEnvironment).toHaveBeenCalledOnce()
     expect(element('-21').textContent).toContain('项目准备失败')
-    expect(shown?.textContent).toBe('无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。')
-    expect(shown?.getAttribute('title')).toBe(rawError)
+    expect(shown?.textContent).toBe(
+      '无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。'
+    )
+    expect(shown?.getAttribute('data-tooltip-label')).toBe(rawError)
     expect(container?.querySelector(`[data-testid="${prefix}s-error"]`)).toBeNull()
   })
 
@@ -718,7 +720,7 @@ describe('ProjectExecutionEnvironments', () => {
     expect(shown.textContent).toContain(
       '当前设备的 Executor 不支持空白执行环境，请升级或重启 Executor 后重试'
     )
-    expect(shown.getAttribute('title')).toBe(rawError)
+    expect(shown.getAttribute('data-tooltip-label')).toBe(rawError)
   })
 
   it('shows available environments before the collapsed project setup', async () => {

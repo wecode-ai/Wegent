@@ -217,3 +217,56 @@ describe('MCP output history reconciliation', () => {
     })
   })
 })
+
+it('does not alias distinct user turns that reuse a tool call id across a partial tail snapshot', () => {
+  const userTurn = (
+    turnId: string,
+    userId: string,
+    answer: string,
+    position: number,
+  ): RuntimeConversationTurn => ({
+    id: turnId,
+    clientUserMessageId: userId,
+    position,
+    status: 'done',
+    items: [
+      {
+        id: userId,
+        type: 'user_message',
+        position,
+        message: { id: userId, role: 'user', content: `prompt-${turnId}`, turnId },
+      },
+      {
+        id: 'call_shared_shell',
+        type: 'block',
+        position: position + 1,
+        block: {
+          id: 'call_shared_shell',
+          type: 'tool',
+          toolName: 'run_command',
+          status: 'done',
+          createdAt: position,
+        },
+      },
+      {
+        id: `answer-${turnId}`,
+        type: 'assistant_text',
+        position: position + 2,
+        content: answer,
+      },
+    ],
+  })
+
+  const first = userTurn('turn-1', 'user-1', 'FIRST_ANSWER', 1)
+  const middle = userTurn('turn-2', 'user-2', 'MIDDLE_ANSWER', 4)
+  const latest = userTurn('turn-3', 'user-3', 'LATEST_ANSWER', 7)
+
+  const reconciled = mergeRuntimeConversationTurns([first, middle, latest], [middle, latest])
+
+  expect(reconciled.map((turn) => turn.id)).toEqual(['turn-1', 'turn-2', 'turn-3'])
+  expect(
+    projectRuntimeConversationTurns(reconciled)
+      .filter((message) => message.role === 'assistant')
+      .map((message) => message.content),
+  ).toEqual(['FIRST_ANSWER', 'MIDDLE_ANSWER', 'LATEST_ANSWER'])
+})
