@@ -395,6 +395,27 @@ impl CodexAppServerClient {
                                         changed("taskShellIdentity.sha256").to_string(),
                                     ),
                                     (
+                                        "task_authorization_changed",
+                                        changed("taskShellIdentity.authorization_sha256")
+                                            .to_string(),
+                                    ),
+                                    (
+                                        "previous_task_expires_at",
+                                        previous
+                                            .and_then(|config| {
+                                                config.get("taskShellIdentity.expires_at")
+                                            })
+                                            .map(|value| value.to_string())
+                                            .unwrap_or_default(),
+                                    ),
+                                    (
+                                        "desired_task_expires_at",
+                                        desired
+                                            .get("taskShellIdentity.expires_at")
+                                            .map(|value| value.to_string())
+                                            .unwrap_or_default(),
+                                    ),
+                                    (
                                         "developer_instructions_changed",
                                         changed("developerInstructions.sha256").to_string(),
                                     ),
