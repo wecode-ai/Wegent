@@ -103,7 +103,7 @@ pub(super) async fn write<T: MysqlTransaction>(
     Ok(())
 }
 
-pub(super) type Rows = Vec<(String, Json<String>)>;
+pub(super) type Rows = Vec<(i64, String, Json<String>)>;
 
 fn belongs_to(name: &str, task_id: i64, subtask_id: i64) -> bool {
     name.starts_with(&format!("{task_id}:{subtask_id}:"))
@@ -119,21 +119,23 @@ pub(super) async fn read<T: MysqlTransaction>(
         return Err(MysqlError::RowNotFound);
     }
     tx.fetch_all(
-        "SELECT namespace, json FROM kinds WHERE name=? AND kind=? AND is_active=false \
-         AND namespace IN (?, ?) ORDER BY id",
+        "SELECT id, namespace, json FROM kinds WHERE name=? AND kind=? AND user_id=0 \
+         AND is_active=false AND namespace IN (?, ?)",
         (name, KIND, GUIDANCE, SOURCE),
     )
     .await
 }
 
-pub(super) async fn decode(rows: Rows) -> MysqlResult<(Option<Vec<Value>>, Option<Value>)> {
+pub(super) async fn decode(mut rows: Rows) -> MysqlResult<(Option<Vec<Value>>, Option<Value>)> {
     tokio::task::spawn_blocking(move || {
         if rows.is_empty() {
             return Err(MysqlError::RowNotFound);
         }
+        // Order by insertion ID here so MySQL does not filesort the large JSON chunks.
+        rows.sort_unstable_by_key(|(id, _, _)| *id);
         let mut blocks = String::new();
         let mut source = String::new();
-        for (namespace, Json(chunk)) in rows {
+        for (_, namespace, Json(chunk)) in rows {
             match namespace.as_str() {
                 GUIDANCE => blocks.push_str(&chunk),
                 SOURCE => source.push_str(&chunk),

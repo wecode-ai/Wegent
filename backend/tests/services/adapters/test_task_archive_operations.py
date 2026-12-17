@@ -740,6 +740,7 @@ def test_delete_task_removes_guidance_snapshot_committed_during_runtime_cleanup(
                 is_active=False,
             )
         )
+        test_db.flush()
         return True
 
     with (
