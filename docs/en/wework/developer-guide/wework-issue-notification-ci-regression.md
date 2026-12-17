@@ -6,13 +6,17 @@ sidebar_position: 40
 
 ## Read synchronization when opening an Issue from another entry
 
-Once Issue activity is visible, the existing `POST /v1/loop-items/{id}/read`
+Once activity on a native Wegent Issue is visible, the existing `POST /v1/loop-items/{id}/read`
 updates the activity cursor and the reader's associated notifications in one
 transaction. Notifications match by payload `itemId` or `issueId`. Other Issues,
 other recipients, unrelated notifications and existing read timestamps remain
 unchanged. Reopening previously read content also acknowledges notifications
 that arrived later. Failed reads preserve the count; successful responses refresh
 the notification center immediately.
+
+For Issues hosted on GitHub or GitLab, the endpoint checks access and returns
+the current Issue with `notifications_marked_read: 0`. It leaves the Wegent
+activity cursor and notifications unchanged.
 
 The existing CI checkpoint `collaboration-issue-comment-notification` runs both
 its original navigation scenario and the independent `issue-notification-read`
