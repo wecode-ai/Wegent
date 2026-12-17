@@ -69,31 +69,11 @@ pub(crate) async fn run_worker(
             &job.device_id,
             job.needs_confirmation_only,
             |effects| {
-                let state = Arc::clone(&state);
-                let runtime = Arc::clone(&runtime);
-                async move {
-                    if let Some(execution) = effects.matched.as_ref()
-                        && matches!(
-                            execution.status_or_empty(),
-                            "claimed" | "running" | "cancel_requested"
-                        )
-                        && let Some(task_id) = execution.runtime_task_id.as_deref()
-                    {
-                        state.invalidate_unbound_projection(task_id).await;
-                    }
-                    for message in &effects.messages {
-                        if matches!(message.status.as_str(), "pending" | "streaming") {
-                            state
-                                .invalidate_unbound_projection(&message.runtime_task_id)
-                                .await;
-                        }
-                    }
-                    super::runtime_projection_metrics::record_row(
-                        effects.matched.as_ref(),
-                        Some(effects.detail.as_str()),
-                    );
-                    runtime_projection::deliver(effects, &state, &runtime).await
-                }
+                super::runtime_projection_metrics::record_row(
+                    effects.matched.as_ref(),
+                    Some(effects.detail.as_str()),
+                );
+                runtime_projection::deliver(effects, &state, &runtime)
             },
         )
         .await;

@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 use crate::json_compat::{
     python_json_compact, python_json_value, python_str, python_strip, python_truthy,
 };
-use crate::socketio::device_lifecycle::{publish_project_chat_created_event, publish_room_event};
+use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_projection::{self, Projected, RuntimeIdentity};
 use crate::state::AppState;
@@ -85,10 +85,12 @@ pub fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
 pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> Value {
     let mut envelope = data.clone();
     envelope.remove("appRemoteTaskAccessEnabled");
-    match envelope.get_mut("payload") {
+    match envelope.get("payload") {
         Some(Value::Object(nested)) => {
+            let mut nested = nested.clone();
             nested.insert("deviceId".into(), Value::String(logical_device_id.into()));
             nested.insert("device_id".into(), Value::String(logical_device_id.into()));
+            envelope.insert("payload".into(), Value::Object(nested));
         }
         _ => {
             envelope.insert(
@@ -105,14 +107,7 @@ pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> V
 
 #[path = "device_platform_mirror.rs"]
 mod platform_projection;
-use super::device_unbound_projection_cache::{can_skip_when_unbound, may_record_unbound};
-use platform_projection::MirrorCache;
-pub(super) use platform_projection::platform_mirror;
-
-#[derive(Default)]
-pub(super) struct RuntimeEventCache {
-    mirror: MirrorCache,
-}
+pub(super) use platform_projection::{MirrorCache, platform_mirror};
 
 pub(super) const ROLE_RESULT_READY_EVENT: &str = "runtime.stand_in.role_task.result_ready";
 
@@ -160,7 +155,7 @@ pub(super) async fn forward(
     runtime: &std::sync::Arc<SocketRuntime>,
     session: &super::session::SessionSnapshot,
     data: &Map<String, Value>,
-    cache: &RuntimeEventCache,
+    cache: &MirrorCache,
 ) -> Result<Value, crate::BoxError> {
     let user_id = session.user_id;
     let device_id = session
@@ -179,29 +174,23 @@ pub(super) async fn forward(
     );
     let envelope = working_envelope(data, logical_device_id);
     log_terminal_relay(&envelope, user_id, device_id, "received");
-    let mirror_cache = envelope["event"]
+    let cache = envelope["event"]
         .as_str()
         .filter(|event| event.ends_with(".delta"))
-        .map(|_| &cache.mirror);
-    let mirror = platform_mirror(state, session, &envelope["payload"], mirror_cache).await?;
+        .map(|_| cache);
+    let mirror = platform_mirror(state, session, &envelope["payload"], cache).await?;
     let project_message =
         !mirror && project_event(state, runtime, user_id, device_id, &envelope).await?;
-    let relay_envelope: std::borrow::Cow<'_, Value> = if (personal_allowed || project_message)
-        && session.device.device_type == Some(super::device::DeviceType::App)
-        && device_id != logical_device_id
-    {
-        std::borrow::Cow::Owned(working_envelope(
-            envelope.as_object().expect("event object"),
-            device_id,
-        ))
+    let relay_envelope = if session.device.device_type == Some(super::device::DeviceType::App) {
+        working_envelope(envelope.as_object().expect("event object"), device_id)
     } else {
-        std::borrow::Cow::Borrowed(&envelope)
+        envelope.clone()
     };
     if personal_allowed || project_message {
-        relay_runtime_event(state, runtime, user_id, relay_envelope.as_ref()).await;
+        relay_runtime_event(state, runtime, user_id, &relay_envelope).await;
     }
     if personal_allowed {
-        publish_live(state, user_id, device_id, relay_envelope.as_ref()).await;
+        publish_live(state, user_id, device_id, &relay_envelope).await;
     }
     let mut reply = accepted();
     if !mirror {
@@ -215,121 +204,17 @@ pub(super) async fn forward(
     Ok(reply)
 }
 
-pub(super) async fn project_event(
+async fn project_event(
     state: &AppState,
     runtime: &std::sync::Arc<SocketRuntime>,
     user_id: i64,
     device_id: &str,
     envelope: &Value,
 ) -> Result<bool, crate::BoxError> {
-    let Some(identity) = RuntimeIdentity::parse(envelope) else {
-        return Ok(false);
-    };
-    if identity.is_private_discussion() {
-        return Ok(false);
-    }
-    let may_record = may_record_unbound(&identity);
-    let is_terminal =
-        runtime_projection::has_terminal_status(identity.event_name, identity.payload);
-    let redis = state.unbound_projection_redis();
-    let unbound_cache = &state.unbound_projection_cache;
-    let known_bound = unbound_cache.is_known_bound(user_id, device_id, &identity.runtime_task_id);
-    let mut redis_errored = false;
-    let mut was_bound_marker = false;
-    let (redis_epoch, local_epoch) = if let Some(redis) = redis {
-        let lookup_epoch = if known_bound {
-            // Fast path for bound streaming turns: 0 Redis RTTs per delta.
-            None
-        } else if can_skip_when_unbound(&identity) {
-            match super::device_unbound_projection_cache::redis_lookup(
-                redis,
-                user_id,
-                device_id,
-                &identity.runtime_task_id,
-            )
-            .await
-            {
-                super::device_unbound_projection_cache::RedisUnboundLookup::UnboundHit => {
-                    return Ok(false);
-                }
-                super::device_unbound_projection_cache::RedisUnboundLookup::BoundMarker => {
-                    was_bound_marker = true;
-                    None
-                }
-                super::device_unbound_projection_cache::RedisUnboundLookup::Miss(epoch) => epoch,
-                super::device_unbound_projection_cache::RedisUnboundLookup::Error => {
-                    redis_errored = true;
-                    None
-                }
-            }
-        } else if may_record {
-            super::device_unbound_projection_cache::redis_snapshot_epoch(
-                redis,
-                &identity.runtime_task_id,
-            )
-            .await
-        } else {
-            None
-        };
-        (lookup_epoch, 0)
-    } else {
-        if !known_bound
-            && can_skip_when_unbound(&identity)
-            && unbound_cache.is_unbound(user_id, device_id, &identity.runtime_task_id)
-        {
-            return Ok(false);
-        }
-        (
-            None,
-            unbound_cache.snapshot_epoch(&identity.runtime_task_id),
-        )
-    };
-    let result = runtime_projection::project(state, runtime, user_id, device_id, &identity).await?;
-    if is_terminal {
-        unbound_cache.clear_known_bound(&identity.runtime_task_id);
-    } else if !result.unbound {
-        unbound_cache.mark_known_bound(user_id, device_id, &identity.runtime_task_id);
-    }
-    if let Some(redis) = redis {
-        if result.unbound {
-            if may_record {
-                super::device_unbound_projection_cache::redis_record_unbound_if_fresh(
-                    redis,
-                    user_id,
-                    device_id,
-                    &identity.runtime_task_id,
-                    redis_epoch.as_deref(),
-                )
-                .await;
-            } else if is_terminal {
-                super::device_unbound_projection_cache::redis_clear_unbound(
-                    redis,
-                    &identity.runtime_task_id,
-                )
-                .await;
-            }
-        } else if !known_bound && !was_bound_marker && !redis_errored && !is_terminal {
-            let _ = super::device_unbound_projection_cache::redis_mark_bound_once(
-                redis,
-                &identity.runtime_task_id,
-            )
-            .await;
-        }
-    } else if result.unbound {
-        if may_record {
-            unbound_cache.record_unbound_if_fresh(
-                user_id,
-                device_id,
-                &identity.runtime_task_id,
-                local_epoch,
-            );
-        } else if is_terminal {
-            unbound_cache.evict(user_id, device_id, &identity.runtime_task_id);
-        }
-    } else {
-        unbound_cache.evict(user_id, device_id, &identity.runtime_task_id);
-    }
-    if let Some(projected) = result.projected {
+    if let Some(identity) = RuntimeIdentity::parse(envelope)
+        && let Some(projected) =
+            runtime_projection::project(state, runtime, user_id, device_id, &identity).await?
+    {
         let project_message = python_truthy(&projected.message);
         if let Some((activity, allow_review)) = &projected.terminal_activity {
             match crate::background_jobs::robot::project_runtime_completion(
@@ -415,6 +300,11 @@ pub(super) async fn emit_project_chat(
         .unwrap_or_default();
     let task_id = message.get("taskId").and_then(Value::as_str);
     let room = project_chat_room(project_id, task_id);
+    let event = if projected.delta {
+        PROJECT_CHAT_AGENT_CHUNK_EVENT
+    } else {
+        PROJECT_CHAT_CREATED_EVENT
+    };
     if let Err(error) = runtime
         .emitters()
         .project_chat_message(&room, projected.delta, message)
@@ -422,18 +312,7 @@ pub(super) async fn emit_project_chat(
     {
         tracing::warn!(%error, room, "project chat local delivery failed");
     }
-    if projected.delta {
-        publish_room_event(
-            state,
-            PROJECT_CHAT_AGENT_CHUNK_EVENT,
-            message,
-            RUNTIME_NAMESPACE,
-            &room,
-        )
-        .await;
-    } else {
-        publish_project_chat_created_event(state, message, &room).await;
-    }
+    publish_room_event(state, event, message, RUNTIME_NAMESPACE, &room).await;
 }
 
 /// `publish_runtime_event`: the Task-addressed live channel publish.

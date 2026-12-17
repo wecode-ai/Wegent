@@ -23,8 +23,6 @@ pub struct AppState {
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
-    pub(crate) unbound_projection_cache:
-        crate::socketio::device_unbound_projection_cache::UnboundProjectionCache,
     pub(crate) issue_creation_notices: crate::cloud_projects::issue_creation::delivery::Queue,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
     pub background_jobs: crate::background_jobs::BackgroundJobsClient,
@@ -175,40 +173,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub(crate) fn unbound_projection_redis(&self) -> Option<&brz_redis::RedisService> {
-        self.redis.as_ref().or(self.socketio_redis.as_ref())
-    }
-
-    pub(crate) async fn invalidate_unbound_projection(&self, runtime_task_id: &str) {
-        let task_id = runtime_task_id.trim();
-        if task_id.is_empty() {
-            return;
-        }
-        self.unbound_projection_cache.invalidate(task_id);
-        let Some(primary) = self.unbound_projection_redis() else {
-            return;
-        };
-        if let Err(error) =
-            crate::socketio::device_unbound_projection_cache::redis_mark_bound(primary, task_id)
-                .await
-        {
-            if let (Some(_), Some(secondary)) = (self.redis.as_ref(), self.socketio_redis.as_ref())
-                && crate::socketio::device_unbound_projection_cache::redis_mark_bound(
-                    secondary, task_id,
-                )
-                .await
-                .is_ok()
-            {
-                return;
-            }
-            tracing::warn!(
-                %error,
-                task_id,
-                "Cross-replica unbound projection tombstone write failed"
-            );
-        }
-    }
-
     pub(crate) fn llm_model_lookup(&self) -> crate::llm_proxy::ModelLookup<'_> {
         crate::llm_proxy::ModelLookup {
             mysql: &self.mysql,

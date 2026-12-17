@@ -59,44 +59,18 @@ function streamDelta(stream, delta) {
 export function createRuntimeReconciliationModel({ marker, orders }) {
   const gates = createModelResponseGates()
   const cases = orders.map(order => modelCase(marker, order, gates))
-  const bindingCase = {
-    order: 'unbound-to-bound',
-    marker: `${marker}_unbound_to_bound`,
-    promptToken: `${marker}_BINDING_TRANSITION_PROMPT`,
-    beforeBindDelta: `${marker}_BEFORE_BIND_DELTA`,
-    afterBindDelta: ` ${marker}_AFTER_BIND_DELTA`,
-    bindGate: gates.pause(),
-    finishGate: gates.pause(),
-    requests: 0,
-  }
-  bindingCase.text = bindingCase.beforeBindDelta + bindingCase.afterBindDelta
   return {
     cases,
-    bindingCase,
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
       const serialized = JSON.stringify(body)
-      const id = `${marker}-${randomUUID()}`
-      const background = ['prewarm', 'compaction'].includes(codexRequestKind(body))
-      if (!background && serialized.includes(bindingCase.promptToken)) {
-        bindingCase.requests += 1
-        assert.equal(bindingCase.requests, 1, 'The binding transition case invoked its model twice')
-        const stream = streamingTextEvents(id, bindingCase.text, 'final_answer')
-        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        response.write(
-          createSse([...stream.start, streamDelta(stream, bindingCase.beforeBindDelta)])
-        )
-        await bindingCase.bindGate.promise
-        response.write(createSse([streamDelta(stream, bindingCase.afterBindDelta)]))
-        await bindingCase.finishGate.promise
-        response.end(createSse([...stream.finish]))
-        return true
-      }
       const testCase = cases.find(
         candidate => candidate.issue && identifiesIssue(serialized, candidate.issue.id)
       )
+      const id = `${marker}-${randomUUID()}`
+      const background = ['prewarm', 'compaction'].includes(codexRequestKind(body))
       if (background || !testCase) {
         assert.ok(
           background || !serialized.includes(marker),
@@ -122,18 +96,12 @@ export function createRuntimeReconciliationModel({ marker, orders }) {
       return true
     },
     release: gates.cleanup,
-    diagnostics: () => [
-      ...cases.map(testCase => ({
+    diagnostics: () =>
+      cases.map(testCase => ({
         order: testCase.order,
         issueId: testCase.issue?.id,
         initialRequests: testCase.initialRequests,
         continueRequests: testCase.continueRequests,
       })),
-      {
-        order: bindingCase.order,
-        issueId: bindingCase.issue?.id,
-        requests: bindingCase.requests,
-      },
-    ],
   }
 }

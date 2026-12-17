@@ -229,7 +229,7 @@ pub(super) async fn reserve(
     prepared: &ClaimPreparation,
     canonical_device: &str,
 ) -> MysqlResult<bool> {
-    let reserved = app.mysql.with_transaction(async |tx| {
+    app.mysql.with_transaction(async |tx| {
         crate::device_records::lock_device_owner(tx, command.owner_user_id).await?;
         let Some(issue) = store::locked(tx, "task", &candidate.loop_item_id).await? else {
             return Ok(false);
@@ -341,12 +341,7 @@ pub(super) async fn reserve(
         }
         bind_issue_task(tx, command, &issue, &row, prepared, canonical_device).await?;
         Ok(true)
-    }).await?;
-    if reserved {
-        app.invalidate_unbound_projection(&prepared.runtime_task_id)
-            .await;
-    }
-    Ok(reserved)
+    }).await
 }
 
 fn binding_metadata(intent: &Value, workspace_device_id: &str) -> Value {

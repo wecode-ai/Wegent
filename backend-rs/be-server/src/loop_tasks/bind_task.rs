@@ -221,10 +221,7 @@ pub(super) async fn bind_task(
         .await
         .map_err(internal)?;
     match outcome {
-        Ok(binding) => {
-            state.invalidate_unbound_projection(&values.task_id).await;
-            Ok(binding_response(&binding))
-        }
+        Ok(binding) => Ok(binding_response(&binding)),
         Err(rejection) => Err(rejection_error(rejection)),
     }
 }

@@ -32,7 +32,4 @@ pub struct Effects {
     pub detail: String,
     pub messages: Vec<super::Message>,
     pub settled_reply: Option<(String, i64)>,
-    /// True only when MySQL was actually queried and found neither an execution
-    /// nor an open/restorable project chat activity for the runtime task.
-    pub unbound: bool,
 }

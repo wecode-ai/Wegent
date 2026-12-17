@@ -195,15 +195,6 @@ pub struct SocketRuntime {
     /// The callback registry shared with the sequencer, installed before the
     /// adapter sink accepts its first inbound `runtime:rpc` call.
     in_flight: std::sync::OnceLock<Arc<super::callback_sequencer::InFlightRegistry>>,
-    /// Process-wide unbound-projection negative cache used when Redis is not
-    /// configured, invalidated on untagged legacy Python `project_chat:created`
-    /// broadcasts.
-    unbound_projection_cache:
-        std::sync::OnceLock<super::device_unbound_projection_cache::UnboundProjectionCache>,
-    /// Coalesced 1-slot trigger waking the startup-owned worker that bumps the
-    /// shared Redis legacy epoch when an untagged legacy Python active-agent
-    /// `project_chat:created` broadcast arrives. Exits cleanly on drop.
-    legacy_unbound_invalidation: std::sync::OnceLock<mpsc::Sender<()>>,
 }
 
 impl SocketRuntime {
@@ -301,8 +292,6 @@ impl SocketRuntime {
                 event_order: super::runtime_event_order::RuntimeEventOrder::default(),
                 response_event_order: super::runtime_event_order::RuntimeEventOrder::default(),
                 in_flight: std::sync::OnceLock::new(),
-                unbound_projection_cache: std::sync::OnceLock::new(),
-                legacy_unbound_invalidation: std::sync::OnceLock::new(),
             }),
             SocketRuntimeWorkers {
                 jobs: receiver,
@@ -371,27 +360,6 @@ impl SocketRuntime {
                 rpc.in_flight()
             });
         let _ = self.in_flight.set(Arc::clone(&in_flight));
-        let _ = self
-            .unbound_projection_cache
-            .set(state.unbound_projection_cache.clone());
-        if let Some(redis) = state.unbound_projection_redis().cloned() {
-            let (tx, mut rx) = mpsc::channel::<()>(1);
-            if self.legacy_unbound_invalidation.set(tx).is_ok() {
-                tokio::spawn(async move {
-                    while rx.recv().await.is_some() {
-                        if let Err(error) =
-                            super::device_unbound_projection_cache::redis_bump_legacy_epoch(&redis)
-                                .await
-                        {
-                            tracing::warn!(
-                                %error,
-                                "Legacy Python unbound projection epoch bump failed"
-                            );
-                        }
-                    }
-                });
-            }
-        }
         // Inbound adapter `runtime:rpc` calls get their own bounded queue and
         // consumer so they never queue behind a registration sync that waits
         // on its ACK. A full queue drops the call, which publishes no callback.
@@ -477,8 +445,6 @@ impl SocketRuntime {
         let rpc_jobs = self.rpc_jobs.clone();
         let emit_jobs = self.emit_jobs.clone();
         let in_flight = self.in_flight.get().cloned();
-        let unbound_projection_cache = self.unbound_projection_cache.get().cloned();
-        let legacy_unbound_invalidation = self.legacy_unbound_invalidation.get().cloned();
         Arc::new(move |message: Value| {
             if let Some(call) = redis_adapter::inbound_rpc_job(message.clone()) {
                 if !emitters.has_local_runtime_recipient(&call.room) {
@@ -519,26 +485,10 @@ impl SocketRuntime {
                 }
                 return;
             }
-            let handled_by_sender = message
-                .get("unbound_cache_handled")
-                .and_then(Value::as_bool)
-                == Some(true);
-            if let Some(emit) = redis_adapter::adapter_emit_job(message) {
-                if !handled_by_sender
-                    && emit.event == super::device_runtime_event::PROJECT_CHAT_CREATED_EVENT
-                    && emit.args.iter().any(
-                        super::device_unbound_projection_cache::is_active_agent_created_message,
-                    )
-                {
-                    if let Some(trigger) = legacy_unbound_invalidation.as_ref() {
-                        let _ = trigger.try_send(());
-                    } else if let Some(cache) = unbound_projection_cache.as_ref() {
-                        cache.invalidate_all();
-                    }
-                }
-                if emit_jobs.try_send(emit).is_err() {
-                    tracing::warn!("inbound adapter broadcast queue is full; the frame is dropped");
-                }
+            if let Some(emit) = redis_adapter::adapter_emit_job(message)
+                && emit_jobs.try_send(emit).is_err()
+            {
+                tracing::warn!("inbound adapter broadcast queue is full; the frame is dropped");
             }
         })
     }
@@ -557,16 +507,6 @@ impl SocketRuntime {
         registry: Arc<super::callback_sequencer::InFlightRegistry>,
     ) {
         let _ = self.in_flight.set(registry);
-    }
-
-    /// Installs the shared unbound-projection cache for tests that construct a
-    /// standalone [`SocketRuntime`] without [`SocketRuntime::install`].
-    #[cfg(test)]
-    pub(crate) fn install_unbound_projection_cache(
-        &self,
-        cache: super::device_unbound_projection_cache::UnboundProjectionCache,
-    ) {
-        let _ = self.unbound_projection_cache.set(cache);
     }
 
     /// The outgoing event handles.

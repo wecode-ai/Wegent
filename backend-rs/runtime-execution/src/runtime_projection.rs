@@ -106,11 +106,6 @@ pub fn event_data(payload: &Value) -> Option<&Map<String, Value>> {
     payload.get("data").and_then(Value::as_object)
 }
 
-/// True when either the event name or its payload status marks a terminal turn.
-pub fn has_terminal_status(event_name: &str, payload: &Value) -> bool {
-    terminal_status(event_name, payload).is_some()
-}
-
 /// `ProjectChatService._project_chat_terminal_status`.
 fn terminal_status(event_name: &str, payload: &Value) -> Option<&'static str> {
     if CANCELLED_EVENTS.contains(&event_name) {
@@ -695,7 +690,6 @@ pub struct Projected {
 }
 
 /// `project_runtime_event`: the streaming chat projection.
-#[cfg(any(test, feature = "test-support"))]
 async fn project_runtime_event<T: MysqlTransaction>(
     transaction: &mut T,
     activities: &impl ProjectionActivities<T>,
@@ -704,31 +698,6 @@ async fn project_runtime_event<T: MysqlTransaction>(
     identity: &RuntimeIdentity<'_>,
     accepted_terminal: bool,
     messages: &mut Vec<Message>,
-) -> MysqlResult<Option<Projected>> {
-    let mut unbound = false;
-    project_runtime_event_checked(
-        transaction,
-        activities,
-        user_id,
-        device_id,
-        identity,
-        accepted_terminal,
-        messages,
-        &mut unbound,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn project_runtime_event_checked<T: MysqlTransaction>(
-    transaction: &mut T,
-    activities: &impl ProjectionActivities<T>,
-    user_id: i64,
-    device_id: &str,
-    identity: &RuntimeIdentity<'_>,
-    accepted_terminal: bool,
-    messages: &mut Vec<Message>,
-    unbound: &mut bool,
 ) -> MysqlResult<Option<Projected>> {
     let Some(mut devices) = ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
     else {
@@ -782,18 +751,15 @@ async fn project_runtime_event_checked<T: MysqlTransaction>(
             true,
         )
         .await?;
-        if let Some(execution) = fallback_execution {
-            if let Some(opened) =
+        if let Some(execution) = fallback_execution
+            && let Some(opened) =
                 activity::open_runtime_activity(transaction, activities, &execution).await?
-                && matches!(opened.status.as_str(), "pending" | "streaming")
-                && opened.runtime_task_id == identity.runtime_task_id
-                && devices.chat_ids.contains(&opened.runtime_device_id)
-            {
-                candidate_id = Some(opened.id);
-                messages.push(opened);
-            }
-        } else {
-            *unbound = true;
+            && matches!(opened.status.as_str(), "pending" | "streaming")
+            && opened.runtime_task_id == identity.runtime_task_id
+            && devices.chat_ids.contains(&opened.runtime_device_id)
+        {
+            candidate_id = Some(opened.id);
+            messages.push(opened);
         }
     }
     let Some(candidate_id) = candidate_id else {
@@ -1045,11 +1011,9 @@ async fn project_in_transaction<T: MysqlTransaction>(
                 detail: String::new(),
                 messages: Vec::new(),
                 settled_reply: Some(settled),
-                unbound: false,
             },
         ));
     }
-    let mut chat_unbound = false;
     let mut projected =
         if !non_binding && let (Some(execution), None) = (execution.as_ref(), matched.as_ref()) {
             if event_name == "response.completed" {
@@ -1075,7 +1039,7 @@ async fn project_in_transaction<T: MysqlTransaction>(
             let accepted_terminal = matched
                 .as_ref()
                 .is_some_and(|row| row.status_or_empty() == "completed");
-            project_runtime_event_checked(
+            project_runtime_event(
                 transaction,
                 activities,
                 user_id,
@@ -1083,7 +1047,6 @@ async fn project_in_transaction<T: MysqlTransaction>(
                 identity,
                 accepted_terminal,
                 &mut messages,
-                &mut chat_unbound,
             )
             .await?
         };
@@ -1101,14 +1064,8 @@ async fn project_in_transaction<T: MysqlTransaction>(
     if let Some(projected) = projected.as_ref().filter(|projected| !projected.delta) {
         messages.retain(|message| projected.message["messageId"] != message.message_id);
     }
-    let unbound = execution.is_none()
-        && chat_unbound
-        && projected.is_none()
-        && matched.is_none()
-        && messages.is_empty();
-    let mut effects =
+    let effects =
         lifecycle_effects(transaction, matched, previous_version, identity, messages).await?;
-    effects.unbound = unbound;
     Ok((projected, effects))
 }
 
@@ -1139,7 +1096,6 @@ async fn lifecycle_effects(
         detail,
         messages,
         settled_reply: None,
-        unbound: false,
     })
 }
 

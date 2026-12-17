@@ -396,7 +396,6 @@ async fn restore_active_activity<T: MysqlTransaction>(
         detail: String::new(),
         messages,
         settled_reply: None,
-        unbound: false,
     }))
 }
 
@@ -823,7 +822,6 @@ async fn project_terminal<T: MysqlTransaction>(
         detail: detail.to_owned(),
         messages,
         settled_reply: None,
-        unbound: false,
     })
 }
 

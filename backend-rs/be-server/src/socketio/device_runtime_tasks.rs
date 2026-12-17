@@ -20,8 +20,10 @@ use brz_mysql::MysqlTransaction as _;
 use brz_socket_io::ClientError;
 use serde_json::{Value, json};
 
-use crate::socketio::device_lifecycle::publish_project_chat_created_event;
-use crate::socketio::device_runtime_event::project_chat_room;
+use crate::socketio::device_lifecycle::publish_room_event;
+use crate::socketio::device_runtime_event::{
+    PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
+};
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::runtime_projection::{self, RuntimeIdentity};
 use crate::socketio::session::SessionSnapshot;
@@ -193,11 +195,6 @@ async fn accept_claimed(
             tracing::error!(%error, execution_id = row.id, "runtime task accept failed");
             internal_error()
         })?;
-    if accepted {
-        state
-            .invalidate_unbound_projection(&row.runtime_task_id)
-            .await;
-    }
     if let Some(activity) = activity {
         emit_project_message(state, runtime, &activity).await;
     }
@@ -343,11 +340,8 @@ async fn project_terminal_update(
         return;
     };
     match runtime_projection::project(state, runtime, user_id, device_id, &identity).await {
-        Ok(result) => {
-            if let Some(projected) = result.projected {
-                emit_project_message(state, runtime, &projected.message).await;
-            }
-        }
+        Ok(Some(projected)) => emit_project_message(state, runtime, &projected.message).await,
+        Ok(None) => {}
         Err(error) => {
             tracing::error!(%error, device_id, "runtime task terminal projection failed");
         }
@@ -371,7 +365,14 @@ async fn emit_project_message(state: &AppState, runtime: &Arc<SocketRuntime>, me
     {
         tracing::warn!(%error, room, "project chat terminal local delivery failed");
     }
-    publish_project_chat_created_event(state, message, &room).await;
+    publish_room_event(
+        state,
+        PROJECT_CHAT_CREATED_EVENT,
+        message,
+        RUNTIME_NAMESPACE,
+        &room,
+    )
+    .await;
 }
 
 /// `_normalize_runtime_task_status`.

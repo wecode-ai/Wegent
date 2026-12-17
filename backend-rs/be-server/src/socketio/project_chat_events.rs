@@ -35,8 +35,10 @@ use crate::background_jobs::project::notifications;
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
 use crate::loop_item_pages::PageIssue;
 use crate::loop_tasks::{assignment_repository, assignments, loop_repository::LoopItemRepository};
-use crate::socketio::device_lifecycle::publish_project_chat_created_event;
-use crate::socketio::device_runtime_event::project_chat_room;
+use crate::socketio::device_lifecycle::publish_room_event;
+use crate::socketio::device_runtime_event::{
+    PROJECT_CHAT_CREATED_EVENT, RUNTIME_NAMESPACE, project_chat_room,
+};
 use crate::socketio::runtime::SocketRuntime;
 use crate::state::AppState;
 
@@ -707,11 +709,6 @@ async fn start_agent(
                 .ok_or_else(|| ack_error("INVALID_MESSAGE", "message refresh lost the row"))?;
             return message_view_with_actor(state, user_id, &refreshed).await;
         }
-        if existing.status == "pending" {
-            state
-                .invalidate_unbound_projection(&request.runtime_task_id)
-                .await;
-        }
         return message_view_with_actor(state, user_id, &existing).await;
     }
     let message_id = uuid4();
@@ -954,7 +951,14 @@ async fn emit_created(state: &AppState, runtime: &Arc<SocketRuntime>, view: &Val
     {
         tracing::warn!(%error, room, "project chat local delivery failed");
     }
-    publish_project_chat_created_event(state, &shared, &room).await;
+    publish_room_event(
+        state,
+        PROJECT_CHAT_CREATED_EVENT,
+        &shared,
+        RUNTIME_NAMESPACE,
+        &room,
+    )
+    .await;
 }
 
 /// A required bounded identifier field.

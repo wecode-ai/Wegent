@@ -241,11 +241,6 @@ fn message_key(id: &str, deleted: bool) -> String {
 
 pub(super) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
     for message in effects.messages {
-        if matches!(message.status.as_str(), "pending" | "streaming") {
-            state
-                .invalidate_unbound_projection(&message.runtime_task_id)
-                .await;
-        }
         match state.redis.as_ref() {
             Some(redis) => {
                 if completion::publish(redis, &message).await.is_err() {

@@ -325,11 +325,6 @@ pub(super) async fn enqueue_root(
     let row = messages::load_message_by_id(state, id)
         .await?
         .ok_or_else(execution_failed)?;
-    if !row.runtime_task_id.is_empty() && matches!(row.status.as_str(), "pending" | "streaming") {
-        state
-            .invalidate_unbound_projection(&row.runtime_task_id)
-            .await;
-    }
     if new_response && row.metadata()["externalInvocation"] == true {
         use crate::external_agents::socket::{NAMESPACE, WORK_AVAILABLE, room};
         let room = room(&row.agent_id);

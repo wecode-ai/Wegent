@@ -18,9 +18,8 @@ use projection::lifecycle::Effects;
 #[cfg(test)]
 pub(super) use projection::verify_restored_activity_timestamp;
 pub(super) use projection::{
-    Projected, RuntimeIdentity, execution_for_runtime, has_terminal_status,
-    is_collaboration_member, lifecycle, non_binding_runtime_event, open_accepted_activity,
-    owned_identity_ids, reload_execution,
+    Projected, RuntimeIdentity, execution_for_runtime, is_collaboration_member, lifecycle,
+    open_accepted_activity, owned_identity_ids, reload_execution,
 };
 
 pub(super) struct ProjectActivities;
@@ -47,18 +46,13 @@ impl ProjectionActivities<MysqlTransactionService> for ProjectActivities {
     }
 }
 
-pub(super) struct ProjectionResult {
-    pub(super) projected: Option<Projected>,
-    pub(super) unbound: bool,
-}
-
 pub(super) async fn project(
     state: &AppState,
     runtime: &SocketRuntime,
     user_id: i64,
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
-) -> MysqlResult<ProjectionResult> {
+) -> MysqlResult<Option<Projected>> {
     let (projected, effects) = projection::project(
         &state.mysql,
         &ProjectActivities,
@@ -67,7 +61,6 @@ pub(super) async fn project(
         identity,
     )
     .await?;
-    let unbound = effects.unbound;
     super::runtime_projection_metrics::record(effects.matched.as_ref(), identity);
     if is_public_process_message(identity)
         && let Some(execution) = effects.matched.as_ref()
@@ -83,7 +76,7 @@ pub(super) async fn project(
         .await;
     }
     deliver(effects, state, runtime).await;
-    Ok(ProjectionResult { projected, unbound })
+    Ok(projected)
 }
 
 fn is_public_process_message(identity: &RuntimeIdentity<'_>) -> bool {

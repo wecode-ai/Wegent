@@ -232,7 +232,7 @@ mod tests {
                 &runtime,
                 &session,
                 frame.as_object().unwrap(),
-                &super::super::RuntimeEventCache::default()
+                &MirrorCache::default()
             )
             .await
             .unwrap(),

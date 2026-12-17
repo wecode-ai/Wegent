@@ -209,7 +209,7 @@ async fn runtime_event(
     app: &Arc<AppState>,
     runtime: &Arc<SocketRuntime>,
     turn: Turn,
-    cache: &device_runtime_event::RuntimeEventCache,
+    cache: &device_runtime_event::MirrorCache,
 ) -> Result<Reply<Value>, ClientError> {
     let snapshot = session.snapshot();
     let Some(device_id) = snapshot.device.device_id.clone() else {
@@ -265,7 +265,7 @@ const _: () = {
                     // One session identity per connection, so the FIFO key does
                     // not allocate per frame.
                     let session: Arc<str> = socket.id.to_string().into();
-                    let cache = Arc::new(device_runtime_event::RuntimeEventCache::default());
+                    let cache = Arc::new(device_runtime_event::MirrorCache::default());
                     let role_result_in_flight = Arc::new(tokio::sync::Semaphore::new(1));
                     socket.on(
                         device_runtime_event::RUNTIME_EVENT,

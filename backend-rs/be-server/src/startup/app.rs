@@ -168,7 +168,6 @@ async fn build_with_startup_state(
         recovery_mode: crate::internal_callback::recovery::RecoveryMode::from_env(),
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
-        unbound_projection_cache: Default::default(),
         issue_creation_notices: Default::default(),
         background_jobs: crate::background_jobs::client_from_env()?,
         video_extensions: Arc::new(crate::background_jobs::video::DefaultVideoExtensions),

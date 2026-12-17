@@ -55,7 +55,6 @@ export async function createDesktopScenario({
   const model = createRuntimeReconciliationModel({ marker: MARKER, orders: [...ORDERS, RECONNECT] })
   const cases = model.cases.filter(testCase => testCase.order !== RECONNECT)
   const reconnectCase = model.cases.find(testCase => testCase.order === RECONNECT)
-  const bindingCase = model.bindingCase
   const heldTasks = new Set()
   const evidence = []
   let cloud
@@ -64,7 +63,6 @@ export async function createDesktopScenario({
   let workspace
   let project
   let agent
-  let runnerModel
   let remote
   let proxy
   let socket
@@ -166,11 +164,6 @@ export async function createDesktopScenario({
       candidate => candidate.runtime === 'codex' && candidate.is_default
     )
     assert.ok(model, 'The real remote Executor must advertise its native Codex model')
-    runnerModel = {
-      model_id: model.local_model_id,
-      model_provider: model.provider,
-      runtime_config: { codex: { use_user_config: true, configured: true } },
-    }
     agent = await request(`/v1/cloud-projects/${project.id}/chat-agents`, {
       name: `${MARKER}-agent`,
       runtime: 'codex',
@@ -389,138 +382,6 @@ export async function createDesktopScenario({
       )
     )
     evidence.push({ order: RECONNECT, droppedTerminalEvent: true, activityRecreated: true })
-  }
-
-  // Verify that binding an already-streaming unbound task immediately invalidates
-  // the negative cache so the very next mid-turn delta projects without waiting
-  // for TTL expiry.
-  async function verifyUnboundToBoundProjection() {
-    const me = await request('/users/me')
-    bindingCase.issue = await request(`/v1/cloud-projects/${project.id}/loop-items`, {
-      title: bindingCase.marker,
-      description: `${bindingCase.marker}: verify immediate mid-turn projection after binding.`,
-    })
-    bindingCase.taskId = `unbound-bind-${randomUUID()}`
-    await emit('wework:project_chat:subscribe', {
-      projectId: String(project.id),
-      taskId: bindingCase.issue.id,
-      afterSequence: 0,
-    })
-    const runtimeEvents = []
-    const chunkEvents = []
-    const onRuntimeEvent = event => {
-      if (event?.payload?.taskId === bindingCase.taskId) runtimeEvents.push(event)
-    }
-    const onChunk = event => chunkEvents.push(event)
-    socket.on('runtime:event', onRuntimeEvent)
-    socket.on('wework:project_chat:agent:chunk', onChunk)
-    try {
-      const created = await rpc('runtime.tasks.create', {
-        taskId: bindingCase.taskId,
-        title: bindingCase.marker,
-        runtime: 'codex',
-        workspacePath: cloud.remoteDockerExecutorEnv.HOME,
-        message: bindingCase.promptToken,
-        executionRequest: {
-          task_id: bindingCase.taskId,
-          subtask_id: `${bindingCase.taskId}-initial`,
-          user_id: me.id,
-          prompt: bindingCase.promptToken,
-          new_session: true,
-          bot: [{ shell_type: 'Codex', name: 'Binding invalidation verification' }],
-          model_config: runnerModel,
-        },
-      })
-      assert.equal(created.accepted, true, 'Unbound task creation was rejected')
-      // Receiving the relayed delta proves backend-rs already ran project_event
-      // and populated its unbound projection negative cache.
-      await until(
-        async () => runtimeEvents,
-        events =>
-          events.some(
-            entry =>
-              entry.event === 'response.output_text.delta' &&
-              String(entry.payload?.data?.delta ?? '').includes(bindingCase.beforeBindDelta)
-          ),
-        'The unbound pre-binding delta was not relayed on /wework-runtime',
-        modelResponseTimeoutMs
-      )
-      const unboundObservedAt = Date.now()
-      assert.equal(
-        chunkEvents.length,
-        0,
-        'An unbound task must not emit project chat chunks before binding'
-      )
-      const started = await emit('wework:project_chat:agent:start', {
-        project_id: String(project.id),
-        task_id: bindingCase.issue.id,
-        agent_id: agent.id,
-        runtime_device_id: REMOTE_DOCKER_DEVICE_ID,
-        runtime_task_id: bindingCase.taskId,
-      })
-      assert.ok(started?.messageId, 'wework:project_chat:agent:start returned no messageId')
-      const bindLatencyMs = Date.now() - unboundObservedAt
-      bindingCase.bindGate.resolve()
-      // shared_message_payload intentionally blanks content and strips
-      // contentMode on agent_chunk broadcasts; verify the live chunk event
-      // arrived and then confirm the mid-turn delta is persisted in MySQL
-      // before completion fires.
-      await until(
-        async () => chunkEvents,
-        events =>
-          events.some(
-            event =>
-              event?.messageId === started.messageId &&
-              event?.type === 'agent_chunk' &&
-              event?.status === 'streaming'
-          ),
-        'Mid-turn delta after immediate binding was skipped instead of emitting project_chat:agent:chunk',
-        modelResponseTimeoutMs
-      )
-      const midTurnActivity = await until(
-        () => rows(bindingCase),
-        state =>
-          state.activities.find(
-            row =>
-              row.message_id === started.messageId &&
-              row.status === 'streaming' &&
-              row.content.includes(bindingCase.afterBindDelta)
-          ),
-        'Mid-turn delta after immediate binding was not persisted to MySQL before completion',
-        modelResponseTimeoutMs
-      )
-      assert.equal(midTurnActivity.status, 'streaming')
-      bindingCase.finishGate.resolve()
-      await until(
-        () => messages(bindingCase),
-        values =>
-          values.find(
-            row =>
-              row.messageId === started.messageId &&
-              row.status === 'completed' &&
-              row.content.includes(bindingCase.afterBindDelta)
-          ),
-        'Bound activity did not settle to completed after mid-turn projection',
-        modelResponseTimeoutMs
-      )
-      await until(
-        capacity,
-        value => value.active === 0 && value.active_task_ids.length === 0,
-        'Completed unbound-to-bound task did not release its remote slot',
-        modelResponseTimeoutMs
-      )
-      evidence.push({
-        order: bindingCase.order,
-        bindLatencyMs,
-        midTurnDeltaProjected: true,
-        requests: bindingCase.requests,
-      })
-    } finally {
-      bindingCase.bindGate.resolve()
-      bindingCase.finishGate.resolve()
-      socket.off('runtime:event', onRuntimeEvent)
-      socket.off('wework:project_chat:agent:chunk', onChunk)
-    }
   }
 
   async function openIssue(control, testCase) {
@@ -748,7 +609,6 @@ export async function createDesktopScenario({
           await settleInOrder(testCase, snapshot)
           assert.equal(testCase.initialRequests, 1)
         }
-        await verifyUnboundToBoundProjection()
         // Finish every controlled writer order before opening the fixture project.
         await control.command('navigate', 'body', { value: '/' })
         await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]', {
