@@ -36,6 +36,7 @@ mod runtime_work_transcript_response;
 mod runtime_work_transcript_transfer;
 
 pub use mcp_app_ownership::Ownership;
+pub use runtime_request::runtime_auth_sync::replace_codex_auth;
 pub use runtime_request::{
     RuntimeRequestIdentity, handle as handle_runtime_request, handle_device_role_request,
     sync_runtime_auth_file,

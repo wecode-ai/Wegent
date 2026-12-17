@@ -32,6 +32,7 @@ mod defaults_git;
 mod defaults_hosting;
 mod defaults_internal;
 mod defaults_runtime;
+pub use defaults_runtime::replace_codex_auth_command;
 mod defaults_skills;
 mod defaults_workspace;
 mod post_process;

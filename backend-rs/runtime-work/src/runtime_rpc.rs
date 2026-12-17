@@ -178,6 +178,14 @@ pub(crate) async fn resolve_route(
             submitted_device_id,
         )));
     };
+    online_route(app, user_id, identity).await
+}
+
+pub(crate) async fn online_route(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    identity: crate::device_identity::RuntimeRouteIdentity,
+) -> Result<Route, CallFailure> {
     let online =
         read_online_state::<Value>(app.transport.redis, user_id, &identity.runtime_device_id)
             .await

@@ -1,3 +1,4 @@
+import { readFile, stat } from 'node:fs/promises'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   CHECKPOINT_TASK_COMPLETION_TEXT,
@@ -539,6 +540,65 @@ export async function verifyCloudDeviceRestartFocus(control, cloud) {
   console.log('[cloud-device-lifecycle] Restart initially focused Cancel; Escape dismissed it')
 }
 
+async function verifyCodexAuthReplacement(control, cloud, primary, sibling, nonOwnerToken) {
+  const base = cloud.backendUrl + '/api/users/me/runtime-configs/codex'
+  const saved = JSON.stringify({ OPENAI_API_KEY: 'synthetic-cloud-replacement' })
+  const stale = JSON.stringify({ OPENAI_API_KEY: 'synthetic-expired' })
+  const target = join(cloud.remoteCodexHome, 'auth.json')
+  const other = join(cloud.remoteDockerCodexHome, 'auth.json')
+  const previous = await readFile(other, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  await writeFile(target, stale, { mode: 0o600 })
+  const save = token => fetchJson(base + '/auth-json', jsonPost(token, { auth_json: saved }))
+  const config = await save(cloud.authToken)
+  const request = (device, digest = config.auth_json_sha256) => ({
+    device_id: device.device_id,
+    record_id: device.id,
+    auth_json_sha256: digest,
+  })
+  const url = base + '/force-sync'
+  const foreign = await save(nonOwnerToken)
+  const rejected = await fetch(
+    url,
+    jsonPost(nonOwnerToken, request(primary, foreign.auth_json_sha256))
+  )
+  assert.equal(rejected.status, 404)
+  const changed = await fetch(url, jsonPost(cloud.authToken, request(primary, '0'.repeat(64))))
+  assert.equal(changed.status, 409)
+
+  const click = id => control.command('clickWhenEnabled', '[data-testid="' + id + '"]')
+  await control.command('navigate', 'body', { value: '/settings/personal/models' })
+  await click('codex-account-details-toggle')
+  await control.command('waitFor', '[data-testid="runtime-force-sync"]:disabled')
+  await click('runtime-force-target')
+  await click('runtime-force-device-' + primary.device_id)
+  await click('runtime-force-sync')
+  await control.command('waitFor', '#runtime-force-confirm-description', {
+    text: primary.device_id,
+  })
+  await click('runtime-force-confirm-cancel-button')
+  assert.equal(await readFile(target, 'utf8'), stale)
+  await click('runtime-force-sync')
+  await click('runtime-force-confirm')
+  await control.command('waitFor', '[data-testid="runtime-config-notice"]')
+  assert.match(
+    await control.command('getText', '[data-testid="runtime-config-notice"]'),
+    /并重启 Codex|Codex restarted/i
+  )
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), JSON.parse(saved))
+  assert.equal((await stat(target)).mode & 0o777, 0o600)
+  if (previous === null) await assert.rejects(readFile(other), { code: 'ENOENT' })
+  else
+    assert.ok((await readFile(other, 'utf8')) === previous, 'Unselected device credentials changed')
+  const busy = await fetchJson(url, jsonPost(cloud.authToken, request(sibling)))
+  assert.equal(busy.restart, 'busy')
+  assert.ok((await runtimeSettings(cloud, sibling.device_id)).active_tasks > 0)
+  await control.command('navigate', 'body', { value: '/cloud-work' })
+  await control.command('waitFor', '[data-testid="connection-device-' + primary.device_id + '"]')
+}
+
 export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProject) {
   const deviceCard = `[data-testid="connection-device-${CLOUD_DEVICE_ID}"]`
   const versionBadge = `[data-testid="connection-upgrade-badge-${CLOUD_DEVICE_ID}"]`
@@ -592,6 +652,7 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   control.holdScenarioResponse(BUSY_MODEL_SCENARIO)
   try {
     await startBusySiblingTask(control, cloud)
+    await verifyCodexAuthReplacement(control, cloud, currentDevice, sibling, nonOwnerToken)
     assert.equal(
       (await runtimeSettings(cloud, CLOUD_DEVICE_ID)).active_tasks,
       0,
