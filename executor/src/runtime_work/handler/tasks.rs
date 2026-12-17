@@ -2799,12 +2799,14 @@ impl RuntimeWorkRpcHandler {
                     )
                     .await;
             }
-            let provider_stopped = tokio::time::timeout(
-                Duration::from_secs(10),
-                self.interrupt_codex_active_turn(thread_id),
-            )
-            .await
-            .unwrap_or(false);
+            let provider_stopped = matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    self.interrupt_codex_active_turn(thread_id),
+                )
+                .await,
+                Ok(super::archives::CodexInterruptOutcome::Stopped)
+            );
             if !provider_stopped {
                 log_executor_event(
                     "runtime work provider interrupt cleanup pending",
@@ -2867,22 +2869,30 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    async fn interrupt_codex_active_turn(&self, thread_id: &str) -> bool {
+    async fn interrupt_codex_active_turn(
+        &self,
+        thread_id: &str,
+    ) -> super::archives::CodexInterruptOutcome {
+        use super::archives::CodexInterruptOutcome;
         let thread = match self.read_codex_recent_turns(thread_id).await {
             Ok(thread) => thread,
             Err(error) => {
                 if codex_error_is_missing_rollout(&error, thread_id) {
-                    return true;
+                    return CodexInterruptOutcome::Stopped;
                 }
                 log_executor_event(
                     "runtime work provider turn read failed before interrupt",
                     &[("thread_id", thread_id.to_owned()), ("error", error)],
                 );
-                return false;
+                return CodexInterruptOutcome::ReadUnavailable;
             }
         };
         let Some(turn_id) = thread.active_turn_id.as_ref().cloned() else {
-            return thread.is_inactive_for_owner_resolution();
+            return if thread.is_inactive_for_owner_resolution() {
+                CodexInterruptOutcome::Stopped
+            } else {
+                CodexInterruptOutcome::StillActive
+            };
         };
         if let Err(error) = self
             .codex_app_server
@@ -2903,27 +2913,29 @@ impl RuntimeWorkRpcHandler {
                     ("error", error),
                 ],
             );
-            return false;
+            return CodexInterruptOutcome::StillActive;
         }
         for _ in 0..PROVIDER_TURN_INTERRUPT_WAIT_ATTEMPTS {
             match self.read_codex_recent_turns(thread_id).await {
-                Ok(thread) if thread.is_inactive_for_owner_resolution() => return true,
+                Ok(thread) if thread.is_inactive_for_owner_resolution() => {
+                    return CodexInterruptOutcome::Stopped;
+                }
                 Ok(_) => {
                     sleep(Duration::from_millis(PROVIDER_TURN_INTERRUPT_WAIT_MS)).await;
                 }
                 Err(error) => {
                     if codex_error_is_missing_rollout(&error, thread_id) {
-                        return true;
+                        return CodexInterruptOutcome::Stopped;
                     }
                     log_executor_event(
                         "runtime work provider turn read failed after interrupt",
                         &[("thread_id", thread_id.to_owned()), ("error", error)],
                     );
-                    return false;
+                    return CodexInterruptOutcome::StillActive;
                 }
             }
         }
-        false
+        CodexInterruptOutcome::StillActive
     }
 
     pub(super) async fn rollback_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
@@ -4068,6 +4080,7 @@ impl RuntimeWorkRpcHandler {
         };
         self.cancel_task_under_send_gate(
             &local_task_id,
+            None,
             pending_client_user_message_id.as_deref(),
             stop_timeout,
             require_stopped,
@@ -4079,6 +4092,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn cancel_task_under_send_gate(
         &self,
         local_task_id: &str,
+        resolved_link: Option<&RuntimeTaskLink>,
         pending_client_user_message_id: Option<&str>,
         stop_timeout: Duration,
         require_stopped: bool,
@@ -4096,7 +4110,11 @@ impl RuntimeWorkRpcHandler {
             self.resolve_pending_request_user_input_for_stop(local_task_id);
             return Err(error);
         }
-        let link = self.local_task_link(local_task_id);
+        let link = self.local_task_link(local_task_id).or_else(|| {
+            resolved_link
+                .filter(|link| link.running || link.thread_status == "active")
+                .cloned()
+        });
         let thread_id = link.as_ref().and_then(runtime_session_id_from_link);
         let is_codex = link
             .as_ref()
@@ -4108,10 +4126,11 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .is_some_and(|link| link.running || link.status == "running");
         self.resolve_pending_request_user_input_for_stop(local_task_id);
-        let removed_queued = self.remove_queued_turn(local_task_id).await?;
-        if removed_queued && require_stopped {
-            while self.remove_queued_turn(local_task_id).await? {}
-        }
+        let removed_queued = if require_stopped {
+            self.remove_all_queued_turns(local_task_id).await?
+        } else {
+            self.remove_queued_turn(local_task_id).await?
+        };
         if removed_queued && (!require_stopped || !has_active_execution) {
             return Ok(self.cancel_task_response(local_task_id, link, None));
         }
@@ -4161,21 +4180,28 @@ impl RuntimeWorkRpcHandler {
         }
         let local_stop = self.abort_active_turn_with_timeout(local_task_id, stop_timeout);
         let provider_stop = async {
+            use super::archives::CodexInterruptOutcome;
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
                 (true, false, Some(thread_id)) => {
                     tokio::time::timeout(stop_timeout, self.interrupt_codex_active_turn(thread_id))
                         .await
-                        .unwrap_or(false)
+                        .unwrap_or(CodexInterruptOutcome::StillActive)
                 }
-                _ => true,
+                _ => CodexInterruptOutcome::Stopped,
             }
         };
-        let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        let cleanup_pending =
-            !local_stopped || (!provider_stopped && (!require_stopped || has_active_execution));
+        let (local_stopped, provider_outcome) = tokio::join!(local_stop, provider_stop);
+        let provider_pending = match provider_outcome {
+            super::archives::CodexInterruptOutcome::Stopped => false,
+            super::archives::CodexInterruptOutcome::StillActive => true,
+            super::archives::CodexInterruptOutcome::ReadUnavailable => {
+                !require_stopped || has_active_execution
+            }
+        };
+        let cleanup_pending = !local_stopped || provider_pending;
         if is_codex
             && !had_active_local_execution
-            && provider_stopped
+            && provider_outcome == super::archives::CodexInterruptOutcome::Stopped
             && self.native_task_holds_capacity(local_task_id)
         {
             self.settle_cancelled_idle_task(local_task_id, thread_id);

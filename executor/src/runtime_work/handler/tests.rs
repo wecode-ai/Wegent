@@ -609,6 +609,71 @@ async fn archive_refuses_to_archive_when_active_turn_stop_times_out() {
 }
 
 #[tokio::test]
+async fn archive_blocks_already_dequeued_turn_from_launching_even_after_unarchive() {
+    let root = temp_runtime_work_index_path("archive-dequeued-race").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+
+    // Simulate a turn already popped from queued_turns into active_task_ids
+    // right before dispatch_queued_turns calls start_queued_turn / prepare_authorized_launch.
+    let req = ExecutionRequest {
+        task_id: "task-1".to_owned(),
+        subtask_id: "sub-dequeued".to_owned(),
+        ..Default::default()
+    };
+    let dequeued = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_forced(SpawnTurnRequest::new(
+            "task-1".to_owned(),
+            "claude_code".to_owned(),
+            req,
+        ));
+    assert!(dequeued.reservation_owner().is_some());
+
+    let archived = handler
+        .archive_task(json!({
+            "taskId": "task-1",
+            "workspacePath": "/tmp/project"
+        }))
+        .await
+        .expect("archive should succeed");
+    assert_eq!(archived["accepted"], true);
+    assert_eq!(handler.store.get_task("task-1").unwrap().status, "archived");
+
+    // Even if the stale dequeued turn runs while archived, it must not launch.
+    let operation = handler.turn_queue_operation.clone().lock_owned().await;
+    handler.dispatch_queued_turns(operation, vec![dequeued.clone()]);
+    tokio::task::yield_now().await;
+    assert!(!handler.is_active_local_task("task-1"));
+    assert_eq!(handler.store.get_task("task-1").unwrap().status, "archived");
+
+    // Even after an immediate unarchive, the revoked stale reservation cannot launch.
+    let unarchived = handler
+        .unarchive_task(json!({
+            "taskId": "task-1",
+            "workspacePath": "/tmp/project"
+        }))
+        .await
+        .expect("unarchive should succeed");
+    assert_eq!(unarchived["accepted"], true);
+    assert!(handler
+        .prepare_authorized_launch(dequeued, None, None)
+        .is_none());
+    assert!(!handler.is_active_local_task("task-1"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");

@@ -340,6 +340,27 @@ impl QueuedTurns {
         }
     }
 
+    pub(super) fn drain_matching(
+        &mut self,
+        mut predicate: impl FnMut(&SpawnTurnRequest) -> bool,
+    ) -> Vec<SpawnTurnRequest> {
+        let mut kept = VecDeque::with_capacity(self.turns.len());
+        let mut removed = Vec::new();
+        for turn in std::mem::take(&mut self.turns) {
+            if predicate(&turn) {
+                removed.push(turn);
+            } else {
+                kept.push_back(turn);
+            }
+        }
+        if removed.is_empty() {
+            self.turns = kept;
+        } else {
+            self.replace(kept);
+        }
+        removed
+    }
+
     pub(super) fn pop_front(&mut self) -> Option<SpawnTurnRequest> {
         let turn = self.turns.pop_front()?;
         let task = self

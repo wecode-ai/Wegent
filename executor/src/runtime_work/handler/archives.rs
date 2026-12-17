@@ -20,6 +20,34 @@ where
         .map_err(|error| format!("Worktree restore task failed: {error}"))?
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CodexInterruptOutcome {
+    Stopped,
+    StillActive,
+    ReadUnavailable,
+}
+
+struct ArchiveLaunchFence {
+    archiving_tasks: Arc<Mutex<HashMap<String, usize>>>,
+    local_task_id: String,
+}
+
+impl Drop for ArchiveLaunchFence {
+    fn drop(&mut self) {
+        let mut archiving = self
+            .archiving_tasks
+            .lock()
+            .expect("archiving tasks lock poisoned");
+        if let Some(count) = archiving.get_mut(&self.local_task_id) {
+            if *count <= 1 {
+                archiving.remove(&self.local_task_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 fn archive_stop_timeout_response(link: &RuntimeTaskLink) -> Value {
     json!({
         "success": false,
@@ -33,6 +61,40 @@ fn archive_stop_timeout_response(link: &RuntimeTaskLink) -> Value {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn is_task_archiving_or_archived(&self, local_task_id: &str) -> bool {
+        if self
+            .archiving_tasks
+            .lock()
+            .expect("archiving tasks lock poisoned")
+            .contains_key(local_task_id)
+        {
+            return true;
+        }
+        self.store
+            .read_task(local_task_id, |link| link.status == "archived")
+            .unwrap_or(false)
+            || self.store.is_deleted_archived_task_id(local_task_id)
+    }
+
+    fn begin_archive_fence(&self, local_task_id: &str) -> ArchiveLaunchFence {
+        // Linearize against prepare_authorized_launch, which holds stand_in_lifecycle_gate
+        // while registering new executions into active_local_executions.
+        let _lifecycle_guard = self
+            .stand_in_lifecycle_gate
+            .lock()
+            .expect("stand-in lifecycle gate poisoned");
+        *self
+            .archiving_tasks
+            .lock()
+            .expect("archiving tasks lock poisoned")
+            .entry(local_task_id.to_owned())
+            .or_insert(0) += 1;
+        ArchiveLaunchFence {
+            archiving_tasks: Arc::clone(&self.archiving_tasks),
+            local_task_id: local_task_id.to_owned(),
+        }
+    }
+
     pub(super) async fn archive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         self.archive_task_with_stop_timeout(payload, Duration::from_secs(10))
             .await
@@ -128,14 +190,38 @@ impl RuntimeWorkRpcHandler {
         } else {
             send_gate.lock().await
         };
+        let _archive_fence = self.begin_archive_fence(&link.local_task_id);
         let stop_result = self
-            .cancel_task_under_send_gate(&link.local_task_id, None, stop_timeout, true, None)
+            .cancel_task_under_send_gate(
+                &link.local_task_id,
+                Some(&link),
+                None,
+                stop_timeout,
+                true,
+                None,
+            )
             .await?;
         if stop_result["accepted"] != true {
             return Ok(stop_result);
         }
         if stop_result["cleanupPending"] == true || self.is_busy_local_task(&link.local_task_id) {
             return Ok(archive_stop_timeout_response(&link));
+        }
+        // Revoke any unlaunched scheduler reservation handed out right before the archive
+        // fence so an already-dequeued turn cannot start even after a later unarchive.
+        {
+            let _operation = self.turn_queue_operation.lock().await;
+            let _lifecycle_guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            if self.is_busy_local_task(&link.local_task_id) {
+                return Ok(archive_stop_timeout_response(&link));
+            }
+            self.turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .release_session(&link.local_task_id);
         }
         link = self.task_link_from_payload(&payload, false).await?;
         let archive_thread_id = is_codex_runtime(&link.runtime)
@@ -185,16 +271,22 @@ impl RuntimeWorkRpcHandler {
         link.running = false;
         link.continuable = false;
         link.updated_at = now_ms();
-        let stored = if link.runtime == "acp" {
-            let stored = match self.store.try_upsert_task(link.clone()) {
-                Ok(stored) => stored,
-                Err(error) => return Ok(task_action_failure(&link, error.to_string())),
-            };
-            self.project_runtime_link_status(&stored);
-            stored
-        } else {
-            self.upsert_local_task(link.clone());
-            link
+        let stored = {
+            let _lifecycle_guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            if link.runtime == "acp" {
+                let stored = match self.store.try_upsert_task(link.clone()) {
+                    Ok(stored) => stored,
+                    Err(error) => return Ok(task_action_failure(&link, error.to_string())),
+                };
+                self.project_runtime_link_status(&stored);
+                stored
+            } else {
+                self.upsert_local_task(link.clone());
+                link
+            }
         };
         let link = stored;
         self.discard_provider_sessions(&link);

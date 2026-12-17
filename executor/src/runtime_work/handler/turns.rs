@@ -1619,7 +1619,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn reserve_turn_preparation(&self, turn: &SpawnTurnRequest) {
-        if turn.platform_command.is_some() {
+        if turn.platform_command.is_some()
+            || self.is_task_archiving_or_archived(&turn.local_task_id)
+        {
             return;
         }
         let quota = turn.request.extra.contains_key(quota_recovery::MARKER);
@@ -1978,6 +1980,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) {
+        if self.is_task_archiving_or_archived(&turn.local_task_id) {
+            self.cancel_unlaunched_archived_turn(turn);
+            return;
+        }
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
             let handler = self.clone();
             tokio::spawn(async move {
@@ -2188,6 +2194,11 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) {
+        if self.is_task_archiving_or_archived(&turn.local_task_id) {
+            drop(restore_permit);
+            self.cancel_unlaunched_archived_turn(turn);
+            return;
+        }
         if self.issue_grant_preparation_cancelled(&turn) == Some(true) {
             let handler = self.clone();
             tokio::spawn(async move {
@@ -2701,7 +2712,17 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn prepare_authorized_launch(
+    fn cancel_unlaunched_archived_turn(&self, turn: SpawnTurnRequest) {
+        self.take_issue_grant_preparation(&turn);
+        let handler = self.clone();
+        tokio::spawn(async move {
+            handler
+                .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                .await;
+        });
+    }
+
+    pub(super) fn prepare_authorized_launch(
         &self,
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -2711,6 +2732,18 @@ impl RuntimeWorkRpcHandler {
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
+        let reservation_revoked = turn.reservation_owner().is_some_and(|expected| {
+            self.turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .reservation_owner(&turn.local_task_id)
+                != Some(expected)
+        });
+        if self.is_task_archiving_or_archived(&turn.local_task_id) || reservation_revoked {
+            drop(restore_permit);
+            self.cancel_unlaunched_archived_turn(turn);
+            return None;
+        }
         let shell = match self.delivery_for_turn(&turn) {
             Some(binding) => {
                 self.take_issue_grant_preparation(&turn);
@@ -2725,7 +2758,9 @@ impl RuntimeWorkRpcHandler {
         let projection = self
             .with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
                 self.store.update_task(&turn.local_task_id, |link| {
-                    apply_local_task_failure(link, &error);
+                    if link.status != "archived" {
+                        apply_local_task_failure(link, &error);
+                    }
                 })
             })
             .flatten();
@@ -3046,6 +3081,74 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<bool, AppIpcError> {
         self.remove_queued_turn_for_command(local_task_id, None)
             .await
+    }
+
+    pub(super) async fn remove_all_queued_turns(
+        &self,
+        local_task_id: &str,
+    ) -> Result<bool, AppIpcError> {
+        let _operation = self.turn_queue_operation.lock().await;
+        if self.cancel_preparing_turn(local_task_id) {
+            self.request_active_turn_stop(local_task_id);
+        }
+        let (previous, remaining_turns, deliveries) = {
+            let mut scheduler = self
+                .turn_scheduler
+                .lock()
+                .expect("runtime turn scheduler lock should not be poisoned");
+            let matches_session = |turn: &SpawnTurnRequest,
+                                   platform_turns: &BTreeMap<
+                (String, String),
+                Arc<platform_turns::Delivery>,
+            >| {
+                let bound = turn.platform_command.as_ref().is_some_and(|id| {
+                    platform_turns
+                        .get(&(turn.local_task_id.clone(), id.clone()))
+                        .and_then(|binding| binding.local_session.as_deref())
+                        == Some(local_task_id)
+                });
+                turn.local_task_id == local_task_id || bound
+            };
+            if !scheduler
+                .queued_turns
+                .iter()
+                .any(|turn| matches_session(turn, &scheduler.platform_turns))
+            {
+                return Ok(false);
+            }
+            let previous = scheduler.clone();
+            let scheduler = &mut *scheduler;
+            let platform_turns = &scheduler.platform_turns;
+            let removed = scheduler
+                .queued_turns
+                .drain_matching(|turn| matches_session(turn, platform_turns));
+            let mut deliveries = Vec::new();
+            for turn in removed {
+                if let Some(id) = turn.platform_command {
+                    let key = (turn.local_task_id, id);
+                    if let Some(delivery) = scheduler.platform_turns.remove(&key) {
+                        deliveries.push((key, delivery));
+                    }
+                }
+            }
+            (previous, scheduler.queued_turns.snapshot(), deliveries)
+        };
+        if let Err(error) = self
+            .persist_turn_queue(remaining_turns, Some(&previous), &[])
+            .await
+        {
+            *self
+                .turn_scheduler
+                .lock()
+                .expect("runtime turn scheduler lock should not be poisoned") = previous;
+            return Err(error);
+        }
+        drop(_operation);
+        self.wake_message_sequence(local_task_id);
+        for (key, delivery) in &deliveries {
+            delivery.deliver_queue_cancellation(self, key).await?;
+        }
+        Ok(true)
     }
 
     pub(super) async fn remove_queued_turn_for_command(
@@ -3420,6 +3523,10 @@ impl RuntimeWorkRpcHandler {
             .await?;
         drop(operation);
         for turn in turns {
+            if self.is_task_archiving_or_archived(&turn.local_task_id) {
+                self.cancel_unlaunched_archived_turn(turn);
+                continue;
+            }
             if let Some(id) = forced_task {
                 log_executor_event(
                     "runtime work queued turn force started",
@@ -3438,11 +3545,21 @@ impl RuntimeWorkRpcHandler {
         operation: tokio::sync::OwnedMutexGuard<()>,
         turns: Vec<SpawnTurnRequest>,
     ) {
-        for turn in &turns {
-            self.reserve_turn_preparation(turn);
+        let mut launchable = Vec::with_capacity(turns.len());
+        let mut cancelled = Vec::new();
+        for turn in turns {
+            if self.is_task_archiving_or_archived(&turn.local_task_id) {
+                cancelled.push(turn);
+            } else {
+                self.reserve_turn_preparation(&turn);
+                launchable.push(turn);
+            }
         }
         drop(operation);
-        for turn in turns {
+        for turn in cancelled {
+            self.cancel_unlaunched_archived_turn(turn);
+        }
+        for turn in launchable {
             self.start_queued_turn(turn);
         }
     }
