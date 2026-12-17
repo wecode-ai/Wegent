@@ -18,7 +18,7 @@ import {
   LoaderCircle,
   Square,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { activityClassNames as cn } from './activityClassNames'
@@ -73,7 +73,8 @@ export function IssueExecutionStatusControl({
   taskId,
   status,
   error,
-  note: executionNote,
+  note: savedNote,
+  loadNote,
   approvalLabel,
 }: {
   translate: CollaborationTranslate
@@ -82,6 +83,7 @@ export function IssueExecutionStatusControl({
   status: string
   error?: string | null
   note?: string | null
+  loadNote?: () => Promise<string | null | undefined>
   approvalLabel?: string
 }) {
   const [open, setOpen] = useState(false)
@@ -102,6 +104,24 @@ export function IssueExecutionStatusControl({
     unknown: t('activity.queue_state_unknown'),
     interrupted: t('activity.task_activity_status_interrupted'),
   }
+  const [queueNote, setQueueNote] = useState<string | null>(null)
+  const request = useRef(0)
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    setQueueNote(null)
+    const current = ++request.current
+    if (next && kind === 'queued' && !savedNote && !error && loadNote) {
+      void loadNote().then(
+        value => {
+          if (current === request.current) setQueueNote(value ?? null)
+        },
+        () => {
+          // Keep the issue's queue guidance if the live status is unavailable.
+        }
+      )
+    }
+  }
+  const executionNote = savedNote || (kind === 'queued' ? queueNote : null)
   const note = executionNote?.startsWith('RUNNER_OFFLINE:')
     ? t('activity.runner_offline')
     : executionNote?.startsWith('RUNNER_BUSY:')
@@ -136,7 +156,7 @@ export function IssueExecutionStatusControl({
 
   return (
     <span className="task-detail-execution-status-control">
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={changeOpen}>
         <Tooltip label={label} side="bottom" align="end">
           <PopoverTrigger
             render={

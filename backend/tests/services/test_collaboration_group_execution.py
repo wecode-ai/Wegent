@@ -11,6 +11,7 @@ from app.models.delivery import LoopItem, ProjectChatAgent
 from app.models.loop_item_execution import LoopItemExecution
 from app.services.collaboration_group_execution import (
     collaboration_group_snapshot_for_dispatch,
+    manager_runner_selection,
     resolve_collaboration_group_agent,
 )
 
@@ -79,3 +80,20 @@ def test_stale_dispatch_cannot_control_a_reassigned_issue() -> None:
         )
 
     assert error.value.status_code == 409
+
+
+def test_member_inherits_only_a_compatible_model() -> None:
+    runtime = {
+        "resolved_environment_id": "7",
+        "runner_routing": {"model": {"runtime": "codex", "model_id": "manager"}},
+    }
+    intent = {"runtime_selection": runtime}
+    assert manager_runner_selection(intent, "member", "claude_code") == {
+        "execution_policy": {"mode": "fixed", "environment_id": "7"},
+    }
+    member_model = {"runtime": "claude_code", "model_id": "member"}
+    runtime["group_runner_requirements"] = {"member": {"model": member_model}}
+    assert (
+        manager_runner_selection(intent, "member", "claude_code")["model"]
+        == member_model
+    )

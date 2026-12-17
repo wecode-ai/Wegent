@@ -305,7 +305,9 @@ export function resolveRunnerSelection(input: {
     !model &&
     !input.automatic &&
     (policy.mode === 'fixed' ||
-      (input.executionPolicy.mode === 'user_select' && source === 'project_pool'))
+      (input.runtime !== 'acp' &&
+        input.executionPolicy.mode === 'user_select' &&
+        source === 'project_pool'))
   ) {
     const defaults = candidates.map(environment =>
       environment.models.find(item => item.runtime === input.runtime && item.is_default)
@@ -317,7 +319,7 @@ export function resolveRunnerSelection(input: {
   if (model.runtime !== input.runtime)
     throw new Error('RUNNER_RUNTIME_MISMATCH: the model does not support this runtime')
   const selectedModel = runnerModelIdentity(model)
-  if (model.source === 'native' && policy.mode !== 'fixed')
+  if ((model.source === 'native' || model.runtime === 'acp') && policy.mode !== 'fixed')
     throw new Error('RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment')
   if (model.source === 'cloud' && !isPersistedCloudReference(input.modelPolicy, model)) {
     const key = runnerModelKey(model)

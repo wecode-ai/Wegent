@@ -15,6 +15,18 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
+#[derive(Debug)]
+pub(crate) struct PoolModelChoice {
+    pub runtime: String,
+    pub devices: Vec<i64>,
+}
+
+impl std::fmt::Display for PoolModelChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RUNNER_MODEL_REQUIRED: Select a model for the project pool")
+    }
+}
+
 #[derive(FromMysqlRow)]
 struct Grant {
     resource_id: i64,
@@ -355,6 +367,12 @@ pub(crate) async fn resolve(
             model = identity(first);
         }
     }
+    if !model.is_object() && deferred_pool && !automatic {
+        return Err(anyhow::Error::msg(PoolModelChoice {
+            runtime: runtime.to_owned(),
+            devices: candidates.iter().map(|device| device.id).collect(),
+        }));
+    }
     if !model.is_object() {
         bail!("RUNNER_MODEL_REQUIRED: Select a model before starting this execution")
     }
@@ -365,7 +383,7 @@ pub(crate) async fn resolve(
     if model["source"] == "cloud" {
         cloud_model_selection(state, user_id, &model, model_offer.as_ref()).await?;
     } else if device_offer.is_some() {
-        bail!("RUNNER_MODEL_REQUIRED: Select a cloud model for the shared device")
+        bail!("RUNNER_CLOUD_MODEL_REQUIRED: Select a cloud model for the shared device")
     } else if (model["source"] == "native" || model["runtime"] == "acp")
         && policy["mode"] != "fixed"
     {

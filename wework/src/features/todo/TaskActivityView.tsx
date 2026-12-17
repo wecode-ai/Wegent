@@ -515,6 +515,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               </div>
             ) : null}
             <IssueActivityTools
+              loadQueue={
+                projectLocation === 'cloud' && projectDeliveryApi
+                  ? async () =>
+                      (
+                        await projectDeliveryApi.listLoopItemExecutions(project.id, {
+                          loop_item_id: task.id,
+                          status: 'queued',
+                        })
+                      ).items
+                  : undefined
+              }
               task={task}
               assignedAgent={assignedAgent}
               canApprove={canApproveCurrentRun}

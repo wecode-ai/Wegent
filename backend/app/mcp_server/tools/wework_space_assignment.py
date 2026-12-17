@@ -109,7 +109,7 @@ def prepare_manager_handoff(
     ):
         return None, handoff
     config = compiled_bot_config(db, agent, execution_user_id=auth.user_id)
-    selection = manager_runner_selection(intent)
+    selection = manager_runner_selection(intent, agent.id, str(config["runtime"]))
     runner = (
         RunnerSelection.model_validate(group_member_selection(config, selection))
         if selection and config.get("execution_policy")

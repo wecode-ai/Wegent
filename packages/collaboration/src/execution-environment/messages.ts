@@ -46,6 +46,7 @@ export const executionEnvironmentMessages: Record<
     'common:workbench.git_access_git_unavailable':
       '目标设备无法启动 Git，请安装或修复 Git 后重试。',
     'common:workbench.git_access_invalid_url': '请使用不含凭据或查询参数的合法仓库地址。',
+    'todo.runner_cloud_model_required': '共享设备需要选择已授权的云端模型。',
     'todo.runner_model_required':
       '无法确定默认模型。请为智能体选择兼容的模型后重试。',
     'todo.runner_model_unavailable':
@@ -201,6 +202,7 @@ export const executionEnvironmentMessages: Record<
       'Git cannot start on the selected device. Install or repair Git and retry.',
     'common:workbench.git_access_invalid_url':
       'Use a valid repository URL without credentials or query parameters.',
+    'todo.runner_cloud_model_required': 'Choose an authorized cloud model for the shared device.',
     'todo.runner_model_required':
       'No default model could be determined. Choose a compatible model for the agent and try again.',
     'todo.runner_model_unavailable':

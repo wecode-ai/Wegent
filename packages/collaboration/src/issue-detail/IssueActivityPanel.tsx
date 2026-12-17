@@ -192,6 +192,7 @@ export function IssueActivityPanel({
           <div className="flex items-center gap-2">
             {api.issues ? (
               <BrowserIssueActivityTools
+                loadQueue={async () => executions}
                 key={issue.id}
                 api={{ ...api, issues: api.issues }}
                 issue={issue}

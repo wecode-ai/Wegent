@@ -163,6 +163,18 @@ describe('runner routing', () => {
       }).candidates[0].id
     ).toBe('a')
   })
+  it('does not infer a device-local ACP instance from a pool', () => {
+    const device = environment('a')
+    device.models[0].runtime = 'acp'
+    expect(() =>
+      resolveRunnerSelection({
+        environments: [device],
+        runtime: 'acp',
+        executionPolicy: { mode: 'user_select' },
+        modelPolicy: { mode: 'user_select' },
+      })
+    ).toThrow('RUNNER_MODEL_REQUIRED')
+  })
   it('requires explicit choices for automation and for inconsistent pool defaults', () => {
     const input = {
       environments,

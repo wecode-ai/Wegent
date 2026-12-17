@@ -234,7 +234,9 @@ def _notify_human_leader(
     )
 
 
-def manager_runner_selection(intent: dict[str, Any]) -> dict[str, Any]:
+def manager_runner_selection(
+    intent: dict[str, Any], member_id: str, runtime_name: str
+) -> dict[str, Any]:
     """Fill deferred choices from the claimed dispatch, never its runtime credentials."""
     origin = intent.get("origin_context") or {}
     selection = dict(origin.get("runner_selection") or {})
@@ -250,8 +252,12 @@ def manager_runner_selection(intent: dict[str, Any]) -> dict[str, Any]:
                 "mode": "fixed",
                 "environment_id": str(environment),
             }
-        if not selection.get("model") and route.get("model"):
-            selection["model"] = route["model"]
+        member_route = (runtime.get("group_runner_requirements") or {}).get(
+            member_id
+        ) or route
+        model = member_route.get("model") or {}
+        if not selection.get("model") and model.get("runtime") == runtime_name:
+            selection["model"] = model
     return selection
 
 

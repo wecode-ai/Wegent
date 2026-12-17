@@ -71,16 +71,59 @@ async fn admit<T>(
     origin: Origin,
     status: &str,
     plan: impl Future<Output = anyhow::Result<T>>,
-) -> MysqlResult<Result<Option<T>, FastApiError>> {
+) -> anyhow::Result<Option<T>> {
     // Routing may require a device and write diagnostics. Never poll it when
     // there is no Run to enqueue, even when the recipient is a project robot.
     if !origin.schedules_run(status) {
-        return Ok(Ok(None));
+        return Ok(None);
     }
-    match plan.await {
-        Ok(value) => Ok(Ok(Some(value))),
-        Err(error) => Ok(Err(admission_error(error)?)),
-    }
+    plan.await.map(Some)
+}
+
+async fn routing_error(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    state: &AppState,
+    actor: i64,
+    error: anyhow::Error,
+) -> MysqlResult<FastApiError> {
+    use crate::background_jobs::project::routing::PoolModelChoice;
+    use wegent_project_coordination::loop_item_executions::TransactionView;
+
+    let Some(choice) = error.downcast_ref::<PoolModelChoice>() else {
+        return admission_error(error);
+    };
+    let user = tx
+        .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
+        .await?;
+    let catalog = crate::runner_cloud_models::RunnerCloudModels::new(state);
+    let mysql = TransactionView::new(tx, &state.mysql);
+    let environments = match wegent_workspaces::selection_environments(
+        &mysql,
+        None,
+        &choice.devices,
+        &choice.devices.iter().copied().collect(),
+    )
+    .await
+    {
+        Ok(values) => values,
+        Err(error) => return Ok(error),
+    };
+    let models = match catalog.model_choices(&mysql, &user).await {
+        Ok(values) => values,
+        Err(error) => return Ok(error),
+    };
+    let mut body = json!({"detail":{"error_code":"RUNNER_MODEL_REQUIRED","message":"Select a model for the project pool"}});
+    body["detail"]["runner_selection_request"] = json!({
+        "runtime":choice.runtime,
+        "execution_policy":{"mode":"project_pool"},
+        "model_policy":{"mode":"user_select"},
+        "environments":environments,"cloud_models":models,
+        "cloud_only":true,"automatic":false
+    });
+    Ok(FastApiError::json_body(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        body,
+    ))
 }
 
 fn admission_error(error: anyhow::Error) -> MysqlResult<FastApiError> {
@@ -93,6 +136,7 @@ fn admission_error(error: anyhow::Error) -> MysqlResult<FastApiError> {
             code,
             "RUNNER_ENVIRONMENT_UNAVAILABLE"
                 | "RUNNER_MODEL_REQUIRED"
+                | "RUNNER_CLOUD_MODEL_REQUIRED"
                 | "RUNNER_MODEL_UNAVAILABLE"
                 | "RUNNER_RUNTIME_MISMATCH"
                 | "ISSUE_RUNNER_CONFLICT"
@@ -187,10 +231,10 @@ pub(super) async fn resolve(
             &issue.status,
             assignments::agent_admission(state, issue, &agent, actor, context, "", None),
         )
-        .await?
+        .await
         {
             Ok(value) => value,
-            Err(error) => return Ok(Err(error)),
+            Err(error) => return Ok(Err(routing_error(tx, state, actor, error).await?)),
         };
         return Ok(Ok(Target {
             kind: "agent",
@@ -226,10 +270,10 @@ pub(super) async fn resolve(
         queue::prepare_on(&mut &mut *tx, issue, &mut admission).await?;
         Ok(admission)
     })
-    .await?
+    .await
     {
         Ok(value) => value,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok(Err(admission_error(error)?)),
     };
     Ok(Ok(Target {
         kind: "team",
@@ -403,7 +447,7 @@ async fn assign_group(
     .await
     {
         Ok(assignment) => assignment,
-        Err(error) => return Ok(Err(admission_error(error)?)),
+        Err(error) => return Ok(Err(routing_error(tx, state, actor, error).await?)),
     };
     groups::apply_assignment_on(tx, &project, &assignment).await?;
     finish_group(
@@ -492,7 +536,6 @@ mod tests {
                 )
             })
             .await
-            .unwrap()
             .unwrap();
             assert!(result.is_none());
         }
@@ -505,10 +548,7 @@ mod tests {
             (Origin::Reassign, "in_progress"),
             (Origin::External, "completed"),
         ] {
-            let result = admit(origin, status, async { Ok(42) })
-                .await
-                .unwrap()
-                .unwrap();
+            let result = admit(origin, status, async { Ok(42) }).await.unwrap();
             assert_eq!(result, Some(42));
         }
     }
@@ -520,8 +560,8 @@ mod tests {
                 anyhow::bail!("Private Agent is not shared with this member")
             })
             .await
-            .unwrap()
             .unwrap_err();
+            let denial = admission_error(denial).unwrap();
             assert_eq!(denial.status(), StatusCode::FORBIDDEN);
             assert_eq!(denial.body_json(), json!({"detail": PRIVATE_AGENT}));
         }
@@ -531,18 +571,13 @@ mod tests {
     async fn unavailable_environment_is_validation_but_database_errors_are_not() {
         let denial = admit::<()>(Origin::Create, "in_progress", async {
             anyhow::bail!("RUNNER_ENVIRONMENT_UNAVAILABLE: No execution environment is authorized for this selection")
-        }).await.unwrap().unwrap_err();
+        }).await.unwrap_err();
+        let denial = admission_error(denial).unwrap();
         assert_eq!(denial.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             denial.body_json()["detail"]["error_code"],
             "RUNNER_ENVIRONMENT_UNAVAILABLE"
         );
-        assert!(
-            admit::<()>(Origin::Create, "in_progress", async {
-                Err(MysqlError::RowNotFound.into())
-            })
-            .await
-            .is_err()
-        );
+        assert!(admission_error(MysqlError::RowNotFound.into()).is_err());
     }
 }

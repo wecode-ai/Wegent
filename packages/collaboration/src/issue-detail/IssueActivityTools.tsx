@@ -11,9 +11,11 @@ export interface IssueActivityToolsProps {
     status: string
     execution_state?: string | null
     execution_error?: string | null
+    execution_id?: number | null
     execution_note?: string | null
     ai_state?: { status?: string | null; last_error?: string | null } | null
   }
+  loadQueue?: () => Promise<ReadonlyArray<{ id: number; execution_note?: string | null }>>
   assignedAgent?: { createdByUserName?: string | null } | null
   canApprove: boolean
   approvalTarget?: HTMLDivElement | null
@@ -29,6 +31,7 @@ export interface IssueActivityToolsProps {
 /** PC activity controls and their visibility rules, shared by both hosts. */
 export function IssueActivityTools({
   task,
+  loadQueue,
   assignedAgent,
   canApprove,
   approvalTarget,
@@ -92,7 +95,16 @@ export function IssueActivityTools({
       {approvalTarget ? createPortal(approval, approvalTarget) : approval}
       {status ? (
         <IssueExecutionStatusControl
+          key={task.execution_id}
           taskId={task.id}
+          loadNote={
+            loadQueue && task.execution_id
+              ? async () => {
+                  const rows = await loadQueue()
+                  return rows.find(row => row.id === task.execution_id)?.execution_note
+                }
+              : undefined
+          }
           status={status}
           error={task.execution_error ?? task.ai_state?.last_error}
           note={task.execution_note}

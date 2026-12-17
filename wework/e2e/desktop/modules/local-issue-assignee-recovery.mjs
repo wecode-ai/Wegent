@@ -21,7 +21,8 @@ export async function verifyLocalIssueAssigneeRecovery(
       display_name: title,
       namespace: source.namespace,
       runtime: source.runtime,
-      execution_policy: { mode: 'user_select' },
+      // An explicit pool requires a model choice even when the local device has a default.
+      execution_policy: { mode: 'project_pool' },
       model_policy: { mode: 'user_select' },
       system_prompt: marker,
       execution_environment: source.execution_environment,
@@ -69,7 +70,7 @@ export async function verifyLocalIssueAssigneeRecovery(
   )
   const binding = createdBindings[0]
   assert.equal(binding.id, resource.id, 'The project binding must reference the workspace Team')
-  assert.deepEqual(binding.execution_policy, { mode: 'user_select' })
+  assert.deepEqual(binding.execution_policy, { mode: 'project_pool' })
   assert.deepEqual(binding.model_policy, { mode: 'user_select' })
   await control.command('click', '[data-testid="runner-selection-cancel"]')
   await control.command('waitFor', scoped('[data-testid="cloud-todo-save-error"]'), {

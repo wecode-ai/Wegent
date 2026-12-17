@@ -16,7 +16,6 @@ from app.models.delivery import (
 )
 from app.models.kind import Kind
 from app.models.resource_member import ResourceMember
-from app.models.user import User
 from app.schemas.base_role import BaseRole
 from app.schemas.runner_routing import (
     ExecutionPolicy,
@@ -230,15 +229,6 @@ def issue_binding(db: Session, issue_id: str) -> str | None:
     return historical_issue_binding(db, issue) if issue else None
 
 
-def default_environment(db: Session, user_id: int) -> Kind | None:
-    user = db.get(User, user_id)
-    preferences = json.loads(user.preferences or "{}") if user else {}
-    device_id = preferences.get("default_execution_target")
-    if not device_id:
-        return None
-    return resolve_owned_device_alias(db, user_id=user_id, device_id=device_id)
-
-
 def resolve_routing(db: Session, **kwargs) -> ResolvedRouting:
     try:
         return _resolve_routing(db, **kwargs)
@@ -288,8 +278,9 @@ def _resolve_routing(
         selected,
         offers,
     )
-    if policy.mode == "user_select":
-        policy, source = _user_policy(db, user_id, selected, bound_id, automatic)
+    deferred = policy.mode == "user_select"
+    if deferred:
+        policy, source = _user_policy(selected, bound_id, automatic)
     elif (
         source != OFFER_SOURCE
         and selected.execution_policy
@@ -345,7 +336,8 @@ def _resolve_routing(
         candidates,
         config["runtime"],
         automatic,
-        allow_native_default=policy.mode == "fixed" and source != OFFER_SOURCE,
+        allow_default=(policy.mode == "fixed" and source != OFFER_SOURCE)
+        or (deferred and source == "project_pool" and config["runtime"] != "acp"),
     )
     if source == OFFER_SOURCE and model.source != "cloud":
         raise routing_error(
@@ -370,7 +362,9 @@ def _resolve_routing(
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "Local models require a fixed environment"
         )
-    candidates = [item for item in candidates if supports_model(item, model)]
+    # Inferred defaults already matched the same identity on every device.
+    if model_policy.mode == "fixed" or selected.model:
+        candidates = [item for item in candidates if supports_model(item, model)]
     if not candidates:
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE",
@@ -397,8 +391,6 @@ def _resolve_routing(
 
 
 def _user_policy(
-    db: Session,
-    user_id: int,
     selected: RunnerSelection,
     bound_id: str | None,
     automatic: bool,
@@ -412,16 +404,7 @@ def _user_policy(
         )
     if bound_id:
         return ExecutionPolicy(mode="fixed", environment_id=bound_id), "issue_binding"
-    device = default_environment(db, user_id)
-    if device:
-        return (
-            ExecutionPolicy(mode="fixed", environment_id=str(device.id)),
-            "personal_default",
-        )
-    raise routing_error(
-        "RUNNER_SELECTION_REQUIRED",
-        "Select an execution environment or configure your personal default",
-    )
+    return ExecutionPolicy(mode="project_pool"), "project_pool"
 
 
 def _require_runner_access(db: Session, project_id: str, user_id: int) -> None:
@@ -559,14 +542,18 @@ def execution_device_authorized(db: Session, execution: Any, device: Kind) -> bo
     )
 
 
-def _default_runtime_model(device: Kind, runtime: str) -> RunnerModel | None:
+def _default_runtime_model(device: Kind, runtime: str) -> ModelIdentity | None:
     defaults = (
         item
         for item in catalog(device).models
         if item.runtime == runtime and item.is_default
     )
     selected = next(defaults, None)
-    return selected if next(defaults, None) is None else None
+    if not selected or next(defaults, None) is not None:
+        return None
+    return ModelIdentity.model_validate(
+        selected.model_dump(include=set(ModelIdentity.model_fields))
+    )
 
 
 def _resolve_model(
@@ -575,20 +562,16 @@ def _resolve_model(
     candidates: list[Kind],
     runtime: str,
     automatic: bool,
-    allow_native_default: bool = True,
+    allow_default: bool,
 ) -> ModelIdentity:
     model = policy.model if policy.mode == "fixed" else selection.model
     if policy.mode == "fixed" and selection.model and selection.model != policy.model:
         raise routing_error("RUNNER_MODEL_FIXED", "The agent's model is fixed")
-    if model is None and not automatic and candidates and allow_native_default:
-        defaults = [_default_runtime_model(device, runtime) for device in candidates]
-        identities = {
-            (item.runtime, item.provider, item.model_id)
-            for item in defaults
-            if item is not None
-        }
-        if all(defaults) and len(identities) == 1:
-            model = defaults[0]
+    if model is None and not automatic and candidates and allow_default:
+        defaults = (_default_runtime_model(device, runtime) for device in candidates)
+        model = next(defaults)
+        if model and any(other != model for other in defaults):
+            model = None
     if model is None:
         raise routing_error(
             "RUNNER_MODEL_REQUIRED", "Select a model before starting this execution"
@@ -599,11 +582,7 @@ def _resolve_model(
             f"The selected model targets {model.runtime}, but this agent requires "
             f"{runtime}. Choose a compatible model for each runtime.",
         )
-    return ModelIdentity.model_validate(
-        model.model_dump(
-            include={"runtime", "provider", "model_id", "source", "cloud_model"}
-        )
-    )
+    return model
 
 
 def eligible_runner(db: Session, execution: Any, device: Kind) -> bool:
