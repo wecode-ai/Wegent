@@ -74,7 +74,7 @@ export function IssueCommentActionPicker({
                 ) : null}
                 <Tooltip
                   label={(valuePrefix ? `${valuePrefix}${name}` : name) ?? ''}
-                  onlyWhenTruncated="not-full"
+                  onlyWhenTruncated
                 >
                   <span className="task-detail-comment-action-value min-w-0 truncate">{name}</span>
                 </Tooltip>

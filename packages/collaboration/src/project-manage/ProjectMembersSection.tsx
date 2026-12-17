@@ -430,19 +430,14 @@ export function ProjectMembersSection<
                   </div>
                   <div role="cell" className="min-w-0">
                     {member.inherited_role && (
-                      <Tooltip
-                        label={inheritedSource(member, project, host) ?? ''}
-                        onlyWhenTruncated="not-full"
+                      <p
+                        className="break-words text-xs text-text-muted"
+                        data-testid={`cloud-project-member-source-${member.user_id}`}
                       >
-                        <p
-                          className="break-words text-xs text-text-muted"
-                          data-testid={`cloud-project-member-source-${member.user_id}`}
-                        >
-                          {inheritedSource(member, project, host)}
-                          {' · '}
-                          {roleLabel(member.inherited_role, host)}
-                        </p>
-                      </Tooltip>
+                        {inheritedSource(member, project, host)}
+                        {' · '}
+                        {roleLabel(member.inherited_role, host)}
+                      </p>
                     )}
                     {!member.inherited_role && (
                       <p

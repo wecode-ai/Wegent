@@ -130,7 +130,7 @@ export function shouldOpenConditionalTooltip(
   if (!/[\p{L}\p{N}]/u.test(visibleText)) return true
   if (mode === 'not-full') {
     const normalizedLabel = normalizeTooltipText(label)
-    if (normalizedLabel && visibleText !== normalizedLabel) return true
+    if (normalizedLabel && !visibleText.includes(normalizedLabel)) return true
   }
   return isElementOrDescendantClipped(trigger)
 }
@@ -293,6 +293,18 @@ function reconcileActiveTooltip(): void {
   if (!activeTrigger || !activeId) return
   const next = readStateFromTrigger(activeTrigger, activeId)
   if (!next) {
+    closeActiveTooltip(false)
+    return
+  }
+  const mode = activeTrigger.getAttribute('data-tooltip-mode')
+  if (
+    (mode === 'truncated' || mode === 'not-full') &&
+    !shouldOpenConditionalTooltip(
+      activeTrigger,
+      mode === 'not-full' ? 'not-full' : true,
+      next.label
+    )
+  ) {
     closeActiveTooltip(false)
     return
   }

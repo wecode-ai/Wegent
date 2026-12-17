@@ -187,4 +187,33 @@ describe('Tooltip and Button conditional tooltip rules', () => {
       document.body.querySelector('[data-testid="assistant-markdown-link-tooltip"]')
     ).toBeNull()
   })
+
+  it('auto-dismisses an open conditional tooltip when its text updates to become fully visible', async () => {
+    vi.useFakeTimers()
+    const renderView = (visible: string, full: string) => (
+      <Tooltip label={full} onlyWhenTruncated="not-full" testId="dynamic-tooltip">
+        <span data-testid="dynamic-trigger">{visible}</span>
+      </Tooltip>
+    )
+    const host = render(renderView('index.ts', '/workspace/src/a/index.ts'))
+    const trigger = host.querySelector<HTMLElement>('[data-testid="dynamic-trigger"]')!
+
+    act(() => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(750)
+    })
+    expect(document.body.querySelector('[data-testid="dynamic-tooltip"]')?.textContent).toBe(
+      '/workspace/src/a/index.ts'
+    )
+
+    // Updating the visible text so it already contains the full label must close the open tooltip.
+    await act(async () => {
+      root!.render(renderView('路径: /workspace/src/a/index.ts', '/workspace/src/a/index.ts'))
+    })
+    expect(document.body.querySelector('[data-testid="dynamic-tooltip"]')).toBeNull()
+  })
 })

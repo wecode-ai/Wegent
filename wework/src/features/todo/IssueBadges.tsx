@@ -137,13 +137,13 @@ function IssueBadgeView({ badge, compact }: { badge: IssueBadgeDisplay; compact:
   const className = compact
     ? `inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs ${toneClass}`
     : 'flex min-h-9 w-full min-w-0 items-center justify-between gap-3 rounded-lg bg-muted/50 px-3 py-1.5 text-left text-xs text-text-secondary transition-colors max-md:min-h-11'
+  const tooltipLabel = badge.tooltip || badge.label
   const view = badge.url ? (
     <ControlButton
       variant="unstyled"
       type="button"
       className={`${className} hover:bg-muted`}
       data-testid={`issue-badge-${badge.id}`}
-      tooltip={badge.tooltip || badge.label}
       aria-label={badge.tooltip ? badge.label + ' · ' + badge.tooltip : badge.label}
       onClick={event => {
         event.stopPropagation()
@@ -153,11 +153,13 @@ function IssueBadgeView({ badge, compact }: { badge: IssueBadgeDisplay; compact:
       {content}
     </ControlButton>
   ) : (
-    <Tooltip label={(badge.tooltip || badge.label) ?? ''} onlyWhenTruncated="not-full">
-      <span className={className} data-testid={`issue-badge-${badge.id}`}>
-        {content}
-      </span>
+    <span className={className} data-testid={`issue-badge-${badge.id}`}>
+      {content}
+    </span>
+  )
+  return (
+    <Tooltip label={tooltipLabel} onlyWhenTruncated="not-full">
+      {view}
     </Tooltip>
   )
-  return badge.tooltip ? <Tooltip label={badge.tooltip}>{view}</Tooltip> : view
 }

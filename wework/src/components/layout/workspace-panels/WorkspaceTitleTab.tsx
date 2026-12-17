@@ -52,7 +52,7 @@ export function WorkspaceTitleTab({
         if (active) onSelect()
       }}
     >
-      <Tooltip label={title ?? label} side="bottom" onlyWhenTruncated disabled={!title}>
+      <Tooltip label={title ?? label} side="bottom" onlyWhenTruncated="not-full">
         <ControlButton
           variant="ghost"
           size="sm"
