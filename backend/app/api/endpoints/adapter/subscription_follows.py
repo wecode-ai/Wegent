@@ -320,6 +320,7 @@ def cancel_developer_binding_session_with_id(
             subscription_id=subscription_id,
             user_id=current_user.id,
             channel_id=request.channel_id,
+            binding_session_id=request.session_id,
             clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:
@@ -352,6 +353,7 @@ def cancel_developer_binding_session(
             subscription_id=subscription_id,
             user_id=current_user.id,
             channel_id=request.channel_id,
+            binding_session_id=request.session_id,
             clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:

@@ -526,6 +526,7 @@ export interface DeveloperBindingSessionStartRequest {
 
 export interface DeveloperBindingSessionCancelRequest {
   channel_id: number
+  session_id?: string
   clear_group_binding?: boolean
 }
 
@@ -535,6 +536,8 @@ export interface DeveloperBindingSessionResponse {
   channel_id: number
   bind_private?: boolean
   bind_group?: boolean
+  session_id?: string
+  applied?: boolean
 }
 
 /**
@@ -545,6 +548,7 @@ export interface SubscriptionGroupInfoPayload {
   group_name: string
   group_conversation_id: string
   subscription_id?: number
+  session_id?: string
 }
 
 /**
@@ -558,4 +562,5 @@ export interface SubscriptionBindingUpdatePayload {
   completed: boolean
   status: 'partial' | 'success'
   subscription_id?: number
+  session_id?: string
 }

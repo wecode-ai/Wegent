@@ -2,10 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type {
-  NotificationChannelBindingConfig,
-  SubscriptionBindingUpdatePayload,
-} from '@/types/subscription'
+import type { SubscriptionBindingUpdatePayload } from '@/types/subscription'
 
 export function shouldShowPrivateBindingSuccessToast(
   payload: SubscriptionBindingUpdatePayload,
@@ -29,61 +26,35 @@ export function bindingScopeForChannel(
   return scopes.has(channelId) ? scopes.get(channelId) : activeSubscriptionId
 }
 
+export type BindingEventDisposition = 'apply' | 'buffer' | 'reject'
+
+export function bindingEventDisposition(
+  eventSessionId: string | undefined,
+  expectedSessionId: string | undefined,
+  startPending: boolean
+): BindingEventDisposition {
+  if (expectedSessionId) {
+    return eventSessionId === expectedSessionId ? 'apply' : 'reject'
+  }
+  if (startPending && eventSessionId) {
+    return 'buffer'
+  }
+  return 'reject'
+}
+
+export function shouldApplyBindingCancellation(
+  currentToken: symbol | undefined,
+  operationToken: symbol | undefined,
+  applied: boolean | undefined
+): boolean {
+  if (applied === false) return false
+  if (operationToken === undefined) return currentToken === undefined
+  return currentToken === operationToken
+}
+
 export async function waitForPendingBindingOperations(
-  operations: Set<Promise<void>>
+  operations: Set<Promise<unknown>>
 ): Promise<boolean> {
   const results = await Promise.allSettled([...operations])
   return results.every(result => result.status === 'fulfilled')
-}
-
-export function clearGroupTarget(
-  configs: NotificationChannelBindingConfig[],
-  channelId: number,
-  expectedGroupConversationId?: string,
-  onlyIfMatches = false
-): NotificationChannelBindingConfig[] {
-  const existing = configs.find(config => config.channel_id === channelId)
-  if (!existing) return configs
-  if (onlyIfMatches && existing.group_conversation_id !== expectedGroupConversationId) {
-    return configs
-  }
-  if (existing.group_conversation_id === undefined && existing.group_name === undefined) {
-    return configs
-  }
-
-  return configs.map(config =>
-    config.channel_id === channelId
-      ? { ...config, group_conversation_id: undefined, group_name: undefined }
-      : config
-  )
-}
-
-export function disableGroupTarget(
-  configs: NotificationChannelBindingConfig[],
-  channelId: number
-): NotificationChannelBindingConfig[] {
-  const existing = configs.find(config => config.channel_id === channelId)
-  if (
-    existing &&
-    !existing.bind_group &&
-    existing.group_conversation_id === undefined &&
-    existing.group_name === undefined
-  ) {
-    return configs
-  }
-
-  if (!existing) {
-    return [...configs, { channel_id: channelId, bind_private: true, bind_group: false }]
-  }
-
-  return configs.map(config =>
-    config.channel_id === channelId
-      ? {
-          ...config,
-          bind_group: false,
-          group_conversation_id: undefined,
-          group_name: undefined,
-        }
-      : config
-  )
 }

@@ -1048,6 +1048,9 @@ class DeveloperBindingSessionCancelRequest(BaseModel):
     """Request to cancel a developer notification binding session."""
 
     channel_id: int = Field(..., description="Messager channel ID")
+    session_id: Optional[str] = Field(
+        None, description="Binding attempt generation being cancelled"
+    )
     clear_group_binding: bool = Field(
         False,
         description="Whether to disable and clear the persisted group binding",
@@ -1067,6 +1070,12 @@ class DeveloperBindingSessionResponse(BaseModel):
     )
     bind_group: Optional[bool] = Field(
         None, description="Whether group binding is required"
+    )
+    session_id: Optional[str] = Field(
+        None, description="Binding attempt generation for event correlation"
+    )
+    applied: Optional[bool] = Field(
+        None, description="Whether a cancellation controlled the current attempt"
     )
 
 

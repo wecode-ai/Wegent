@@ -31,7 +31,7 @@ jest.mock('@/lib/runtime-config', () => ({
 interface HarnessProps {
   availableChannels: NotificationChannelInfo[]
   onStartBinding: (channelId: number, bindPrivate: boolean, bindGroup: boolean) => Promise<void>
-  onCancelBinding: (channelId: number, clearGroupBinding?: boolean) => Promise<void>
+  onCancelBinding: (channelId: number, clearGroupBinding?: boolean) => Promise<boolean>
   initialBindingConfigs?: NotificationChannelBindingConfig[]
 }
 

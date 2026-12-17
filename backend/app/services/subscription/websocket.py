@@ -183,6 +183,7 @@ def emit_subscription_group_info(
     group_name: str,
     group_conversation_id: str,
     subscription_id: Optional[int] = None,
+    session_id: Optional[str] = None,
 ) -> None:
     """
     Emit subscription:group_info_received event to a user room.
@@ -196,6 +197,7 @@ def emit_subscription_group_info(
         group_name: The name of the group chat
         group_conversation_id: The group conversation ID
         subscription_id: Optional subscription ID for an existing subscription
+        session_id: Optional binding attempt generation
     """
     try:
         import redis
@@ -209,6 +211,8 @@ def emit_subscription_group_info(
         }
         if subscription_id is not None:
             payload["subscription_id"] = subscription_id
+        if session_id is not None:
+            payload["session_id"] = session_id
 
         redis_client = redis.from_url(settings.REDIS_URL, decode_responses=False)
         socketio_message = {

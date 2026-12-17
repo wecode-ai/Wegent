@@ -65,10 +65,10 @@ import {
   subscriptionDeviceType,
 } from './subscription-form/device-selection'
 import {
+  bindingEventDisposition,
   bindingScopeForChannel,
-  clearGroupTarget,
-  disableGroupTarget,
   isSubscriptionEventForForm,
+  shouldApplyBindingCancellation,
   waitForPendingBindingOperations,
 } from './subscription-form/binding-feedback'
 
@@ -368,9 +368,15 @@ export function SubscriptionForm({
     NotificationChannelBindingConfig[]
   >([])
   const channelBindingConfigsRef = useRef<NotificationChannelBindingConfig[]>([])
-  const pendingBindingOperationsRef = useRef<Set<Promise<void>>>(new Set())
+  const channelBindingConfigsByChannelRef = useRef<Map<number, NotificationChannelBindingConfig>>(
+    new Map()
+  )
+  const pendingBindingOperationsRef = useRef<Set<Promise<unknown>>>(new Set())
   const bindingSessionScopesRef = useRef<Map<number, number | null>>(new Map())
   const bindingSessionTokensRef = useRef<Map<number, symbol>>(new Map())
+  const bindingSessionIdsRef = useRef<Map<number, string>>(new Map())
+  const bufferedGroupConfirmationsRef = useRef<Map<number, SubscriptionGroupInfoPayload>>(new Map())
+  const bufferedBindingUpdatesRef = useRef<Map<number, SubscriptionBindingUpdatePayload>>(new Map())
   const [bindingWaitingState, setBindingWaitingState] = useState<Record<number, boolean>>({})
   const [devSettingsLoading, setDevSettingsLoading] = useState(false)
 
@@ -381,17 +387,98 @@ export function SubscriptionForm({
     (update: SetStateAction<NotificationChannelBindingConfig[]>) => {
       const next = typeof update === 'function' ? update(channelBindingConfigsRef.current) : update
       channelBindingConfigsRef.current = next
+      channelBindingConfigsByChannelRef.current = new Map(
+        next.map(config => [config.channel_id, config])
+      )
       setChannelBindingConfigsState(next)
     },
     []
   )
 
-  const trackBindingOperation = useCallback((operation: Promise<void>) => {
+  const trackBindingOperation = useCallback(<T,>(operation: Promise<T>): Promise<T> => {
     pendingBindingOperationsRef.current.add(operation)
     const settle = () => pendingBindingOperationsRef.current.delete(operation)
     void operation.then(settle, settle)
     return operation
   }, [])
+
+  const clearBindingAttemptRefs = useCallback((channelId: number) => {
+    bindingSessionScopesRef.current.delete(channelId)
+    bindingSessionTokensRef.current.delete(channelId)
+    bindingSessionIdsRef.current.delete(channelId)
+    bufferedGroupConfirmationsRef.current.delete(channelId)
+    bufferedBindingUpdatesRef.current.delete(channelId)
+  }, [])
+
+  const updateChannelBinding = useCallback(
+    (
+      channelId: number,
+      updater: (
+        current: NotificationChannelBindingConfig | undefined
+      ) => NotificationChannelBindingConfig | undefined
+    ) => {
+      const current = channelBindingConfigsByChannelRef.current.get(channelId)
+      const updated = updater(current)
+      if (updated === current) return
+
+      const nextByChannel = new Map(channelBindingConfigsByChannelRef.current)
+      if (updated) {
+        nextByChannel.set(channelId, updated)
+      } else {
+        nextByChannel.delete(channelId)
+      }
+      const next = Array.from(nextByChannel.values())
+      channelBindingConfigsByChannelRef.current = nextByChannel
+      channelBindingConfigsRef.current = next
+      setChannelBindingConfigsState(next)
+    },
+    []
+  )
+
+  const applyGroupConfirmation = useCallback(
+    (payload: SubscriptionGroupInfoPayload) => {
+      updateChannelBinding(payload.channel_id, current => {
+        if (!current) {
+          return {
+            channel_id: payload.channel_id,
+            bind_private: true,
+            bind_group: true,
+            group_conversation_id: payload.group_conversation_id,
+            group_name: payload.group_name,
+          }
+        }
+        if (current.group_conversation_id === payload.group_conversation_id) {
+          return current
+        }
+        return {
+          ...current,
+          group_conversation_id: payload.group_conversation_id,
+          group_name: payload.group_name,
+        }
+      })
+      clearBindingAttemptRefs(payload.channel_id)
+      setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
+      toast.success(t('notification_settings.binding_success'))
+    },
+    [clearBindingAttemptRefs, t, updateChannelBinding]
+  )
+
+  const applyBindingUpdate = useCallback(
+    (payload: SubscriptionBindingUpdatePayload) => {
+      setDevAvailableChannels(prev =>
+        prev.map(channel =>
+          channel.id === payload.channel_id && payload.private_bound
+            ? { ...channel, is_bound: true }
+            : channel
+        )
+      )
+      if (payload.completed && !payload.group_bound) {
+        clearBindingAttemptRefs(payload.channel_id)
+        setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
+      }
+    },
+    [clearBindingAttemptRefs]
+  )
 
   // Load developer notification settings
   useEffect(() => {
@@ -975,59 +1062,129 @@ export function SubscriptionForm({
 
   const startBindingSession = useCallback(
     async (channelId: number, bindPrivate: boolean, bindGroup: boolean) => {
-      const previousGroupId = channelBindingConfigsRef.current.find(
-        config => config.channel_id === channelId
-      )?.group_conversation_id
+      const previousGroupId =
+        channelBindingConfigsByChannelRef.current.get(channelId)?.group_conversation_id
       const sessionToken = Symbol(channelId)
       bindingSessionScopesRef.current.set(channelId, activeSubscriptionId ?? null)
       bindingSessionTokensRef.current.set(channelId, sessionToken)
+      bindingSessionIdsRef.current.delete(channelId)
+      bufferedGroupConfirmationsRef.current.delete(channelId)
+      bufferedBindingUpdatesRef.current.delete(channelId)
 
       const operation = (async () => {
         try {
-          await subscriptionApis.startDeveloperBindingSession(activeSubscriptionId || null, {
-            channel_id: channelId,
-            bind_private: bindPrivate,
-            bind_group: bindGroup,
-          })
-          if (bindGroup) {
-            setChannelBindingConfigs(prev =>
-              clearGroupTarget(prev, channelId, previousGroupId, true)
+          const response = await subscriptionApis.startDeveloperBindingSession(
+            activeSubscriptionId || null,
+            {
+              channel_id: channelId,
+              bind_private: bindPrivate,
+              bind_group: bindGroup,
+            }
+          )
+          if (bindingSessionTokensRef.current.get(channelId) !== sessionToken) {
+            return
+          }
+          if (response.session_id) {
+            bindingSessionIdsRef.current.set(channelId, response.session_id)
+          }
+
+          const bufferedGroup = bufferedGroupConfirmationsRef.current.get(channelId)
+          const groupDisposition = bindingEventDisposition(
+            bufferedGroup?.session_id,
+            response.session_id,
+            true
+          )
+          if (bufferedGroup && groupDisposition === 'apply') {
+            applyGroupConfirmation(bufferedGroup)
+          } else if (bindGroup) {
+            bufferedGroupConfirmationsRef.current.delete(channelId)
+            updateChannelBinding(channelId, current =>
+              current && current.group_conversation_id === previousGroupId
+                ? {
+                    ...current,
+                    group_conversation_id: undefined,
+                    group_name: undefined,
+                  }
+                : current
             )
           }
-          setBindingWaitingState(prev => ({ ...prev, [channelId]: true }))
+
+          const bufferedUpdate = bufferedBindingUpdatesRef.current.get(channelId)
+          let completedPrivateBinding = false
+          if (
+            bufferedUpdate &&
+            bindingEventDisposition(bufferedUpdate.session_id, response.session_id, true) ===
+              'apply'
+          ) {
+            applyBindingUpdate(bufferedUpdate)
+            completedPrivateBinding = bufferedUpdate.completed && !bufferedUpdate.group_bound
+          }
+
+          if (!completedPrivateBinding && (!bufferedGroup || groupDisposition !== 'apply')) {
+            setBindingWaitingState(prev => ({ ...prev, [channelId]: true }))
+          }
         } catch (error) {
           if (bindingSessionTokensRef.current.get(channelId) === sessionToken) {
-            bindingSessionScopesRef.current.delete(channelId)
-            bindingSessionTokensRef.current.delete(channelId)
+            clearBindingAttemptRefs(channelId)
           }
           throw error
         }
       })()
       return trackBindingOperation(operation)
     },
-    [activeSubscriptionId, setChannelBindingConfigs, trackBindingOperation]
+    [
+      activeSubscriptionId,
+      applyBindingUpdate,
+      applyGroupConfirmation,
+      clearBindingAttemptRefs,
+      trackBindingOperation,
+      updateChannelBinding,
+    ]
   )
 
   const cancelBindingSession = useCallback(
     async (channelId: number, clearGroupBinding = false) => {
       const sessionToken = bindingSessionTokensRef.current.get(channelId)
       const operation = (async () => {
-        await subscriptionApis.cancelDeveloperBindingSession(activeSubscriptionId || null, {
-          channel_id: channelId,
-          clear_group_binding: clearGroupBinding,
-        })
+        const response = await subscriptionApis.cancelDeveloperBindingSession(
+          activeSubscriptionId || null,
+          {
+            channel_id: channelId,
+            session_id: bindingSessionIdsRef.current.get(channelId),
+            clear_group_binding: clearGroupBinding,
+          }
+        )
+        const stillCurrent = shouldApplyBindingCancellation(
+          bindingSessionTokensRef.current.get(channelId),
+          sessionToken,
+          response.applied
+        )
+        if (!stillCurrent) return false
+
         if (clearGroupBinding) {
-          setChannelBindingConfigs(prev => disableGroupTarget(prev, channelId))
+          updateChannelBinding(channelId, current =>
+            current
+              ? {
+                  ...current,
+                  bind_group: false,
+                  group_conversation_id: undefined,
+                  group_name: undefined,
+                }
+              : {
+                  channel_id: channelId,
+                  bind_private: true,
+                  bind_group: false,
+                }
+          )
         }
-        if (!sessionToken || bindingSessionTokensRef.current.get(channelId) === sessionToken) {
-          bindingSessionScopesRef.current.delete(channelId)
-          bindingSessionTokensRef.current.delete(channelId)
-        }
+        clearBindingAttemptRefs(channelId)
         setBindingWaitingState(prev => ({ ...prev, [channelId]: false }))
+        return true
       })()
-      return trackBindingOperation(operation)
+      const tracked = trackBindingOperation(operation)
+      return tracked
     },
-    [activeSubscriptionId, setChannelBindingConfigs, trackBindingOperation]
+    [activeSubscriptionId, clearBindingAttemptRefs, trackBindingOperation, updateChannelBinding]
   )
 
   // Listen for group info received event from WebSocket
@@ -1043,22 +1200,15 @@ export function SubscriptionForm({
       ) {
         return
       }
-
-      setDevAvailableChannels(prev =>
-        prev.map(channel =>
-          channel.id === payload.channel_id && payload.private_bound
-            ? {
-                ...channel,
-                is_bound: true,
-              }
-            : channel
-        )
+      const disposition = bindingEventDisposition(
+        payload.session_id,
+        bindingSessionIdsRef.current.get(payload.channel_id),
+        bindingSessionTokensRef.current.has(payload.channel_id)
       )
-
-      if (payload.completed && !payload.group_bound) {
-        bindingSessionScopesRef.current.delete(payload.channel_id)
-        bindingSessionTokensRef.current.delete(payload.channel_id)
-        setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
+      if (disposition === 'buffer') {
+        bufferedBindingUpdatesRef.current.set(payload.channel_id, payload)
+      } else if (disposition === 'apply') {
+        applyBindingUpdate(payload)
       }
     }
 
@@ -1068,25 +1218,16 @@ export function SubscriptionForm({
       ) {
         return
       }
-
-      // Update channelBindingConfigs with group info
-      setChannelBindingConfigs(prev =>
-        prev.map(item =>
-          item.channel_id === payload.channel_id
-            ? {
-                ...item,
-                group_conversation_id: payload.group_conversation_id,
-                group_name: payload.group_name,
-              }
-            : item
-        )
+      const disposition = bindingEventDisposition(
+        payload.session_id,
+        bindingSessionIdsRef.current.get(payload.channel_id),
+        bindingSessionTokensRef.current.has(payload.channel_id)
       )
-      bindingSessionScopesRef.current.delete(payload.channel_id)
-      bindingSessionTokensRef.current.delete(payload.channel_id)
-      // Update binding waiting state
-      setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
-      // Show success toast
-      toast.success(t('notification_settings.binding_success'))
+      if (disposition === 'buffer') {
+        bufferedGroupConfirmationsRef.current.set(payload.channel_id, payload)
+      } else if (disposition === 'apply') {
+        applyGroupConfirmation(payload)
+      }
     }
 
     socket.on('subscription:group_binding_updated', bindingUpdateHandler)
@@ -1095,7 +1236,7 @@ export function SubscriptionForm({
       socket.off('subscription:group_binding_updated', bindingUpdateHandler)
       socket.off('subscription:group_info_received', handler)
     }
-  }, [activeSubscriptionId, setChannelBindingConfigs, socket, t])
+  }, [activeSubscriptionId, applyBindingUpdate, applyGroupConfirmation, socket])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

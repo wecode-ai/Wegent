@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  bindingEventDisposition,
   bindingScopeForChannel,
-  clearGroupTarget,
-  disableGroupTarget,
   isSubscriptionEventForForm,
+  shouldApplyBindingCancellation,
   shouldShowPrivateBindingSuccessToast,
   waitForPendingBindingOperations,
 } from '@/features/feed/components/subscription-form/binding-feedback'
@@ -69,45 +69,21 @@ describe('isSubscriptionEventForForm', () => {
   })
 })
 
-describe('group target updates', () => {
-  test('keeps a newly confirmed group when a rebind clears the previous target', () => {
-    const confirmed = [
-      {
-        channel_id: 410,
-        bind_private: true,
-        bind_group: true,
-        group_conversation_id: 'new-group',
-        group_name: 'New Group',
-      },
-    ]
-
-    expect(clearGroupTarget(confirmed, 410, 'old-group', true)).toBe(confirmed)
-    expect(clearGroupTarget(confirmed, 410, 'new-group', true)[0]).toMatchObject({
-      group_conversation_id: undefined,
-      group_name: undefined,
-    })
+describe('binding event generation routing', () => {
+  test('buffers a confirmation while start is pending and rejects an older attempt', () => {
+    expect(bindingEventDisposition('attempt-a', undefined, true)).toBe('buffer')
+    expect(bindingEventDisposition('attempt-a', 'attempt-b', false)).toBe('reject')
+    expect(bindingEventDisposition('attempt-b', 'attempt-b', false)).toBe('apply')
+    expect(bindingEventDisposition(undefined, 'attempt-b', false)).toBe('reject')
   })
 
-  test('disables group delivery and clears its persisted target together', () => {
-    const updated = disableGroupTarget(
-      [
-        {
-          channel_id: 410,
-          bind_private: true,
-          bind_group: true,
-          group_conversation_id: 'group-123',
-          group_name: 'Group',
-        },
-      ],
-      410
-    )
+  test('does not apply a superseded or rejected cancellation', () => {
+    const operationToken = Symbol('operation')
+    const replacementToken = Symbol('replacement')
 
-    expect(updated[0]).toMatchObject({
-      bind_private: true,
-      bind_group: false,
-      group_conversation_id: undefined,
-      group_name: undefined,
-    })
+    expect(shouldApplyBindingCancellation(operationToken, operationToken, true)).toBe(true)
+    expect(shouldApplyBindingCancellation(replacementToken, operationToken, true)).toBe(false)
+    expect(shouldApplyBindingCancellation(operationToken, operationToken, false)).toBe(false)
   })
 })
 

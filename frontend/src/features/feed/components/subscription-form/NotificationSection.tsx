@@ -291,8 +291,8 @@ export function NotificationSection({
   const cancelBindingSession = useCallback(
     async (channelId: number, clearGroupBinding: boolean) => {
       try {
-        await onCancelBinding(channelId, clearGroupBinding)
-        return true
+        const applied = await onCancelBinding(channelId, clearGroupBinding)
+        return applied !== false
       } catch (error) {
         console.error('Failed to cancel binding session:', error)
         toast.error(t('notification_settings.save_failed', '保存通知设置失败，请重试'))
