@@ -536,7 +536,6 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               initialInput={getChatInitialInput?.(tab)}
               initialAddress={getChatInitialAddress?.(tab)}
               onAddressChange={address => onChatAddressChange?.(tab, address)}
-              active={visible && activeView === tab}
               searchActive={visible && activeView === tab}
               expanded={expanded && activeView === tab}
               showWorkbenchBackground={showWorkbenchBackground}

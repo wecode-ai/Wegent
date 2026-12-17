@@ -208,7 +208,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
   const ensureNativeBrowser = () => {
     if (!model.observed || !model.embeddedBrowserAvailable || !model.state.currentUrl) return
     if (model.runtime.nativeBrowserOpen) {
-      model.actions.schedulePostOpenBoundsSync(model.options.active)
+      model.actions.schedulePostOpenBoundsSync()
       return
     }
     if (model.runtime.nativeBrowserOpening) return
@@ -272,7 +272,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       model.actions.updatePageUrl(
         bridgeNavigationPending ? openingUrl : pageState.url || requestedUrl
       )
-      model.actions.schedulePostOpenBoundsSync(model.options.active)
+      model.actions.schedulePostOpenBoundsSync()
       model.actions.applyNativePageStatus(pageState)
       return true
     }
@@ -423,7 +423,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         model.actions.updatePageUrl(pageState.url, pageState.title)
         model.runtime.pendingNavigationUrl = null
         model.actions.applyNativePageStatus(pageState)
-        model.actions.schedulePostOpenBoundsSync(model.options.active)
+        model.actions.schedulePostOpenBoundsSync()
       } catch {
         // No existing native browser for this label.
       }
