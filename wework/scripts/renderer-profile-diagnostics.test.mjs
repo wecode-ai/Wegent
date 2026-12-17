@@ -570,6 +570,7 @@ test('unions same-thread CPU slices and retains terminal work when a phase trace
   ])
   expect(result.retention.discardedSlices).toBeGreaterThan(0)
   expect(result.traceEvents.filter(event => event.ph === 'X')).toHaveLength(20_000)
+  expect(result.traceEvents).toContainEqual(event('RunMicrotasks', 3, 5, 102, 3))
   expect(result.turnTasks[1].task).toEqual(event('RunTask', 30_000, 10, 30_000, 7))
   expect(result.traceEvents).toContainEqual(event('RunMicrotasks', 30_001, 9, 30_001, 6))
   expect(result.turnTasks[0].threadCpu.threads[0].observedCpuUnionUs).toBe(5)

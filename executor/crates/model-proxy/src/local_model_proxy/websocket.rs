@@ -397,7 +397,10 @@ async fn prepare_create(
         }
         .into());
     }
-    let authorized = authorize_request(token, text.as_bytes())?;
+    let identity = request
+        .get("client_metadata")
+        .and_then(RequestThreadIdentity::from_metadata);
+    let authorized = authorize_request(token, text.as_bytes(), identity.as_ref())?;
     if !supports_websocket(&authorized.upstream)
         || authorized.upstream.resolved_request_url() != connected_upstream.resolved_request_url()
         || authorized.upstream.proxy_url != connected_upstream.proxy_url

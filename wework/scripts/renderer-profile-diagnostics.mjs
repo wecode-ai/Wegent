@@ -206,6 +206,32 @@ export function summarizeRendererGcMetadata(trace, rendererPids, window) {
   return result
 }
 
+function retainPhaseEvents(events, turns) {
+  if (events.length <= maximumPhaseEvents) return events
+  const tasks = turns.map(turn => turn.task).filter(Boolean)
+  if (!tasks.length) return events.slice(-maximumPhaseEvents)
+  const early = []
+  // Each saved slice moves the tail boundary. Inspect displaced slices as well.
+  for (
+    let i = 0;
+    i < events.length - maximumPhaseEvents + early.length && early.length < 256;
+    i++
+  ) {
+    const event = events[i]
+    if (
+      tasks.some(
+        task =>
+          event.pid === task.pid &&
+          event.tid === task.tid &&
+          event.ts >= task.ts &&
+          event.ts < task.ts + task.dur
+      )
+    )
+      early.push(event)
+  }
+  return early.concat(events.slice(early.length - maximumPhaseEvents))
+}
+
 /** Summarize sanitized phase events only after measurement, without summing nested CPU slices. */
 export function summarizeRendererPhaseTrace(formatted, phase) {
   const events = formatted.traceEvents
@@ -251,7 +277,8 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       }
     )
   )
-  const retained = timingEvents.slice(-maximumPhaseEvents)
+  // First-turn work can precede the streaming window and fall out of the tail.
+  const retained = retainPhaseEvents(timingEvents, turnTasks)
   return {
     ...formatted,
     traceEvents: [...metadata.slice(-128), ...markers.slice(-128), ...retained],
@@ -260,7 +287,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       discardedSlices: timingEvents.length - retained.length,
       discardedMetadata: Math.max(0, metadata.length - 128) + Math.max(0, markers.length - 128),
       policy:
-        'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
+        'Latest timing events include instant timers, reserving up to 256 earlier slices for turn delivery. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
     },
     ...(phase === 'concurrent' ? { phases } : { threadCpu: phases[phase].threadCpu }),
     turnTasks,
