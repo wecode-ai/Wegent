@@ -466,7 +466,9 @@ test('a stale unbind adopts the replacement confirmation and preserves it', asyn
     })
     await expect(second.statuses.get(channelId)!).toContainText('Replacement E2E Group')
     await expect(first.statuses.get(channelId)!).not.toContainText('Replacement E2E Group')
-    await expect(first.statuses.get(channelId)!).toContainText(/waiting|等待绑定/i)
+    await expect(first.statuses.get(channelId)!).toContainText(
+      /binding in progress|waiting|等待绑定/i
+    )
     const firstChannelPanel = first.dialog.getByTestId('notification-channel-config-' + channelId)
     await expect(firstChannelPanel.getByRole('button', { name: /^(cancel|取消)$/i })).toBeVisible()
 

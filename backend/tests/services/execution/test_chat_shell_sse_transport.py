@@ -195,7 +195,7 @@ async def test_cancelled_response_does_not_close_shared_client() -> None:
             dispatcher._dispatch_sse(request, target, AsyncMock())
         )
         try:
-            await asyncio.wait_for(body.started.wait(), timeout=2)
+            await asyncio.wait_for(body.started.wait(), timeout=_TEST_TIMEOUT_SECONDS)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task

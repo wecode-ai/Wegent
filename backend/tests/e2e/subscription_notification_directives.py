@@ -531,7 +531,9 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
     def _pending_binding_keys(self) -> tuple[bytes | None, bytes | None]:
         with Redis.from_url(os.environ["REDIS_URL"]) as redis:
             return (
-                redis.get(f"subscription:binding:pending:{self.user_id}"),
+                redis.get(
+                    f"subscription:binding:pending:{self.user_id}:{self.channel_id}"
+                ),
                 redis.get(f"subscription:binding:pending:index:{self.user_id}"),
             )
 
@@ -645,7 +647,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             },
         )
         self.assertEqual(started.status_code, 200, started.text)
-        session_id = started.json()["session_id"]
+        self.assertTrue(started.json()["session_id"])
 
         self._stream_binding_message(
             conversation_type="2",
@@ -686,7 +688,6 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             headers=self.auth_headers,
             json={
                 "channel_id": self.channel_id,
-                "session_id": session_id,
                 "clear_group_binding": True,
             },
         )
