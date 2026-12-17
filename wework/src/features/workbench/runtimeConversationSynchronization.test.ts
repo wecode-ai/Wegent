@@ -244,6 +244,50 @@ test('does not merge positions belonging to a replaced native thread', async () 
   expect(getRuntimeConversationTurns(address)[0].items.map(item => item.id)).toEqual(['new-text'])
 })
 
+test('an older assistant address cannot cancel or erase the latest page during rotation', async () => {
+  const assistant = { ...address, runtimeHandle: { origin: { type: 'stand_in_identity' } } }
+  const pending = deferred<RuntimeTranscriptResponse>()
+  const current = synchronizeRuntimeConversation(() => pending.promise, {
+    ...assistant,
+    threadId: 'current',
+  })
+  const older = response('Earlier')
+  older.turns[0] = { ...older.turns[0], id: 'earlier', sessionOffset: -1 }
+  older.turns[0].items[0].id = 'earlier-message'
+  const previous = synchronizeRuntimeConversation(
+    async () => ({ ...older, threadId: 'current' }),
+    { ...assistant, threadId: 'previous' },
+    { beforeCursor: 'previous-page' }
+  )
+  pending.resolve({ ...response('Latest'), threadId: 'current' })
+  await Promise.all([current, previous])
+  expect(getRuntimeConversationTurns(assistant).map(turn => turn.id)).toEqual(['earlier', 'turn'])
+})
+
+test('a cancelled assistant page cannot block or overwrite a new session', async () => {
+  const assistant = { ...address, runtimeHandle: { origin: { type: 'stand_in_identity' } } }
+  const controller = new AbortController()
+  const page = deferred<RuntimeTranscriptResponse>()
+  const read = vi.fn(() => page.promise)
+  const previous = synchronizeRuntimeConversation(
+    read,
+    { ...assistant, threadId: 'previous' },
+    { beforeCursor: 'previous-page', signal: controller.signal }
+  )
+  const cancelled = expect(previous).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+  const current = synchronizeRuntimeConversation(
+    async () => ({ ...response('Latest'), threadId: 'current' }),
+    { ...assistant, threadId: 'current' }
+  )
+  controller.abort()
+  await cancelled
+  await current
+  page.resolve({ ...response('Stale'), threadId: 'previous' })
+  await page.promise
+  expect(getRuntimeConversationTurns(assistant)[0].items[0]).toMatchObject({ content: 'Latest' })
+})
+
 test('rejects an older in-flight read when a new thread identity takes its place', async () => {
   const first = deferred<RuntimeTranscriptResponse>()
   const read = vi

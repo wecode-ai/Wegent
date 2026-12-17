@@ -172,7 +172,6 @@ async fn require_comment_scope(
         Ok((mut access, external_issue)) => {
             if let Some(issue_id) = task_id
                 && access.role == "Viewer"
-                && access.project.task_provider() == "local"
                 && crate::loop_tasks::issue_invitation::permits_read(
                     &state.mysql,
                     issue_id,
@@ -237,7 +236,7 @@ pub(crate) async fn subscribe(
         Ok(request) => request,
         Err(message) => return Ok(Reply::payload(ack_error("INVALID_MESSAGE", &message))),
     };
-    let _access = match require_comment_scope(
+    let (access, provider_issue) = match require_comment_scope(
         state,
         user_id,
         &request.project_id,
@@ -251,6 +250,18 @@ pub(crate) async fn subscribe(
     };
     let room = request.subscription_room();
     let issue = request.task_id.is_some();
+    let invitation_only = |access: &ProjectAccess, provider_issue: &Option<PageIssue>| {
+        access.role == "IssueManager"
+            && provider_issue.is_none()
+            && matches!(access.project.task_provider().as_str(), "github" | "gitlab")
+    };
+    if invitation_only(&access, &provider_issue)
+        && let Some(room) = &room
+    {
+        runtime
+            .emitters()
+            .join_issue_chat(socket_id, &super::issue_room_access::invitation_room(room));
+    }
     if issue
         && let Some(room) = &room
         && runtime
@@ -266,7 +277,9 @@ pub(crate) async fn subscribe(
     let rollback = |ack| {
         let reply = Reply::payload(ack);
         if issue && let Some(room) = &room {
-            reply.leave(room.clone())
+            reply
+                .leave(room.clone())
+                .leave(super::issue_room_access::invitation_room(room))
         } else {
             reply
         }
@@ -290,7 +303,7 @@ pub(crate) async fn subscribe(
         .and_then(|message| message.get("sequenceNumber"))
         .and_then(Value::as_i64)
         .unwrap_or(request.after_sequence);
-    if let Err(scope) = require_comment_scope(
+    let (final_access, final_issue) = match require_comment_scope(
         state,
         user_id,
         &request.project_id,
@@ -299,14 +312,18 @@ pub(crate) async fn subscribe(
     )
     .await
     {
-        return Ok(rollback(scope.ack()));
-    }
+        Ok(scope) => scope,
+        Err(scope) => return Ok(rollback(scope.ack())),
+    };
     let reply = Reply::payload(json!({
         "ok": true,
         "result": { "messages": messages, "currentUserId": user_id.to_string(), "latestSequence": latest_sequence },
     }));
     Ok(match room {
         Some(room) if !issue => reply.join(room),
+        Some(room) if invitation_only(&final_access, &final_issue) => {
+            reply.join(super::issue_room_access::invitation_room(&room))
+        }
         _ => reply,
     })
 }
@@ -351,7 +368,9 @@ pub(crate) async fn unsubscribe(data: Value) -> Result<Reply<Value>, ClientError
         return Ok(Reply::payload(ack_error("INVALID_MESSAGE", "project_id")));
     };
     let room = project_chat_room(&project_id, task_id.as_deref());
-    Ok(Reply::payload(json!({"ok": true})).leave(room))
+    Ok(Reply::payload(json!({"ok": true}))
+        .leave(room.clone())
+        .leave(super::issue_room_access::invitation_room(&room)))
 }
 
 /// `on_project_chat_message_send`.
