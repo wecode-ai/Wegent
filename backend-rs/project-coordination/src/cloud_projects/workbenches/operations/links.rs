@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::super::{Record, db, fresh_id, member, parse_project_id};
+use super::super::{ACTIVE, Record, db, fresh_id, member, parse_project_id};
 use super::{
     FastApiError, ProjectState, ResultValue, SessionUser, Value, field, invalid, issue_id, json,
     require_issue, unavailable,
@@ -10,6 +10,25 @@ use super::{
 use crate::cloud_projects::authorized_project;
 use crate::loop_tasks::loop_repository::{has_permission, visible_item_filter_sql};
 use brz_mysql::Json;
+use sha2::{Digest, Sha256};
+
+// The unique reverse key prevents duplicate associations. The path index
+// pages one installation's links, the Issue FK pages all native references.
+pub(super) const INSERT_LINK: &str = "INSERT INTO loop_items
+    (id,resource_type,description,created_at,updated_at,parent_id,loop_item_id,metadata,path,storage_prefix)
+    VALUES (?,'wb_link','',NOW(),NOW(),?,?,CAST(? AS JSON),CONCAT('wb:l:',parent_id,':',HEX(loop_item_id),':',id),?)";
+
+fn reverse_prefix(installation: &str, kind: &str, id: &str) -> String {
+    super::super::storage::prefix("ref", [installation, kind, id])
+}
+
+pub(super) fn link_key(installation: &str, issue: &str, kind: &str, id: &str) -> String {
+    format!(
+        "{}{:x}",
+        reverse_prefix(installation, kind, id),
+        Sha256::digest(issue)
+    )
+}
 
 #[derive(serde::Deserialize)]
 struct LinkQuery {
@@ -34,14 +53,13 @@ async fn workbench_links(
         return Err(invalid());
     }
     let rows:Vec<Record>=state.mysql.fetch_all(
-        "SELECT JSON_OBJECT('cursor',l.id,'linkId',l.id,'installationId',i.id,'name',i.config->>'$.name') AS entry
-        FROM project_workbench_links l
-        JOIN project_workbench_installations i ON i.id=l.installation_id AND i.project_id=l.project_id
-        JOIN project_workbench_grants g ON g.app_id=i.app_id AND g.project_id=i.project_id
-        JOIN project_workbench_releases r ON r.id=i.release_id
-        WHERE l.project_id=? AND l.issue_id=? AND l.id>? AND i.enabled=1 AND i.archived=0 AND g.enabled=1 AND r.withdrawn=0 AND r.scan_status='passed'
-        AND JSON_CONTAINS(i.config->'$.approved',JSON_QUOTE('resources.link'))
-        ORDER BY l.id LIMIT 21",
+        format!("SELECT JSON_OBJECT('cursor',l.id,'linkId',l.id,'installationId',i.id,'name',i.metadata->>'$.config.name') AS entry
+        {ACTIVE}
+        JOIN loop_items l FORCE INDEX(idx_loop_items_user_type_item) ON i.id=l.parent_id
+        WHERE i.parent_id=CONCAT(?) AND l.user_id IS NULL
+        AND l.resource_type='wb_link' AND l.loop_item_id=? AND l.id>?
+        AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('resources.link'))
+        ORDER BY l.id LIMIT 21"),
         (project,issue_id,cursor)
     ).await.map_err(db)?;
     Ok(result_page(rows, 20))
@@ -74,7 +92,7 @@ pub(super) async fn dispatch(
         return list_issues(state, user, project, installation, &resource, p).await;
     }
     let issue = issue_id(p)?;
-    require_issue(
+    let canonical_id = require_issue(
         state,
         user,
         project,
@@ -82,36 +100,46 @@ pub(super) async fn dispatch(
         method != "resources.listByIssue",
     )
     .await?;
+    let issue = canonical_id.as_str();
     if method == "resources.listByIssue" {
         if let Some(link_id) = p.get("linkId") {
             let link = link_id
                 .as_str()
                 .filter(|s| valid_link(s))
                 .ok_or_else(invalid)?;
-            let rows: Vec<Record> = state.mysql.fetch_all(
-                "SELECT JSON_OBJECT('resource', resource_json) AS entry FROM project_workbench_links WHERE id=? AND project_id=? AND installation_id=? AND issue_id=?",
-                (link,project,installation,issue)
-            ).await.map_err(db)?;
+            let rows: Vec<Record> = state
+                .mysql
+                .fetch_all(
+                    "SELECT JSON_OBJECT('resource', metadata) AS entry FROM loop_items
+                 WHERE resource_type='wb_link' AND id=? AND parent_id=? AND loop_item_id=?",
+                    (link, installation, issue),
+                )
+                .await
+                .map_err(db)?;
             return Ok(result_page(rows, 1));
         }
         let (cursor, limit) = page(p)?;
-        let rows:Vec<Record>=state.mysql.fetch_all(
-            "SELECT JSON_OBJECT('cursor',id,'resource',resource_json) AS entry FROM project_workbench_links WHERE project_id=? AND installation_id=? AND issue_id=? AND id>? ORDER BY id LIMIT ?",
-            (project,installation,issue,cursor,limit+1)
+        let rows: Vec<Record> = state.mysql.fetch_all(
+            "SELECT JSON_OBJECT('cursor',id,'resource',metadata) AS entry FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+             WHERE resource_type='wb_link' AND cloud_project_id IS NULL
+               AND path>CONCAT('wb:l:',?,':',HEX(?),':',?) AND path<CONCAT('wb:l:',?,':',HEX(?),':Z')
+             ORDER BY path LIMIT ?",
+            (installation,issue,cursor,installation,issue,limit+1)
         ).await.map_err(db)?;
         return Ok(result_page(rows, limit));
     }
     let resource = resource_ref(&p["resource"])?;
     let kind = field(&resource, "type", 64)?;
     let id = field(&resource, "id", 255)?;
+    let key = link_key(installation, issue, kind, id);
     match method {
         "resources.link" => state.mysql.execute(
-            "INSERT INTO project_workbench_links (id,project_id,installation_id,issue_id,resource_type,resource_id,resource_json) VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE resource_json=VALUES(resource_json)",
-            (fresh_id(),project,installation,issue,kind,id,resource.to_string())
+            format!("{INSERT_LINK} ON DUPLICATE KEY UPDATE metadata=VALUES(metadata),updated_at=NOW()"),
+            (fresh_id(),installation,issue,resource.to_string(),key)
         ).await.map_err(db)?,
         "resources.unlink" => state.mysql.execute(
-            "DELETE FROM project_workbench_links WHERE project_id=? AND installation_id=? AND issue_id=? AND resource_type=? AND resource_id=?",
-            (project,installation,issue,kind,id)
+            "DELETE FROM loop_items WHERE resource_type='wb_link' AND storage_prefix=?",
+            (key,)
         ).await.map_err(db)?,
         _=>return Err(invalid()),
     };
@@ -178,23 +206,21 @@ async fn list_issues(
             },
         )
     };
-    let sql=format!("SELECT JSON_OBJECT('issueId',l.issue_id,'resource',l.resource_json,'cursor',l.id) AS entry
-        FROM project_workbench_links l JOIN loop_items ON loop_items.id=l.issue_id AND loop_items.cloud_project_id=CAST(l.project_id AS CHAR)
-        WHERE l.project_id=? AND l.installation_id=? AND l.resource_type=? AND l.resource_id=? AND l.id>?
+    let prefix = reverse_prefix(
+        installation,
+        field(resource, "type", 64)?,
+        field(resource, "id", 255)?,
+    );
+    let sql=format!("SELECT JSON_OBJECT('issueId',l.loop_item_id,'resource',l.metadata,'cursor',RIGHT(l.storage_prefix,64)) AS entry
+        FROM loop_items l FORCE INDEX(storage_prefix) JOIN loop_items ON loop_items.id=l.loop_item_id AND loop_items.cloud_project_id=CONCAT(?)
+        WHERE l.resource_type='wb_link' AND l.storage_prefix>CONCAT(?,?) AND l.storage_prefix<CONCAT(?,'Z')
         AND loop_items.resource_type='task' AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
-        {scope} ORDER BY l.id LIMIT ?");
+        {scope} ORDER BY l.storage_prefix LIMIT ?");
     let rows = state
         .mysql
         .fetch_all(
             sql,
-            (
-                project,
-                installation,
-                field(resource, "type", 64)?,
-                field(resource, "id", 255)?,
-                cursor,
-                limit + 1,
-            ),
+            (project, prefix.as_str(), cursor, prefix.as_str(), limit + 1),
         )
         .await
         .map_err(db)?;
