@@ -432,7 +432,8 @@ export async function verifyRemoteAntigravityModelSync({
       'Machine B did not advertise revoked remoteTaskAccess',
       workbenchReadyTimeoutMs
     )
-    await control.command('refreshRuntimeWork', 'body')
+    // Open the model menu before refreshing device inventory so the composer stays
+    // interactive and live runtime.runner.catalog surfaces remote_control_disabled.
     const revokedTrigger = await openModelMenu(control, uiTimeoutMs)
     await control.command('waitFor', testId('remote-model-catalog-empty-state'), {
       visible: true,
@@ -458,19 +459,26 @@ export async function verifyRemoteAntigravityModelSync({
 
     // 7. Return to a local new chat on Machine A and verify Machine A's own models remain intact.
     await control.command('click', testId('new-chat-button'))
+    await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
     const localTrigger = await openModelMenu(control, uiTimeoutMs)
+    const anyModelOption = `${testId('model-selector-menu')} [data-testid^="model-option-"]`
+    if (
+      Number(await control.command('getElementCount', anyModelOption)) === 0 &&
+      Number(await control.command('getElementCount', advancedToggle, { visible: true })) === 1
+    ) {
+      await control.command('clickWhenEnabled', advancedToggle)
+    }
+    await control.command('waitFor', anyModelOption, { timeoutMs: uiTimeoutMs })
     assert.equal(
       Number(await control.command('getElementCount', testId('remote-model-catalog-empty-state'))),
       0,
       'Returning to Machine A local chat must restore the local model catalog'
     )
     assert.ok(
-      Number(
-        await control.command(
-          'getElementCount',
-          `${testId('model-selector-menu')} [data-testid^="model-option-"]`
-        )
-      ) > 0,
+      Number(await control.command('getElementCount', anyModelOption)) > 0,
       'Machine A local chat must still list local/cloud models after viewing a revoked remote device'
     )
     await closeModelMenu(control, localTrigger)
