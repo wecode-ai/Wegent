@@ -183,7 +183,7 @@ pub(in super::super) fn training_cases_on(
     device: &str,
     role_id: &str,
     evidence: Option<&Value>,
-) -> Result<(Vec<Value>, bool), TaskRuntimeError> {
+) -> Result<(Vec<Value>, bool, Value), TaskRuntimeError> {
     let settings = read_personal(connection, user, device)?;
     let role = stand_in_identities(&settings).into_iter().find(|role| {
         role["id"] == role_id
@@ -191,8 +191,8 @@ pub(in super::super) fn training_cases_on(
             && role["enabled"] == true
             && role["selfLearningEnabled"] == true
     });
-    let Some(role) = role.filter(|_| settings["lifecycle"]["status"].is_null()) else {
-        return Ok((Vec::new(), false));
+    let Some(mut role) = role.filter(|_| settings["lifecycle"]["status"].is_null()) else {
+        return Ok((Vec::new(), false, Value::Null));
     };
     let sql = if evidence.is_some() {
         // The supplied evidence is small and has unique IDs. Start from those
@@ -234,7 +234,7 @@ pub(in super::super) fn training_cases_on(
                 "kind":case["kind"],"actual":case["actual"],"expectedAuthor":case["expectedAuthor"]}));
         }
     }
-    Ok((cases, depends_on_local_issues))
+    Ok((cases, depends_on_local_issues, role["prompt"].take()))
 }
 
 pub(super) fn management_rows(

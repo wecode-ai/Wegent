@@ -6596,6 +6596,14 @@
       "ghost_evaluation": "评测依据",
       "ghost_revision": "最近采纳的助理职责",
       "learning_report": {
+        "stopped": "本轮已比较 {{count}} 个案例。评测提前结束，未计算总分。",
+        "last_accepted_score": "上次采纳的版本为 {{score}} 分",
+        "outcome": {
+          "baseline_better": "原职责表现更好",
+          "insufficient": "证据不足，无法比较",
+          "duplicate": "发现重复事件，已隔离",
+          "tie": "两版表现相当"
+        },
         "history": "最近 10 轮迭代",
         "round": "第 {{number}} 轮",
         "unscored": "本轮暂无评分",

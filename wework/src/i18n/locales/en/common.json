@@ -6607,6 +6607,14 @@
       "ghost_evaluation": "Evaluation",
       "ghost_revision": "Last accepted assistant instructions",
       "learning_report": {
+        "stopped": "Cases compared before evaluation stopped: {{count}}. No overall score was calculated.",
+        "last_accepted_score": "Last accepted version scored {{score}}",
+        "outcome": {
+          "baseline_better": "Original responsibilities performed better",
+          "insufficient": "Insufficient evidence for comparison",
+          "duplicate": "Duplicate incident identified",
+          "tie": "No clear difference"
+        },
         "history": "Last 10 iterations",
         "round": "Round {{number}}",
         "unscored": "No scores this round",
