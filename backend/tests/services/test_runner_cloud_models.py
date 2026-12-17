@@ -58,34 +58,32 @@ def test_catalog_contains_protocol_and_identity_without_credentials(
 
 @pytest.mark.asyncio
 async def test_runner_selection_error_preserves_serializable_model_catalog(
-    test_db, test_user, cloud_model, monkeypatch
+    test_db, test_user, cloud_model
 ):
     from fastapi.exception_handlers import http_exception_handler
 
     from app.services.runner_routing import resolve_routing
 
-    monkeypatch.setattr(
-        "app.services.runner_routing.default_environment", lambda *_: None
-    )
     with pytest.raises(HTTPException) as error:
         resolve_routing(
             test_db,
             config={
                 "runtime": "codex",
                 "execution_policy": {"mode": "user_select"},
-                "model_policy": {"mode": "fixed", "model": cloud_model.model_dump()},
+                "model_policy": {"mode": "user_select"},
             },
             project_id="unbound-project",
             issue_id="unbound-issue",
             user_id=test_user.id,
             selection=None,
+            automatic=True,
         )
 
     response = await http_exception_handler(None, error.value)
 
     assert response.status_code == 422
     detail = json.loads(response.body)["detail"]
-    assert detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    assert detail["error_code"] == "AUTOMATION_RUNNER_REQUIRED"
     model = detail["runner_selection_request"]["cloud_models"][0]
     assert model["created_at"] == "2026-01-01T00:00:00+00:00"
     assert model["updated_at"] == "2026-01-02T00:00:00+00:00"

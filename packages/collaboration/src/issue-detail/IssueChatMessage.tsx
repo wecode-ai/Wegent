@@ -18,7 +18,7 @@ import {
   LoaderCircle,
   Square,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { activityClassNames as cn } from './activityClassNames'
@@ -73,7 +73,8 @@ export function IssueExecutionStatusControl({
   taskId,
   status,
   error,
-  note,
+  note: savedNote,
+  loadNote,
   approvalLabel,
 }: {
   translate: CollaborationTranslate
@@ -82,6 +83,7 @@ export function IssueExecutionStatusControl({
   status: string
   error?: string | null
   note?: string | null
+  loadNote?: () => Promise<string | null | undefined>
   approvalLabel?: string
 }) {
   const [open, setOpen] = useState(false)
@@ -102,6 +104,36 @@ export function IssueExecutionStatusControl({
     unknown: t('activity.queue_state_unknown'),
     interrupted: t('activity.task_activity_status_interrupted'),
   }
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [queueNote, setQueueNote] = useState<string | null>()
+  const request = useRef(0)
+  const pendingNote = useRef<Promise<string | null | undefined> | null>(null)
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    setRefreshFailed(false)
+    setQueueNote(undefined)
+    const current = ++request.current
+    if (next && kind === 'queued' && !error && loadNote) {
+      pendingNote.current ??= loadNote().finally(() => {
+        pendingNote.current = null
+      })
+      void pendingNote.current.then(
+        value => {
+          if (current === request.current) setQueueNote(value)
+        },
+        () => {
+          if (current === request.current) setRefreshFailed(true)
+        }
+      )
+    }
+  }
+  const executionNote = kind === 'queued' && queueNote !== undefined ? queueNote : savedNote
+  const note = executionNote?.startsWith('RUNNER_OFFLINE:')
+    ? t('activity.runner_offline')
+    : executionNote?.startsWith('RUNNER_BUSY:')
+      ? t('activity.runner_waiting_for_slot')
+      : executionNote ||
+        (kind === 'queued' && !error ? t('activity.runner_waiting_for_claim') : null)
   const label = labels[kind]
   const Icon =
     kind === 'succeeded'
@@ -130,7 +162,7 @@ export function IssueExecutionStatusControl({
 
   return (
     <span className="task-detail-execution-status-control">
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={changeOpen}>
         <Tooltip label={label} side="bottom" align="end">
           <PopoverTrigger
             render={
@@ -189,6 +221,19 @@ export function IssueExecutionStatusControl({
               >
                 <span>{t('activity.task_activity_error_label')}</span>
                 <span>{error}</span>
+              </span>
+            ) : null}
+            {refreshFailed ? (
+              <span role="alert" className="task-detail-execution-status-detail is-error">
+                {t('activity.queue_refresh_failed')}
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`queue-refresh-retry-${taskId}`}
+                  onClick={() => changeOpen(true)}
+                >
+                  {t('activity.retry')}
+                </ControlButton>
               </span>
             ) : null}
             {note ? (
