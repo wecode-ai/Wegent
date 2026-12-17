@@ -22,6 +22,26 @@ type Props = {
   publishAccount(account: PersonalAssistantAccount): void
 }
 
+// A settings drawer can close while the same assistant is opened in chat.
+const activeOperations = new WeakMap<WorkbenchServices, Map<string, Promise<void>>>()
+
+async function runLifecycle(props: Props, stopping: boolean) {
+  const { services, userId, definition } = props
+  const key = JSON.stringify([userId, definition.roleId])
+  const operations = activeOperations.get(services) ?? new Map<string, Promise<void>>()
+  activeOperations.set(services, operations)
+  const previous = operations.get(key)
+  const operation = previous
+    ? previous.then(() => changeLifecycle(props, stopping))
+    : changeLifecycle(props, stopping)
+  operations.set(key, operation)
+  try {
+    await operation
+  } finally {
+    if (operations.get(key) === operation) operations.delete(key)
+  }
+}
+
 async function changeLifecycle(props: Props, stopping: boolean) {
   const { definition, services, userId, localDeviceId, primaryDeviceId, publishAccount } = props
   const cloud = services.personalAssistantAccountApi
@@ -34,7 +54,6 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     !account ||
     !current ||
     current.stopped !== definition.stopped ||
-    current.stopPending !== definition.stopPending ||
     current.startPending !== definition.startPending
   ) {
     if (account) publishAccount(account)
@@ -72,78 +91,90 @@ async function changeLifecycle(props: Props, stopping: boolean) {
   // An executor remains stopped until it is explicitly started again.
   const confirmed = new Set((current.stoppedDeviceIds ?? []).map(canonicalDevice))
   const activationPending = new Set((current.activationPendingDeviceIds ?? []).map(canonicalDevice))
-  if (!configured && !stopping) {
-    throw new Error('Assistant executor is unavailable')
+
+  if (current.stopPending) {
+    // Older stop attempts may have saved only the confirmed devices.
+    for (const device of current.executionDeviceHistory ?? []) {
+      const id = canonicalDevice(device)
+      if (!confirmed.has(id)) activationPending.add(id)
+    }
   }
-  if (stopping && !current.stopPending) {
-    await save({ stopped: true, stopPending: true })
-  } else if (!stopping) {
-    const requiresReceipt = !activationPending.has(configured)
-    confirmed.delete(configured)
-    activationPending.add(configured)
-    if (!current.startPending || requiresReceipt) {
+
+  const startFailure = () =>
+    Object.assign(new Error('Assistant unavailable'), {
+      code: 'stand_in_role_start_pending',
+    })
+  const send = async (deviceId: string, stop: boolean) => {
+    try {
+      const result = await apply(
+        userId,
+        deviceId,
+        roleId,
+        stop ? 'stopAssistant' : 'startAssistant',
+        account!.revision
+      )
+      if (result.roleId !== roleId || result.stopped !== stop)
+        throw new Error('Assistant lifecycle response was not confirmed')
+      return true
+    } catch (cause) {
+      reportStandInError(stop ? 'stop_assistant' : 'start_assistant', cause, deviceId)
+      return false
+    }
+  }
+
+  // Publish the account decision first. Receipts only govern safe reactivation.
+  if (stopping) {
+    await save({ stopped: true, stopPending: true, startPending: false })
+    const history =
+      account.definitions.find(row => row.roleId === roleId)?.executionDeviceHistory ?? []
+    const targets = new Set([configured, ...history.map(canonicalDevice), ...activationPending])
+    const outstanding = [...targets].filter(id => id && !confirmed.has(id))
+    let incomplete = false
+    for (let index = 0; index < outstanding.length; index += 4) {
+      await Promise.all(
+        outstanding.slice(index, index + 4).map(async id => {
+          if (await send(id, true)) {
+            confirmed.add(id)
+            activationPending.delete(id)
+          } else {
+            incomplete = true
+            activationPending.add(id)
+          }
+        })
+      )
+    }
+    try {
       await save({
-        stopped: false,
-        startPending: true,
+        stopPending: incomplete,
         stoppedDeviceIds: [...confirmed],
         activationPendingDeviceIds: [...activationPending],
       })
+    } catch (cause) {
+      // The persisted stop intent survives a concurrent settings edit.
+      reportStandInError('save_assistant_receipts', cause)
     }
+    return
   }
-  const history =
-    account.definitions.find(row => row.roleId === roleId)?.executionDeviceHistory ?? []
-  const candidates = [
-    ...(assignedDevice ? [canonicalDevice(assignedDevice)] : []),
-    ...history.map(canonicalDevice),
-    ...activationPending,
-  ]
-  const deviceIds = stopping
-    ? [...new Set(candidates.filter(id => id && !confirmed.has(id)))]
-    : [configured]
-  const revision = account.revision
-  let pending = false
-  for (let index = 0; index < deviceIds.length; index += 4) {
-    const results = await Promise.allSettled(
-      deviceIds.slice(index, index + 4).map(async deviceId => {
-        const result = await apply(
-          userId,
-          deviceId,
-          roleId,
-          stopping ? 'stopAssistant' : 'startAssistant',
-          revision
-        )
-        if (result.roleId !== roleId || result.stopped !== stopping) {
-          throw new Error('Assistant lifecycle response was not confirmed')
-        }
-      })
-    )
-    results.forEach((result, offset) => {
-      const deviceId = deviceIds[index + offset]
-      if (result.status === 'fulfilled') {
-        if (stopping) {
-          confirmed.add(deviceId)
-          activationPending.delete(deviceId)
-        }
-      } else {
-        pending = true
-        reportStandInError(stopping ? 'stop_assistant' : 'start_assistant', result.reason, deviceId)
-      }
-    })
+
+  if (!configured) throw startFailure()
+  // Only the target needs a receipt before activation. The account keeps
+  // unconfirmed former devices fenced on rebind through activationPendingDeviceIds.
+  if (!confirmed.has(configured) && (current.stopPending || activationPending.has(configured))) {
+    if (!current.stopped) await save({ stopped: true, stopPending: true, startPending: false })
+    if (!(await send(configured, true))) throw startFailure()
   }
-  if (stopping) {
-    await save({
-      stopPending: pending,
-      stoppedDeviceIds: [...confirmed],
-      activationPendingDeviceIds: [...activationPending],
-    })
-  } else if (!pending) {
-    activationPending.delete(configured)
-    await save({ startPending: false, activationPendingDeviceIds: [...activationPending] })
-  }
-  if (pending)
-    throw Object.assign(new Error('Assistant executor did not confirm'), {
-      code: stopping ? 'stand_in_role_stop_pending' : 'stand_in_role_start_pending',
-    })
+  confirmed.delete(configured)
+  activationPending.add(configured)
+  await save({
+    stopped: false,
+    stopPending: false,
+    startPending: true,
+    stoppedDeviceIds: [...confirmed],
+    activationPendingDeviceIds: [...activationPending],
+  })
+  if (!(await send(configured, false))) throw startFailure()
+  activationPending.delete(configured)
+  await save({ startPending: false, activationPendingDeviceIds: [...activationPending] })
 }
 
 export function StandInRoleLifecycle(props: Props) {
@@ -153,8 +184,7 @@ export function StandInRoleLifecycle(props: Props) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const running = useRef(false)
-  const stopping =
-    (!definition.stopped && !definition.startPending) || Boolean(definition.stopPending)
+  const stopped = definition.stopped || definition.startPending
   const apply = async (stop: boolean) => {
     if (running.current) return
     running.current = true
@@ -162,7 +192,7 @@ export function StandInRoleLifecycle(props: Props) {
     setPending(true)
     setError(undefined)
     try {
-      await changeLifecycle(props, stop)
+      await runLifecycle(props, stop)
     } catch (cause) {
       setError(getStandInErrorMessage(cause, 'save_settings_failed'))
     } finally {
@@ -171,13 +201,7 @@ export function StandInRoleLifecycle(props: Props) {
     }
   }
 
-  const action = definition.stopPending
-    ? 'retry_stop'
-    : definition.startPending
-      ? 'retry_start'
-      : stopping
-        ? 'stop'
-        : 'start'
+  const action = definition.startPending && !pending ? 'retry_start' : stopped ? 'start' : 'stop'
   const name = assistantDefinitionName(definition) || t('standIn.personal.default_role')
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -206,19 +230,20 @@ export function StandInRoleLifecycle(props: Props) {
         </>
       ) : (
         <>
+          {stopped && <span role="status">{t('standIn.instance.stopped')}</span>}
           <Button
             variant="outline"
             size="sm"
             disabled={pending}
             data-testid={`stand-in-role-${action}`}
             onClick={() => {
-              if (stopping && !definition.stopPending) setConfirm(true)
-              else void apply(stopping)
+              if (stopped) void apply(false)
+              else setConfirm(true)
             }}
           >
             {t(`standIn.roleLifecycle.${action}`)}
           </Button>
-          {definition.startPending && !definition.stopPending && (
+          {definition.startPending && !pending && (
             <Button
               variant="outline"
               size="sm"

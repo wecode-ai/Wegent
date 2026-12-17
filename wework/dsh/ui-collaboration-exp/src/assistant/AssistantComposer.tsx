@@ -31,7 +31,7 @@ import { recordAcceptedAssistantConversation } from './acceptedAssistantConversa
 
 export interface AssistantComposerProps {
   active: boolean
-  stoppedRoleIds?: readonly string[]
+  stoppedRoles?: ReadonlyMap<string, React.ReactNode>
   settings: PersonalStandInSettings
   onCreated(address: RuntimeTaskAddress, title: string): void
 }
@@ -68,7 +68,7 @@ function AssistantComposerSession({
   onCreated,
   accountKey,
   roleId,
-  stoppedRoleIds,
+  stoppedRoles,
   onRoleChange,
 }: AssistantComposerProps & {
   accountKey: string
@@ -76,7 +76,6 @@ function AssistantComposerSession({
   onRoleChange(id: string): void
 }) {
   const { t } = useTranslation('collaborationExp')
-  const { t: common } = useTranslation('common')
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const { services, state, projectChat, refreshWorkLists } = useWorkbench()
   const parentCatalog = useComposerCatalogBinding()
@@ -131,7 +130,7 @@ function AssistantComposerSession({
     },
     active
   )
-  const stopped = stoppedRoleIds?.includes(role?.id ?? '@primary')
+  const stopped = stoppedRoles?.has(role?.id ?? '@primary')
   const unavailable = stopped || controls.loading || controls.unavailable || !services.standInApi
 
   const submit = async (content = value) => {
@@ -195,6 +194,7 @@ function AssistantComposerSession({
 
   return (
     <ComposerCatalogContext.Provider value={composerCatalog}>
+      {stoppedRoles?.get(role?.id ?? '@primary')}
       <BufferedChatInput
         inputRef={editorRef}
         value={value}
@@ -210,10 +210,7 @@ function AssistantComposerSession({
           unavailable || !attachments.isAttachmentReadyToSend || attachments.errors.size > 0
         }
         error={
-          stopped
-            ? common('standIn.errors.stand_in_role_stopped')
-            : (error ??
-              (draft.persistenceError ? t('assistant.draftPersistenceFailed') : controls.error))
+          error ?? (draft.persistenceError ? t('assistant.draftPersistenceFailed') : controls.error)
         }
         placeholder={t('assistant.placeholder')}
         inputTestId="collaboration-exp-assistant-input"
