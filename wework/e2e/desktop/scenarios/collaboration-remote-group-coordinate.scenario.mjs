@@ -944,7 +944,10 @@ export async function createDesktopScenario({
       const dispatch = executionResponse.find(row => row.id === runningDispatch.id)
       assert.ok(dispatch, 'The original manager execution must complete')
       const leaderRoute = dispatch.runnerRouting.runner_routing
-      assert.deepEqual(leaderRoute.execution_policy, { mode: 'project_pool' })
+      assert.deepEqual(leaderRoute.execution_policy, {
+        mode: 'project_pool',
+        environment_id: null,
+      })
       assert.equal(leaderRoute.source, 'project_pool')
       const initialManagerTaskId = `${dispatch.runtimeTaskId}-manager-initial`
       const followups = executionResponse.filter(row => row.id !== dispatch.id)
