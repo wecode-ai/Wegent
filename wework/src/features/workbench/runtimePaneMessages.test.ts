@@ -2170,6 +2170,64 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
   })
 
+  test('a concurrent turn settling does not clear the streaming turn speed window', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantGenerationStarted = vi.fn()
+    const onAssistantSettled = vi.fn()
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantGenerationStarted,
+      onAssistantSettled,
+      onAssistantOutputDelta,
+    })
+
+    // The host turn starts streaming and owns the generation key.
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'host-turn',
+      deviceId: 'device-1',
+    })
+    handlers.onChatChunk?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'host-turn',
+      deviceId: 'device-1',
+      content: 'host output',
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
+
+    // A concurrent subagent turn finishes while the host is still streaming.
+    // Its settlement must not wipe the host turn's generation tracking.
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'subagent-turn',
+      deviceId: 'device-1',
+    })
+    handlers.onChatDone?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'subagent-turn',
+      deviceId: 'device-1',
+      result: {},
+    })
+    expect(onAssistantSettled).toHaveBeenCalledWith('subagent-turn', 'succeeded')
+
+    // The host turn keeps streaming: still exactly one generation start.
+    handlers.onChatChunk?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'host-turn',
+      deviceId: 'device-1',
+      content: ' more host output',
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
+    expect(onAssistantOutputDelta).toHaveBeenLastCalledWith('host-turn', {
+      text: ' more host output',
+      reasoning: '',
+    })
+  })
+
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

@@ -368,6 +368,14 @@ export function createRuntimeTaskStreamHandlers(
     blockKinds.clear();
     generationKey = "";
   };
+  // Turns within one task can overlap: a subagent turn can settle while the
+  // host turn is still streaming. Resetting the generation tracking would make
+  // the host turn's next delta fire a spurious speed-window reset, so the
+  // state is only cleared when the settling turn owns the current generation.
+  const clearTokenMetricBlockStateForTurn = (turnId: string) => {
+    if (generationKey !== turnId) return;
+    clearTokenMetricBlockState();
+  };
   const rememberBlockKind = (
     blockId: string,
     type: "thinking" | "text" | "tool",
@@ -464,7 +472,6 @@ export function createRuntimeTaskStreamHandlers(
     errorType?: ChatErrorType,
   ) => {
     if (settledAssistantTurnIds.has(terminalTurnId)) return;
-    clearTokenMetricBlockState();
 
     let lifecycleTurnId = terminalTurnId;
     if (unsettledAssistantTurnIds.has(terminalTurnId)) {
@@ -478,6 +485,8 @@ export function createRuntimeTaskStreamHandlers(
     firstTokenSent.delete(lifecycleTurnId);
     startedTurnIds.delete(terminalTurnId);
     startedTurnIds.delete(lifecycleTurnId);
+    clearTokenMetricBlockStateForTurn(lifecycleTurnId);
+    clearTokenMetricBlockStateForTurn(terminalTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -487,7 +496,7 @@ export function createRuntimeTaskStreamHandlers(
     }
   };
   const recoverAssistantTurn = (turnId: string) => {
-    clearTokenMetricBlockState();
+    clearTokenMetricBlockStateForTurn(turnId);
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
     startedTurnIds.delete(turnId);
