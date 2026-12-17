@@ -1653,7 +1653,8 @@ describe('TemporaryChatPanel', () => {
     })
   })
 
-  it('uses the Issue draft workspace for plugins before the first send', async () => {
+  it('uses the Issue draft workspace and runtime for plugins before the first send', async () => {
+    mocks.runtimeModels = [{ name: 'gpt', type: 'runtime', runtime: { family: 'codex' } }]
     const { AiChatModal } = await import('@/features/todo/AiChatModal')
     const draft = (workspacePath: string) => (
       <AiChatModal
@@ -1671,7 +1672,12 @@ describe('TemporaryChatPanel', () => {
       view.rerender(draft(workspacePath))
       await mocks.catalogBindings.values().next().value!.listApps!()
       expect(mocks.readCatalog).toHaveBeenLastCalledWith(
-        expect.objectContaining({ deviceId: 'device-1', scope: 'workspace', workspacePath }),
+        expect.objectContaining({
+          deviceId: 'device-1',
+          scope: 'workspace',
+          workspacePath,
+          runtime: 'codex',
+        }),
         true
       )
     }
