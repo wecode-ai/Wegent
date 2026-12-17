@@ -1223,7 +1223,7 @@ export function TemporaryChatPanel({
       onReleaseSearchPage: conversationSearch.onReleaseSearchPage,
       findSurfaceRef: conversationSurfaceRef,
     },
-    findActive && !showStarter
+    findActive && !starterOpen
   )
   const showComposer =
     active &&

@@ -79,6 +79,7 @@ struct Scope<'a> {
     workspace_id: Option<i64>,
 }
 
+#[derive(Debug)]
 enum WriteError {
     Response(FastApiError),
     Deadlock(brz_mysql::MysqlError),
@@ -87,6 +88,15 @@ enum WriteError {
 impl From<FastApiError> for WriteError {
     fn from(error: FastApiError) -> Self {
         Self::Response(error)
+    }
+}
+
+impl From<WriteError> for FastApiError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Response(error) => error,
+            WriteError::Deadlock(error) => internal_error(error),
+        }
     }
 }
 
@@ -1238,6 +1248,56 @@ mod tests {
                 .unwrap();
             assert_eq!(attempts.0, 1);
             assert_eq!(cancellations.published.load(Ordering::Acquire), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+    async fn team_share_preserves_deadlocks_and_keeps_permission_failures_non_retryable() {
+        with_agent_write_database(|mysql| async move {
+            create_write_tables(&mysql).await;
+            mysql
+                .execute(
+                    "INSERT INTO kinds (id, user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES (3001, 7, 'Team', 'Shared team', 'default', JSON_OBJECT(), true, now(), now())",
+                    (),
+                )
+                .await
+                .unwrap();
+            mysql
+                .execute("SET @team_share_deadlock = NULL", ())
+                .await
+                .unwrap();
+            mysql
+                .execute(
+                    "CREATE TRIGGER team_share_deadlock_once BEFORE INSERT ON resource_members FOR EACH ROW BEGIN IF @team_share_deadlock IS NULL THEN SET @team_share_deadlock = 1; SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'simulated deadlock'; END IF; END",
+                    (),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                team::share(&mysql, 7, 1001, 2001, 3001, false).await,
+                Err(WriteError::Deadlock(_))
+            ));
+            team::share(&mysql, 7, 1001, 2001, 3001, false)
+                .await
+                .expect("the retry commits the Team share");
+
+            mysql
+                .execute(
+                    "DELETE FROM resource_members WHERE resource_type = 'Team' AND resource_id = 3001",
+                    (),
+                )
+                .await
+                .unwrap();
+            mysql
+                .execute("UPDATE kinds SET user_id = 9 WHERE id = 3001", ())
+                .await
+                .unwrap();
+            let error = team::share(&mysql, 7, 1001, 2001, 3001, false)
+                .await
+                .expect_err("an unauthorized Team share is rejected");
+            assert!(matches!(error, WriteError::Response(_)));
         })
         .await;
     }

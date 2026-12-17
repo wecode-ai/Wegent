@@ -340,6 +340,83 @@ test('Cmd+F follows focus between conversation and open browser panel without cl
   expect(browserInput).toHaveFocus()
 })
 
+test('Cmd+F in another browser find bar stays with its owner when this browser is expanded', () => {
+  const browserPanel = document.createElement('div')
+  browserPanel.dataset.keyboardFixture = ''
+  const findBar = document.createElement('div')
+  findBar.dataset.keyboardFixture = ''
+  findBar.dataset.testid = 'workspace-browser-find-bar'
+  findBar.dataset.browserFindOwner = 'browser-owner'
+  const findInput = document.createElement('input')
+  findBar.append(findInput)
+  document.body.append(browserPanel, findBar)
+
+  const options: BrowserSessionOptions = {
+    active: true,
+    expanded: true,
+    hideToolbar: false,
+    label: 'browser-other',
+    browserTabId: 'browser-other',
+    openRequest: null,
+    codeCommentCount: 0,
+    codeCommentContexts: [],
+    geometry: null,
+    t: ((key: string) => key) as BrowserSessionOptions['t'],
+  }
+  const initial = createBrowserSessionInitial(options)
+  let browserState = {
+    ...initial.state,
+    currentUrl: 'https://example.com',
+    pageUrl: 'https://example.com',
+  }
+  const model = {
+    get state() {
+      return browserState
+    },
+    options,
+    runtime: initial.runtime,
+    dom: { panel: browserPanel, host: null, addressInput: null },
+    observed: true,
+    electronRuntime: true,
+    embeddedBrowserAvailable: true,
+    get activePageUrl() {
+      return browserState.pageUrl ?? browserState.currentUrl
+    },
+    internalExtensionPage: false,
+    embeddedBrowserOccluded: false,
+    pendingCommentContextCount: 0,
+    hasQueuedTweaks: false,
+    originalViewEnabled: false,
+    get canUsePageFind() {
+      return Boolean(browserState.pageUrl ?? browserState.currentUrl)
+    },
+    set(key: keyof typeof browserState, update: unknown) {
+      const value =
+        typeof update === 'function'
+          ? (update as (current: unknown) => unknown)(browserState[key])
+          : update
+      browserState = { ...browserState, [key]: value }
+    },
+    dispatchOcclusion: vi.fn(),
+  } as unknown as BrowserSessionModel
+  const browserActions = createBrowserActions(model)
+  ;(model as unknown as { actions: typeof browserActions }).actions = browserActions
+  window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  try {
+    const event = new KeyboardEvent('keydown', {
+      key: 'f',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    findInput.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(browserState.findOpen).toBe(false)
+  } finally {
+    window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  }
+})
+
 test('background navigation and panel reactivation do not steal Cmd+F from the conversation', async () => {
   const browserPanel = document.createElement('div')
   browserPanel.dataset.keyboardFixture = ''

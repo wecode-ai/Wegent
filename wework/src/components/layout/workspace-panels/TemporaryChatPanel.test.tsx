@@ -1958,6 +1958,45 @@ describe('TemporaryChatPanel', () => {
     })
   })
 
+  it('keeps find available in the empty starter and blocks it behind an open template chooser', async () => {
+    const primary = getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }
+    const renderStarter = () => <div>Starter templates</div>
+    const first = render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="find-empty-starter"
+        sendEphemeral={false}
+        active
+        searchActive
+        renderStarter={renderStarter}
+        starterOpen={false}
+      />
+    )
+    expect(await screen.findByText('Starter templates')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'f', ...primary })
+    expect(await screen.findByTestId('conversation-find-input')).toBeInTheDocument()
+    first.unmount()
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="find-template-chooser"
+        sendEphemeral={false}
+        active
+        searchActive
+        renderStarter={renderStarter}
+        starterOpen
+      />
+    )
+    expect(await screen.findByText('Starter templates')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'f', ...primary })
+    expect(screen.queryByTestId('conversation-find-input')).not.toBeInTheDocument()
+  })
+
   it('loads earlier pages, keeps messages on failure and retries the same cursor', async () => {
     const olderTurn: RuntimeConversationTurn = {
       id: 'older-turn',

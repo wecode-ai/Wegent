@@ -5,6 +5,7 @@ import {
   readEmbeddedBrowserPageState,
   reloadEmbeddedBrowser,
   setEmbeddedBrowserBounds,
+  setEmbeddedBrowserFindOpen,
   type EmbeddedBrowserNavigationError,
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
@@ -274,6 +275,9 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       )
       model.actions.schedulePostOpenBoundsSync()
       model.actions.applyNativePageStatus(pageState)
+      void setEmbeddedBrowserFindOpen(model.state.findOpen, openingLabel).catch(error =>
+        console.error('Failed to synchronize browser find state:', error)
+      )
       return true
     }
     const recoverBrowserFromPageState = async () => {
@@ -419,6 +423,9 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         if (!pageState.url) return
         model.runtime.nativeBrowserOpen = true
         model.runtime.viewportObserver?.register()
+        void setEmbeddedBrowserFindOpen(model.state.findOpen, model.options.label).catch(error =>
+          console.error('Failed to synchronize browser find state:', error)
+        )
         model.set('currentUrl', pageState.url)
         model.actions.updatePageUrl(pageState.url, pageState.title)
         model.runtime.pendingNavigationUrl = null

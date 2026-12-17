@@ -338,6 +338,10 @@ export function createBrowserActions(model: BrowserSessionModel) {
     const primary =
       platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      const focusedFindOwner = target?.closest<HTMLElement>(
+        '[data-testid="workspace-browser-find-bar"]'
+      )?.dataset.browserFindOwner
+      if (focusedFindOwner && focusedFindOwner !== model.options.label) return
       const ownsFind =
         Boolean(model.options.expanded) ||
         model.runtime.findFocusOwned ||

@@ -8,7 +8,8 @@
 //! commits in a short READ COMMITTED transaction so a contended or row-locked
 //! installation never holds unrelated plugins' leases or shared account state.
 
-use std::collections::{HashMap, VecDeque, hash_map::Entry};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashMap, VecDeque, hash_map::Entry};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -41,8 +42,36 @@ const INITIAL_RECEIPT_RETRY_BACKOFF_MS: u64 = 10;
 struct InstallationWrite<C, F> {
     context: C,
     attempt: F,
+    sequence: u64,
     backoff_ms: u64,
+}
+
+struct DelayedWrite<C, F> {
     ready_at: Instant,
+    sequence: u64,
+    write: InstallationWrite<C, F>,
+}
+
+impl<C, F> PartialEq for DelayedWrite<C, F> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ready_at == other.ready_at && self.sequence == other.sequence
+    }
+}
+
+impl<C, F> Eq for DelayedWrite<C, F> {}
+
+impl<C, F> PartialOrd for DelayedWrite<C, F> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<C, F> Ord for DelayedWrite<C, F> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.ready_at
+            .cmp(&other.ready_at)
+            .then_with(|| self.sequence.cmp(&other.sequence))
+    }
 }
 
 async fn run_installation_write<C, F, Fut, T>(
@@ -71,14 +100,15 @@ where
 {
     let mut ready: VecDeque<InstallationWrite<C, F>> = writes
         .into_iter()
-        .map(|(context, attempt)| InstallationWrite {
+        .enumerate()
+        .map(|(sequence, (context, attempt))| InstallationWrite {
             context,
             attempt,
+            sequence: sequence as u64,
             backoff_ms: INITIAL_RECEIPT_RETRY_BACKOFF_MS,
-            ready_at: Instant::now(),
         })
         .collect();
-    let mut delayed: Vec<InstallationWrite<C, F>> = Vec::new();
+    let mut delayed: BinaryHeap<Reverse<DelayedWrite<C, F>>> = BinaryHeap::new();
     let mut in_flight = FuturesUnordered::new();
     let mut outcomes = Vec::with_capacity(ready.len());
     loop {
@@ -93,11 +123,12 @@ where
             in_flight.push(run_installation_write(write));
         }
         if in_flight.is_empty() {
-            let Some(next_ready) = delayed.iter().map(|write| write.ready_at).min() else {
+            let Some(next_ready) = delayed.peek().map(|entry| entry.0.ready_at) else {
                 break;
             };
             if next_ready >= deadline || Instant::now() >= deadline {
-                for write in delayed.drain(..) {
+                while let Some(Reverse(entry)) = delayed.pop() {
+                    let write = entry.write;
                     outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
                 }
                 break;
@@ -107,7 +138,7 @@ where
             continue;
         }
         let next_ready = if in_flight.len() < MAX_CONCURRENT_INSTALLATION_WRITES {
-            delayed.iter().map(|write| write.ready_at).min()
+            delayed.peek().map(|entry| entry.0.ready_at)
         } else {
             None
         };
@@ -133,8 +164,12 @@ where
         {
             let ready_at = Instant::now() + delay;
             if ready_at < deadline {
-                write.ready_at = ready_at;
-                delayed.push(write);
+                let sequence = write.sequence;
+                delayed.push(Reverse(DelayedWrite {
+                    ready_at,
+                    sequence,
+                    write,
+                }));
             } else {
                 outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
             }
@@ -147,15 +182,12 @@ where
 
 fn release_due_writes<C, F>(
     ready: &mut VecDeque<InstallationWrite<C, F>>,
-    delayed: &mut Vec<InstallationWrite<C, F>>,
+    delayed: &mut BinaryHeap<Reverse<DelayedWrite<C, F>>>,
 ) {
     let now = Instant::now();
-    let mut index = 0;
-    while index < delayed.len() {
-        if delayed[index].ready_at <= now {
-            ready.push_back(delayed.swap_remove(index));
-        } else {
-            index += 1;
+    while delayed.peek().is_some_and(|entry| entry.0.ready_at <= now) {
+        if let Some(Reverse(entry)) = delayed.pop() {
+            ready.push_back(entry.write);
         }
     }
 }
