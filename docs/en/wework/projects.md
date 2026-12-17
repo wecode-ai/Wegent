@@ -858,3 +858,5 @@ Project administrators can use **Manage workbenches** beside the switcher or ope
 Administrators can configure, reorder, change versions, roll back, disable or uninstall apps. Opening a project uses its default workbench. Direct Issue links keep native details available. Switching workbenches does not change the project default. If an app fails to load, retry or switch back to native collaboration.
 
 Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.
+
+Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it.

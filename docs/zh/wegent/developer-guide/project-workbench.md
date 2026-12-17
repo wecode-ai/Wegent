@@ -77,7 +77,7 @@ flowchart TB
 
 ## 4. 安装、项目分发与管理
 
-在 Web 或 Wework 中，项目管理员打开「项目设置 → 工作台 → 添加工作台」，可选「AI 创建」「导入工作台」或「从市场选择」。AI 创建将需求描述发送给服务端配置的模型，请勿填写客户隐私、密码或密钥。模型返回页面片段、样式、脚本和所需能力，服务端补齐官方 SDK、按发布规则扫描并返回草稿。每个后端进程最多同时生成 4 份草稿，繁忙时返回 HTTP 429。导入支持含 project-app.json 和 dist/ 的目录或 ZIP。
+Web 用户点击「AI 创建」后，选择「在 Wework 中打开项目」。项目管理员在 **项目设置 → 工作台 → 添加工作台** 中点击 **AI 创建**。Wework 打开新建任务页，预填智能工作台开发助手和项目名称。选择模型、按需添加技能，补充需求后手动发送。检查生成的 ZIP 包后，回到 **添加工作台 → 导入工作台** 预览并发布。也可直接导入含 project-app.json 和 dist/ 的目录或 ZIP，或从市场选择已有版本。
 
 预览使用示例项目，关闭后丢弃预览数据。点击「发布并授权本项目」会以当前管理员为作者，新建私有应用，发布 Web 版本并仅授权当前项目。重名时请修改名称，系统不会覆盖已有应用。核对能力后点「安装并打开」。也可稍后从市场安装。发布不会自动启用应用或更改默认视图。
 
@@ -225,7 +225,7 @@ const current = await app.actions.status({ id: receipt.id })
 | --- | --- |
 | `WEGENT_WORKBENCH_ASSET_ORIGIN` | 使用独立站点的通配符域名与 HTTPS 证书，如 `https://{instance}.apps.example.net`。每个会话生成独立子域。反向代理只开放工作台静态资源路径，保留 Host，不转发主站 Cookie。隔离测试使用 `http://{instance}.localhost:端口` |
 | `WEGENT_WORKBENCH_API_ORIGIN` | 可信网关根地址，只允许 HTTPS 或回环地址。项目请求使用当前成员身份，应用不能指定目标网关 |
-| `WEGENT_WORKBENCH_MODEL_ORIGIN`、`WEGENT_WORKBENCH_MODEL` | AI 创建与客服示例使用回环地址上的 OpenAI 兼容服务和部署模型名，服务端请求 `/v1/chat/completions`。可选密钥 `WEGENT_WORKBENCH_MODEL_KEY` 仅由服务端读取 |
+| `WEGENT_WORKBENCH_MODEL_ORIGIN`、`WEGENT_WORKBENCH_MODEL` | 运行时的 agents.invoke 在未指定 agentId 时使用回环地址上的 OpenAI 兼容服务和部署模型名，服务端请求 `/v1/chat/completions`。可选密钥 `WEGENT_WORKBENCH_MODEL_KEY` 仅由服务端读取 |
 
 普通模型推理与指派智能体是两种调用。没有 agentId 时使用本机模型服务生成内容。有 agentId 时还需管理员绑定该智能体并批准创建 Issue，返回协作记录标识。
 

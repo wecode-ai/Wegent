@@ -1,5 +1,9 @@
 const en = {
   aiCreate: 'Create with AI',
+  openWework: 'Open project in Wework',
+  downloadWework: 'Download Wework',
+  aiHint:
+    'In Wework, go to Project settings → Workbenches → Add workbench → Create with AI. Choose a model and skills in the new task, then import the resulting ZIP here.',
   importApp: 'Import workbench',
   selectMarket: 'Choose from marketplace',
   publishFailed: 'Could not publish. Check that the app name is unique and the package is valid.',
@@ -127,6 +131,10 @@ const en = {
 
 const zh: typeof en = {
   aiCreate: 'AI 创建',
+  openWework: '在 Wework 中打开项目',
+  downloadWework: '下载 Wework',
+  aiHint:
+    '请在 Wework 的「项目设置 → 工作台 → 添加工作台」中点击「AI 创建」。在新建任务页选择模型和技能，完成后回到这里导入 ZIP 包。',
   importApp: '导入工作台',
   selectMarket: '从市场选择',
   publishFailed: '发布失败，请检查工作台名称是否重复、发布包是否有效。',
