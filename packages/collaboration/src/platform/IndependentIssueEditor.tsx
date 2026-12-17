@@ -42,6 +42,7 @@ import type { IndependentIssueDialogProps } from './IndependentIssueDialog'
 import { IndependentIssueDelegation } from './IndependentIssueDelegation'
 import delegationStyles from './IndependentIssueDelegation.module.css'
 import { issueDelegationMessages } from './issueDelegationMessages'
+import { Tooltip } from '../controls/Tooltip'
 
 export type IssueShareFiles = ComponentType<{
   files: File[]
@@ -187,8 +188,7 @@ export function IndependentIssueEditor({
   const { projects, byId } = useMemo(() => {
     const projects = (projectPage?.items ?? []).filter(
       project =>
-        canDelegateIssueInProject(project) &&
-        (!sharing || project.project_store === 'backend')
+        canDelegateIssueInProject(project) && (!sharing || project.project_store === 'backend')
     )
     return {
       projects,
@@ -254,13 +254,14 @@ export function IndependentIssueEditor({
                 }
                 scopeHint={
                   creating && !projectId ? undefined : (
-                    <span
-                      data-testid="issue-project-scope"
-                      className="block truncate text-xs text-text-secondary"
-                      title={creationVisibility}
-                    >
-                      {creationVisibility}
-                    </span>
+                    <Tooltip label={creationVisibility ?? ''} onlyWhenTruncated="not-full">
+                      <span
+                        data-testid="issue-project-scope"
+                        className="block truncate text-xs text-text-secondary"
+                      >
+                        {creationVisibility}
+                      </span>
+                    </Tooltip>
                   )
                 }
                 value={projectSelection}

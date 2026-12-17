@@ -1,3 +1,4 @@
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { TabsTab } from '@wegent/collaboration/controls/Tabs'
@@ -41,7 +42,6 @@ export function WorkspaceTitleTab({
       id={id}
       data-testid={testId}
       aria-controls={controls}
-      title={title}
       className={cn(
         'border-b-0 px-0 md:min-h-7 group/tab relative flex h-11 min-w-0 max-w-[200px] shrink-0 cursor-pointer items-stretch rounded-lg text-left text-xs font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus pointer-events-auto md:h-7 [@media(pointer:coarse)]:h-11',
         active
@@ -52,25 +52,27 @@ export function WorkspaceTitleTab({
         if (active) onSelect()
       }}
     >
-      <ControlButton
-        variant="ghost"
-        size="sm"
-        type="button"
-        tabIndex={-1}
-        data-testid={testId ? `${testId}-select-button` : undefined}
-        onClick={event => {
-          event.stopPropagation()
-          event.currentTarget.parentElement?.focus()
-          onSelect()
-        }}
-        className={cn(
-          'flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pl-2 text-left',
-          onClose ? 'pr-12 md:pr-8 [@media(pointer:coarse)]:pr-12' : 'pr-2'
-        )}
-      >
-        {icon}
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-      </ControlButton>
+      <Tooltip label={title ?? label} side="bottom" onlyWhenTruncated disabled={!title}>
+        <ControlButton
+          variant="ghost"
+          size="sm"
+          type="button"
+          tabIndex={-1}
+          data-testid={testId ? `${testId}-select-button` : undefined}
+          onClick={event => {
+            event.stopPropagation()
+            event.currentTarget.parentElement?.focus()
+            onSelect()
+          }}
+          className={cn(
+            'flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pl-2 text-left',
+            onClose ? 'pr-12 md:pr-8 [@media(pointer:coarse)]:pr-12' : 'pr-2'
+          )}
+        >
+          {icon}
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+        </ControlButton>
+      </Tooltip>
       {onClose && (
         <span className="pointer-events-auto absolute right-1 top-1/2 z-critical flex -translate-y-1/2 items-center opacity-100 transition-opacity md:pointer-events-none md:opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-100 motion-reduce:transition-none [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100">
           <ControlButton

@@ -183,31 +183,35 @@ export function ProjectDeviceInlineStatus({
     : undefined
 
   return (
-    <span
-      data-testid={testId}
-      title={[title, updateNotice ?? status].filter(Boolean).join(' · ')}
-      className={cn(
-        'ml-auto flex min-w-0 shrink-0 items-center gap-1.5 text-xs leading-4 text-[rgb(var(--color-sidebar-text-secondary))]',
-        className
-      )}
+    <Tooltip
+      label={[title, updateNotice ?? status].filter(Boolean).join(' · ') ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      {label && <span className="min-w-0 max-w-24 truncate">{label}</span>}
-      <span className={online && label ? 'sr-only' : 'shrink-0'}>{updateNotice ?? status}</span>
       <span
-        data-testid={`${testId}-dot`}
-        aria-hidden="true"
+        data-testid={testId}
         className={cn(
-          'h-2 w-2 shrink-0 rounded-full',
-          hasUpdate && 'bg-warning',
-          !online && 'bg-[rgb(var(--color-sidebar-text-muted))] opacity-55'
+          'ml-auto flex min-w-0 shrink-0 items-center gap-1.5 text-xs leading-4 text-[rgb(var(--color-sidebar-text-secondary))]',
+          className
         )}
-        style={
-          online && !hasUpdate
-            ? { backgroundColor: 'rgb(var(--color-device-online, var(--color-success)))' }
-            : undefined
-        }
-      />
-    </span>
+      >
+        {label && <span className="min-w-0 max-w-24 truncate">{label}</span>}
+        <span className={online && label ? 'sr-only' : 'shrink-0'}>{updateNotice ?? status}</span>
+        <span
+          data-testid={`${testId}-dot`}
+          aria-hidden="true"
+          className={cn(
+            'h-2 w-2 shrink-0 rounded-full',
+            hasUpdate && 'bg-warning',
+            !online && 'bg-[rgb(var(--color-sidebar-text-muted))] opacity-55'
+          )}
+          style={
+            online && !hasUpdate
+              ? { backgroundColor: 'rgb(var(--color-device-online, var(--color-success)))' }
+              : undefined
+          }
+        />
+      </span>
+    </Tooltip>
   )
 }
 

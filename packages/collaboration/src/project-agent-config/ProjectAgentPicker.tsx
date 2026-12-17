@@ -11,6 +11,7 @@ import { TextField as ControlInput } from '../controls/TextField'
 import type { CollaborationTranslate } from '../i18n'
 import { Button } from '../markdown/Button'
 import type { CollaborationOwnedAgent } from '../types'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface InvitationChoice {
   id: string
@@ -134,7 +135,10 @@ export function InvitationPicker({
   const [page, setPage] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  useFocusRequest(searchRef, undefined, { enabled: !workspace, restoreFocus: true })
+  useFocusRequest(searchRef, undefined, {
+    enabled: !workspace,
+    restoreFocus: true,
+  })
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const index = useMemo(() => new Map(choices.map(item => [item.id, item])), [choices])
   const search = useChoiceSearch(choices, searchableFields, Boolean(normalizedQuery))
@@ -308,24 +312,22 @@ export function InvitationPicker({
                     <AgentAvatar name={item.name} />
                   )}
                   <span className="min-w-0 flex-1">
-                    <span
-                      className="block truncate text-sm font-medium text-text-primary"
-                      title={item.name}
-                    >
-                      {item.name}
-                    </span>
+                    <Tooltip label={item.name ?? ''} onlyWhenTruncated="not-full">
+                      <span className="block truncate text-sm font-medium text-text-primary">
+                        {item.name}
+                      </span>
+                    </Tooltip>
                     {item.description && (
                       <span className="mt-0.5 block truncate text-xs text-text-secondary">
                         {item.description}
                       </span>
                     )}
                     {item.detail && (
-                      <span
-                        title={item.detail}
-                        className="mt-0.5 block truncate text-xs text-text-secondary"
-                      >
-                        {item.detail}
-                      </span>
+                      <Tooltip label={item.detail ?? ''} onlyWhenTruncated="not-full">
+                        <span className="mt-0.5 block truncate text-xs text-text-secondary">
+                          {item.detail}
+                        </span>
+                      </Tooltip>
                     )}
                   </span>
                   {added ? (
@@ -434,20 +436,21 @@ export function InvitationPicker({
           </p>
         )}
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <p
-            aria-live="polite"
-            title={selected?.name}
-            className="w-full min-w-0 truncate text-xs text-text-secondary sm:w-auto sm:flex-1"
-            data-testid="project-agent-selection-summary"
-          >
-            {selected
-              ? t('todo.agent_picker_selected', '已选择：{{name}}', {
-                  name: selected.name,
-                })
-              : pickProject
-                ? t('todo.invite_project_hint', '选择项目后即可邀请')
-                : t('todo.agent_picker_select_hint', '选择智能体后即可添加')}
-          </p>
+          <Tooltip label={selected?.name ?? ''} onlyWhenTruncated="not-full">
+            <p
+              aria-live="polite"
+              className="w-full min-w-0 truncate text-xs text-text-secondary sm:w-auto sm:flex-1"
+              data-testid="project-agent-selection-summary"
+            >
+              {selected
+                ? t('todo.agent_picker_selected', '已选择：{{name}}', {
+                    name: selected.name,
+                  })
+                : pickProject
+                  ? t('todo.invite_project_hint', '选择项目后即可邀请')
+                  : t('todo.agent_picker_select_hint', '选择智能体后即可添加')}
+            </p>
+          </Tooltip>
           {configure && (
             <Button
               type="button"

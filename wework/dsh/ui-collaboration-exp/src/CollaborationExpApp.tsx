@@ -390,7 +390,6 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
             variant="unstyled"
             type="button"
             className="experience-header-tool"
-            title={t('timeline.attachments')}
             aria-label={t('timeline.attachments')}
             data-testid="collaboration-exp-header-attachments"
             onClick={() =>
@@ -408,7 +407,6 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
             variant="unstyled"
             type="button"
             className="experience-header-tool"
-            title={t('timeline.openProject', { name: detail.data.project.name })}
             aria-label={t('timeline.openProject', { name: detail.data.project.name })}
             data-testid="collaboration-exp-header-project"
             onClick={() => openProject(projectScopeOf(detail.data!.project))}
@@ -419,7 +417,6 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
             variant="unstyled"
             type="button"
             className="experience-header-tool"
-            title={t('timeline.details')}
             aria-label={t('timeline.details')}
             data-testid="collaboration-exp-header-details"
             onClick={() => navigate({ inspector: 'summary', discussion: null, nodeId: null })}

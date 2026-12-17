@@ -27,6 +27,7 @@ import { selectAssistantConversations } from './assistantConversationIdentity'
 import { experienceAssistantEndpoint } from '../model/assistantEndpoint'
 import type { AssistantHomePanel, AssistantHomeProps } from './types'
 import { useExperienceTeamState } from './useExperienceTeamState'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export function AssistantHome({
   active,
@@ -625,9 +626,14 @@ export function AssistantHome({
                       </small>
                     </span>
                     {validTime && (
-                      <time dateTime={validTime.toISOString()} title={validTime.toLocaleString()}>
-                        {formatNotificationTime(validTime.getTime())}
-                      </time>
+                      <Tooltip
+                        label={validTime.toLocaleString() ?? ''}
+                        onlyWhenTruncated="not-full"
+                      >
+                        <time dateTime={validTime.toISOString()}>
+                          {formatNotificationTime(validTime.getTime())}
+                        </time>
+                      </Tooltip>
                     )}
                     <span className="assistant-progress-arrow">
                       <ArrowRight size={14} aria-hidden="true" />

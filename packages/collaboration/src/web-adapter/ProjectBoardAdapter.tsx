@@ -13,9 +13,7 @@ import {
   IssueChildrenProgress,
   collectIssueChildrenProgress,
 } from '../project-board/IssueChildrenProgress'
-import {
-  projectBoardDragItemId,
-} from '../project-board/projectBoardDnd'
+import { projectBoardDragItemId } from '../project-board/projectBoardDnd'
 import { unmatchedCreateDefaults } from '../project-board/projectBoardViews'
 import { useBrowserBoardRuntimeWork } from './useBrowserBoardRuntimeWork'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
@@ -502,14 +500,17 @@ export function ProjectBoardAdapter({
         columns={controller.columns}
         currentParent={controller.currentParent}
         currentParentId={controller.currentParentId}
-        onDragStart={source=>{
-          controller.setActiveSourceColumnKey(source.columnKey??null)
+        onDragStart={source => {
+          controller.setActiveSourceColumnKey(source.columnKey ?? null)
           controller.setActiveDragItemId(projectBoardDragItemId(source))
         }}
-        onDragCancel={()=>controller.setActiveDragItemId(null)}
-        onDrop={drop=>{
+        onDragCancel={() => controller.setActiveDragItemId(null)}
+        onDrop={drop => {
           controller.setActiveDragItemId(null)
-          if(issues.some(issue=>issue.id===drop.activeItemId && canEditCollaborationIssue(issue)))controller.moveDroppedItem(drop)
+          if (
+            issues.some(issue => issue.id === drop.activeItemId && canEditCollaborationIssue(issue))
+          )
+            controller.moveDroppedItem(drop)
         }}
         externalGroupLabel=""
         externalGroupValues={[]}
@@ -638,7 +639,6 @@ export function ProjectBoardAdapter({
                 data-testid={`cloud-todo-column-add-${column.key}`}
                 className="flex size-11 items-center justify-center rounded-md text-text-muted hover:bg-background hover:text-text-primary md:size-6"
                 aria-label={translate('todo.board_view_create_unmatched')}
-                title={translate('todo.board_view_create_unmatched')}
                 onClick={() => onCreateUnmatchedIssue(defaults)}
               >
                 <Plus aria-hidden className="size-3.5" />

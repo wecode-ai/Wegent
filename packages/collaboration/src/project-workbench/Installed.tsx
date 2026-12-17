@@ -14,6 +14,7 @@ import {
   Layers,
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
+import { Tooltip } from '../controls/Tooltip'
 import type { Editor } from './InstallationForm'
 import type { Installation, WorkbenchParams, WorkbenchState } from './client'
 import type { Labels } from './messages'
@@ -160,9 +161,9 @@ function Row({
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-secondary">
         {icon}
       </span>
-      <span className="truncate font-medium text-text-primary" title={name}>
-        {name}
-      </span>
+      <Tooltip label={name} onlyWhenTruncated>
+        <span className="truncate font-medium text-text-primary">{name}</span>
+      </Tooltip>
       {badge && (
         <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">
           {badge}

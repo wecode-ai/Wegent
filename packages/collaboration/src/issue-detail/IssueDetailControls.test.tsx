@@ -139,7 +139,11 @@ describe('Issue assignment suggestions', () => {
   })
 
   it('invalidates a return shortcut after intermediate transfers while allowing same-person redelivery', () => {
-    const initial = { ...baseIssue, assignee_user_id: 2, assignment_history: history(1, 2) }
+    const initial = {
+      ...baseIssue,
+      assignee_user_id: 2,
+      assignment_history: history(1, 2),
+    }
     const returnShortcut = issueAssignmentShortcuts(
       initial,
       candidates,
@@ -156,9 +160,21 @@ describe('Issue assignment suggestions', () => {
     ).toBe(true)
     for (const stale of [
       { ...initial, assignee_user_id: 3, assignment_history: history(1, 2, 3) },
-      { ...initial, assignee_user_id: 2, assignment_history: history(1, 2, 3, 2) },
-      { ...initial, assignee_user_id: 2, assignment_history: history(1, 2, 1, 2) },
-      { ...initial, assignee_user_id: null, assignment_history: history(1, 2, null) },
+      {
+        ...initial,
+        assignee_user_id: 2,
+        assignment_history: history(1, 2, 3, 2),
+      },
+      {
+        ...initial,
+        assignee_user_id: 2,
+        assignment_history: history(1, 2, 1, 2),
+      },
+      {
+        ...initial,
+        assignee_user_id: null,
+        assignment_history: history(1, 2, null),
+      },
     ]) {
       expect(isValidIssueAssignmentShortcut(stale, returnShortcut)).toBe(false)
     }
@@ -233,7 +249,7 @@ describe('SearchableSelect', () => {
     await renderSelect()
     const trigger = container.querySelector('[data-testid="assignee"]')!
     expect(trigger.textContent?.trim()).toBe('未指派')
-    expect(trigger.getAttribute('title')).toBe('未指派')
+    expect(trigger.getAttribute('data-tooltip-label')).toBe('未指派')
   })
 
   it('limits large groups and expands them without hiding other sections', async () => {
@@ -279,7 +295,13 @@ describe('SearchableSelect', () => {
     expect(portalByTestId('assignee-option-group:67')).not.toBeNull()
     for (const key of ['ArrowUp', 'Enter']) {
       await act(async () => {
-        input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
       })
     }
     expect(onChange).toHaveBeenCalledWith('group:67')
@@ -291,7 +313,11 @@ describe('SearchableSelect', () => {
     const search = portalByTestId('assignee-search')!
     expect(document.activeElement).toBe(search)
     const press = async (target: Element, key: string) => {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
       await act(async () => {
         target.dispatchEvent(event)
       })

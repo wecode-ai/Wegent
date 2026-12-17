@@ -1,7 +1,14 @@
 import { ActionMenu } from '../controls/ActionMenu'
 import { Popover, PopoverClose, PopoverContent } from '../controls/Popover'
 import { Archive, ArrowUpRight, Ellipsis, X } from 'lucide-react'
-import { Fragment, useCallback, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Tooltip } from '../controls/Tooltip'
@@ -320,13 +327,14 @@ function IssueBoardCardProgressPopup<T extends IssueBoardCardTask>({
     >
       <div className="flex min-w-0 items-start gap-2 border-b border-border/60 pb-2 pr-8">
         <div className="min-w-0 flex-1">
-          <div
-            data-testid={`cloud-todo-card-progress-title-${item.id}`}
-            className="truncate text-sm font-medium leading-5 text-text-primary"
-            title={item.title}
-          >
-            {item.title}
-          </div>
+          <Tooltip label={item.title ?? ''} onlyWhenTruncated="not-full">
+            <div
+              data-testid={`cloud-todo-card-progress-title-${item.id}`}
+              className="truncate text-sm font-medium leading-5 text-text-primary"
+            >
+              {item.title}
+            </div>
+          </Tooltip>
           {bindings.length > 1 ? (
             <div className="mt-0.5 text-xs leading-5 text-text-secondary">
               {t('todo.task_progress_count', '{{count}} 个任务', {

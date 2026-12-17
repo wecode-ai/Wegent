@@ -143,7 +143,7 @@ function IssueBadgeView({ badge, compact }: { badge: IssueBadgeDisplay; compact:
       type="button"
       className={`${className} hover:bg-muted`}
       data-testid={`issue-badge-${badge.id}`}
-      title={badge.tooltip || badge.label}
+      tooltip={badge.tooltip || badge.label}
       aria-label={badge.tooltip ? badge.label + ' · ' + badge.tooltip : badge.label}
       onClick={event => {
         event.stopPropagation()
@@ -153,13 +153,11 @@ function IssueBadgeView({ badge, compact }: { badge: IssueBadgeDisplay; compact:
       {content}
     </ControlButton>
   ) : (
-    <span
-      className={className}
-      data-testid={`issue-badge-${badge.id}`}
-      title={badge.tooltip || badge.label}
-    >
-      {content}
-    </span>
+    <Tooltip label={(badge.tooltip || badge.label) ?? ''} onlyWhenTruncated="not-full">
+      <span className={className} data-testid={`issue-badge-${badge.id}`}>
+        {content}
+      </span>
+    </Tooltip>
   )
   return badge.tooltip ? <Tooltip label={badge.tooltip}>{view}</Tooltip> : view
 }

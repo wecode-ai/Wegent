@@ -5,6 +5,7 @@ import { ComposerSendButton, ComposerSendGroup } from '../composer/ComposerSendB
 import { activityClassNames as cn } from './activityClassNames'
 import { avatarColorIndex, avatarPalette } from './issueEditorSupport'
 import { formatIssueTimestamp } from './issueTimestamp'
+import { Tooltip } from '../controls/Tooltip'
 
 export function IssueActivityAvatar({
   author,
@@ -16,21 +17,22 @@ export function IssueActivityAvatar({
   compact?: boolean
 }) {
   return (
-    <span
-      title={author}
-      role={agent ? 'img' : undefined}
-      aria-label={agent ? author : undefined}
-      className={cn(
-        'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none',
-        agent
-          ? compact
-            ? 'bg-text-primary text-background'
-            : 'bg-violet-500/10 text-violet-600'
-          : `${avatarPalette[avatarColorIndex(author) % avatarPalette.length]} text-white`
-      )}
-    >
-      {agent ? <Bot className="h-4 w-4" /> : author.slice(0, 1).toUpperCase()}
-    </span>
+    <Tooltip label={author ?? ''} onlyWhenTruncated="not-full">
+      <span
+        role={agent ? 'img' : undefined}
+        aria-label={agent ? author : undefined}
+        className={cn(
+          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none',
+          agent
+            ? compact
+              ? 'bg-text-primary text-background'
+              : 'bg-violet-500/10 text-violet-600'
+            : `${avatarPalette[avatarColorIndex(author) % avatarPalette.length]} text-white`
+        )}
+      >
+        {agent ? <Bot className="h-4 w-4" /> : author.slice(0, 1).toUpperCase()}
+      </span>
+    </Tooltip>
   )
 }
 
@@ -45,20 +47,22 @@ export function IssueHistoryTimestamp({ at, className }: { at: string; className
   const datePart = spaceIndex >= 0 ? timestamp.slice(0, spaceIndex) : timestamp
   const timePart = spaceIndex >= 0 ? timestamp.slice(spaceIndex + 1) : ''
   return (
-    <time dateTime={at} aria-label={timestamp} title={timestamp} className={className}>
-      <span className="issue-history-time-full">
-        <span className="issue-history-date-part">{datePart}</span>
-        {timePart ? (
-          <>
-            <span className="issue-history-date-space"> </span>
-            <span className="issue-history-clock-part">{timePart}</span>
-          </>
-        ) : null}
-      </span>
-      <span className="issue-history-date-short" aria-hidden="true">
-        {datePart}
-      </span>
-    </time>
+    <Tooltip label={timestamp ?? ''} onlyWhenTruncated="not-full">
+      <time dateTime={at} aria-label={timestamp} className={className}>
+        <span className="issue-history-time-full">
+          <span className="issue-history-date-part">{datePart}</span>
+          {timePart ? (
+            <>
+              <span className="issue-history-date-space"> </span>
+              <span className="issue-history-clock-part">{timePart}</span>
+            </>
+          ) : null}
+        </span>
+        <span className="issue-history-date-short" aria-hidden="true">
+          {datePart}
+        </span>
+      </time>
+    </Tooltip>
   )
 }
 

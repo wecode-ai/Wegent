@@ -10,7 +10,7 @@ function fixture(questions: number, state: string, projects: number | null) {
   tab.dataset.pendingQuestionCount = String(questions)
   tab.dataset.projectCountState = state
   const total = projects == null ? null : questions + projects
-  tab.title = total == null ? '待你处理' : `待你处理（${total}）`
+  tab.dataset.tooltipLabel = total == null ? '待你处理' : `待你处理（${total}）`
   tab.textContent = '待你处理'
   if (projects != null) tab.dataset.projectPendingCount = String(projects)
   if (total != null) {

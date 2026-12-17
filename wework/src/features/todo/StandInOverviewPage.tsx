@@ -993,7 +993,12 @@ export function StandInOverviewPage({
             />
           )}
           {delegationAvailable && (
-            <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
+            <Tooltip
+              label={t('standIn.delegation.panel')}
+              side="bottom"
+              align="end"
+              onlyWhenTruncated
+            >
               <ControlButton
                 variant="unstyled"
                 type="button"

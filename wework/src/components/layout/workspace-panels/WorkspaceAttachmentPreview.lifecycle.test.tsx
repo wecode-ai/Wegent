@@ -146,7 +146,7 @@ test('resolves the live image editor and retains saved preview state across File
     const savedViewer = screen.getByTestId('attachment-image-side-viewer')
     fireEvent.click(screen.getByTestId('attachment-image-tool-comment'))
     expect(screen.getByTestId('attachment-image-comment-pin')).toHaveAttribute(
-      'title',
+      'data-tooltip-label',
       'Keep with the draft'
     )
     fireEvent.click(screen.getByTestId('attachment-image-edit-cancel'))

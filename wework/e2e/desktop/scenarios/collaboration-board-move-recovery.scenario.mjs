@@ -325,7 +325,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
         stableMs: 1500,
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', scoped(`${card(a.id)} [title="confirmed"]`), {
+      await control.command('waitFor', scoped(`${card(a.id)} [data-tooltip-label="confirmed"]`), {
         timeoutMs: uiTimeoutMs,
       })
       await expectOrder(control, 'pending', [a.id, b.id, c.id])

@@ -40,6 +40,7 @@ import { IssueActivityFeed } from '../issue-detail/IssueActivityFeed'
 import { IssueActivityTimelineRows } from '../issue-detail/IssueActivityTimelineRows'
 import { IssueConversationDrawers } from '../issue-detail/IssueConversationDrawers'
 import { createIndependentIssueDetailPort } from './independentIssueDetailPort'
+import { Tooltip } from '../controls/Tooltip'
 
 const newIssueFocus = {
   fallbackSelector: '[data-testid="collaboration-primary-create-issue"]',
@@ -390,13 +391,14 @@ function IndependentIssueDialogContent({
                     </h2>
                   </div>
                 ) : (
-                  <h2
-                    id="independent-issue-dialog-title"
-                    className="break-words text-heading-sm font-medium md:truncate"
-                    title={issue?.title}
-                  >
-                    {issue?.title ?? t('independentIssues.create')}
-                  </h2>
+                  <Tooltip label={issue?.title ?? ''} onlyWhenTruncated="not-full">
+                    <h2
+                      id="independent-issue-dialog-title"
+                      className="break-words text-heading-sm font-medium md:truncate"
+                    >
+                      {issue?.title ?? t('independentIssues.create')}
+                    </h2>
+                  </Tooltip>
                 )}
                 {(issueId || (shareDraft && issue)) && (
                   <p className="mt-1 text-sm text-text-secondary">

@@ -18,6 +18,7 @@ import {
   arePluginMarketplaceRowPropsEqual,
   type PluginMarketplaceRowProps,
 } from './pluginMarketplaceRowEquality'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export type {
   PluginMarketplaceRowAction,
@@ -126,18 +127,19 @@ export const PluginMarketplaceRow = memo(function PluginMarketplaceRow({
       </ControlButton>
       <div className="plugin-market-card-action">
         {installLock ? (
-          <div
-            className="plugin-market-card-locked"
-            role="status"
-            data-testid={`${testIdPrefix}plugin-marketplace-locked-${item.id}`}
-            data-lock-kind={installLock.kind}
-            title={installLockLabel}
-            aria-label={`${installLockLabel} ${item.displayName || item.name}`}
-            onClick={event => event.stopPropagation()}
-          >
-            <span className="plugin-market-card-locked-label">{installLockLabel}</span>
-            <UserRoundX className="plugin-market-card-locked-icon" aria-hidden="true" />
-          </div>
+          <Tooltip label={installLockLabel ?? ''} onlyWhenTruncated="not-full">
+            <div
+              className="plugin-market-card-locked"
+              role="status"
+              data-testid={`${testIdPrefix}plugin-marketplace-locked-${item.id}`}
+              data-lock-kind={installLock.kind}
+              aria-label={`${installLockLabel} ${item.displayName || item.name}`}
+              onClick={event => event.stopPropagation()}
+            >
+              <span className="plugin-market-card-locked-label">{installLockLabel}</span>
+              <UserRoundX className="plugin-market-card-locked-icon" aria-hidden="true" />
+            </div>
+          </Tooltip>
         ) : actionPending ? (
           <span
             className="plugin-market-card-install-status"
@@ -194,7 +196,6 @@ export const PluginMarketplaceRow = memo(function PluginMarketplaceRow({
             type="button"
             data-testid={`${testIdPrefix}plugin-marketplace-install-${item.id}`}
             aria-label={`${actionLabel} ${item.displayName || item.name}`}
-            title={actionLabel}
             disabled={isReconciling}
             className={[
               'plugin-market-card-install disabled:cursor-not-allowed disabled:opacity-50',

@@ -21,14 +21,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type ReactElement,
-} from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode, type ReactElement } from 'react'
 import { ComposerContextButton } from '../composer/ComposerContextButton'
 import { useFocusRequest } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
@@ -43,6 +36,7 @@ import {
 } from './project-work-bar-utils'
 import { ProjectFolderIcon } from './ProjectFolderIcon'
 import { DialogSurface } from './DialogSurface'
+import { Tooltip } from './Tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover'
 import { TextField as ControlInput } from './TextField'
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
@@ -145,7 +139,10 @@ export function ProjectWorkBar({
   const [containerElement, setContainerElement] = useState<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [triggerElement, setTriggerElement] = useState<HTMLButtonElement | null>(null)
-  const [handledOpenSignals, setHandledOpenSignals] = useState<{project?: number; external?: number}>({})
+  const [handledOpenSignals, setHandledOpenSignals] = useState<{
+    project?: number
+    external?: number
+  }>({})
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
@@ -302,12 +299,15 @@ export function ProjectWorkBar({
       project: projectOpenRequested ? projectMenuOpenSignal : handledOpenSignals.project,
       external: externalOpenRequested ? externalMenuOpenSignal : handledOpenSignals.external,
     })
-    setExternalMenuAnchorElement(externalOpenRequested || isMobile ? null : projectMenuAnchorElement)
+    setExternalMenuAnchorElement(
+      externalOpenRequested || isMobile ? null : projectMenuAnchorElement
+    )
     setOpen(true)
   }
 
   useFocusRequest(searchInputRef, projectMenuOpenSignal ?? externalMenuOpenSignal, {
-    enabled: open && !isMobile && Boolean(handledOpenSignals.project || handledOpenSignals.external),
+    enabled:
+      open && !isMobile && Boolean(handledOpenSignals.project || handledOpenSignals.external),
   })
 
   const handleSelectProject = (projectId: number) => {
@@ -549,45 +549,51 @@ export function ProjectWorkBar({
                           {project.name}
                         </span>
                         <span className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-text-secondary">
-                          <span
-                            data-testid={`project-option-detail-${project.id}`}
-                            className="min-w-0 flex-1 truncate"
-                            title={workspacePath ?? projectDetail}
+                          <Tooltip
+                            label={workspacePath ?? projectDetail}
+                            onlyWhenTruncated={(workspacePath ?? projectDetail) === projectDetail}
                           >
-                            {projectDetail}
-                          </span>
+                            <span
+                              data-testid={`project-option-detail-${project.id}`}
+                              className="min-w-0 flex-1 truncate"
+                            >
+                              {projectDetail}
+                            </span>
+                          </Tooltip>
                           {bindRequired && (workspacePath || projectDescription) && (
                             <span className="shrink-0">{unboundWorkspaceLabel}</span>
                           )}
                           {!bindRequired && deviceLabel && (
-                            <span
-                              className="flex min-w-0 items-center gap-1"
-                              title={
+                            <Tooltip
+                              label={
                                 deviceIp && deviceIp !== deviceLabel
                                   ? `${deviceLabel} · ${deviceIp}`
                                   : deviceLabel
                               }
+                              onlyWhenTruncated={!(deviceIp && deviceIp !== deviceLabel)}
                             >
-                              <DeviceIcon className="h-3.5 w-3.5 shrink-0" />
-                              <span className="min-w-0 max-w-24 truncate text-text-secondary">
-                                {deviceLabel}
+                              <span className="flex min-w-0 items-center gap-1">
+                                <DeviceIcon className="h-3.5 w-3.5 shrink-0" />
+                                <span className="min-w-0 max-w-24 truncate text-text-secondary">
+                                  {deviceLabel}
+                                </span>
+                                {(!localDevice ||
+                                  deviceStatus !== 'online' ||
+                                  !versionCompatible) && (
+                                  <>
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getWorkspaceStatusDotClass(deviceStatus)}`}
+                                    />
+                                    <span className="shrink-0">
+                                      {getCompactWorkspaceStatusLabel(
+                                        deviceStatus,
+                                        versionCompatible
+                                      )}
+                                    </span>
+                                  </>
+                                )}
                               </span>
-                              {(!localDevice ||
-                                deviceStatus !== 'online' ||
-                                !versionCompatible) && (
-                                <>
-                                  <span
-                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${getWorkspaceStatusDotClass(deviceStatus)}`}
-                                  />
-                                  <span className="shrink-0">
-                                    {getCompactWorkspaceStatusLabel(
-                                      deviceStatus,
-                                      versionCompatible
-                                    )}
-                                  </span>
-                                </>
-                              )}
-                            </span>
+                            </Tooltip>
                           )}
                         </span>
                       </div>
@@ -663,12 +669,22 @@ export function ProjectWorkBar({
                               }`}
                             />
                           )}
-                          <span className="min-w-0 flex-1 truncate" title={workspace.workspacePath}>
-                            {localWorkspace
-                              ? workspaceFolderName(workspace.workspacePath)
-                              : workspace.deviceName?.trim() ||
-                                t('workbench.environment_device_unknown', '未知设备')}
-                          </span>
+                          <Tooltip
+                            label={workspace.workspacePath}
+                            onlyWhenTruncated={
+                              localWorkspace
+                                ? workspaceFolderName(workspace.workspacePath) ===
+                                  workspace.workspacePath
+                                : false
+                            }
+                          >
+                            <span className="min-w-0 flex-1 truncate">
+                              {localWorkspace
+                                ? workspaceFolderName(workspace.workspacePath)
+                                : workspace.deviceName?.trim() ||
+                                  t('workbench.environment_device_unknown', '未知设备')}
+                            </span>
+                          </Tooltip>
                           {!localWorkspace && (
                             <span className="min-w-0 max-w-[7rem] truncate text-xs text-text-secondary">
                               {workspace.workspacePath}
@@ -837,7 +853,6 @@ export function ProjectWorkBar({
                   <ComposerContextButton
                     data-testid="clear-project-button"
                     onClick={handleClearProject}
-                    title={menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
                     aria-label={menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
                     className="group w-11 shrink-0 justify-center px-0 md:w-7"
                   >
@@ -858,7 +873,6 @@ export function ProjectWorkBar({
                     type="button"
                     data-testid="project-work-button"
                     onClick={isMobile ? handleToggleMenu : undefined}
-                    title={t('workbench.change_project', '更改项目')}
                     className="w-full px-1.5"
                     aria-expanded={open}
                     aria-label={projectWorkTriggerAriaLabel}

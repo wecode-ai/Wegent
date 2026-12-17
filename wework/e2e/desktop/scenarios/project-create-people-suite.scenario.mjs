@@ -76,7 +76,7 @@ async function verifyConsecutiveCollaborators(control, request, { workspace, que
   })
 
   const rowPrefix = 'collaboration-workspace-project-'
-  const projectRow = `${group} [data-testid^="${rowPrefix}"][title="${projectName}"][aria-current="page"]`
+  const projectRow = `${group} [data-testid^="${rowPrefix}"][data-tooltip-label="${projectName}"][aria-current="page"]`
   await control.command('waitFor', projectRow, { text: projectName, visible: true })
   const rowId = await control.command('getAttribute', projectRow, { value: 'data-testid' })
   const projectId = rowId.slice(rowPrefix.length)

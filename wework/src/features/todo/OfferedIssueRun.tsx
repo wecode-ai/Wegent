@@ -17,6 +17,7 @@ import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInModelPicker } from './StandInComposer'
 import { useStandInModels } from './useStandInModels'
 import { offeredRunInput } from './issueRunDraft'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface Props {
   offers: IssueAgentOffers
@@ -259,7 +260,9 @@ export function OfferedIssueRun(props: Props) {
           <span role="status" className="text-sm text-text-secondary">
             {terminal(current) && t('independentIssues.lastAgentRun') + ' · '}
             {t(labels[current.status])}
-            <span title={current.run_id}> · #{current.run_id.slice(-8)}</span>
+            <Tooltip label={current.run_id ?? ''} onlyWhenTruncated="not-full">
+              <span> · #{current.run_id.slice(-8)}</span>
+            </Tooltip>
           </span>
           {current.output && (
             <p className="mt-3 whitespace-pre-wrap break-words">{current.output}</p>

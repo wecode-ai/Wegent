@@ -26,6 +26,7 @@ import type { ProjectAgentConfigurationHost } from './types'
 import type { createProjectAgentConfigurationState } from './projectAgentConfigurationState'
 import { projectAgentRunDetails, indexDeviceNames } from './projectAgentRunDetails'
 import styles from './ProjectAgentConfiguration.module.css'
+import { Tooltip } from '../controls/Tooltip'
 
 function executorLabel(executorType: Agent['executorType'], translate: CollaborationTranslate) {
   switch (executorType) {
@@ -393,27 +394,34 @@ export function ProjectAgentList(props: Props) {
               )}
               {summary}
             </Button>
-            <span className={styles.device} title={device}>
-              <span className="sr-only">{labelDevice} </span>
-              {device}
-            </span>
-            <span className={styles.model} title={model}>
-              <span className="sr-only">{labelModel} </span>
-              {model}
-            </span>
+            <Tooltip label={device ?? ''} onlyWhenTruncated="not-full">
+              <span className={styles.device}>
+                <span className="sr-only">{labelDevice} </span>
+                {device}
+              </span>
+            </Tooltip>
+            <Tooltip label={model ?? ''} onlyWhenTruncated="not-full">
+              <span className={styles.model}>
+                <span className="sr-only">{labelModel} </span>
+                {model}
+              </span>
+            </Tooltip>
           </>
         ) : (
           <div className={styles.identity}>{summary}</div>
         )}
         {(pages || reason) && (
-          <span
-            className={styles.status}
-            data-state={reason ? 'inactive' : onDelegate ? 'ready' : 'joined'}
-            title={status}
-            data-testid={reason ? 'project-agent-unavailable-' + id : 'project-agent-status-' + id}
-          >
-            {status}
-          </span>
+          <Tooltip label={status ?? ''} onlyWhenTruncated="not-full">
+            <span
+              className={styles.status}
+              data-state={reason ? 'inactive' : onDelegate ? 'ready' : 'joined'}
+              data-testid={
+                reason ? 'project-agent-unavailable-' + id : 'project-agent-status-' + id
+              }
+            >
+              {status}
+            </span>
+          </Tooltip>
         )}
         {pages ? (
           <ActionMenu
