@@ -41,6 +41,7 @@ import {
 import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
 import { prependHistory } from './runtime-history-pages'
 import {
+  haveConflictingUserMessageIds,
   indexRuntimeHistorySnapshot,
   independentHistoryTail,
   retainHistoryForPrepend,
@@ -357,14 +358,18 @@ export function mergeRuntimeConversationTurns(
 
   localTurns.forEach((turn, index) => {
     if (emittedLocalIndexes.has(index)) return;
-    const aliasSnapshotIndexes = new Set(
-      runtimeConversationTurnAssistantItemIds(turn)
-        .map((id) => snapshotIndexByAssistantItemId.get(id))
-        .filter(
-          (snapshotIndex): snapshotIndex is number =>
-            snapshotIndex !== undefined,
-        ),
-    );
+    const aliasSnapshotIndexes = new Set<number>();
+    for (const id of runtimeConversationTurnAssistantItemIds(turn)) {
+      const snapshotIndex = snapshotIndexByAssistantItemId.get(id);
+      if (
+        snapshotIndex !== undefined &&
+        !aliasSnapshotIndexes.has(snapshotIndex) &&
+        !haveConflictingUserMessageIds(turn, merged[snapshotIndex])
+      ) {
+        aliasSnapshotIndexes.add(snapshotIndex);
+        if (aliasSnapshotIndexes.size > 1) break;
+      }
+    }
     if (aliasSnapshotIndexes.size === 1) {
       const snapshotIndex = aliasSnapshotIndexes.values().next().value;
       if (snapshotIndex !== undefined) {
