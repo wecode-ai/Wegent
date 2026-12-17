@@ -18,6 +18,7 @@ pub(super) const WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV: &str = "WEWORK_CODEX_SUB
 mod auth;
 pub(super) use auth::acquire_named_home;
 pub(super) use auth::acquire_shared_auth;
+pub(super) use auth::exclusive_home;
 pub(crate) use auth::prepare_provider_migration;
 pub(crate) use auth::provider_state_is_current;
 
