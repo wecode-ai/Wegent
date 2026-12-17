@@ -50,6 +50,9 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
   streams,
   unexpectedFollowups
 ) {
+  // Leave /settings/archived-conversations so returning after RPC archival mounts a fresh list.
+  await control.command('navigate', 'body', { value: '/' })
+  await control.command('waitFor', testId('new-chat-button'), { visible: true })
   const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
   const model = catalog.models.find(value => value.runtime === 'codex' && value.is_default)
   assert.ok(model, 'The archive fixture requires the configured real Codex model route')
