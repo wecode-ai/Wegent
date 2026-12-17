@@ -317,3 +317,123 @@ test('Cmd+F follows focus between conversation and open browser panel without cl
   expect(result.current.open).toBe(false)
   expect(browserInput).toHaveFocus()
 })
+
+test('hidden conversation dismisses find when browser find opens while panel is expanded', () => {
+  const { result, rerender } = renderHook(({ active }) => useConversationFind(props, active), {
+    initialProps: { active: true },
+  })
+  act(() => {
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  })
+  expect(result.current.open).toBe(true)
+
+  // Expanding the browser panel deactivates the conversation surface temporarily.
+  rerender({ active: false })
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT, { detail: { label: 'browser-tab-1' } })
+    )
+  })
+  rerender({ active: true })
+  expect(result.current.open).toBe(false)
+})
+
+test('agent browser opens do not hijack Cmd+F and sibling browser find or menu Escape behave cleanly', () => {
+  const browserPanel = document.createElement('div')
+  browserPanel.dataset.keyboardFixture = ''
+  const menu = document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  const menuItem = document.createElement('button')
+  menu.append(menuItem)
+  browserPanel.append(menu)
+  document.body.append(browserPanel)
+
+  const options: BrowserSessionOptions = {
+    active: true,
+    expanded: false,
+    hideToolbar: false,
+    label: 'browser-tab-a',
+    browserTabId: 'browser-tab-a',
+    openRequest: { id: 1, url: 'https://example.com', source: 'agent' },
+    codeCommentCount: 0,
+    codeCommentContexts: [],
+    geometry: null,
+    t: ((key: string) => key) as BrowserSessionOptions['t'],
+  }
+  const initial = createBrowserSessionInitial(options)
+  expect(initial.runtime.findFocusOwned).toBe(false)
+
+  let browserState = {
+    ...initial.state,
+    currentUrl: 'https://example.com',
+    pageUrl: 'https://example.com',
+  }
+  const model = {
+    get state() {
+      return browserState
+    },
+    options,
+    runtime: initial.runtime,
+    dom: { panel: browserPanel, host: null, addressInput: null },
+    observed: true,
+    electronRuntime: true,
+    embeddedBrowserAvailable: true,
+    get activePageUrl() {
+      return browserState.pageUrl ?? browserState.currentUrl
+    },
+    internalExtensionPage: false,
+    embeddedBrowserOccluded: false,
+    pendingCommentContextCount: 0,
+    hasQueuedTweaks: false,
+    originalViewEnabled: false,
+    get canUsePageFind() {
+      return Boolean(browserState.pageUrl ?? browserState.currentUrl)
+    },
+    set(key: keyof typeof browserState, update: unknown) {
+      const value =
+        typeof update === 'function'
+          ? (update as (current: unknown) => unknown)(browserState[key])
+          : update
+      browserState = { ...browserState, [key]: value }
+    },
+    dispatchOcclusion: vi.fn(),
+  } as unknown as BrowserSessionModel
+  const browserActions = createBrowserActions(model)
+  ;(model as unknown as { actions: typeof browserActions }).actions = browserActions
+
+  window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  window.addEventListener(
+    EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+    browserActions.handleBrowserFindOpened
+  )
+  try {
+    // Agent-initiated browser panel does not steal Cmd+F before user interacts with it.
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+    expect(browserState.findOpen).toBe(false)
+
+    // Opening find directly on tab A keeps tab A open, ignores Escape from an open menu,
+    // and closes when sibling tab B opens find.
+    browserActions.openFindBar()
+    expect(browserState.findOpen).toBe(true)
+
+    const menuEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(menuItem, menuEscape)
+    expect(menuEscape.defaultPrevented).toBe(false)
+    expect(browserState.findOpen).toBe(true)
+
+    window.dispatchEvent(
+      new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT, { detail: { label: 'browser-tab-b' } })
+    )
+    expect(browserState.findOpen).toBe(false)
+  } finally {
+    window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+    window.removeEventListener(
+      EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+      browserActions.handleBrowserFindOpened
+    )
+  }
+})

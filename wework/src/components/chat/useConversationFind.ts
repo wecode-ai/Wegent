@@ -434,7 +434,7 @@ export function useConversationFind(
     () => {
       if (open) dismiss(false)
     },
-    { enabled: active && open }
+    { enabled: open }
   )
   const step = useCallback(
     (direction: 1 | -1) => {

@@ -159,7 +159,11 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.runtime.findFocusOwned = true
     model.set('findOpen', true)
     model.set('findFocusRequest', current => current + 1)
-    window.dispatchEvent(new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT))
+    window.dispatchEvent(
+      new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT, {
+        detail: { label: model.options.label },
+      })
+    )
     if (!model.runtime.nativeBrowserOpen) return
     // Mirror Codex: prefill the find query with the current page selection.
     void evalEmbeddedBrowserJson<string | null>(
@@ -277,6 +281,12 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.runtime.findFocusOwned = false
     if (model.state.findOpen) model.actions.closeFindBar()
   }
+  const handleBrowserFindOpened = (event: Event): void => {
+    const detail = (event as CustomEvent<{ label?: string }>).detail
+    if (detail?.label && detail.label === model.options.label) return
+    model.runtime.findFocusOwned = false
+    if (model.state.findOpen) model.actions.closeFindBar()
+  }
   const handleWindowKeyDown = (event: KeyboardEvent): void => {
     if (
       !model.observed ||
@@ -328,6 +338,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
       event.stopPropagation()
       model.actions.stepFind(event.shiftKey ? -1 : 1)
     } else if (event.key === 'Escape') {
+      if (target?.closest('[role="menu"], [role="listbox"]')) return
       event.preventDefault()
       event.stopPropagation()
       model.actions.closeFindBar()
@@ -357,6 +368,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     handleDeviceResizeEnd,
     handleDocumentPointerOrFocus,
     handleConversationFindOpened,
+    handleBrowserFindOpened,
     handleWindowKeyDown,
   }
 }

@@ -48,6 +48,8 @@ After a brief acknowledgement, the dots return below the reply only when a new p
 
 This presentation applies to primary and role conversations on the **My assistants** page and the embedded primary conversation on the collaboration home. Each native AI message is displayed separately; acknowledgements before background execution and results afterward are not merged. Internal guidance blocks and execution timers are hidden here. Ordinary task and coding conversations retain their execution presentation.
 
+Press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) in an assistant conversation to open in-conversation find. It searches both the current view and earlier retained execution segments and jumps to the matching message. Search matches only visible user messages and assistant replies, excluding hidden internal processing steps. Use `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux) to move between matches, and press `Esc` to close.
+
 Assistants running on Codex can use native subagents in manual chats, automatic work, and resumed conversations. The assistant waits for the subagent results the task depends on and continues the original request. If the assistant has already ended its reply, subagent completion wakes the original conversation so it can finish the remaining work. Explicit single collaboration mode disables subagents. Continuation uses the original task's source scope and approval requirements.
 
 If the execution device is offline or denies access from this device, open **Manage assistant** and choose another device under **Where to run**. The selector is unavailable while the change saves.

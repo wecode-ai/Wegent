@@ -453,7 +453,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     viewportObserver: null,
     findRequestSequence: 0,
     findPageUrl: null,
-    findFocusOwned: Boolean(options.active),
+    findFocusOwned: Boolean(options.active) && options.openRequest?.source !== 'agent',
     deviceResizeState: null,
   }
   return { state, runtime }

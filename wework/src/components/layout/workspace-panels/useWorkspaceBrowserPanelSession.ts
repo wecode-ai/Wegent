@@ -1,6 +1,9 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { useDOMEvent, useElementGeometry, useWindowEvent } from '@wegent/collaboration/dom-events'
-import { CONVERSATION_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
+import {
+  CONVERSATION_FIND_OPENED_EVENT,
+  EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+} from '@/lib/embedded-browser'
 import {
   createWorkspaceBrowserSession,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
@@ -136,14 +139,8 @@ export function useWorkspaceBrowserPanelSession({
     enabled: active,
     capture: true,
   })
-  useDOMEvent(
-    'window',
-    CONVERSATION_FIND_OPENED_EVENT,
-    source.actions.handleConversationFindOpened,
-    {
-      enabled: active,
-    }
-  )
+  useDOMEvent('window', CONVERSATION_FIND_OPENED_EVENT, source.actions.handleConversationFindOpened)
+  useDOMEvent('window', EMBEDDED_BROWSER_FIND_OPENED_EVENT, source.actions.handleBrowserFindOpened)
   useWindowEvent('keydown', source.actions.handleWindowKeyDown, { enabled: active, capture: true })
   const state = useSyncExternalStore(observation.subscribe, source.getSnapshot, source.getSnapshot)
 

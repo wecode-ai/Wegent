@@ -257,15 +257,22 @@ export function createWorkspaceBrowserSession(
     }
     if (activeChanged) {
       model.runtime.pageStateRequestGeneration += 1
-      model.runtime.findFocusOwned = Boolean(options.active)
+      model.runtime.findFocusOwned =
+        Boolean(options.active) && options.openRequest?.source !== 'agent'
       if (options.active && model.runtime.nativeLabel)
         model.actions.reconcileDownloadSnapshot(model.runtime.nativeLabel)
       if (!options.active) {
+        if (state.findOpen) model.actions.closeFindBar()
         model.set('originalViewHeld', false)
         model.set('occlusionSnapshot', null)
       }
     }
-    if (options.active && !before?.currentUrl && Boolean(state.currentUrl)) {
+    if (
+      options.active &&
+      !before?.currentUrl &&
+      Boolean(state.currentUrl) &&
+      options.openRequest?.source !== 'agent'
+    ) {
       model.runtime.findFocusOwned = true
     }
     model.actions.consumeOpenRequest()

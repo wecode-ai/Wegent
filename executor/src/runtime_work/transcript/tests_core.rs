@@ -522,6 +522,57 @@ fn turn_completion_preserves_async_question_block_timestamp() {
 }
 
 #[test]
+fn turn_completion_preserves_preceding_completed_tool_timestamp_before_async_question() {
+    let thread = json!({
+        "id": "thread-1",
+        "cwd": "/tmp/project",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_000_i64,
+            "completedAt": 1_780_000_030_i64,
+            "status": "completed",
+            "items": [
+                {
+                    "id": "call-1",
+                    "type": "commandExecution",
+                    "command": "echo ok",
+                    "cwd": "/tmp/project",
+                    "status": "completed",
+                    "timestamp": 1_780_000_001_250_i64,
+                    "completedAt": 1_780_000_006_250_i64,
+                    "durationMs": 5_000_i64
+                },
+                {
+                    "type": "AgentMessage",
+                    "id": "call-question",
+                    "content": [{"type": "Text", "text": "Proceed with deploy?"}],
+                    "phase": "final_answer",
+                    "delivery": "async",
+                    "questions": [
+                        {"title": "Proceed with deploy?", "options": ["Yes", "No"]}
+                    ]
+                }
+            ]
+        }]
+    });
+
+    let messages = transcript_messages(&thread, "device-1");
+    let blocks = messages[0]["blocks"].as_array().expect("assistant blocks");
+    let command = blocks
+        .iter()
+        .find(|block| block["tool_use_id"] == "call-1")
+        .expect("preceding command block");
+    let question = blocks
+        .iter()
+        .find(|block| block["tool_name"] == "request_user_input")
+        .expect("async question block");
+
+    assert_eq!(command["timestamp"], 1_780_000_001_250_i64);
+    assert_eq!(command["completedAt"], 1_780_000_006_250_i64);
+    assert_eq!(question["timestamp"], 1_780_000_000_000_i64);
+}
+
+#[test]
 fn transcript_restores_answered_request_user_input_response() {
     let thread = json!({
         "id": "thread-1",

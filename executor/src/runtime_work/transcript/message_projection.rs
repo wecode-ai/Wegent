@@ -30,18 +30,19 @@ fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
     }
     let has_completed_at =
         block.get("completedAt").is_some() || block.get("completed_at").is_some();
+    if has_completed_at {
+        return;
+    }
     let duration_ms = block
         .get("durationMs")
         .or_else(|| block.get("duration_ms"))
         .and_then(Value::as_i64)
         .filter(|duration| *duration >= 0);
-    if !has_completed_at && duration_ms.is_none() {
+    if duration_ms.is_none() {
         block.insert("timestamp".to_owned(), json!(completed_at));
         return;
     }
-    if !has_completed_at {
-        block.insert("completedAt".to_owned(), json!(completed_at));
-    }
+    block.insert("completedAt".to_owned(), json!(completed_at));
     if let Some(duration_ms) = duration_ms {
         block.insert(
             "timestamp".to_owned(),

@@ -640,6 +640,66 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
     await control.command('waitFor', host, { visible: true, timeoutMs })
     await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+
+    // Verify guest Cmd/Ctrl+F forwarding, focus-aware switching with conversation find,
+    // and hiding the browser panel clearing its find bar so two find bars never coexist.
+    const findKey = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+    const browserFindBar = '[data-testid="workspace-browser-find-bar"]'
+    const browserFindInput = '[data-testid="workspace-browser-find-input"]'
+    const browserFindCount = '[data-testid="workspace-browser-find-count"]'
+    const conversationFindBar = '[data-testid="conversation-find-bar"]'
+    const conversationFindInput = '[data-testid="conversation-find-input"]'
+
+    await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+    await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', conversationFindBar)),
+      0,
+      'Opening browser find from the guest webview must not open conversation find'
+    )
+    await control.command('fill', browserFindInput, { value: 'Hover target' })
+    await control.command('waitFor', browserFindCount, { text: '1', timeoutMs })
+
+    await control.command('click', ACTIVE_COMPOSER_SELECTOR)
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'Switching Cmd/Ctrl+F back to the conversation must close browser find'
+    )
+    assert.equal(
+      await control.command('getAttribute', shell, { value: 'aria-hidden' }),
+      'false',
+      'Searching the conversation must keep the right browser panel open'
+    )
+
+    await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+    await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', conversationFindBar)),
+      0,
+      'Forwarding Cmd/Ctrl+F from the browser guest must dismiss conversation find'
+    )
+
+    await control.command('nativePress', browserFindInput, { key: sidePanelKey })
+    await control.command('waitFor', `${shell}[aria-hidden="true"]`, { timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
+    await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
+    await control.command('waitFor', host, { visible: true, timeoutMs })
+    await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'Reopening a hidden browser tab must not restore a stale find bar alongside conversation find'
+    )
+    assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 1)
+    await control.command('nativePress', conversationFindInput, { key: 'Escape' })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
   } finally {
     await control.command('setReducedMotion', 'body', { value: 'system' })
   }
