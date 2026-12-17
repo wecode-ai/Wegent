@@ -271,7 +271,7 @@ pub(super) async fn assign(
             workflow_step: input.workflow_step.as_deref().unwrap_or_default(),
             notify: input.notify_assignee,
             trigger: input.trigger.as_str(),
-            redeliver: false,
+            repeat: journal::Repeat::Reuse,
         },
     )
     .await?;
