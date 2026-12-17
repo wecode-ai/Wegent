@@ -50,12 +50,22 @@ export function runnerModelCatalog(
               supportedReasoningEfforts: nativeModel.supported_reasoning_efforts ?? undefined
             })
           : null
+      const displayName = runnerModelDisplayName(nativeModel)
       const source =
         codexSource !== null
           ? {
               ...codexSource,
               config: {
+                protocol: 'openai-responses',
+                apiFormat: 'responses',
                 ...codexSource.config,
+                ...(nativeModel.provider === 'openai' ? { codexAuthConfigured: true } : {}),
+                codexOfficialModelId: nativeModel.model_id,
+                codexIsDefault: nativeModel.is_default,
+                ui: {
+                  ...codexSource.config.ui,
+                  modelLabel: displayName
+                },
                 ...(nativeModel.model_id.startsWith('local-model:') && nativeModel.provider
                   ? { runnerModelProvider: nativeModel.provider }
                   : {})
@@ -70,12 +80,13 @@ export function runnerModelCatalog(
           ...source,
           name: providerFields?.name ?? nativeModel.model_id,
           type: 'runtime',
-          displayName: runnerModelDisplayName(nativeModel),
+          displayName,
           modelId: nativeModel.model_id,
           runtime: {
             family: modelRuntime,
             provider: providerFields?.runtimeProvider ?? nativeModel.provider
-          }
+          },
+          isActive: true
         },
         identity: runnerModelIdentity(nativeModel),
         isDefault: nativeModel.is_default

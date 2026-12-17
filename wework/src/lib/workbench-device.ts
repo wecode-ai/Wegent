@@ -406,7 +406,7 @@ export function resolveRemoteModelDeviceId(
   if (device) {
     return isRemoteTaskDevice(device) ? device.device_id : null
   }
-  return getCachedDeviceLookup(devices).hasLocalDevice ? trimmed : null
+  return devices.length > 0 ? trimmed : null
 }
 
 /** Compare task owners only through an exact address or unambiguous discovery proof. */

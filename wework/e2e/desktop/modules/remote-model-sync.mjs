@@ -248,15 +248,15 @@ export async function verifyRemoteAntigravityModelSync({
   try {
     peerExecutor = await spawnPeer()
     const peerDevice = await until(
-      () => cloud.devices(),
-      devices =>
-        devices.find(
+      async () =>
+        (await cloud.devices()).find(
           device =>
             device.device_type === 'app' &&
             device.app_device_id === peerDeviceId &&
             device.status === 'online' &&
             device.runtime_features?.remoteTaskAccess?.enabled === true
         ),
+      Boolean,
       `Peer Machine B (${peerDeviceId}) did not register online with remoteTaskAccess; see ${peerLogPath}`,
       workbenchReadyTimeoutMs
     )
@@ -406,15 +406,15 @@ export async function verifyRemoteAntigravityModelSync({
     await writeFile(join(peerHome, 'remote-task-access.json'), JSON.stringify({ enabled: false }))
     peerExecutor = await spawnPeer()
     await until(
-      () => cloud.devices(),
-      devices =>
-        devices.find(
+      async () =>
+        (await cloud.devices()).find(
           device =>
             device.device_type === 'app' &&
             device.app_device_id === peerDeviceId &&
             device.status === 'online' &&
             device.runtime_features?.remoteTaskAccess?.enabled === false
         ),
+      Boolean,
       'Machine B did not advertise revoked remoteTaskAccess',
       workbenchReadyTimeoutMs
     )

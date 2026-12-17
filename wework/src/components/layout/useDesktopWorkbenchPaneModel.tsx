@@ -760,6 +760,18 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       ) : undefined,
     [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
   )
+  const remoteModelCatalogNotice = useMemo(
+    () =>
+      paneModelDeviceId && paneModelCatalogError && !paneModelCatalogLoading ? (
+        <RemoteDeviceModelEmptyState
+          compact
+          loading={false}
+          error={paneModelCatalogError}
+          onRetry={refreshPaneModels}
+        />
+      ) : undefined,
+    [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
+  )
   const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
@@ -775,6 +787,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           }
         : {}),
       modelSelectorEmptyState: remoteModelEmptyState,
+      modelSelectorCatalogNotice: remoteModelCatalogNotice,
       scopeKey: paneContext.paneSession.scopeKey,
       attachments: paneContext.paneSession.attachments,
       uploadingFiles: paneContext.paneSession.uploadingFiles,
@@ -812,6 +825,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       conversationTool?.models,
       unavailableDraftTool,
       remoteModelEmptyState,
+      remoteModelCatalogNotice,
       usesWorkbenchModelCatalog,
       refreshPaneModels,
       paneContext.paneSession.scopeKey,

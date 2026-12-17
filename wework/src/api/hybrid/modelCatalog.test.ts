@@ -156,10 +156,11 @@ test('remote device catalog isolates devices, converts Antigravity models, and c
   expect(machineB.getState().models).toHaveLength(1)
   expect(machineB.getState().error).toMatchObject({ code: 'runtime_rpc_timeout' })
 
-  // Authorization revocation clears cached remote models immediately.
+  // Authorization revocation clears cached remote models and marks authBlocked immediately.
   await machineB.refresh()
   expect(machineB.getState().models).toEqual([])
   expect(machineB.getState().providerInstances).toBeUndefined()
+  expect(machineB.getState().authBlocked).toBe(true)
   expect(machineB.getState().error).toMatchObject({ code: 'remote_control_disabled' })
 
   resubB()

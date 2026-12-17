@@ -7,10 +7,12 @@ export function RemoteDeviceModelEmptyState({
   loading,
   error,
   onRetry,
+  compact = false,
 }: {
   loading: boolean
   error: DeviceModelCatalogError | null
   onRetry?: () => void
+  compact?: boolean
 }) {
   const { t } = useTranslation('common')
   const errorMessage = error?.code
@@ -20,6 +22,33 @@ export function RemoteDeviceModelEmptyState({
     : error
       ? t('workbench.runner_catalog_error')
       : null
+
+  if (compact) {
+    if (!errorMessage) return null
+    return (
+      <div
+        data-testid="remote-model-catalog-notice"
+        data-error-code={error?.code ?? undefined}
+        className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2"
+      >
+        <p className="min-w-0 text-xs leading-4 text-text-secondary" role="alert">
+          {errorMessage}
+        </p>
+        {onRetry ? (
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="remote-model-catalog-retry"
+            onClick={onRetry}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-text-primary hover:bg-muted"
+          >
+            <RefreshCw className="h-3 w-3 shrink-0 text-text-secondary" aria-hidden="true" />
+            {t('workbench.runner_catalog_retry')}
+          </ControlButton>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -40,7 +69,7 @@ export function RemoteDeviceModelEmptyState({
               {t('workbench.local_model_loading_models_action')}
             </>
           ) : (
-            t('workbench.conversation_tool_no_models')
+            t('workbench.no_models')
           )}
         </p>
         {!loading && errorMessage ? (

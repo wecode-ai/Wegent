@@ -229,6 +229,8 @@ export function inferRuntimeName(
   model: UnifiedModel | null,
 ): "codex" | "claude_code" | "acp" {
   if (model?.runtime?.family === "acp") return "acp";
+  if (model?.runtime?.family === "codex") return "codex";
+  if (model?.runtime?.family === "claude_code") return "claude_code";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
 }
@@ -247,6 +249,7 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
+  delete modelOptions.runnerModelProvider;
   Object.assign(modelOptions, modelSelectionIdentityOptions(selectedModel, modelOptions));
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,

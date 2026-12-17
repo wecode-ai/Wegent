@@ -81,6 +81,7 @@ export type ModelSelectorHostProps = {
     anchor: HTMLElement | null,
     onUpdate: () => void,
   ) => (() => void) | undefined
+  catalogNotice?: ReactNode
 } & (
   | { onOpenModelSettings: () => void; emptyState?: ReactNode }
   | { onOpenModelSettings?: undefined; emptyState: ReactNode }
@@ -93,6 +94,7 @@ export function ModelSelector({
   shortcut: modelSelectorShortcut,
   onOpenModelSettings,
   emptyState,
+  catalogNotice,
   onOpenCloudConnections,
   onFlyoutOpenChange,
   getViewportRightBoundary,
@@ -780,6 +782,7 @@ export function ModelSelector({
                     }
                   />
                 ))}
+              {desktopModels.length > 0 && catalogNotice}
               {desktopModels.length > 0 || parallelActive ? (
                 <div
                   className={styles.viewContainer}

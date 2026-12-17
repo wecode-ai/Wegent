@@ -201,33 +201,37 @@ function ProjectTaskComposer({
   const activeModelSelectionReady = usesSharedModelCatalog
     ? projectChat.isModelSelectionReady
     : deviceModels.isSelectionReady && deviceModels.selectedModelAvailable
+  const remoteCatalogLoading = usesSharedModelCatalog
+    ? Boolean(projectChat.modelDeviceCatalogLoading)
+    : deviceModels.deviceCatalogLoading
+  const remoteCatalogError = usesSharedModelCatalog
+    ? (projectChat.modelDeviceCatalogError ?? null)
+    : deviceModels.deviceCatalogError
+  const refreshRemoteCatalog = usesSharedModelCatalog
+    ? projectChat.refreshModels
+    : deviceModels.refreshModels
   const remoteEmptyState = useMemo(
     () =>
       targetModelDeviceId ? (
         <RemoteDeviceModelEmptyState
-          loading={
-            usesSharedModelCatalog
-              ? Boolean(projectChat.modelDeviceCatalogLoading)
-              : deviceModels.deviceCatalogLoading
-          }
-          error={
-            usesSharedModelCatalog
-              ? (projectChat.modelDeviceCatalogError ?? null)
-              : deviceModels.deviceCatalogError
-          }
-          onRetry={usesSharedModelCatalog ? projectChat.refreshModels : deviceModels.refreshModels}
+          loading={remoteCatalogLoading}
+          error={remoteCatalogError}
+          onRetry={refreshRemoteCatalog}
         />
       ) : undefined,
-    [
-      deviceModels.deviceCatalogError,
-      deviceModels.deviceCatalogLoading,
-      deviceModels.refreshModels,
-      projectChat.modelDeviceCatalogError,
-      projectChat.modelDeviceCatalogLoading,
-      projectChat.refreshModels,
-      targetModelDeviceId,
-      usesSharedModelCatalog,
-    ]
+    [refreshRemoteCatalog, remoteCatalogError, remoteCatalogLoading, targetModelDeviceId]
+  )
+  const remoteCatalogNotice = useMemo(
+    () =>
+      targetModelDeviceId && remoteCatalogError && !remoteCatalogLoading ? (
+        <RemoteDeviceModelEmptyState
+          compact
+          loading={false}
+          error={remoteCatalogError}
+          onRetry={refreshRemoteCatalog}
+        />
+      ) : undefined,
+    [refreshRemoteCatalog, remoteCatalogError, remoteCatalogLoading, targetModelDeviceId]
   )
   const removeTaskAttachment = async (id: number) => {
     const source = attachments.getSourceFile(id)
@@ -427,6 +431,7 @@ function ProjectTaskComposer({
             }
           },
           modelSelectorEmptyState: remoteEmptyState,
+          modelSelectorCatalogNotice: remoteCatalogNotice,
           ...attachments,
           attachments: taskDraft.attachments.attachments,
           uploadingFiles: taskDraft.attachments.uploadingFiles,

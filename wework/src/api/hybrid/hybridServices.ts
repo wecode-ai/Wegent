@@ -1944,7 +1944,9 @@ export function createHybridWorkbenchServices(
           }
           const remoteState = remoteCatalog.getState()
           return {
-            data: mergeModelCatalogs(remoteState.models, cloudModels.getModels()),
+            data: remoteState.authBlocked
+              ? []
+              : mergeModelCatalogs(remoteState.models, cloudModels.getModels()),
             providerInstances: remoteState.providerInstances,
             deviceCatalogLoading: remoteState.loading || !remoteState.settled,
             deviceCatalogError: remoteState.error,

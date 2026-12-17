@@ -15,6 +15,7 @@ export interface RemoteDeviceCatalogState {
   loading: boolean
   settled: boolean
   error: DeviceModelCatalogError | null
+  authBlocked: boolean
 }
 
 const REMOTE_CATALOG_TIMEOUT_MS = 15_000
@@ -63,6 +64,7 @@ export function createRemoteDeviceCatalogEntry(
     loading: false,
     settled: false,
     error: null,
+    authBlocked: false,
   }
   let loadStarted = false
   let requestRevision = 0
@@ -77,7 +79,14 @@ export function createRemoteDeviceCatalogEntry(
     if (requestPromise) return requestPromise
     const revision = ++requestRevision
     loadStarted = true
-    state = { ...state, loading: true, error: forceRefresh ? null : state.error }
+    const nextError = forceRefresh ? null : state.error
+    const changed = !state.loading || state.error !== nextError
+    state = {
+      ...state,
+      loading: true,
+      error: nextError,
+      ...(forceRefresh ? { authBlocked: false } : {}),
+    }
     const run = Promise.resolve()
       .then(() =>
         raceWithTimeout(readCatalog(deviceId), REMOTE_CATALOG_TIMEOUT_MS, () =>
@@ -99,6 +108,7 @@ export function createRemoteDeviceCatalogEntry(
             !models.length && firstError
               ? { code: firstError.trim(), message: firstError.trim() }
               : null,
+          authBlocked: false,
         }
         notify()
       })
@@ -111,6 +121,7 @@ export function createRemoteDeviceCatalogEntry(
           loading: false,
           settled: true,
           error: detail,
+          authBlocked: isAuthError,
         }
         console.warn('[Wework] Failed to read remote device model catalog', {
           deviceId,
@@ -125,6 +136,7 @@ export function createRemoteDeviceCatalogEntry(
         }
       })
     requestPromise = run
+    if (changed) notify()
     return run
   }
 
@@ -141,6 +153,7 @@ export function createRemoteDeviceCatalogEntry(
           loading: false,
           settled: false,
           error: null,
+          authBlocked: false,
         }
       }
       return loadCatalog(true)

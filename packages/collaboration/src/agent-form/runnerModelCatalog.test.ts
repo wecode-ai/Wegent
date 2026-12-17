@@ -8,7 +8,11 @@ import {
   runnerModelDisplayName,
 } from './runnerModelCatalog'
 import { findModelForSelection } from '@wegent/chat-core/runtime-model-selection'
-import { selectedModelExecutionFields } from '../controls/runtimeModelSelection'
+import {
+  defaultNewChatModel,
+  inferRuntimeName,
+  selectedModelExecutionFields,
+} from '../controls/runtimeModelSelection'
 import { modelMessages } from '../controls/modelMessages'
 import {
   getSelectedModelDisplayLabel,
@@ -356,5 +360,42 @@ describe('runner model picker catalog', () => {
     expect(JSON.stringify(entries.map(entry => entry.identity))).not.toContain(
       'must-not-be-persisted'
     )
+  })
+
+  it('classifies remote Codex provider and official models under codex runtime and clears stale runnerModelProvider on switch', () => {
+    const models = conversationRunnerModels([
+      {
+        ...native,
+        provider: 'wework-e2e',
+        account_label: 'Wework E2E',
+        model_id: 'gpt-5.6-luna',
+        label: 'GPT 5.6 Luna',
+      },
+      {
+        ...native,
+        provider: 'openai',
+        account_label: 'ChatGPT',
+        model_id: 'gpt-6.1-sol',
+        label: 'GPT 6.1 Sol',
+        is_default: true,
+      },
+      {
+        ...native,
+        provider: 'custom-local',
+        account_label: 'Custom Local',
+        model_id: 'local-model:qwen',
+        label: 'Qwen Local',
+        is_default: false,
+      },
+    ])
+
+    expect(models.map(inferRuntimeName)).toEqual(['codex', 'codex', 'codex'])
+    expect(defaultNewChatModel(models)?.name).toBe('gpt-6.1-sol')
+
+    const localFields = selectedModelExecutionFields(models[2], {})
+    expect(localFields.modelOptions?.runnerModelProvider).toBe('custom-local')
+
+    const switchedFields = selectedModelExecutionFields(models[0], localFields.modelOptions ?? {})
+    expect(switchedFields.modelOptions?.runnerModelProvider).toBeUndefined()
   })
 })
