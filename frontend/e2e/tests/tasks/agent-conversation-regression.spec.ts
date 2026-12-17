@@ -1972,13 +1972,15 @@ with SessionLocal() as db:
       30_000,
       `import asyncio, json, os, uuid
 from app.db.session import SessionLocal
+from app.services.adapters.task_kinds.operations import INPROCESS_CHAT_EXECUTOR
 from app.services.execution.device_socketio import ProjectDeviceRoutes
 from app.stores.tasks import subtask_store, task_store
 payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
 with SessionLocal() as db:
     online_task = task_store.get_by_id(db, task_id=payload["online_task_id"])
-    online_refs = subtask_store.list_pending_executor_refs_for_task(
-        db, task_id=online_task.id, owner_user_id=online_task.user_id
+    online_refs, _ = subtask_store.project_deletion_runtime_refs(
+        db, task_id=online_task.id, owner_user_id=online_task.user_id,
+        chat_executor=INPROCESS_CHAT_EXECUTOR,
     )
     (route,) = {name.removeprefix("device-") for _, name in online_refs if name.startswith("device-")}
     owner = online_task.user_id

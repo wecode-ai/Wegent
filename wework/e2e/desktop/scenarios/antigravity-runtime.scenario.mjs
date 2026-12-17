@@ -776,6 +776,98 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
 
+      const supportsAi =
+        Array.isArray(model.supported_command_approvals) &&
+        model.supported_command_approvals.includes('ai')
+      const permissionTrigger = testId('permission-mode-menu-button')
+      if (!supportsAi) {
+        assert.deepEqual(
+          model.supported_command_approvals,
+          ['manual', 'automatic'],
+          'Antigravity without auto mode must advertise only manual and automatic command approvals'
+        )
+        await control.command('clickWhenEnabled', permissionTrigger)
+        assert.equal(
+          Number(await control.command('getElementCount', testId('command-approval-ai'))),
+          0,
+          'AI review must stay hidden when the device does not advertise Antigravity auto mode'
+        )
+        await control.command('press', permissionTrigger, { key: 'Escape' })
+      } else {
+        await selectRiskyCommandApproval(control, 'ai')
+        await control.command('clickWhenEnabled', permissionTrigger)
+        await control.command('clickWhenEnabled', testId('command-approval-automatic'))
+        const aiOption = testId('command-approval-confirm-option-ai')
+        await control.command('waitFor', aiOption, { visible: true, timeoutMs: uiTimeoutMs })
+        const aiHelpText = await control.command('getText', aiOption)
+        assert.match(
+          aiHelpText,
+          /AI approves safe commands|由 AI 预审安全命令/,
+          'Antigravity AI review confirmation option must show ACP-specific help copy'
+        )
+        assert.doesNotMatch(aiHelpText, /Codex/, 'Antigravity AI review must not cite Codex')
+        await control.command('clickWhenEnabled', testId('full-access-confirm-cancel'))
+        await control.command('waitFor', testId('full-access-confirm-overlay'), {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+
+        const aiSafeLeaf = `antigravity-ai-safe-${nonce}.txt`
+        const aiSafeReply = `ANTIGRAVITY_AI_SAFE_${nonce}`
+        await verifyToolResult(control, {
+          completionText: aiSafeReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${aiSafeReply}' > '${aiSafeLeaf}'. After it finishes, reply with this exact token: ${aiSafeReply}`
+            ),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(join(workspacePath, aiSafeLeaf), 'utf8'), aiSafeReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedShellResult(aiSafeReply),
+          'Safe sandboxed shell command in Antigravity auto mode must finish without approval'
+        )
+
+        const aiRiskyLeaf = `antigravity-ai-risky-${nonce}.txt`
+        const aiRiskyReply = `ANTIGRAVITY_AI_RISKY_${nonce}`
+        const aiRiskyPath = join(workspacePath, aiRiskyLeaf)
+        const allowAiRisky = `${testId('request-user-input-card')}:has(${APPROVAL}) ${testId('request-user-input-option-__mcp_approval-0')}:enabled`
+        await verifyToolResult(control, {
+          completionText: aiRiskyReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${aiRiskyReply}' > '${aiRiskyLeaf}'. After it finishes, reply with this exact token: ${aiRiskyReply}`
+            ),
+          allow: allowAiRisky,
+          verifyBeforeApproval: () => assert.rejects(access(aiRiskyPath), { code: 'ENOENT' }),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(aiRiskyPath, 'utf8'), aiRiskyReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedReviewDecision('escalate'),
+          'Risky BypassSandbox command must go through Antigravity AI reviewer and escalate to user approval'
+        )
+
+        const aiBypassLeaf = `antigravity-ai-bypass-${nonce}.txt`
+        const aiBypassReply = `ANTIGRAVITY_AI_BYPASS_OK_${nonce}`
+        await verifyToolResult(control, {
+          completionText: aiBypassReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${aiBypassReply}' > '${aiBypassLeaf}'. After it finishes, reply with this exact token: ${aiBypassReply}`
+            ),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(join(workspacePath, aiBypassLeaf), 'utf8'), aiBypassReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedReviewDecision('approve'),
+          'Safe BypassSandbox command approved by Antigravity AI reviewer must finish without approval'
+        )
+      }
+
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {
         headers: { Authorization: 'Bearer ' + cloud.authToken },

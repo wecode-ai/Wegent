@@ -456,4 +456,22 @@ describe('browser main comment with the PC execution pipeline', () => {
       if (!refreshFails) expect(onTaskUpdated).toHaveBeenCalledExactlyOnceWith(issue)
     }
   )
+  it('filters permission options by the automatically resolved model capabilities', async () => {
+    const antigravityModel = {
+      name: 'acp:["antigravity","model"]',
+      type: 'runtime' as const,
+      runtime: { family: 'acp', provider: 'antigravity' },
+      config: {
+        supportedPermissionModes: ['full-access'],
+        supportedCommandApprovals: ['manual', 'automatic'],
+      },
+    }
+    vi.mocked(runtime.listModels).mockResolvedValue([antigravityModel])
+    await mount()
+    await click('collaboration-comment-settings-toggle')
+    await click('permission-mode-menu-button')
+    expect(document.querySelector('[data-testid="command-approval-manual"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="command-approval-automatic"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="command-approval-ai"]')).toBeNull()
+  })
 })

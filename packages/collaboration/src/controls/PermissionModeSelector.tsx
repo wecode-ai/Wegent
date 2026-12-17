@@ -22,6 +22,7 @@ export interface PermissionModeSelectorProps {
   supportedModes?: readonly RuntimePermissionMode[]
   supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[]
   commandApproval?: RuntimeCommandApprovalMode
+  aiCommandApprovalHelp?: string
   defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
   disabled?: boolean
@@ -43,6 +44,7 @@ export function PermissionModeSelector({
   supportedModes,
   supportedCommandApprovals = RUNTIME_COMMAND_APPROVAL_MODES,
   commandApproval: requestedApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  aiCommandApprovalHelp,
   defaultFullAccessCommandApproval: requestedFullAccessApproval = requestedApproval,
   onCommandApprovalChange,
   disabled = false,
@@ -184,6 +186,7 @@ export function PermissionModeSelector({
             onCommandApprovalChange
               ? {
                   labels: approvalLabels,
+                  aiHelp: aiCommandApprovalHelp,
                   modes: supportedCommandApprovals,
                   initial:
                     confirmation === 'automatic' ? 'automatic' : defaultFullAccessCommandApproval,
@@ -221,6 +224,7 @@ function FullAccessConfirmDialog({
   onCancel: () => void
   commandOptions?: {
     labels: Record<RuntimeCommandApprovalMode, string>
+    aiHelp?: string
     modes: readonly RuntimeCommandApprovalMode[]
     initial: RuntimeCommandApprovalMode
   }
@@ -230,7 +234,7 @@ function FullAccessConfirmDialog({
   const approvalTitleId = useId()
   const approvalHelp = {
     manual: t('workbench.command_approval_manual_help', '每次由你决定是否执行'),
-    ai: t('workbench.command_approval_ai_help', '由 Codex 审核并决定是否执行'),
+    ai: commandOptions?.aiHelp ?? t('workbench.command_approval_ai_help', '由 Codex 审核并决定是否执行'),
     automatic: t('workbench.command_approval_automatic_help', '无需逐次确认'),
   }
   const portalTheme = useCollaborationPortalTheme()

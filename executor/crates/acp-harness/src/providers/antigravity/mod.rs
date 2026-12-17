@@ -8,8 +8,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::SessionProfile;
+use super::{ApprovalMetadata, ApprovalMode, SessionProfile};
 use crate::models::{select_config, Choices, Models};
+use crate::modes::SessionModes;
 use crate::Launch;
 
 pub use login::AntigravityLogin;
@@ -61,27 +62,55 @@ pub(super) fn models(metadata: &Value) -> Models {
     }
 }
 
-impl crate::AcpSession {
-    /// Let Antigravity enforce workspace boundaries and keep explicit requests interactive.
-    pub async fn configure_antigravity_edits(
-        &mut self,
-        enabled: bool,
-    ) -> Result<(), crate::AcpError> {
-        if !matches!(self.profile, SessionProfile::Antigravity) {
-            return Ok(());
-        }
-        let mode = if enabled { "accept-edits" } else { "default" };
-        if self.metadata["modes"]["currentModeId"] == mode {
-            return Ok(());
-        }
-        let params = serde_json::json!({"sessionId":self.session_id,"modeId":mode});
-        if let Err(error) =
-            crate::complete_request(&mut self.transport, "session/set_mode", params, |_| {}).await
-        {
-            self.close();
-            return Err(error);
-        }
-        self.metadata["modes"]["currentModeId"] = serde_json::json!(mode);
-        Ok(())
+pub(super) fn supports_auto_review(capabilities: &Value, modes: &SessionModes) -> bool {
+    if modes.has_advertised_modes() {
+        return modes.has_mode("auto");
     }
+    capabilities
+        .pointer("/_meta/antigravity/autoReview")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+pub(super) fn approval_mode_id(
+    requested: ApprovalMode,
+    capabilities: &Value,
+    modes: &SessionModes,
+) -> &'static str {
+    match requested {
+        ApprovalMode::Default => "default",
+        ApprovalMode::WorkspaceEdits => "accept-edits",
+        ApprovalMode::AutoReview => {
+            if supports_auto_review(capabilities, modes) {
+                "auto"
+            } else {
+                "accept-edits"
+            }
+        }
+    }
+}
+
+pub(super) fn approval_metadata(params: &Value) -> Option<ApprovalMetadata> {
+    let review = params
+        .pointer("/_meta/antigravity/autoReview")?
+        .as_object()?;
+    let trigger = review.get("trigger").and_then(Value::as_object);
+    Some(ApprovalMetadata {
+        decision: review
+            .get("decision")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        mode: review
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        trigger_type: trigger
+            .and_then(|value| value.get("type"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        trigger_detail: trigger
+            .and_then(|value| value.get("detail"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
 }

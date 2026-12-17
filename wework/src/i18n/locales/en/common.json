@@ -2206,6 +2206,7 @@
     "command_approval_manual_help": "You decide each time",
     "command_approval_ai": "Review risky commands with AI",
     "command_approval_ai_help": "Codex reviews and decides",
+    "command_approval_ai_help_acp": "AI approves safe commands; risky ones ask you",
     "command_approval_automatic": "Run risky commands automatically",
     "command_approval_automatic_help": "No per-command confirmation",
     "command_approval_title": "Risky command handling",
