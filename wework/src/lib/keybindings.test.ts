@@ -82,6 +82,12 @@ test('panel shortcuts remain available in browser chrome while text editing keep
   const browser = document.createElement('div')
   browser.dataset.testid = 'workspace-browser-panel'
   const address = browser.appendChild(document.createElement('input'))
+  const browserFindBar = document.createElement('div')
+  browserFindBar.dataset.testid = 'workspace-browser-find-bar'
+  const browserFindInput = browserFindBar.appendChild(document.createElement('input'))
+  const conversationFindBar = document.createElement('div')
+  conversationFindBar.dataset.testid = 'conversation-find-bar'
+  const conversationFindInput = conversationFindBar.appendChild(document.createElement('input'))
   const editor = document.createElement('textarea')
   for (const command of [
     OPEN_TERMINAL_COMMAND,
@@ -90,6 +96,18 @@ test('panel shortcuts remain available in browser chrome while text editing keep
   ]) {
     expect(
       shouldIgnoreWorkbenchShortcut(keyboardEvent({ target: address, metaKey: true }), command)
+    ).toBe(false)
+    expect(
+      shouldIgnoreWorkbenchShortcut(
+        keyboardEvent({ target: browserFindInput, metaKey: true }),
+        command
+      )
+    ).toBe(false)
+    expect(
+      shouldIgnoreWorkbenchShortcut(
+        keyboardEvent({ target: conversationFindInput, metaKey: true }),
+        command
+      )
     ).toBe(false)
     expect(
       shouldIgnoreWorkbenchShortcut(keyboardEvent({ target: editor, metaKey: true }), command)
