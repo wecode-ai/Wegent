@@ -53,6 +53,38 @@ describe('isolated native keyboard verification', () => {
     ])
   })
 
+  test('waits for asynchronous WebContents focus before sending native input', async () => {
+    let focused = false
+    const listeners = new Map<string, Set<() => void>>()
+    const view = {
+      isDestroyed: () => false,
+      isFocused: vi.fn(() => focused),
+      focus: vi.fn(),
+      insertText: vi.fn(),
+      sendInputEvent: vi.fn(),
+      once: vi.fn((event: string, listener: () => void) => {
+        const set = listeners.get(event) ?? new Set()
+        set.add(listener)
+        listeners.set(event, set)
+      }),
+      off: vi.fn((event: string, listener: () => void) => {
+        listeners.get(event)?.delete(listener)
+      }),
+    }
+    const input = sendE2EKey(view as unknown as WebContents, 'Control+F', vi.fn(), environment)
+    await vi.waitFor(() => expect(view.focus).toHaveBeenCalledOnce())
+    expect(view.sendInputEvent).not.toHaveBeenCalled()
+    focused = true
+    for (const listener of [...(listeners.get('focus') ?? [])]) listener()
+    await input
+    expect(view.sendInputEvent.mock.calls).toEqual([
+      [{ type: 'keyDown', keyCode: 'F', modifiers: ['control'] }],
+      [{ type: 'keyUp', keyCode: 'F', modifiers: ['control'] }],
+    ])
+    expect(listeners.get('focus')?.size ?? 0).toBe(0)
+    expect(listeners.get('destroyed')?.size ?? 0).toBe(0)
+  })
+
   test('sends real shifted Tab events to the selected view', async () => {
     const { view, contents, focusWindow } = fixture()
     expect(await sendE2EKey(contents, 'Shift+Tab', focusWindow, environment)).toEqual({

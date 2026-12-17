@@ -640,6 +640,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
     await control.command('waitFor', host, { visible: true, timeoutMs })
     await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+    await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
 
     // Verify guest Cmd/Ctrl+F forwarding, focus-aware switching with conversation find,
     // and hiding the browser panel clearing its find bar so two find bars never coexist.

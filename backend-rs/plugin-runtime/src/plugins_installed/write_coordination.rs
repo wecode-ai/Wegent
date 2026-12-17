@@ -6,13 +6,13 @@
 //! covers this user's plugin writes; it never locks the `users` table.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::Duration,
 };
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlError, MysqlResult, MysqlTransaction};
 use brz_redis::{Redis, SetExpiration, SetOptions};
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 use tracing::Instrument;
 
 use crate::http_compat::FastApiError;
@@ -130,6 +130,43 @@ pub(crate) fn business_revision(document: &serde_json::Value) -> MysqlResult<i64
     }
 }
 
+static ACTIVE_PLUGIN_WRITES: AtomicUsize = AtomicUsize::new(0);
+static PLUGIN_WRITES_DRAINED: Notify = Notify::const_new();
+
+pub(super) struct ActivePluginWriteGuard;
+
+impl ActivePluginWriteGuard {
+    pub(super) fn enter() -> Self {
+        ACTIVE_PLUGIN_WRITES.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ActivePluginWriteGuard {
+    fn drop(&mut self) {
+        if ACTIVE_PLUGIN_WRITES.fetch_sub(1, Ordering::AcqRel) == 1 {
+            PLUGIN_WRITES_DRAINED.notify_waiters();
+        }
+    }
+}
+
+/// Waits for cancellation-protected plugin write tasks to finish releasing
+/// their Redis write leases before process exit.
+pub async fn drain_plugin_writes(grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
+    loop {
+        let notified = PLUGIN_WRITES_DRAINED.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if ACTIVE_PLUGIN_WRITES.load(Ordering::Acquire) == 0 {
+            return true;
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return ACTIVE_PLUGIN_WRITES.load(Ordering::Acquire) == 0;
+        }
+    }
+}
+
 pub(crate) async fn complete_plugin_write<T, F>(operation: F) -> MysqlResult<T>
 where
     T: Send + 'static,
@@ -137,11 +174,18 @@ where
 {
     // Client cancellation must not drop the transaction before its lease is released.
     // The operation retains its existing acquisition, transaction and release bounds.
-    tokio::spawn(operation.in_current_span())
-        .await
-        .map_err(|_| brz_mysql::MysqlError::InvalidQuery {
-            reason: "plugin write task failed".into(),
-        })?
+    let guard = ActivePluginWriteGuard::enter();
+    tokio::spawn(
+        async move {
+            let _guard = guard;
+            operation.await
+        }
+        .in_current_span(),
+    )
+    .await
+    .map_err(|_| brz_mysql::MysqlError::InvalidQuery {
+        reason: "plugin write task failed".into(),
+    })?
 }
 
 impl<'a, R: Redis> PluginWriteLease<'a, R> {

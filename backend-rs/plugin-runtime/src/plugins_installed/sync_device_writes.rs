@@ -9,6 +9,7 @@
 //! installation never holds unrelated plugins' leases or shared account state.
 
 use std::collections::{HashMap, hash_map::Entry};
+use std::sync::Arc;
 
 use brz_mysql::{FromMysqlRow, MysqlIsolationLevel, MysqlResult, MysqlTransactionOptions};
 use serde_json::Value;
@@ -22,7 +23,9 @@ use super::super::plugin_sync_protocol::retry_plugin_receipt;
 use super::super::record_sync_result::{
     SyncResult, record_device_sync_result_for_installs_with_devices,
 };
-use super::super::write_coordination::{PluginWriteLease, coordination_error};
+use super::super::write_coordination::{
+    PluginWriteLease, complete_plugin_write, coordination_error,
+};
 use super::DesiredInstalledKind;
 use super::ensure_pending_for_installs;
 
@@ -248,18 +251,35 @@ async fn prepare_device_plugins_for_target_until(
     if let Some(binding) = binding {
         binding.pin_snapshot(&mut devices);
     }
-    let devices = &devices;
-    let writes = groups.iter().map(|group| async move {
-        if retry_busy {
-            retry_plugin_receipt(deadline, || {
-                prepare_installation_group(
-                    state, user_id, device_id, group, devices, deadline, binding,
-                )
-            })
-            .await
-        } else {
-            prepare_installation_group(state, user_id, device_id, group, devices, deadline, binding)
+    let devices = Arc::new(devices);
+    let writes = groups.iter().map(|group| {
+        let devices = Arc::clone(&devices);
+        async move {
+            if retry_busy {
+                retry_plugin_receipt(deadline, || {
+                    prepare_installation_group(
+                        state,
+                        user_id,
+                        device_id,
+                        group,
+                        Arc::clone(&devices),
+                        deadline,
+                        binding,
+                    )
+                })
                 .await
+            } else {
+                prepare_installation_group(
+                    state,
+                    user_id,
+                    device_id,
+                    group,
+                    Arc::clone(&devices),
+                    deadline,
+                    binding,
+                )
+                .await
+            }
         }
     });
     let mut pending_count = 0usize;
@@ -281,75 +301,88 @@ async fn prepare_installation_group(
     user_id: i64,
     device_id: &str,
     group_ids: &[i64],
-    devices: &DeviceIdentitySnapshot,
+    devices: Arc<DeviceIdentitySnapshot>,
     deadline: Instant,
     binding: Option<&DeviceBinding>,
 ) -> MysqlResult<usize> {
-    let mut lease = PluginWriteLease::acquire_installed_until(
-        &state.mysql,
-        state.redis.as_ref(),
-        user_id,
-        Some(group_ids),
-        deadline,
-    )
-    .await?;
-    lease.deadline = lease.deadline.min(deadline);
-    let outcome = timeout_at(
-        deadline,
-        state.mysql.with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |transaction| {
-                let mut session = &mut *transaction;
-                if let Some(binding) = binding
-                    && !binding.validate_on(&mut session, user_id).await?
-                {
-                    return Err(coordination_error("device_binding_changed"));
-                }
-                let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                lease.verify_owned().await?;
-                let repaired = reconcile_installed_catalog_refs(
-                    &mut session,
-                    state.redis.as_ref(),
-                    &state.entity_resolvers,
-                    user_id,
-                    lease.installation_ids(),
-                )
-                .await?;
-                lease.verify_owned().await?;
-                let changed = ensure_pending_for_installs(
-                    &mut session,
-                    user_id,
-                    device_id,
-                    Some(&lease),
-                    lease.installation_ids(),
-                    Some(devices),
-                )
-                .await?;
-                // Lock this installation's row before touching shared PluginSyncState.
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await?;
-                if !repaired.renamed_names.is_empty() {
-                    super::super::builtin_cloud::history_cache::invalidate(
+    let state = state.clone();
+    let device_id = device_id.to_owned();
+    let group_ids = group_ids.to_vec();
+    let binding = binding.cloned();
+    // Cancellation (including graceful shutdown) must not drop an acquired
+    // Redis write lease before its short transaction commits or rolls back and
+    // releases the lease.
+    complete_plugin_write(async move {
+        let mut lease = PluginWriteLease::acquire_installed_until(
+            &state.mysql,
+            state.redis.as_ref(),
+            user_id,
+            Some(&group_ids),
+            deadline,
+        )
+        .await?;
+        lease.deadline = lease.deadline.min(deadline);
+        let outcome = timeout_at(
+            deadline,
+            state.mysql.with_transaction_options(
+                MysqlTransactionOptions::default()
+                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                async |transaction| {
+                    let mut session = &mut *transaction;
+                    if let Some(binding) = binding.as_ref()
+                        && !binding.validate_on(&mut session, user_id).await?
+                    {
+                        return Err(coordination_error("device_binding_changed"));
+                    }
+                    let revisions = lease.read_plugin_revisions(&mut *session).await?;
+                    lease.verify_owned().await?;
+                    let repaired = reconcile_installed_catalog_refs(
                         &mut session,
+                        state.redis.as_ref(),
+                        &state.entity_resolvers,
                         user_id,
-                        &repaired.renamed_names,
+                        lease.installation_ids(),
                     )
                     .await?;
-                } else if repaired.count > 0 {
-                    super::super::plugin_sync_protocol::touch_desired_state(&mut session, user_id)
+                    lease.verify_owned().await?;
+                    let changed = ensure_pending_for_installs(
+                        &mut session,
+                        user_id,
+                        &device_id,
+                        Some(&lease),
+                        lease.installation_ids(),
+                        Some(devices.as_ref()),
+                    )
+                    .await?;
+                    // Lock this installation's row before touching shared PluginSyncState.
+                    lease
+                        .commit_plugin_revisions(&mut *session, revisions)
                         .await?;
-                }
-                lease.verify_owned().await?;
-                Ok(changed)
-            },
-        ),
-    )
+                    if !repaired.renamed_names.is_empty() {
+                        super::super::builtin_cloud::history_cache::invalidate(
+                            &mut session,
+                            user_id,
+                            &repaired.renamed_names,
+                        )
+                        .await?;
+                    } else if repaired.count > 0 {
+                        super::super::plugin_sync_protocol::touch_desired_state(
+                            &mut session,
+                            user_id,
+                        )
+                        .await?;
+                    }
+                    lease.verify_owned().await?;
+                    Ok(changed)
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")));
+        lease.release().await;
+        outcome
+    })
     .await
-    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")));
-    lease.release().await;
-    outcome
 }
 
 /// Share the receipt budget across independent per-installation writers without
@@ -390,23 +423,28 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
     )
     .await
     .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
-    let devices = &devices;
+    let devices = Arc::new(devices);
+    let shared_result = Arc::new(result.clone());
     // The MySQL pool bounds transaction concurrency; lease waits own no pool
     // slot. Poll all receipts so a contended plugin cannot consume its peers'
     // shared budget. join_all also drains cleanup after individual failures.
-    let writes = target_ids.iter().map(|&installed_id| async move {
-        let outcome = retry_plugin_receipt(deadline, || {
-            persist_installation_sync_result(
-                state,
-                user_id,
-                result,
-                installed_id,
-                devices,
-                deadline,
-            )
-        })
-        .await;
-        (installed_id, outcome)
+    let writes = target_ids.iter().map(|&installed_id| {
+        let devices = Arc::clone(&devices);
+        let shared_result = Arc::clone(&shared_result);
+        async move {
+            let outcome = retry_plugin_receipt(deadline, || {
+                persist_installation_sync_result(
+                    state,
+                    user_id,
+                    Arc::clone(&shared_result),
+                    installed_id,
+                    Arc::clone(&devices),
+                    deadline,
+                )
+            })
+            .await;
+            (installed_id, outcome)
+        }
     });
     let mut failure = None;
     for (installed_id, outcome) in futures_util::future::join_all(writes).await {
@@ -427,52 +465,58 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
 async fn persist_installation_sync_result(
     state: &PluginState,
     user_id: i64,
-    result: &SyncResult,
+    result: Arc<SyncResult>,
     installed_id: i64,
-    devices: &DeviceIdentitySnapshot,
+    devices: Arc<DeviceIdentitySnapshot>,
     deadline: Instant,
 ) -> MysqlResult<()> {
+    let state = state.clone();
     // A complete ACK still commits one installation at a time. Other plugins
     // stay writable while this one waits for a foreground writer. Each retry
     // revalidates current state without replaying the executed device RPC.
-    let mut lease = PluginWriteLease::acquire_installed_until(
-        &state.mysql,
-        state.redis.as_ref(),
-        user_id,
-        Some(&[installed_id]),
-        deadline,
-    )
-    .await?;
-    lease.deadline = lease.deadline.min(deadline);
-    let outcome = timeout_at(
-        deadline,
-        state.mysql.with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |transaction| {
-                let mut session = &mut *transaction;
-                // Wait for this installation before the ACK locks shared account state.
-                // Both the revision and receipt roll back if the write loses its lease.
-                let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
+    // Run the lease-holding write inside `complete_plugin_write` so task
+    // cancellation or shutdown never orphans the 180s Redis write lease.
+    complete_plugin_write(async move {
+        let mut lease = PluginWriteLease::acquire_installed_until(
+            &state.mysql,
+            state.redis.as_ref(),
+            user_id,
+            Some(&[installed_id]),
+            deadline,
+        )
+        .await?;
+        lease.deadline = lease.deadline.min(deadline);
+        let outcome = timeout_at(
+            deadline,
+            state.mysql.with_transaction_options(
+                MysqlTransactionOptions::default()
+                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                async |transaction| {
+                    let mut session = &mut *transaction;
+                    // Wait for this installation before the ACK locks shared account state.
+                    // Both the revision and receipt roll back if the write loses its lease.
+                    let revisions = lease.read_plugin_revisions(&mut *session).await?;
+                    lease
+                        .commit_plugin_revisions(&mut *session, revisions)
+                        .await?;
+                    record_device_sync_result_for_installs_with_devices(
+                        &mut session,
+                        user_id,
+                        result.as_ref(),
+                        Some(&lease),
+                        lease.installation_ids(),
+                        Some(devices.as_ref()),
+                        None,
+                    )
                     .await?;
-                record_device_sync_result_for_installs_with_devices(
-                    &mut session,
-                    user_id,
-                    result,
-                    Some(&lease),
-                    lease.installation_ids(),
-                    Some(devices),
-                    None,
-                )
-                .await?;
-                lease.verify_owned().await
-            },
-        ),
-    )
+                    lease.verify_owned().await
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")));
+        lease.release().await;
+        outcome
+    })
     .await
-    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")));
-    lease.release().await;
-    outcome
 }

@@ -348,6 +348,9 @@ where
     .await;
     let shutdown_result = jobs.shutdown(job_grace).await;
     socketio.close().await?;
+    if !wegent_plugin_runtime::drain_plugin_writes(config.shutdown_grace).await {
+        tracing::warn!("timed out waiting for in-flight plugin writes to release leases");
+    }
     result?;
     shutdown_result?;
     Ok(())

@@ -57,6 +57,7 @@ pub use registration_sync::{
     prepare_plugins_for_registered_device_bound, record_registration_sync_result,
     sync_registration_capabilities, sync_registration_capabilities_bound,
 };
+pub use write_coordination::drain_plugin_writes;
 
 use wegent_plugin_store::DeviceRow;
 

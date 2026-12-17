@@ -56,6 +56,34 @@ function requireAvailableContents(contents: WebContents) {
   }
 }
 
+const FOCUS_SETTLE_TIMEOUT_MS = 500
+const FOCUS_POLL_INTERVAL_MS = 10
+
+async function waitForContentsFocus(contents: WebContents) {
+  if (contents.isFocused()) return
+  if (typeof contents.once !== 'function' || typeof contents.off !== 'function') return
+  await new Promise<void>(resolve => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      clearInterval(poll)
+      contents.off('focus', finish)
+      contents.off('destroyed', finish)
+      resolve()
+    }
+    contents.once('focus', finish)
+    contents.once('destroyed', finish)
+    const poll = setInterval(() => {
+      if (contents.isDestroyed() || contents.isFocused()) finish()
+    }, FOCUS_POLL_INTERVAL_MS)
+    const timeout = setTimeout(finish, FOCUS_SETTLE_TIMEOUT_MS)
+    if (contents.isDestroyed() || contents.isFocused()) finish()
+  })
+  requireAvailableContents(contents)
+}
+
 async function focusInputContents(contents: WebContents, focusWindow: () => void | Promise<void>) {
   // The renderer may already have focused an exact editor. Re-activating
   // its window here can replace that focus before native input is delivered.
@@ -63,6 +91,7 @@ async function focusInputContents(contents: WebContents, focusWindow: () => void
   await focusWindow()
   requireAvailableContents(contents)
   contents.focus()
+  await waitForContentsFocus(contents)
 }
 
 export async function sendE2EKey(

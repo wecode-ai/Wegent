@@ -398,6 +398,43 @@ async fn cancelling_plugin_write_response_keeps_transaction_and_unlock_owned() {
         .await;
 }
 
+#[tokio::test]
+async fn drain_plugin_writes_waits_for_cancelled_write_to_release_lease() {
+    let redis = std::sync::Arc::new(LeaseRedis::default());
+    let operation_redis = redis.clone();
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (finish, finish_rx) = tokio::sync::oneshot::channel();
+    let response = tokio::spawn(async move {
+        complete_plugin_write(async move {
+            let lease = PluginWriteLease::acquire(Some(operation_redis.as_ref()), 24).await?;
+            entered.send(()).unwrap();
+            finish_rx.await.unwrap();
+            lease.release().await;
+            Ok(())
+        })
+        .await
+    });
+    entered_rx.await.unwrap();
+    response.abort();
+    assert!(response.await.unwrap_err().is_cancelled());
+
+    let drain = tokio::spawn(drain_plugin_writes(Duration::from_secs(2)));
+    tokio::task::yield_now().await;
+    assert!(
+        !drain.is_finished(),
+        "drain must wait until the in-flight write releases its Redis lease"
+    );
+
+    finish.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), drain)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
 impl LeaseRedis {
     fn run<T: FromRedisValue>(&self, command: Cmd) -> RedisResult<T> {
         if self.fail {

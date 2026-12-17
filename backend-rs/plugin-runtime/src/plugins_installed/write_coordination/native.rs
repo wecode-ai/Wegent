@@ -26,7 +26,16 @@ where
 {
     // Either stop before the transaction or keep ownership of it through cleanup.
     let (liveness, response) = oneshot::channel();
-    let result = tokio::spawn(operation(liveness).in_current_span()).await;
+    let future = operation(liveness);
+    let guard = ActivePluginWriteGuard::enter();
+    let result = tokio::spawn(
+        async move {
+            let _guard = guard;
+            future.await
+        }
+        .in_current_span(),
+    )
+    .await;
     drop(response);
     result
 }
