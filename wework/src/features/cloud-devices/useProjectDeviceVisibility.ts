@@ -7,10 +7,14 @@ import type { DeviceInfo, RuntimeProjectWork } from '@/types/api'
 
 const empty: ReadonlySet<string> = new Set()
 const changed = 'wework:project-device-visibility'
+// Keep only host commits that the browser could not mirror, scoped to their account.
+const unmirrored = new Map<string, ReadonlySet<string>>()
 let pending = Promise.resolve()
 let cached = { raw: '', ids: empty }
 
 function readHidden(key: string): ReadonlySet<string> {
+  const committed = unmirrored.get(key)
+  if (committed) return committed
   try {
     const raw = localStorage.getItem(key)
     if (!raw) return empty
@@ -35,7 +39,9 @@ function visibilitySource(key: string) {
         listener()
       }
       const storage = (event: StorageEvent) => {
-        if (!event.key || event.key === key) refresh()
+        if (event.key !== null && event.key !== key) return
+        unmirrored.delete(key)
+        refresh()
       }
       window.addEventListener(changed, refresh)
       window.addEventListener('storage', storage)
@@ -52,7 +58,12 @@ function visibilitySource(key: string) {
         else ids.add(id)
         const raw = JSON.stringify([...ids])
         await commitLocalStorageValue(key, raw)
-        if (localStorage.getItem(key) !== raw) throw new Error('Project visibility was not saved')
+        unmirrored.set(key, ids)
+        try {
+          if (localStorage.getItem(key) === raw) unmirrored.delete(key)
+        } catch {
+          // commitLocalStorageValue already logged the browser publication failure.
+        }
         cached = { raw, ids }
         window.dispatchEvent(new Event(changed))
       })
