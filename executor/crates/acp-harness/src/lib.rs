@@ -443,7 +443,7 @@ impl AcpSession {
         };
         if method == "session/set_config_option" {
             if let Some(options) = config_options(&response) {
-                self.refresh_config_options(options.clone());
+                self.refresh_config_options_for_mode_change(options.clone(), target);
             } else {
                 self.modes.set_config_current_mode(target);
             }
@@ -515,6 +515,16 @@ impl AcpSession {
         self.metadata["configOptions"] = options;
         self.models = self.profile.models(&self.metadata);
         self.modes.refresh_config(&self.metadata);
+    }
+
+    fn refresh_config_options_for_mode_change(&mut self, options: Value, target_mode: &str) {
+        if let Some(metadata) = self.metadata.as_object_mut() {
+            metadata.remove("config_options");
+        }
+        self.metadata["configOptions"] = options;
+        self.models = self.profile.models(&self.metadata);
+        self.modes
+            .refresh_config_for_mode_change(&self.metadata, target_mode);
     }
 
     fn set_current_mode(&mut self, mode_id: &str) {

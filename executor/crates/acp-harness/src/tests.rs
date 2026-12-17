@@ -664,9 +664,9 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"approval_mode","
         .unwrap();
     assert_eq!(cfg_session.modes.current_mode_id(), Some("auto"));
 
-    // 4. When both modes and configOptions are present, upgrading to "auto" via
-    // session/set_config_option must update current_mode so reverting to Default
-    // is NOT skipped.
+    // 4. When both modes and configOptions are present, repeated hybrid
+    // transitions (auto -> default -> auto -> default) must keep current_mode
+    // synchronized so neither the first nor second downgrade to Default is skipped.
     let hybrid_script = r#"
 expect() {
     IFS= read -r line || exit 10
@@ -683,10 +683,27 @@ expect '"method":"session/set_config_option"'
 echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"approval_mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"default"},{"value":"accept-edits"},{"value":"auto"}]}]}}'
 expect '"method":"session/set_mode"'
 echo '{"jsonrpc":"2.0","id":3,"result":{}}'
+expect '"method":"session/set_config_option"'
+echo '{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"approval_mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"default"},{"value":"accept-edits"},{"value":"auto"}]}]}}'
+expect '"method":"session/set_mode"'
+echo '{"jsonrpc":"2.0","id":5,"result":{}}'
 "#;
     let mut hybrid_launch = Launch::antigravity("/bin/sh".into(), std::env::current_dir().unwrap());
     hybrid_launch.args = vec!["-c".into(), hybrid_script.into()];
     let mut hybrid = AcpSession::launch(&hybrid_launch, None).await.unwrap();
+    // Round 1: default -> auto -> default.
+    hybrid
+        .configure_approval_mode(ApprovalMode::AutoReview)
+        .await
+        .unwrap();
+    assert_eq!(hybrid.modes.current_mode_id(), Some("auto"));
+    hybrid
+        .configure_approval_mode(ApprovalMode::Default)
+        .await
+        .unwrap();
+    assert_eq!(hybrid.modes.current_mode_id(), Some("default"));
+    // Round 2: default -> auto -> default must re-sync current_mode on the second
+    // set_config_option response so the final downgrade to Default is still sent.
     hybrid
         .configure_approval_mode(ApprovalMode::AutoReview)
         .await

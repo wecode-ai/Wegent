@@ -38,10 +38,25 @@ impl SessionModes {
     }
 
     pub(crate) fn refresh_config(&mut self, metadata: &Value) {
+        self.refresh_config_inner(metadata, None);
+    }
+
+    /// Refreshes `configOptions` after an explicit `session/set_config_option`
+    /// mode change, unconditionally synchronizing `current_mode` even when the
+    /// returned `currentValue` matches an earlier `configOptions` value seen
+    /// before an intervening `session/set_mode` transition.
+    pub(crate) fn refresh_config_for_mode_change(&mut self, metadata: &Value, target_mode: &str) {
+        self.refresh_config_inner(metadata, Some(target_mode));
+    }
+
+    fn refresh_config_inner(&mut self, metadata: &Value, explicit_target: Option<&str>) {
         self.config_id = None;
         self.config_modes.clear();
         let Some(option) = select_config(metadata, "mode") else {
             self.last_config_current_mode = None;
+            if let Some(target) = explicit_target {
+                self.set_config_current_mode(target);
+            }
             return;
         };
         self.config_id = option["id"]
@@ -53,12 +68,24 @@ impl SessionModes {
             .or_else(|| option["current_value"].as_str())
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
-        if self.current_mode.is_none() || new_config_current != self.last_config_current_mode {
-            if let Some(mode) = new_config_current.as_ref() {
+        if let Some(target) = explicit_target {
+            let resolved = new_config_current
+                .clone()
+                .or_else(|| (!target.is_empty()).then(|| target.to_owned()));
+            if let Some(mode) = resolved {
                 self.current_mode = Some(mode.clone());
+                self.last_config_current_mode = Some(mode);
+            } else {
+                self.last_config_current_mode = None;
             }
+        } else {
+            if self.current_mode.is_none() || new_config_current != self.last_config_current_mode {
+                if let Some(mode) = new_config_current.as_ref() {
+                    self.current_mode = Some(mode.clone());
+                }
+            }
+            self.last_config_current_mode = new_config_current;
         }
-        self.last_config_current_mode = new_config_current;
         let Some(options) = option["options"].as_array() else {
             return;
         };
