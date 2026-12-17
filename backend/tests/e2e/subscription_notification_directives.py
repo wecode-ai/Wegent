@@ -458,7 +458,8 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             )
         waiting_binding = self._channel_binding(self.channel_id)
         self.assertFalse(waiting_binding["bind_group"])
-        self.assertNotIn("group_conversation_id", waiting_binding)
+        self.assertIsNone(waiting_binding.get("group_conversation_id"))
+        self.assertIsNone(waiting_binding.get("group_name"))
         self.assertEqual(waiting_binding["binding_session_id"], started["session_id"])
 
         waiting = self._run_completion("Completion while rebinding")
@@ -507,7 +508,8 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
 
         unbound_binding = self._channel_binding(self.channel_id)
         self.assertFalse(unbound_binding["bind_group"])
-        self.assertNotIn("group_conversation_id", unbound_binding)
+        self.assertIsNone(unbound_binding.get("group_conversation_id"))
+        self.assertIsNone(unbound_binding.get("group_name"))
         unbound = self._run_completion("Completion after unbind")
         self.assertEqual(_card_payloads(unbound["requests"], "IM_GROUP"), [])
 

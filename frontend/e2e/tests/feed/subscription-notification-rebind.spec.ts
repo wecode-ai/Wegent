@@ -118,16 +118,39 @@ test('rebind ignores a stale event and unbind persists after the pending session
     fetched = resolve
   })
   let startBody: { session_id: string } | undefined
+  let startRouteStarted = false
+  let finishStartRoute!: () => void
+  let startRouteFinishedFlag = false
+  const startRouteFinished = new Promise<void>(resolve => {
+    finishStartRoute = resolve
+  })
+  const finishStartRouteOnce = () => {
+    if (startRouteFinishedFlag) return
+    startRouteFinishedFlag = true
+    finishStartRoute()
+  }
   const startPath = bindingPath(subscriptionId, 'start')
   const isStart = (url: URL) => url.pathname === startPath
   await page.route(isStart, async route => {
-    const response = await route.fetch()
-    expect(response.ok()).toBe(true)
-    startBody = (await response.json()) as { session_id: string }
-    fetched()
-    await startGate
-    await route.fulfill({ response })
+    startRouteStarted = true
+    try {
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      startBody = (await response.json()) as { session_id: string }
+      fetched()
+      await startGate
+      await route.fulfill({ response })
+    } finally {
+      finishStartRouteOnce()
+    }
   })
+
+  const settleStartRoute = async () => {
+    releaseStartOnce()
+    if (!startRouteStarted) finishStartRouteOnce()
+    await startRouteFinished
+    await page.unroute(isStart).catch(() => undefined)
+  }
 
   try {
     await observer.ensureConnected()
@@ -165,8 +188,7 @@ test('rebind ignores a stale event and unbind persists after the pending session
       .poll(() => groups.map(item => item.group_conversation_id), { timeout: 10_000 })
       .toEqual(expect.arrayContaining([newGroup, 'stale-e2e-group']))
 
-    releaseStartOnce()
-    await page.unroute(isStart)
+    await settleStartRoute()
     await expect(status).toContainText('New E2E Group')
     await expect(status).not.toContainText('Stale E2E Group')
 
@@ -196,8 +218,7 @@ test('rebind ignores a stale event and unbind persists after the pending session
       await fixture(history, subscriptionId, { operation: 'snapshot', channel_id: channelId })
     ).toMatchObject({ bind_group: false, group_conversation_id: null })
   } finally {
-    releaseStartOnce()
-    await page.unroute(isStart).catch(() => undefined)
+    await settleStartRoute()
     observer.dispose()
     await fixture(history, subscriptionId, { operation: 'cleanup', channel_id: channelId })
     await history.api.delete(`/api/subscriptions/${subscriptionId}`)
@@ -244,7 +265,12 @@ test('a stale edit gets a real 409 then retries without restoring the other page
     await save(first.dialog)
     expect((await stale).status()).toBe(409)
     await expect(first.dialog).toBeVisible()
-    await expect(page.getByText(/save failed|保存失败/i).first()).toBeVisible()
+    await expect(
+      page
+        .locator('[data-sonner-toast], [role="status"]')
+        .filter({ hasText: /failed to save|保存.*失败/i })
+        .first()
+    ).toBeVisible()
     expect(
       await fixture(history, subscriptionId, { operation: 'snapshot', channel_id: channelId })
     ).toMatchObject({ bind_group: false, group_conversation_id: null })
