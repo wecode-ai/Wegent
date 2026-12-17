@@ -336,7 +336,7 @@ pub(crate) async fn request_for_task(
     Ok(request)
 }
 
-fn add_board_capabilities(request: &mut ExecutionRequest, labels: &Value) -> Result<()> {
+pub(crate) fn add_board_capabilities(request: &mut ExecutionRequest, labels: &Value) -> Result<()> {
     // A delegated Team receives the work and returns its result through the Task.
     // Its native children share the shell process, so adding a primary-only
     // board credential here would also authorize the children.

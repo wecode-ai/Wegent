@@ -149,7 +149,13 @@ pub(super) async fn binding(
     .map_err(internal_error)?;
     let team = match loaded {
         Some(row) if row.id == id => Some(row),
-        _ => get(mysql, id).await?,
+        _ => mysql
+            .fetch_optional(
+                crate::project_authority::collaboration_team_statement(),
+                (id,),
+            )
+            .await
+            .map_err(internal_error)?,
     }
     .filter(|k| k.kind == "Team" && k.is_active != 0)
     .ok_or_else(revoked)?;

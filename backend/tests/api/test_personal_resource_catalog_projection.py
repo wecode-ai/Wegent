@@ -87,6 +87,25 @@ async def test_light_catalog_does_not_read_execution_dependencies(
     record_property("catalog_selects", len(statements))
 
 
+def test_market_checks_all_members_and_resolves_private_shell_aliases(
+    test_db: Session, test_user: User
+) -> None:
+    owner = test_user.id
+    leader = {"botRef": {"name": "lead", "namespace": "default"}}
+    worker = {"botRef": {"name": "worker", "namespace": "default"}}
+    test_db.add_all(
+        [
+            _kind(owner, "Shell", "custom", {"shellType": "Dify"}),
+            _kind(owner, "Bot", "lead", {"shellRef": {"name": "Chat"}}),
+            _kind(owner, "Bot", "worker", {"shellRef": {"name": "custom"}}),
+            _kind(owner, "Team", "solo", {"members": [leader]}),
+            _kind(owner, "Team", "mixed", {"members": [leader, worker]}),
+        ]
+    )
+    test_db.flush()
+    assert [row["name"] for row in list_agent_market(test_db, owner)] == ["solo"]
+
+
 def test_market_work_is_independent_of_unrelated_resources(
     test_db: Session, test_user: User, test_admin_user: User
 ) -> None:

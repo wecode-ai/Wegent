@@ -21,6 +21,7 @@ from app.services.workspaces.resource_mapping import (
     personal_environment_values,
 )
 from app.services.workspaces.storage import workspace_ids_for_resources
+from app.services.workspaces.team_support import supported_team
 from shared.telemetry.decorators import trace_async, trace_sync
 
 
@@ -135,6 +136,7 @@ def _list_owned_agents(
             db.query(Kind.id, Kind.name, Kind.json["metadata"].label("metadata"))
             .filter(
                 Kind.kind == "Team",
+                supported_team(db),
                 Kind.user_id == user_id,
                 Kind.is_active.is_(True),
             )
@@ -165,6 +167,7 @@ def _list_owned_kinds(db: Session, user_id: int, kind: str) -> list[Kind]:
         db.query(Kind)
         .filter(
             Kind.kind == kind,
+            supported_team(db) if kind == "Team" else True,
             Kind.user_id == user_id,
             Kind.is_active.is_(True),
         )

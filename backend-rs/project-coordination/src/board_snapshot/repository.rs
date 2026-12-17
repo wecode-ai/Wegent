@@ -17,6 +17,7 @@ use serde::Deserialize;
 use crate::cloud_projects::{
     AccessSession, LOOP_ITEMS_COLUMNS, project_access_point_statement, role_for_priority,
 };
+use crate::project_authority::SUPPORTED_TEAM;
 
 /// Whether a datetime equals an unset sentinel or is NULL
 /// (`loop_datetime_value_is_unset`). Both `_MYSQL_UNSET_DATETIMES` values
@@ -896,6 +897,9 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
              AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                  ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
              AND loop_items.resource_type IN ('chat_agent') \
+             AND NOT EXISTS (SELECT 1 FROM kinds \
+                 WHERE kinds.id = CAST(loop_items.metadata->>'$.wegent_team_id' AS SIGNED) \
+                 AND kinds.kind = 'Team' AND NOT ({SUPPORTED_TEAM})) \
              ORDER BY loop_items.created_at ASC",
         );
         self.mysql.fetch_all(sql, ()).await

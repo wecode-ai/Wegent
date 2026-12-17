@@ -103,6 +103,7 @@ export interface SharedIssueDetailAgent {
   name: string;
   status?: string;
   teamId?: number;
+  canUse?: boolean
 }
 
 export interface SharedIssueDetailCreateInput {
@@ -443,6 +444,7 @@ export function createSharedIssueDetailPort(
           agents.map((agent) => ({
             id: agent.id,
             runtime: agent.runtime,
+            ...((agent.canUse ?? agent.can_use) === false ? { canUse: false } : {}),
             name: String(agent.displayName || agent.display_name || agent.name),
             status: typeof agent.status === "string" ? agent.status : undefined,
             ...((agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id) ==
