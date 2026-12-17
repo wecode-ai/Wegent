@@ -32,10 +32,7 @@ struct SelectedEvidence {
 }
 
 enum TrainingSelection {
-    Ready {
-        samples: Samples,
-        evidence: SelectedEvidence,
-    },
+    Ready(Box<(Samples, SelectedEvidence)>),
     Insufficient,
     AlreadyEvaluated,
 }
@@ -631,8 +628,8 @@ impl RuntimeWorkRpcHandler {
         if !learns(&role) || !settings["lifecycle"]["status"].is_null() {
             return Ok(json!({"status":"disabled"}));
         }
-        let (samples, evidence) = match Self::select_stand_in_training(&store, &settings, &role)? {
-            TrainingSelection::Ready { samples, evidence } => (samples, evidence),
+        let selection = match Self::select_stand_in_training(&store, &settings, &role)? {
+            TrainingSelection::Ready(selection) => selection,
             TrainingSelection::Insufficient => return Ok(json!({"status":"insufficient"})),
             TrainingSelection::AlreadyEvaluated => {
                 return Ok(json!({"status":"already_evaluated"}));
@@ -643,7 +640,7 @@ impl RuntimeWorkRpcHandler {
         tokio::spawn(async move {
             let _guard = guard;
             if let Err(error) = handler
-                .evaluate_stand_in_role(None, &store, &settings, &role, (samples, evidence), model)
+                .evaluate_stand_in_role(None, &store, &settings, &role, *selection, model)
                 .await
             {
                 log_executor_event("Manual stand-in evaluation failed", &[("code", error.code)]);
@@ -766,20 +763,13 @@ impl RuntimeWorkRpcHandler {
         settings: &Value,
         role: &Value,
     ) -> Result<(), AppIpcError> {
-        if let TrainingSelection::Ready { samples, evidence } =
+        if let TrainingSelection::Ready(selection) =
             Self::select_stand_in_training(store, settings, role)?
         {
             let (user, _, _, _) = Self::training_identity(settings, role)?;
             let model = self.prepare_learning_transport(user, role).await?;
-            self.evaluate_stand_in_role(
-                Some(run),
-                store,
-                settings,
-                role,
-                (samples, evidence),
-                model,
-            )
-            .await?;
+            self.evaluate_stand_in_role(Some(run), store, settings, role, *selection, model)
+                .await?;
         }
         Ok(())
     }
@@ -817,13 +807,13 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(TrainingSelection::AlreadyEvaluated);
         }
-        Ok(TrainingSelection::Ready {
+        Ok(TrainingSelection::Ready(Box::new((
             samples,
-            evidence: SelectedEvidence {
+            SelectedEvidence {
                 cases: evidence,
                 sampling,
             },
-        })
+        ))))
     }
 
     fn training_identity<'a>(
