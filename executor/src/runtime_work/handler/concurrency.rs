@@ -266,6 +266,37 @@ impl<'a> IntoIterator for &'a QueuedTurns {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct QueuedTurnSnapshot(pub(super) Vec<(i64, SpawnTurnRequest)>);
+
+impl QueuedTurnSnapshot {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &SpawnTurnRequest> {
+        self.0.iter().map(|(_, turn)| turn)
+    }
+
+    pub(super) fn iter_with_seq(&self) -> impl Iterator<Item = (i64, &SpawnTurnRequest)> {
+        self.0.iter().map(|(seq, turn)| (*seq, turn))
+    }
+}
+
+impl From<VecDeque<SpawnTurnRequest>> for QueuedTurnSnapshot {
+    fn from(turns: VecDeque<SpawnTurnRequest>) -> Self {
+        Self(
+            turns
+                .into_iter()
+                .enumerate()
+                .map(|(idx, turn)| {
+                    (
+                        super::order_queue::OrderQueue::<SpawnTurnRequest>::INITIAL_SEQ
+                            + idx as i64,
+                        turn,
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
 impl QueuedTurns {
     fn new(turns: VecDeque<SpawnTurnRequest>) -> Self {
         let mut queue = Self::default();
@@ -297,12 +328,40 @@ impl QueuedTurns {
         self.entries.iter()
     }
 
+    pub(super) fn iter_with_seq(
+        &self,
+    ) -> super::order_queue::OrderQueueSeqIter<'_, SpawnTurnRequest> {
+        self.entries.iter_with_seq()
+    }
+
     pub(super) fn snapshot(&self) -> VecDeque<SpawnTurnRequest> {
         self.entries.iter().cloned().collect()
     }
 
+    pub(super) fn snapshot_with_seq(&self) -> QueuedTurnSnapshot {
+        QueuedTurnSnapshot(
+            self.entries
+                .iter_with_seq()
+                .map(|(seq, turn)| (seq, turn.clone()))
+                .collect(),
+        )
+    }
+
     pub(super) fn replace(&mut self, turns: VecDeque<SpawnTurnRequest>) {
         *self = Self::new(turns);
+    }
+
+    fn index_turn(&mut self, seq: i64, task_id: String, platform_command: Option<String>) {
+        let task = self.tasks.entry(task_id.clone()).or_default();
+        task.seqs.insert(seq);
+        if let Some(command_id) = platform_command {
+            self.platform_keys
+                .entry((task_id, command_id))
+                .or_default()
+                .insert(seq);
+        } else {
+            task.local_seqs.insert(seq);
+        }
     }
 
     fn unindex_turn(&mut self, seq: i64, turn: &SpawnTurnRequest) {
@@ -333,37 +392,42 @@ impl QueuedTurns {
     }
 
     pub(super) fn push_back(&mut self, turn: SpawnTurnRequest) {
+        let task_id = turn.local_task_id.clone();
+        let platform_command = turn.platform_command.clone();
         let seq = self.entries.push_back(turn);
-        let turn_ref = self.entries.get_by_seq(seq).expect("inserted queued turn");
-        let task_id = turn_ref.local_task_id.clone();
-        let platform_command = turn_ref.platform_command.clone();
-        let task = self.tasks.entry(task_id.clone()).or_default();
-        task.seqs.insert(seq);
-        if let Some(command_id) = platform_command {
-            self.platform_keys
-                .entry((task_id, command_id))
-                .or_default()
-                .insert(seq);
-        } else {
-            task.local_seqs.insert(seq);
-        }
+        self.index_turn(seq, task_id, platform_command);
     }
 
     pub(super) fn push_front(&mut self, turn: SpawnTurnRequest) {
+        let task_id = turn.local_task_id.clone();
+        let platform_command = turn.platform_command.clone();
         let seq = self.entries.push_front(turn);
-        let turn_ref = self.entries.get_by_seq(seq).expect("inserted queued turn");
-        let task_id = turn_ref.local_task_id.clone();
-        let platform_command = turn_ref.platform_command.clone();
-        let task = self.tasks.entry(task_id.clone()).or_default();
-        task.seqs.insert(seq);
-        if let Some(command_id) = platform_command {
-            self.platform_keys
-                .entry((task_id, command_id))
-                .or_default()
-                .insert(seq);
-        } else {
-            task.local_seqs.insert(seq);
-        }
+        self.index_turn(seq, task_id, platform_command);
+    }
+
+    pub(super) fn insert_with_seq(&mut self, seq: i64, turn: SpawnTurnRequest) {
+        let task_id = turn.local_task_id.clone();
+        let platform_command = turn.platform_command.clone();
+        self.entries.insert_with_seq(seq, turn);
+        self.index_turn(seq, task_id, platform_command);
+    }
+
+    pub(super) fn entries_for_task(&self, task_id: &str) -> Vec<(String, i64, SpawnTurnRequest)> {
+        let Some(task) = self.tasks.get(task_id) else {
+            return Vec::new();
+        };
+        let mut occurrences = HashMap::new();
+        task.seqs
+            .iter()
+            .filter_map(|seq| {
+                let turn = self.entries.get_by_seq(*seq)?;
+                let subtask = turn.request.subtask_id.as_str();
+                let ordinal = occurrences.entry(subtask).or_insert(0usize);
+                let key = json!([task_id, subtask, *ordinal]).to_string();
+                *ordinal += 1;
+                Some((key, *seq, turn.clone()))
+            })
+            .collect()
     }
 
     pub(super) fn remove(&mut self, position: usize) -> Option<SpawnTurnRequest> {
@@ -394,7 +458,7 @@ impl QueuedTurns {
         &mut self,
         local_task_id: &str,
         platform_keys: &[platform_turns::Key],
-    ) -> Vec<SpawnTurnRequest> {
+    ) -> Vec<(i64, SpawnTurnRequest)> {
         let mut seqs = std::collections::BTreeSet::new();
         if let Some(task) = self.tasks.get(local_task_id) {
             seqs.extend(task.seqs.iter().copied());
@@ -407,7 +471,7 @@ impl QueuedTurns {
         let mut removed = Vec::with_capacity(seqs.len());
         for seq in seqs {
             if let Some(turn) = self.remove_by_seq(seq) {
-                removed.push(turn);
+                removed.push((seq, turn));
             }
         }
         removed
@@ -903,17 +967,56 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
-        let mut turns = Vec::new();
+        let mut active_by_kind = [0usize; 3];
+        for reservation in self.active_task_ids.values() {
+            active_by_kind[reservation.kind as usize] += 1;
+        }
+        let limits = [
+            self.settings.limit(RuntimeTaskKind::Personal),
+            self.settings.limit(RuntimeTaskKind::StandIn),
+            self.settings.limit(RuntimeTaskKind::Agent),
+        ];
+        if (0..3).all(|kind| active_by_kind[kind] >= limits[kind]) {
+            return Vec::new();
+        }
+        let now = now_ms();
         let control = OnceCell::new();
-        for _ in 0..self.queued_turns.len() {
-            let turn = self
-                .queued_turns
-                .pop_front()
-                .expect("queue length captured before drain");
-            if self.has_capacity_with_control(&turn, &control) && !self.automatic_waits(&turn) {
+        let mut pending_tasks = HashSet::new();
+        let mut pending_sessions = HashSet::new();
+        let mut admitted_seqs = Vec::new();
+        for (seq, turn) in self.queued_turns.iter_with_seq() {
+            let kind = turn.task_kind() as usize;
+            if active_by_kind[kind] >= limits[kind] {
+                continue;
+            }
+            if !self.ready(turn, now, &control) || self.automatic_waits(turn) {
+                continue;
+            }
+            let bound_session = self.local_session(turn);
+            let session = bound_session.unwrap_or(&turn.local_task_id);
+            if self.active_task_ids.contains_key(&turn.local_task_id)
+                || self.active_task_ids.contains_key(session)
+                || self.occupied_sessions.contains(session)
+                || pending_tasks.contains(&turn.local_task_id)
+                || pending_tasks.contains(session)
+                || pending_sessions.contains(session)
+            {
+                continue;
+            }
+            active_by_kind[kind] += 1;
+            pending_tasks.insert(turn.local_task_id.clone());
+            if let Some(bound) = bound_session {
+                pending_sessions.insert(bound.clone());
+            }
+            admitted_seqs.push(seq);
+            if (0..3).all(|idx| active_by_kind[idx] >= limits[idx]) {
+                break;
+            }
+        }
+        let mut turns = Vec::with_capacity(admitted_seqs.len());
+        for seq in admitted_seqs {
+            if let Some(turn) = self.queued_turns.remove_by_seq(seq) {
                 turns.push(self.enqueue_forced(turn));
-            } else {
-                self.queued_turns.push_back(turn);
             }
         }
         turns

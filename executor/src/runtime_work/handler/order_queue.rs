@@ -193,6 +193,8 @@ fn remove_at_node<T>(node: Link<T>, index: usize) -> (Link<T>, Option<(i64, T)>)
     }
 }
 
+const INITIAL_SEQ: i64 = 1i64 << 40;
+
 #[derive(Clone)]
 pub(super) struct OrderQueue<T> {
     root: Option<Box<Node<T>>>,
@@ -204,13 +206,15 @@ impl<T> Default for OrderQueue<T> {
     fn default() -> Self {
         Self {
             root: None,
-            next_front: 0,
-            next_back: 0,
+            next_front: INITIAL_SEQ,
+            next_back: INITIAL_SEQ,
         }
     }
 }
 
 impl<T> OrderQueue<T> {
+    pub(super) const INITIAL_SEQ: i64 = INITIAL_SEQ;
+
     pub(super) fn len(&self) -> usize {
         size(&self.root)
     }
@@ -231,6 +235,12 @@ impl<T> OrderQueue<T> {
         let seq = self.next_front;
         self.root = Some(insert_node(self.root.take(), seq, value));
         seq
+    }
+
+    pub(super) fn insert_with_seq(&mut self, seq: i64, value: T) {
+        self.next_front = self.next_front.min(seq);
+        self.next_back = self.next_back.max(seq.saturating_add(1));
+        self.root = Some(insert_node(self.root.take(), seq, value));
     }
 
     pub(super) fn pop_front(&mut self) -> Option<(i64, T)> {

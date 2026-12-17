@@ -257,7 +257,9 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{
+    QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
+};
 
 mod assistant_history_pagination;
 mod generated_issue_title;

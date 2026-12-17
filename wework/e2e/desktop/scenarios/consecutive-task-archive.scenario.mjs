@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId } from '../modules/plugin-regression-fixture.mjs'
 import {
@@ -32,6 +34,73 @@ const taskRow = taskId => testId(`runtime-local-task-row-${taskId}`)
 function archiveButton({ deviceId, taskId }) {
   const suffix = `${deviceId}-${taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
   return testId(`archived-unarchive-button-${suffix}`)
+}
+
+const executeFile = promisify(execFile)
+
+async function setWindowsProcessSuspended(pid, suspend) {
+  const numericPid = Number(pid)
+  assert.ok(
+    Number.isInteger(numericPid) && numericPid > 0,
+    `Expected positive integer PID, received ${pid}`
+  )
+  const method = suspend ? 'NtSuspendProcess' : 'NtResumeProcess'
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class WeworkProcessSuspend {',
+    '  [DllImport("kernel32.dll", SetLastError = true)]',
+    '  public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);',
+    '  [DllImport("kernel32.dll", SetLastError = true)]',
+    '  public static extern bool CloseHandle(IntPtr handle);',
+    '  [DllImport("ntdll.dll")]',
+    '  public static extern int NtSuspendProcess(IntPtr handle);',
+    '  [DllImport("ntdll.dll")]',
+    '  public static extern int NtResumeProcess(IntPtr handle);',
+    '}',
+    '"@',
+    `$handle = [WeworkProcessSuspend]::OpenProcess(0x0800, $false, ${numericPid})`,
+    'if ($handle -eq [IntPtr]::Zero) {',
+    '  $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()',
+    `  throw "OpenProcess failed for PID ${numericPid}: $err"`,
+    '}',
+    'try {',
+    `  $status = [WeworkProcessSuspend]::${method}($handle)`,
+    '  if ($status -ne 0) {',
+    `    throw "${method} failed with NTSTATUS 0x$($status.ToString('X8'))"`,
+    '  }',
+    '} finally {',
+    '  [void][WeworkProcessSuspend]::CloseHandle($handle)',
+    '}',
+  ].join('\n')
+  const encodedCommand = Buffer.from(script, 'utf16le').toString('base64')
+  await executeFile(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodedCommand],
+    {
+      encoding: 'utf8',
+      timeout: 15_000,
+      windowsHide: true,
+    }
+  )
+}
+
+async function suspendProcess(pid) {
+  if (process.platform === 'win32') {
+    await setWindowsProcessSuspended(pid, true)
+    return
+  }
+  process.kill(pid, 'SIGSTOP')
+}
+
+async function resumeProcess(pid) {
+  if (process.platform === 'win32') {
+    await setWindowsProcessSuspended(pid, false)
+    return
+  }
+  process.kill(pid, 'SIGCONT')
 }
 
 async function currentCodexAppServerPid(resultDir) {
@@ -246,7 +315,6 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
   modelResponseTimeoutMs,
   streams
 ) {
-  if (process.platform === 'win32') return
   const gates = runtimeTransportGates(control)
   let frozenCodexPid = null
   try {
@@ -265,9 +333,9 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
     const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
     const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
 
-    // 1. Freeze the real Codex app-server process with SIGSTOP so turn/interrupt cannot
-    // acknowledge within Executor's 10s stop timeout; verify real runtime_task_stop_timeout
-    // refusal keeps the task visible in the sidebar and unarchived.
+    // 1. Freeze the real Codex app-server process (SIGSTOP on POSIX, NtSuspendProcess on Windows)
+    // so turn/interrupt cannot acknowledge within Executor's 10s stop timeout; verify real
+    // runtime_task_stop_timeout refusal keeps the task visible in the sidebar and unarchived.
     const failedArchiveId = 'capture-real-stop-timeout-archive'
     await gates.arm({
       id: failedArchiveId,
@@ -276,7 +344,7 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
       name: archiveMethod,
       where: [{ path: 'params.taskId', equals: taskId }],
     })
-    process.kill(codexPid, 'SIGSTOP')
+    await suspendProcess(codexPid)
     frozenCodexPid = codexPid
     await control.command('hover', taskRow(taskId))
     await control.command('clickWhenEnabled', archiveRowButton)
@@ -286,7 +354,7 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
       undefined,
       Math.max(uiTimeoutMs, 30_000)
     )
-    process.kill(codexPid, 'SIGCONT')
+    await resumeProcess(codexPid)
     frozenCodexPid = null
 
     assert.equal(
@@ -343,7 +411,7 @@ async function verifyRealStopTimeoutRefusalAndDesktopRetry(
   } finally {
     if (frozenCodexPid !== null) {
       try {
-        process.kill(frozenCodexPid, 'SIGCONT')
+        await resumeProcess(frozenCodexPid)
       } catch {
         // Ignore if process already exited during teardown.
       }

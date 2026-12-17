@@ -53,17 +53,30 @@ fn has_owner(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 // Queue entries may share the same subtask (including an empty subtask ID).
+#[cfg(test)]
 pub(super) fn queue_entries<'a>(
     turns: impl IntoIterator<Item = &'a SpawnTurnRequest>,
 ) -> impl Iterator<Item = (String, &'a SpawnTurnRequest)> {
+    queue_entries_with_seq(
+        turns
+            .into_iter()
+            .enumerate()
+            .map(|(pos, turn)| (pos as i64, turn)),
+    )
+    .map(|(key, _, turn)| (key, turn))
+}
+
+pub(super) fn queue_entries_with_seq<'a>(
+    turns: impl IntoIterator<Item = (i64, &'a SpawnTurnRequest)>,
+) -> impl Iterator<Item = (String, i64, &'a SpawnTurnRequest)> {
     let mut occurrences = HashMap::new();
-    turns.into_iter().map(move |turn| {
+    turns.into_iter().map(move |(seq, turn)| {
         let task = turn.local_task_id.as_str();
         let subtask = turn.request.subtask_id.as_str();
         let ordinal = occurrences.entry((task, subtask)).or_insert(0usize);
         let key = json!([task, subtask, *ordinal]).to_string();
         *ordinal += 1;
-        (key, turn)
+        (key, seq, turn)
     })
 }
 

@@ -4372,13 +4372,17 @@ impl RuntimeWorkRpcHandler {
                 .reordered_queue(&local_task_id, target_position as usize)
                 .map_err(|error| AppIpcError::new("runtime_queue_failed", error))?;
             let previous = scheduler.clone();
-            scheduler.queued_turns.replace(reordered.clone());
+            scheduler.queued_turns.replace(reordered);
             let ordered_task_ids = scheduler
                 .queued_turns
                 .iter()
                 .map(|turn| turn.local_task_id.clone())
                 .collect::<Vec<_>>();
-            (previous, ordered_task_ids, reordered)
+            (
+                previous,
+                ordered_task_ids,
+                scheduler.queued_turns.snapshot_with_seq(),
+            )
         };
         if let Err(error) = self
             .persist_turn_queue(reordered, Some(&previous), &[])

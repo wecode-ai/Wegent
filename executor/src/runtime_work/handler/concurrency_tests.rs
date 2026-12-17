@@ -358,3 +358,58 @@ fn existing_tasks_with_only_a_stored_execution_origin_keep_their_owner() {
         assert_eq!(next.task_kind(), expected);
     }
 }
+
+#[test]
+fn take_available_at_capacity_preserves_queue_sequences_without_churn() {
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 1,
+            max_concurrent_stand_in_tasks: 1,
+            max_concurrent_agent_tasks: 1,
+        },
+        VecDeque::new(),
+    );
+    assert!(scheduler.enqueue(turn("p-active", Value::Null)).is_some());
+    assert!(scheduler
+        .enqueue(turn(
+            "s-active",
+            json!({"type":"connection_work","initiatedBy":"stand_in","userId":1}),
+        ))
+        .is_some());
+    assert!(scheduler
+        .enqueue(turn("a-active", json!({"type":"project_automation"})))
+        .is_some());
+    for id in ["p-q1", "p-q2", "p-q3"] {
+        assert!(scheduler.enqueue(turn(id, Value::Null)).is_none());
+    }
+
+    let before: Vec<(i64, String)> = scheduler
+        .queued_turns
+        .iter_with_seq()
+        .map(|(seq, item)| (seq, item.local_task_id.clone()))
+        .collect();
+    assert!(scheduler.take_available().is_empty());
+    let after_full: Vec<(i64, String)> = scheduler
+        .queued_turns
+        .iter_with_seq()
+        .map(|(seq, item)| (seq, item.local_task_id.clone()))
+        .collect();
+    assert_eq!(
+        after_full, before,
+        "full-capacity take_available must not pop/reinsert or mutate queued sequences"
+    );
+
+    let admitted = scheduler.finish("p-active");
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].local_task_id, "p-q1");
+    let after_admit: Vec<(i64, String)> = scheduler
+        .queued_turns
+        .iter_with_seq()
+        .map(|(seq, item)| (seq, item.local_task_id.clone()))
+        .collect();
+    assert_eq!(
+        after_admit,
+        before[1..].to_vec(),
+        "admitting the front turn must preserve remaining queued sequences"
+    );
+}

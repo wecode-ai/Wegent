@@ -402,7 +402,7 @@ impl RuntimeWorkRpcHandler {
             scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
-            (previous, ready, scheduler.queued_turns.snapshot())
+            (previous, ready, scheduler.queued_turns.snapshot_with_seq())
         };
         if let Err(error) = self
             .persist_turn_queue(queued, Some(&previous), &ready)

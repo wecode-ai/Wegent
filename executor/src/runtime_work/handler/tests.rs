@@ -867,6 +867,126 @@ async fn force_start_returns_not_queued_when_fenced_by_archive() {
     assert_eq!(response["accepted"], false);
     assert_ne!(response["started"], true);
     assert!(!handler.is_active_local_task("task-force"));
+    drop(_fence);
+
+    // Even after a turn is already dequeued and passes the initial launch check,
+    // if archival revokes its reservation before prepare_authorized_launch registers
+    // it, launch_reserved_turn must return Ok(false) rather than reporting started.
+    let reserved = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .force_start("task-force")
+        .expect("queued task should dequeue for forced launch");
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .release_session_and_bound("task-force");
+    let started = handler
+        .launch_reserved_turn(reserved)
+        .await
+        .expect("revoked launch should settle cleanly");
+    assert!(
+        !started,
+        "launch_reserved_turn must return false when registration is intercepted"
+    );
+    assert!(!handler.is_active_local_task("task-force"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn remove_all_queued_turns_front_removal_preserves_remaining_sqlite_positions() {
+    let root = temp_runtime_work_index_path("remove-all-queued-stable-positions")
+        .with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
+    handler.turn_queue_path = queue_path.clone().into();
+    {
+        let mut scheduler = handler.turn_scheduler.lock().unwrap();
+        scheduler.settings.max_concurrent_tasks = 1;
+        scheduler.enqueue_forced(SpawnTurnRequest::new(
+            "blocker".to_owned(),
+            "claude_code".to_owned(),
+            ExecutionRequest {
+                task_id: "blocker".to_owned(),
+                subtask_id: "sub-blocker".to_owned(),
+                ..Default::default()
+            },
+        ));
+    }
+    for id in ["t1", "t2", "t3", "t4", "t5"] {
+        let mut link = RuntimeTaskLink::new_pending(
+            id.to_owned(),
+            "/tmp/project".to_owned(),
+            format!("Task {id}"),
+        );
+        link.runtime = "claude_code".to_owned();
+        handler.upsert_local_task(link);
+    }
+    for id in ["t1", "t2", "t3", "t4"] {
+        handler
+            .queue_turn(SpawnTurnRequest::new(
+                id.to_owned(),
+                "claude_code".to_owned(),
+                ExecutionRequest {
+                    task_id: id.to_owned(),
+                    subtask_id: format!("sub-{id}"),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap();
+    }
+
+    let read_positions = |path: &Path| -> Vec<i64> {
+        let db = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = db
+            .prepare("SELECT position FROM records WHERE kind = 1 ORDER BY position")
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect()
+    };
+
+    let before_positions = read_positions(&queue_path);
+    assert_eq!(before_positions.len(), 4);
+
+    assert!(handler.remove_all_queued_turns("t1").await.unwrap());
+    let after_positions = read_positions(&queue_path);
+    assert_eq!(
+        after_positions,
+        before_positions[1..].to_vec(),
+        "removing the front task must not rewrite remaining rows' SQLite positions"
+    );
+
+    // A subsequent enqueue must receive a strictly larger position without colliding.
+    handler
+        .queue_turn(SpawnTurnRequest::new(
+            "t5".to_owned(),
+            "claude_code".to_owned(),
+            ExecutionRequest {
+                task_id: "t5".to_owned(),
+                subtask_id: "sub-t5".to_owned(),
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    let final_positions = read_positions(&queue_path);
+    assert_eq!(final_positions.len(), 4);
+    assert_eq!(&final_positions[..3], &after_positions[..]);
+    assert!(final_positions[3] > after_positions[2]);
+
+    let restored = turn_queue_store::read(&queue_path).unwrap();
+    let restored_ids: Vec<&str> = restored
+        .queued_turns
+        .iter()
+        .map(|turn| turn.local_task_id.as_str())
+        .collect();
+    assert_eq!(restored_ids, vec!["t2", "t3", "t4", "t5"]);
     let _ = fs::remove_dir_all(root);
 }
 
