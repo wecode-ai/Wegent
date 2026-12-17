@@ -79,7 +79,7 @@ function restoredIssueControl({
         assert.equal(issueVisible, false)
       } else if (
         action === 'waitFor' &&
-        selector === `${issue} header span[title="PRJ261E6109-1"]`
+        selector === `${issue} header span[data-tooltip-label="PRJ261E6109-1"]`
       ) {
         assert.equal(options.visible, true)
         assert.ok(
