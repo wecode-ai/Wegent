@@ -32,8 +32,10 @@ const CHUNK_COUNT = 48
 const CHUNK_INTERVAL_MS = 30
 
 // A rendered measurement, for example "48 tok/s · 缓存 0%". The compact
-// summary and the popover use the same plain format; only a number is required.
-const MEASURED_SPEED = /\d+(?:\.\d+)? tok\/s/
+// summary and the popover use the same plain format. The fixture streams 48
+// chunks at 30ms, so a real sample is always positive: the pattern rejects
+// the "0 tok/s" idle state and requires a non-zero numeric speed.
+const MEASURED_SPEED = /(?:[1-9]\d*|0?\.\d*[1-9]) tok\/s/
 // The fixture reports 4,096 input tokens with no cached tokens, so the cache
 // rate must be exactly 0%. The label precedes the value in Chinese and
 // follows it in the English compact summary.

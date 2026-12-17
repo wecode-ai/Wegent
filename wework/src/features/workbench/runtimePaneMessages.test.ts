@@ -2090,6 +2090,86 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onContextUsageUpdated).toHaveBeenCalledTimes(1)
   })
 
+  test('late completed blocks from a settled turn do not clear the active speed window', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantGenerationStarted = vi.fn()
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantGenerationStarted,
+      onAssistantOutputDelta,
+    })
+
+    // Turn one settles.
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      status: 'streaming',
+      toolInputDelta: 'ls',
+    })
+    handlers.onChatDone?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      result: {},
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
+
+    // A second turn starts streaming its own output.
+    handlers.onChatStart?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-2',
+      deviceId: 'device-1',
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-2',
+      deviceId: 'device-1',
+      block: { id: 'text-2', type: 'text', content: 'second turn', status: 'streaming' },
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+
+    // A late completed tool block from the settled turn one arrives. It must
+    // not clear the generation key: the next delta of turn two keeps its
+    // speed window instead of firing a spurious generation restart.
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'tool-late', type: 'tool', status: 'done' },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-late',
+      status: 'done',
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-2',
+      deviceId: 'device-1',
+      blockId: 'text-2',
+      contentDelta: 'still the same call',
+    })
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+    expect(onAssistantOutputDelta).toHaveBeenLastCalledWith('turn-2', {
+      text: 'still the same call',
+      reasoning: '',
+      contentMode: 'delta',
+    })
+  })
+
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

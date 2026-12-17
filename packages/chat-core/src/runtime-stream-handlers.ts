@@ -866,12 +866,15 @@ export function createRuntimeTaskStreamHandlers(
         rawBlock.type === "file_changes" ||
         (rawBlock.type === "tool" &&
           (rawBlock.status === "done" || rawBlock.status === "error"));
-      if (completesModelCall) generationKey = "";
+      const settled = settledAssistantTurnIds.has(identity.subtaskId);
+      // A late completed block from an already settled turn must not clear
+      // the generation key: that would make the next delta of the currently
+      // streaming turn fire a spurious speed-window reset.
+      if (completesModelCall && !settled) generationKey = "";
       if (!block) return;
       // A settled turn must not be reopened by a block that arrives late, but
       // background terminals keep streaming blocks after the assistant turn
       // completes, so those updates still have to reach the message layer.
-      const settled = settledAssistantTurnIds.has(identity.subtaskId);
       if (!settled) startAssistantTurn(identity.subtaskId);
       if (
         !settled &&
@@ -932,6 +935,7 @@ export function createRuntimeTaskStreamHandlers(
       if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
         rememberBlockKind(payload.blockId, "tool");
       if (
+        !settled &&
         blockKinds.get(payload.blockId) === "tool" &&
         (payload.status === "done" || payload.status === "error")
       )
