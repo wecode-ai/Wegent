@@ -140,6 +140,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 换模型 / 调推理等级             | 任务输入区 → 模型选择器                                                                    | 没有可用模型时去设置添加，见[模型设置](./user-guide/model-settings.md)                                                                                                                                                                                          |
 | 开关持续模式 | 先在 **设置 → 个人 → 通用 → AI 辅助** 中打开 **持续模式**（默认关闭）。再到任务输入区 → 模型选择器 → 点击推理滑杆右侧的 **∞**，或向右拉过最高档，等 **∞** 填满后松手。再次点击 **∞** 恢复原档位，或向左拖动选择档位 | 有可用模型时，打开总开关后也可选 `/persistent` 或 `/goal`。**＋ → 目标** 仍独立，见[输入区逐项操作](./tasks.md#task-controls) |
 | 选择会话执行工具 | 桌面端新建任务 → 输入框 → 选择执行工具或当前工具名称 | 默认显示，任务创建后隐藏。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
+| 引导配置执行工具 | 桌面端新建本机任务 → 输入框 → 当前工具名称或选择执行工具 | 未连接 Antigravity、OpenCode 或未检测到 Claude Code 时显示对应入口。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
 | 多模型分屏                       | 桌面端 → 新任务 → 模型选择器 → 多选模型                                                      | 新建普通 Codex 任务且有其他可用模型时显示。发送后，各任务窗口的标题栏显示对应模型。见[多模型分屏](./user-guide/model-settings.md#parallel-models)。 |
 | 添加附件、选择 Skill / 插件     | 任务输入区 → + 或能力选择入口                                                              | 见[与 AI 协作](./tasks.md)和[插件与 Skills](./plugins-and-skills.md)                                                                                                                                                                                            |
 | 预览和编辑图片 | 桌面任务输入区或对话 → 图片缩略图 | 见[图片预览](./tasks.md#image-preview)。 |
@@ -280,7 +281,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 浏览器       | 下载目录、浏览器数据与缓存                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
-| 编码 → 编码工具     | 选择[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)；实验性功能                                          | `/settings/harnesses`                   |
+| 编码 → 编码工具     | 选择[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)                                          | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |
 | 编码 → 工作树       | Worktree 位置、保留与清理；开发者模式的 Git 插件入口                                  | `/settings/worktrees`                   |

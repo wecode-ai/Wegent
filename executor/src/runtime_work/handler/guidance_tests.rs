@@ -212,7 +212,21 @@ fn obsolete_start_receipt_cannot_bind_a_replacement_request() {
     let obsolete = start_test_execution(&handler, "task-1");
     let current = start_test_execution(&handler, "task-1");
     let before = handler.local_task_link("task-1").unwrap().execution_state;
-    handler.bind_native_turn_start("task-1", &request, obsolete, "thread-1", "old-turn");
+    // A stale callback must reject its generation without waiting for the task index.
+    let (done, rejected) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let result = handler.store.read_loaded_task("task-1", |_| {
+            scope.spawn(|| {
+                handler
+                    .bind_native_turn_start("task-1", &request, obsolete, "thread-1", "old-turn");
+                done.send(()).unwrap();
+            });
+            rejected.recv_timeout(std::time::Duration::from_secs(2))
+        });
+        result
+            .unwrap()
+            .expect("stale turn start waited for the task index");
+    });
     assert_eq!(
         handler.local_task_link("task-1").unwrap().execution_state,
         before

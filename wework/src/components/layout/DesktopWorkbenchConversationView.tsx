@@ -317,6 +317,8 @@ function DesktopWorkbenchConversationSurface({
     <WorkbenchHarnessSelector
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
+      setup={model.toolSetup}
+      onError={paneSession.setError}
       selectedToolId={selectedToolId}
       nativeFallbackRuntimes={nativeFallbackRuntimes}
       onConversationToolChange={chooseConversationTool}

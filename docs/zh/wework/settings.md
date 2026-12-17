@@ -12,7 +12,7 @@ sidebar_position: 9
 - **外观**：主题和工作台背景。背景图片及显示参数保存在当前设备。
 - **模型**：本机 Codex 登录、本地兼容模型，以及由 Wegent 云端配置并同步到 Wework 的模型。
 - **代理**：分别配置本机和云端设备的模型访问代理。
-- **编码 → 编码工具**：检测并配置可从桌面工作台直接启动的 OpenCode、Claude Code 和 Kimi Code（实验性功能）。
+- **编码 → 编码工具**：检测并配置可从桌面工作台直接启动的 OpenCode、Claude Code 和 Kimi Code。
 - **上下文**：管理任务上下文偏好、Codex 个性和默认助理监督原则。
 - **快捷短语**：保存经常使用的任务说明。
 - **键盘快捷键**：查看、修改或清除本机快捷键。
@@ -319,7 +319,7 @@ Wework 不会改用其他目录启动会话，而会明确提示原工作区不�
 上游为 Anthropic Messages 时保留原始请求和响应字段。关闭或退出运行工具会注销对应路由，异常
 遗留路由会在空闲超时后回收。
 
-运行工具属于实验性功能；Codex 本身不显示实验性标记。OpenCode、Claude Code 和 Kimi Code
+OpenCode、Claude Code 和 Kimi Code
 会加载当前 Wework 插件提供的 Agent Plugins 标准 Skill 与 MCP Server，并自动连接
 `wework_browser` MCP Server，以便通过受控工具操作 Wework 内置浏览器。插件的数据目录按插件
 隔离并在会话恢复时复用；运行工具不会获得 Codex 专属的侧边对话流程。
