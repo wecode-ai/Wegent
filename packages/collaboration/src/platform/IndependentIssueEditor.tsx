@@ -187,8 +187,7 @@ export function IndependentIssueEditor({
   const { projects, byId } = useMemo(() => {
     const projects = (projectPage?.items ?? []).filter(
       project =>
-        canDelegateIssueInProject(project) &&
-        (!sharing || project.project_store === 'backend')
+        canDelegateIssueInProject(project) && (!sharing || project.project_store === 'backend')
     )
     return {
       projects,
@@ -405,10 +404,29 @@ export function IndependentIssueEditor({
       )}
     </div>
   )
+  const [selectedAgent, selectAgent] = useState<number>()
+  const issueAgents = useMemo(() => people.filter(person => person.kind === 'agent'), [people])
+  const savedAgents = useMemo(
+    () =>
+      new Set(
+        issue?.metadata.resource_participants?.filter(r => r.kind === 'agent').map(r => r.id)
+      ),
+    [issue?.metadata.resource_participants]
+  )
+  const currentAgent =
+    issueAgents.find(agent => agent.id === selectedAgent) ??
+    issueAgents.find(agent => agent.id === draft.assignee_resource?.id) ??
+    issueAgents[0]
+  const [settingsActivated, setSettingsActivated] = useState(false)
   const executionSettings = (
     <>
       {renderExecutionSettings && (!delegation || !draft.assignee_resource) && (
-        <CollapsibleRoot className="group min-w-0 border-t border-border pt-2">
+        <CollapsibleRoot
+          className="group min-w-0 border-t border-border pt-2"
+          onOpenChange={open => {
+            if (open) setSettingsActivated(true)
+          }}
+        >
           <CollapsibleTrigger
             data-testid="independent-issue-execution-settings"
             className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-md text-sm text-text-secondary hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring md:min-h-8 [&::-webkit-details-marker]:hidden"
@@ -417,21 +435,62 @@ export function IndependentIssueEditor({
           </CollapsibleTrigger>
           <CollapsiblePanel>
             <div className="grid min-w-0 gap-2 pt-2">
-              <span className="text-sm text-text-secondary">
-                {t(
-                  projectId
-                    ? 'issue_creation.project_device_settings'
-                    : 'workbench.runner_personal_default'
-                )}
-              </span>
-              {renderExecutionSettings(projectId, busy)}
-              <p className="text-xs text-text-secondary">
-                {t(
-                  projectId
-                    ? 'issue_creation.project_device_settings_hint'
-                    : 'issue_creation.personal_runner_hint'
-                )}
-              </p>
+              {!projectId && currentAgent ? (
+                <>
+                  <SelectRoot
+                    value={String(currentAgent.id)}
+                    onValueChange={value => {
+                      if (value) selectAgent(Number(value))
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label={t('issue_creation.process_with')}
+                      data-testid="issue-binding-agent"
+                    />
+                    <SelectContent>
+                      {issueAgents.map(agent => (
+                        <SelectItem
+                          data-testid={'issue-binding-agent-' + agent.id}
+                          value={String(agent.id)}
+                          key={agent.id}
+                        >
+                          {agent.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </SelectRoot>
+                  {settingsActivated &&
+                    renderExecutionSettings(
+                      '',
+                      busy,
+                      {
+                        ...currentAgent,
+                        kind: 'agent',
+                        team_id: currentAgent.id,
+                      },
+                      undefined,
+                      savedAgents.has(currentAgent.id) ? issue?.id : undefined
+                    )}
+                </>
+              ) : (
+                <>
+                  <span className="text-sm text-text-secondary">
+                    {t(
+                      projectId
+                        ? 'issue_creation.project_device_settings'
+                        : 'workbench.runner_personal_default'
+                    )}
+                  </span>
+                  {renderExecutionSettings(projectId, busy)}
+                  <p className="text-xs text-text-secondary">
+                    {t(
+                      projectId
+                        ? 'issue_creation.project_device_settings_hint'
+                        : 'issue_creation.personal_runner_hint'
+                    )}
+                  </p>
+                </>
+              )}
             </div>
           </CollapsiblePanel>
         </CollapsibleRoot>

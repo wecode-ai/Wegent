@@ -647,11 +647,6 @@ fn slow_project_git_discovery_does_not_block_ipc_health() {
     let git = root.path().join("git");
     std::fs::write(&git, "#!/bin/sh\ndir=$(/usr/bin/dirname \"$0\")\n: > \"$dir/entered\"\nwhile [ ! -e \"$dir/release\" ]; do /bin/sleep 0.01; done\nexit 1\n").unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(
-        root.path().join(".codex-global-state.json"),
-        json!({"electron-saved-workspace-roots":[root.path()]}).to_string(),
-    )
-    .unwrap();
     for key in ["PATH", "CODEX_HOME", "WEGENT_EXECUTOR_HOME"] {
         std::env::set_var(key, root.path());
     }
@@ -671,7 +666,11 @@ fn slow_project_git_discovery_does_not_block_ipc_health() {
             .unwrap()
             .block_on(async {
                 let (mut reader, mut writer) = connect(AppIpcServer::new()).await;
-                write_frame(&mut writer, request("projects", "projects.list")).await;
+                let mut import = request("projects", "projects.import_code_project");
+                import["params"] = json!({
+                    "project_key": "slow-git", "name": "Slow Git", "roots": [root.path()]
+                });
+                write_frame(&mut writer, import).await;
                 tokio::time::timeout(Duration::from_secs(2), async {
                     while !root.path().join("entered").exists() {
                         tokio::time::sleep(Duration::from_millis(5)).await;

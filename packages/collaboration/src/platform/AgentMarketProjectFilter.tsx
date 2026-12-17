@@ -10,11 +10,13 @@ import { platformMessages } from './platformMessages'
 
 export function AgentMarketProjectFilter({
   projects,
+  cloudOnly = false,
   locale,
   value,
   onChange,
 }: {
   projects: CollaborationProject[]
+  cloudOnly?: boolean
   locale: CollaborationLocale
   value: string
   onChange(id: string): void
@@ -29,7 +31,11 @@ export function AgentMarketProjectFilter({
         testId: 'agent-market-project-all',
       },
       ...projects
-        .filter(project => canAccessCollaborationProjectView(project, 'manage'))
+        .filter(
+          project =>
+            (!cloudOnly || project.project_store !== 'local') &&
+            canAccessCollaborationProjectView(project, 'manage')
+        )
         .map(project => ({
           group: messages.projects,
           value: project.id,
@@ -41,7 +47,7 @@ export function AgentMarketProjectFilter({
           testId: 'agent-market-project-' + project.id,
         })),
     ],
-    [projects, messages]
+    [projects, messages, cloudOnly]
   )
   if (options.length < 2) return null
   return (

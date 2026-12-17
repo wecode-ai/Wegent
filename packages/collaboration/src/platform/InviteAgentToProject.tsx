@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementReview } from './AgreementTerms'
 import { useMemo, useRef, useState } from 'react'
 import { AgentInvitationPage } from '../project-agent-config/AgentInvitationPage'
 import { InvitationPicker, projectInvitationHint } from '../project-agent-config/ProjectAgentPicker'
-import { canInviteAgent } from '../project-agent-config/agentInvitation'
+import { canRequestAgreement, canInviteAgent } from '../project-agent-config/agentInvitation'
 import { requestFailureMessage } from '../controls/requestFailure'
 import { createCollaborationTranslator, type CollaborationLocale } from '../i18n'
 import { canAccessCollaborationProjectView } from '../permissions'
@@ -52,6 +53,8 @@ export function InviteAgentToProject({
 }) {
   const t = labels[locale]
   const local = agent.location === 'local'
+  const [review, setReview] = useState(false)
+  const agreements = api.resources?.agentAccess?.agreements
   const [projectId, setProjectId] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -61,7 +64,11 @@ export function InviteAgentToProject({
     const eligible = projects.filter(
       project =>
         canAccessCollaborationProjectView(project, 'manage') &&
-        canInviteAgent(agent, project, granted.has(project.workspace_id ?? ''), currentUserId)
+        (canInviteAgent(agent, project, granted.has(project.workspace_id ?? ''), currentUserId) ||
+          (!!agreements &&
+            project.project_store !== 'local' &&
+            !!project.workspace_id &&
+            canRequestAgreement(agent)))
     )
     return {
       projects: new Map(eligible.map(project => [project.id, project])),
@@ -73,8 +80,9 @@ export function InviteAgentToProject({
           .join(' · '),
       })),
     }
-  }, [agent, projects, currentUserId])
+  }, [agent, projects, currentUserId, agreements])
   const project = choices.projects.get(projectId)
+  const request = !!agreements && canRequestAgreement(agent)
   const invite = async (after = onInvited) => {
     if (!project || lock.current) return
     lock.current = true
@@ -105,38 +113,54 @@ export function InviteAgentToProject({
       busy={pending}
       onClose={onClose}
     >
-      <InvitationPicker
-        pickProject
-        choices={choices.options}
-        selectedId={projectId}
-        loading={projectsStatus === 'loading' && !choices.options.length}
-        loadError={
-          projectsStatus === 'error'
-            ? personalIssueMessages[locale].issue_creation.projects_load_failed
-            : null
-        }
-        error={error}
-        busy={pending}
-        translate={translate}
-        hint={local ? undefined : projectInvitationHint(translate)}
-        configure={
-          onConfigure &&
-          !local &&
-          !agent.shared &&
-          agent.owner_type === 'user' &&
-          currentUserId != null &&
-          agent.owner_id === String(currentUserId)
-            ? { label: t.configure, onSelect: () => void invite(onConfigure) }
-            : undefined
-        }
-        onRetry={onRetry}
-        onSelect={value => {
-          setError('')
-          setProjectId(value)
-        }}
-        onAdd={() => void invite()}
-        onClose={onClose}
-      />
+      {review && project && request && agent.team_id && agreements ? (
+        <AgreementReview
+          api={agreements}
+          team={agent.team_id}
+          project={project.id}
+          projectName={project.name}
+          agentName={agent.name}
+          zh={locale === 'zh-CN'}
+          onBack={() => setReview(false)}
+          onDone={joined => (joined ? onInvited(project) : onClose())}
+        />
+      ) : (
+        <InvitationPicker
+          reviewLabel={
+            request ? (locale === 'zh-CN' ? '核对邀请' : 'Review invitation') : undefined
+          }
+          pickProject
+          choices={choices.options}
+          selectedId={projectId}
+          loading={projectsStatus === 'loading' && !choices.options.length}
+          loadError={
+            projectsStatus === 'error'
+              ? personalIssueMessages[locale].issue_creation.projects_load_failed
+              : null
+          }
+          error={error}
+          busy={pending}
+          translate={translate}
+          hint={local ? undefined : projectInvitationHint(translate)}
+          configure={
+            onConfigure &&
+            !local &&
+            !agent.shared &&
+            agent.owner_type === 'user' &&
+            currentUserId != null &&
+            agent.owner_id === String(currentUserId)
+              ? { label: t.configure, onSelect: () => void invite(onConfigure) }
+              : undefined
+          }
+          onRetry={onRetry}
+          onSelect={value => {
+            setError('')
+            setProjectId(value)
+          }}
+          onAdd={() => (request ? setReview(true) : void invite())}
+          onClose={onClose}
+        />
+      )}
     </AgentInvitationPage>
   )
 }

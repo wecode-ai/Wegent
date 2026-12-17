@@ -188,6 +188,15 @@ class APIClient {
     }
   }
 
+  /** Preserve serialized request bodies supplied by shared browser transports. */
+  requestJson<T>(endpoint: string, init: RequestInit = {}): Promise<T> {
+    return this.request<T>(endpoint, init, {
+      cache: init.cache,
+      signal: init.signal ?? undefined,
+      redirectOnUnauthorized: false,
+    })
+  }
+
   async get<T>(endpoint: string, requestOptions?: RequestOptions): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET' }, requestOptions)
   }

@@ -22,9 +22,9 @@
     },
     {
       "name": "smart-app-builder",
-      "description": "Builds, tests, packages, and installs DeepSeek Harness Smart apps for Wework.",
+      "description": "Build and verify desktop DSH Smart apps and cross-client project workbenches.",
       "source": "./plugins/smart-app-builder",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "category": "Built-in Plugins"
     },
     {

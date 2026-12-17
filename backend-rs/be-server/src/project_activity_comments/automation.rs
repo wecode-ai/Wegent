@@ -122,6 +122,15 @@ pub(super) struct AuthorizedScope {
     pub(super) external: bool,
 }
 
+fn is_external(project: &members::ProjectEntityRow) -> bool {
+    project
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.0.value.as_ref())
+        .and_then(|metadata| metadata.task_provider.as_deref())
+        .is_some_and(|provider| matches!(provider, "github" | "gitlab"))
+}
+
 pub(super) async fn authorize_scope_on<T: MysqlTransaction>(
     transaction: &mut T,
     scope: &CommentScope<'_>,
@@ -136,13 +145,15 @@ pub(super) async fn authorize_scope_on<T: MysqlTransaction>(
         else {
             return Ok(Err(issue_not_found()));
         };
-        // The invitation query verifies the active local Project and workspace
-        // and grants access only to this Issue.
+        // The invitation query verifies the active project and workspace.
         return if permits_read_on(&mut &mut *transaction, scope.item_id, user_id).await? {
+            let project =
+                members::project_entity_on(&mut &mut *transaction, scope.project_number).await?;
+            let external = project.as_ref().is_some_and(is_external);
             Ok(Ok(AuthorizedScope {
                 item: Some(item),
-                project: None,
-                external: false,
+                project,
+                external,
             }))
         } else {
             Ok(Err(cloud_project_not_found()))
@@ -165,13 +176,7 @@ pub(super) async fn authorize_scope_on<T: MysqlTransaction>(
     {
         return Ok(Err(insufficient_permission()));
     }
-    if project
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.0.value.as_ref())
-        .and_then(|metadata| metadata.task_provider.as_deref())
-        .is_some_and(|provider| matches!(provider, "github" | "gitlab"))
-    {
+    if is_external(&project) {
         if let Err(error) = super::read::visible_external(
             &mut &mut *transaction,
             provider.0,
@@ -185,12 +190,14 @@ pub(super) async fn authorize_scope_on<T: MysqlTransaction>(
         {
             return Ok(Err(error));
         }
+        let item = lock_scope_task(transaction, scope.item_id, scope.project_id).await?;
         if !role_for_priority(point.priority)
             .is_some_and(|role| members::has_permission(role, "Developer"))
+            && (item.is_none()
+                || !permits_read_on(&mut &mut *transaction, scope.item_id, user_id).await?)
         {
             return Ok(Err(insufficient_permission()));
         }
-        let item = lock_scope_task(transaction, scope.item_id, scope.project_id).await?;
         return Ok(Ok(AuthorizedScope {
             item,
             project: Some(project),

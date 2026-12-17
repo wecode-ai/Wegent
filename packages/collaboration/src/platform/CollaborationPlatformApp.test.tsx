@@ -676,9 +676,7 @@ async function click(element: Element) {
 async function chooseBlankProjectCreation(triggerTestId = 'collaboration-first-project-create') {
   const trigger = byTestId(triggerTestId)
   await click(trigger)
-  if (trigger.getAttribute('aria-haspopup') === 'menu') {
-    await click(portalByTestId(`${triggerTestId}-blank`))
-  }
+  expect(trigger.getAttribute('aria-haspopup')).toBeNull()
 }
 
 async function createPersonalProject() {
@@ -766,7 +764,6 @@ function PlatformHarness({
   notify,
   manageResource,
   renderDeviceCreator,
-  renderProjectImporter,
   projectAgentConfiguration,
   renderProject,
   renderIssueComposer,
@@ -803,7 +800,6 @@ function PlatformHarness({
   notify?: CollaborationPlatformHostAdapter['notify']
   manageResource?: CollaborationPlatformHostAdapter['manageResource']
   renderDeviceCreator?: CollaborationPlatformHostAdapter['renderDeviceCreator']
-  renderProjectImporter?: CollaborationPlatformHostAdapter['renderProjectImporter']
   projectAgentConfiguration?: CollaborationPlatformHostAdapter['projectAgentConfiguration']
   renderProject?(context: CollaborationProjectRendererContext): ReactNode
   workspaceOwnerOptions?: CollaborationPlatformHostAdapter['workspaceOwnerOptions']
@@ -831,7 +827,6 @@ function PlatformHarness({
     navigate: setLocation,
     manageResource,
     renderDeviceCreator,
-    renderProjectImporter,
     projectAgentConfiguration,
     notify,
     workspaceOwnerOptions,
@@ -1325,6 +1320,28 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
   )
 
+  it('requests login for cloud creation when only the local personal group is loaded', async () => {
+    const { api } = createApi({ initialWorkspaces: [localWorkspace], initialProjects: [] })
+    const requestLogin = vi.fn()
+    await render(
+      <PlatformHarness
+        api={api}
+        cloudAccess={{ authenticated: false, requestLogin }}
+        capabilities={{
+          automation: false,
+          dingtalkAitable: false,
+          projectNavigation: 'projects',
+          projectLocation: 'cloud',
+          workspaceLocations: ['local', 'cloud'],
+        }}
+      />
+    )
+    await createPersonalProject()
+    expect(requestLogin).toHaveBeenCalledOnce()
+    expect(document.querySelector('[data-testid="collaboration-project-create-dialog"]')).toBeNull()
+    expect(api.projects.create).not.toHaveBeenCalled()
+  })
+
   it('creates an offline project in the existing local storage scope', async () => {
     const { api } = createApi({
       initialWorkspaces: [localWorkspace],
@@ -1363,33 +1380,6 @@ describe('CollaborationPlatformApp real component flow', () => {
       })
     )
     expect(api.workspaces!.create).not.toHaveBeenCalled()
-  })
-
-  it('keeps folder import available from the project creation action', async () => {
-    const { api } = createApi({
-      initialWorkspaces: [localWorkspace],
-      initialProjects: [],
-    })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-        renderProjectImporter={({ workspace, mode }) => (
-          <div data-testid="flat-local-importer">
-            {workspace.id}:{mode}
-          </div>
-        )}
-      />
-    )
-    await click(byTestId('collaboration-first-project-create'))
-    await click(portalByTestId('collaboration-first-project-create-folder'))
-    expect(byTestId('flat-local-importer').textContent).toBe(`${localWorkspace.id}:folder`)
-    expect(api.projects.create).not.toHaveBeenCalled()
-    expect(byTestId('collaboration-project-tree').textContent).not.toContain('本地空间')
   })
 
   it('selects the existing personal default once without exposing an unassigned option', async () => {
@@ -1731,8 +1721,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     await click(byTestId('save-cloud-agent'))
     expect(byTestId(`collaboration-agents-row-${cloud.id}`)).toBeTruthy()
-    await click(byTestId(`collaboration-agents-profile-${local.id}`))
-    await click(byTestId(`collaboration-agent-profile-manage-${local.id}`))
+    expect(container.querySelector(`[data-testid="collaboration-agents-row-${local.id}"]`)).toBeNull()
+    await click(byTestId('collaboration-agents-scope-mine'))
+    await click(byTestId(`collaboration-agents-manage-${local.id}`))
     expect(byTestId('agent-studio-local-access')).toBeTruthy()
   })
   it.each(['teams', 'devices'] as const)('requires cloud login before creating %s', async kind => {
@@ -3937,7 +3928,6 @@ describe('CollaborationPlatformApp real component flow', () => {
           projectNavigation: 'projects',
           projectLocation: 'local',
         }}
-        renderProjectImporter={() => <div data-testid="test-pending-importer" />}
       />
     )
     await createPersonalProject()
@@ -3955,7 +3945,6 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(portalByTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
     expectNoDialogImports()
-    expect(document.querySelector('[data-testid="test-pending-importer"]')).toBeNull()
     await act(async () => pending.reject(new Error('creation failed')))
     await flush()
     expectNoDialogImports()
@@ -3965,104 +3954,30 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(document.body.textContent).toContain('项目未能创建，请检查项目列表后再试')
   })
 
-  it('uses the host importer for local projects and opens existing projects from the add menu', async () => {
-    const localProject: CollaborationProject = {
-      ...project,
-      id: 'local-project',
-      workspace_id: localWorkspace.id,
-      project_store: 'local',
-      name: '本地项目',
-      metadata: { code_project_key: 'runtime-project' },
-    }
-    const importedProject: CollaborationProject = {
-      ...localProject,
-      id: 'imported-local-project',
-      name: '后续导入项目',
-      metadata: { code_project_key: 'imported-runtime-project' },
-    }
-    const { api, projects } = createApi({
-      initialWorkspaces: [{ ...localWorkspace, project_count: 1 }],
-      initialProjects: [localProject],
-      initialIssues: [],
+  it('creates a cloud project from an existing local workspace without importing directories', async () => {
+    const { api } = createApi({
+      initialWorkspaces: [localWorkspace, { ...workspace, is_system_default: true }],
+      initialProjects: [],
     })
     await render(
       <PlatformHarness
         api={api}
-        start={{
-          ...initialLocation,
-          collaborationDomain: 'local',
-          workspaceId: localWorkspace.id,
-        }}
+        start={{ ...initialLocation, workspaceId: localWorkspace.id, collaborationDomain: 'local' }}
         capabilities={{
           automation: false,
           dingtalkAitable: false,
+          projectNavigation: 'projects',
+          projectLocation: 'cloud',
           workspaceLocations: ['local', 'cloud'],
         }}
-        renderProjectImporter={({ workspace, mode, onClose, onImported }) => (
-          <div data-testid="test-local-project-importer">
-            <span>{workspace.name}</span>
-            <span data-testid="test-local-project-importer-mode">{mode}</span>
-            <button type="button" onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              data-testid="test-local-project-import-complete"
-              onClick={() => {
-                projects.push(importedProject)
-                void onImported(importedProject)
-              }}
-            >
-              完成导入
-            </button>
-          </div>
-        )}
+        cloudAccess={{ authenticated: true, requestLogin: vi.fn() }}
       />
     )
-
-    await click(byTestId('collaboration-workspace-actions'))
-    expect(portalByTestId('collaboration-workspace-nav-create-project').textContent).toContain(
-      '新建项目'
-    )
-    await click(portalByTestId('collaboration-workspace-nav-create-project'))
-    expect(
-      portalByTestId('collaboration-workspace-nav-import-existing-project').textContent
-    ).toContain('导入已有项目')
-    expect(portalByTestId('collaboration-workspace-nav-add-folder').textContent).toContain(
-      '从本地文件夹创建'
-    )
-    await click(portalByTestId('collaboration-workspace-nav-import-existing-project'))
-    expect(byTestId('test-local-project-importer').textContent).toContain(localWorkspace.name)
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('existing')
-    await click(buttonWithText('取消'))
-    await click(byTestId('collaboration-workspace-actions'))
-    await click(portalByTestId('collaboration-workspace-nav-create-project'))
-    await click(portalByTestId('collaboration-workspace-nav-add-folder'))
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('folder')
-    await click(buttonWithText('取消'))
-
-    expect(byTestId('collaboration-workspace-project-create').textContent).toContain('新建项目')
     await click(byTestId('collaboration-workspace-project-create'))
-    await click(portalByTestId('collaboration-workspace-project-open-existing'))
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('existing')
-    await click(buttonWithText('取消'))
-
-    await click(byTestId('collaboration-workspace-project-create'))
-    await click(portalByTestId('collaboration-workspace-project-import-folder'))
-    expect(byTestId('test-local-project-importer').textContent).toContain(localWorkspace.name)
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('folder')
-    await click(byTestId('test-local-project-import-complete'))
-    expect(byTestId('test-location').textContent).toContain('"projectId":"imported-local-project"')
-    expect(byTestId(`collaboration-workspace-project-${importedProject.id}`).textContent).toContain(
-      importedProject.name
-    )
-    expect(api.projects.list).toHaveBeenCalledTimes(1)
-    expect(api.workspaces?.list).toHaveBeenCalledTimes(1)
-    expect(
-      byTestId(`collaboration-workspace-toggle-${localWorkspace.id}`).getAttribute('aria-expanded')
-    ).toBe('true')
-    expect(byTestId('test-location').textContent).toContain(
-      '"workspaceId":"wework-local-workspace"'
+    await change(portalByTestId('collaboration-project-name-input') as HTMLInputElement, 'Solo')
+    await click(portalByTestId('collaboration-project-create-confirm'))
+    expect(api.projects.create).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Solo', workspaceId: workspace.id, visibility: 'private' })
     )
   })
 
@@ -4101,7 +4016,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
   )
 
-  it('uses the unified project creation menu when the local workspace is empty', async () => {
+  it('opens project creation directly when the local workspace is empty', async () => {
     const { api } = createApi({
       initialWorkspaces: [localWorkspace],
       initialProjects: [],
@@ -4111,7 +4026,6 @@ describe('CollaborationPlatformApp real component flow', () => {
       <PlatformHarness
         api={api}
         start={{ ...initialLocation, workspaceId: localWorkspace.id }}
-        renderProjectImporter={() => <div data-testid="test-empty-local-project-importer" />}
       />
     )
 
@@ -4121,25 +4035,20 @@ describe('CollaborationPlatformApp real component flow', () => {
       '新建项目'
     )
     await click(byTestId('collaboration-workspace-starter-create-project'))
-    expect(
-      portalByTestId('collaboration-workspace-starter-create-project-blank').textContent
-    ).toContain('空白项目')
-    expect(
-      portalByTestId('collaboration-workspace-starter-create-project-folder').textContent
-    ).toContain('从本地文件夹创建')
-    await click(portalByTestId('collaboration-workspace-starter-create-project-folder'))
-    expect(byTestId('test-empty-local-project-importer')).toBeTruthy()
+    expect(portalByTestId('collaboration-project-name-input')).toBeTruthy()
   })
 
-  it.each(['local', 'backend'] as const)(
+  it.each(['local', 'backend', 'invited'] as const)(
     'opens personal-home issues in their %s store without requiring workspace membership',
     async store => {
       const linkedProject = {
         ...project,
-        project_store: store,
+        project_store: store === 'invited' ? ('backend' as const) : store,
         workspace_id: null,
       }
-      const { api } = createApi({ initialProjects: [linkedProject] })
+      const { api } = createApi({
+        initialProjects: store === 'invited' ? [] : [linkedProject],
+      })
       await render(
         <PlatformHarness
           api={api}
@@ -4150,6 +4059,7 @@ describe('CollaborationPlatformApp real component flow', () => {
               onClick={() =>
                 onOpenIssue({
                   ...issue,
+                  invited_only: store === 'invited',
                   project_key: project.project_key,
                   project_name: project.name,
                   has_active_task: false,

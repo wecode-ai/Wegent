@@ -34,29 +34,46 @@ function useIssueRun(
   resource: Target,
   draft?: Settings,
   fixedRouting?: boolean,
-  projectDevice?: string | null
+  projectDevice?: string | null,
+  issueId?: string
 ) {
   const { state } = useWorkbench()
   const { t } = useTranslation('common')
-  const team = fixedRouting === false ? null : resource.team_id
+  const team = fixedRouting === false && !issueId ? null : resource.team_id
   const kind = resource.kind
   const identity = useSyncExternalStore(session.local.subscribe, session.local.getSnapshot)
   const local = identity.data ?? ''
   const policySource = useMemo(
-    () => createAsyncResource('issue-agent-routing', () => session.routing(team!, kind)),
-    [team, kind, session]
+    () =>
+      createAsyncResource('issue-agent-routing', () =>
+        session.routing(team!, kind, projectDevice === undefined ? issueId : undefined)
+      ),
+    [team, kind, session, projectDevice, issueId]
   )
   const policy = useSyncExternalStore(
     team ? policySource.subscribe : subscribeIdleResource,
     policySource.getSnapshot
   )
   const environment = policy.data?.environment
-  const model = policy.data?.model
+  const defaults =
+    kind === 'agent' && projectDevice === undefined && !policy.data?.offers
+      ? policy.data
+      : undefined
+  const fixedModel = defaults ? undefined : policy.data?.model
   const routingPending = Boolean(team && (policy.status === 'idle' || policy.status === 'loading'))
   const fallback = state.user?.preferences?.default_execution_target || local
+  const saved = draft ?? policy.data?.binding
   const target = useMemo(
-    () => resolveIssueRunTarget(state.devices ?? [], environment, draft, projectDevice, fallback),
-    [state.devices, environment, draft, projectDevice, fallback]
+    () =>
+      resolveIssueRunTarget(
+        state.devices ?? [],
+        environment,
+        saved,
+        projectDevice,
+        fallback,
+        defaults
+      ),
+    [state.devices, environment, saved, projectDevice, fallback, defaults]
   )
   const routingProblem = routingPending
     ? undefined
@@ -72,10 +89,11 @@ function useIssueRun(
     enabled: true,
     version: 0,
     prompt: '',
+    model: target.defaultModel,
     ...target.draft,
     // Keep the device catalog subscribed while rechecking a known policy.
     executionDeviceId: (pending && !policy.data) || error ? '' : (target.deviceId ?? ''),
-    ...(model && { model, modelOptions: undefined }),
+    ...(fixedModel && { model: fixedModel, modelOptions: undefined }),
   }
   return {
     local,
@@ -84,7 +102,7 @@ function useIssueRun(
     devices: state.devices ?? [],
     fixed: target.fixed,
     stale: problem === 'stale',
-    model,
+    fixedModel,
     pending,
     deviceLocked: routingPending || Boolean(routingProblem || target.fixed),
     error,
@@ -105,10 +123,13 @@ function useRunFeedback(
   reset: () => void
 ) {
   const { t } = useTranslation('common')
-  const missing = route.model && !catalog.loading && catalog.unavailable
+  const missing = route.settings.model && !catalog.loading && catalog.unavailable
   const error = route.pending
     ? null
-    : route.error || (missing ? t('independentIssues.fixedModelUnavailable') : catalog.error)
+    : route.error ||
+      (missing
+        ? t(route.fixedModel ? 'independentIssues.fixedModelUnavailable' : 'operation_errors.model')
+        : catalog.error)
   const retryCatalog = () => {
     if (missing) void route.retry?.()
     catalog.retryCatalog()
@@ -154,7 +175,7 @@ export function IssueRunComposer({
 }) {
   const { services } = useWorkbench()
   const { t } = useTranslation('common')
-  const route = useIssueRun(run.session, run.resource, run.draft, undefined, projectDevice)
+  const route = useIssueRun(run.session, run.resource, run.draft, undefined, projectDevice, issueId)
   const deviceId = route.pending ? '' : route.settings.executionDeviceId
   const controls = useStandInConversationModel(
     services,
@@ -186,7 +207,7 @@ export function IssueRunComposer({
     modelControls: {
       ...controls,
       error,
-      ...(route.model && { models: controls.selectedModel ? [controls.selectedModel] : [] }),
+      ...(route.fixedModel && { models: controls.selectedModel ? [controls.selectedModel] : [] }),
       ...(route.error && { loading: false, unavailable: true }),
       ...(route.pending && { loading: true }),
     },
@@ -194,6 +215,7 @@ export function IssueRunComposer({
 }
 
 export function IssueRunSettings({
+  issueId,
   session,
   busy,
   resource,
@@ -202,6 +224,7 @@ export function IssueRunSettings({
   reset,
   onChange,
 }: {
+  issueId?: string
   session: IssueRunSession
   busy: boolean
   resource: Target
@@ -212,8 +235,15 @@ export function IssueRunSettings({
 }) {
   const { services } = useWorkbench()
   const { t } = useTranslation('common')
-  const route = useIssueRun(session, resource, selectedIssueRun(draft, resource), fixedRouting)
-  const { local, settings, devices, fixed, model, pending, deviceLocked } = route
+  const route = useIssueRun(
+    session,
+    resource,
+    selectedIssueRun(draft, resource),
+    fixedRouting,
+    undefined,
+    issueId
+  )
+  const { local, settings, devices, fixed, fixedModel, pending, deviceLocked } = route
   const { executionDeviceId } = settings
   const models = useStandInModels(services, settings, Boolean(!route.offers && executionDeviceId))
   const { error, action } = useRunFeedback(route, models, reset)
@@ -256,7 +286,7 @@ export function IssueRunSettings({
         <StandInModelPicker
           draft={settings}
           models={models}
-          disabled={busy || pending || !executionDeviceId || Boolean(model)}
+          disabled={busy || pending || !executionDeviceId || Boolean(fixedModel)}
           buttonTestId="issue-run-model"
           menuClassName="z-critical"
           menuAlign="end"

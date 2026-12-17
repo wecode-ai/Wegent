@@ -154,6 +154,12 @@ impl LocalTaskStore {
         roots: &[String],
     ) -> Result<LoopItem, TaskRuntimeError> {
         let id = format!("local-code-{:x}", Sha256::digest(key.as_bytes()));
+        // Explicit imports own Git discovery now that listing is read-only.
+        let environment = if self.code_project_visibility(key, None)?.is_none() {
+            code_project_execution_environment(roots)?
+        } else {
+            None
+        };
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing_metadata = transaction
@@ -174,6 +180,9 @@ impl LocalTaskStore {
             .unwrap_or_else(|| local_project_metadata(TaskProviderKind::Local, json!({})));
         metadata["code_project_key"] = json!(key);
         metadata["workspace_roots"] = json!(roots);
+        if let Some(environment) = environment.filter(|_| existing_metadata.is_none()) {
+            metadata["execution_environment"] = environment;
+        }
         let timestamp = now();
         let updated = transaction.execute(
             "UPDATE loop_items
@@ -261,9 +270,11 @@ fn git_output(
     );
     let output = match output {
         Ok(output) => output,
-        Err(error) if error.timed_out => return Err(TaskRuntimeError::ProjectDiscovery(
-            "Project Git discovery timed out; the project remains available for discovery on the next listing".to_owned(),
-        )),
+        Err(error) if error.timed_out => {
+            return Err(TaskRuntimeError::ProjectDiscovery(
+                "Project Git discovery timed out. Retry the import.".to_owned(),
+            ))
+        }
         Err(_) => return Ok(None),
     };
     if output.truncated {

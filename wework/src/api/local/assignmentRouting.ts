@@ -1,4 +1,7 @@
-import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  requestRunnerSelection,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import {
   cloudRunnerModels,
   runnerModelKey,

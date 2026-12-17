@@ -45,7 +45,7 @@ Open **Collaboration** on the desktop. Selecting **My work** or one of its issue
 
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
-Under **Collaboration groups**, select **Personal group → … → New project**. Projects default to local storage when disconnected and cloud storage when connected. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.
+Under **Collaboration groups**, select **Personal group → … → New project**. New collaboration projects are stored in the cloud. If prompted, sign in and select **New project** again. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.
 
 Select the arrow beside a group to expand or collapse its projects. The project list scrolls independently. The project picker on the home page fits the window and scrolls internally. People who only have project access can open that project directly. Seeing the parent group name does not grant access to the group.
 
@@ -55,11 +55,16 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 <!-- ui-source: ../packages/collaboration/src/project-agent-config/AgentInvitationPage.tsx -->
 
-1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared with you, your Wegent groups or everyone. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
+1. Open **Collaboration → Agents → Discover** and browse cloud agents you can access or search by name, public description or maintainer. Each category previews up to four agents, ranked by distinct tasks successfully executed in the last 30 days. Repeat runs count once. Counts may lag by about an hour. Select **View all** beside a category heading to see the rest. To manage local agents, switch to **I maintain**. **Shared with me** lists agents shared with you, your Wegent groups or everyone. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
 
-Use access lets you delegate work. Project invitations check your project permissions and the agent’s sharing scope separately. An invitation shares the definition with the selected project only. It does not transfer your device or model grants.
+#### Manage project invitations
+
+- **Owners** configure each cloud agent under **Access and sharing → Project invitations**. Approval is required by default. Choose the model and environment to offer independently. Clearing **Require my approval for each invitation** allows project managers with shared access to join under those terms. Offered resources consume the provider’s quota. Personal, group and everyone grants do not transfer.
+- **Project managers** can start from project members or an agent profile. Choose **Review invitation** for a shared agent. Check the project, agent, model and environment. The project supplies unchecked resources. Pending invitations do not allow assignment. Withdraw them in project members or revise and resend a declined request.
+- **Owners** review requests under **Agents → I maintain**. The badge counts unread invitations. Opening one marks it read. Accept the whole agreement or decline and ask the requester to revise it. Accepting gives the owner no project membership.
+- Under **Manage → Projects and versions**, join a project, review invitations, inspect current resources or leave. Managers can also remove the agent from project members. Leaving revokes that project’s binding and offers, requests cancellation of running work and preserves history. The next invitation from that project requires approval. Other projects retain their rules.
 
 ### Create and manage an agent
 
@@ -72,6 +77,10 @@ Select **Collaboration → Agents → New agent** to create a cloud agent. Sign 
 Use **Saved in** to store the agent in your personal resources or a Wegent group. **Maintainers** shows who can maintain the agent. Select it to open **Access and sharing** and add people or Wegent groups.
 
 In a local or cloud project, open **Project settings → Project members** and select **Assistants** while creating or editing an agent. For a new agent, fill in the basic profile and select **Create agent to add collaborators**. This saves the agent and opens the role editor. Assignments apply only to the current project.
+
+When adding an existing agent, select **Configure environment and model** to choose project resources. The person who added the agent can change these settings under **Project members → More** with project management access. You can select an offered device and model independently. The choices apply only to this project.
+
+Under **Assistants**, select a role to see **Run model** below **Default assignee**. If you can edit the assigned agent, you can override a fixed model and select **Save role**. All roles assigned to that agent within this team share the override. Select **Use project settings** to clear it.
 
 Select a card under **I maintain** to edit an agent. Creation and editing share the same page, with controls based on your permissions. Existing local agents stay on this device.
 
@@ -173,6 +182,8 @@ Credentials are shown only this time. Do not put their values in chat, documents
 
 <a id="collaboration-template-models"></a>
 
+When creating a cloud project from a template that routes new issues, select one available device and confirm or change the agent model. Wework preselects a unique default model when available. Once the group’s agents have execution environments and models, the rule starts enabled. The project lead can start work on new issues without manual reassignment.
+
 In **Confirm collaboration setup**, choose **Apply template** directly or expand **Runtime (optional)** to select an environment and models. Agents of the same runtime share the selected model, without changing device defaults. Incomplete options are requested when execution starts. Template automation remains disabled until its execution policies are configured; enable it in project settings afterwards. Failed catalog loads can be refreshed without losing names or member choices.
 
 <a id="template-controls"></a>
@@ -200,7 +211,7 @@ In a wide desktop window, drag the edge between the left Collaboration navigatio
 
 In a narrow window, select **Collaboration navigation** above the page to reveal **My work**, **Projects**, **Agents** and your collaboration groups. Selecting a destination closes it. Select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus. Enter or Space activates it.
 
-If you have no projects yet, select **Start work** in the header to see the first-use guide. You can also select **New issue** in the sidebar to create an independent issue without a project. To create a project, go to **Collaboration groups → Personal group → … → New project**. To import a local project, select **New project → Import existing project** in a local group’s project list.
+If you have no projects yet, select **Start work** in the header to see the first-use guide. You can also select **New issue** in the sidebar to create an independent issue without a project. To create a project, go to **Collaboration groups → Personal group → … → New project**.
 
 **Collaboration project** selects where the Issue is saved; **Code workspace (optional)** in **Create task** selects the code directory used for execution. These selections are independent. Work that does not need a repository can run without a code directory. The recording area stays compact; mode switches retain drafts and attachments.
 
@@ -262,11 +273,11 @@ Open a milestone to see the priority of each linked Issue. Use the dropdown arro
 
 ## Members, discussion assignment and archival
 
-In a native cloud project Issue, open **Participants → +**, search by name or email, select multiple people across searches, then click **Add**. Results outside the project explain that access is limited to this Issue and require confirmation. Canceling creates no invitations. The assignee picker uses the same search and confirmation flow and saves after confirmation. GitHub/GitLab and other external Issues retain their source provider membership and access policies.
+In any cloud project, including GitLab and GitHub projects, open **Participants → +** on an Issue. Search by username or email, select one or more people and click **Add**. Confirm invitations to people outside the project. Canceling sends no invitations. Native Issues also support assigning people outside the project. External assignments follow the provider’s rules.
 
 Ask your personal assistant to find people by username or email, list participants, or invite or remove someone from a single cloud project Issue. If access is unavailable, the shared link suggests asking the sender to check the link or invite you.
 
-An outside participant manages only the invited Issue: reading, commenting, editing, inviting people and assigning to people. This grants no project membership, access to the project or other Issues, project administration, or project execution resources. The Issue link opens its details directly. Removing a participant revokes access unless they remain the current assignee; past assignments grant no continuing access. Multi-selection adds participants individually; errors remain visible and successful additions are retained.
+Guests can open the invited Issue from **Participating** or a direct link, read and edit content, change status, comment, invite others and use supported attachments. Invitations grant no access to the project, other Issues, repositories, project settings or execution resources. Removal revokes access immediately unless another grant applies, such as being the current assignee of a native Issue. Multiple invitations are processed individually. Errors remain visible and successful invitations are retained.
 
 
 | Feature                            | Steps                                                                                                                       | Conditions and result                                                                                              |
@@ -374,12 +385,9 @@ If the current branch has no PR or MR, the environment panel continues to show t
 
 After enabling **Settings → General → Experimental features**, open **Edit project** for a local project and configure **Automatically join project space**. A local project is the code and execution workspace, while a project space is the task-tracking and collaboration board. Linking them does not move or copy project files, and neither resource replaces the other.
 
-### Create a local or cloud project space
+### Create a cloud project space
 
-The sidebar places projects without another group under **Personal group**. Select **… → New project** beside the group. New projects default to the current device while disconnected and to the cloud while connected. You can choose the storage location in the creation dialog.
-
-- A **local project** is stored on the current device and is available only on that device.
-- A **cloud project** is stored in Wegent Cloud and supports collaboration across devices signed in to the same account. Selecting it while signed out starts the sign-in flow. If the account has no cloud space after sign-in, Wework creates one before continuing project creation.
+The sidebar places projects without another group under **Personal group**. Select **… → New project** beside the group. New projects are stored in the cloud under **Personal group** by default. You can add members in project settings even if you created the project alone. Existing local projects stay on their original device.
 
 While creating a cloud space, the button shows **Creating…** and prevents duplicate
 submissions. If creation fails, the dialog displays the error and keeps your input
@@ -400,9 +408,9 @@ Choose **Discover templates** when creating a project. In **Configure collaborat
 
 When importing into an existing project, choose **Apply template** directly or expand **Runtime (optional)** to choose an authorized device and a model. Unspecified options are selected when work runs. Starting an Agent still checks device authorization and model availability. Missing configuration prompts for setup while preserving the Issue and draft.
 
-### Configure local project collaborators
+### Configure project agents
 
-Wework automatically maintains a **Current device agent** in the local space, so users do not need to create an agent first. A new local project includes **Me** and the **Current device agent** by default. You can remove the agent before creation or add it again through **Add collaborators**. Agents work independently by default.
+Choose agents under **Add collaborators**. The **Current device agent** remains available in existing local projects.
 
 When you select two or more agents, choose **Keep direct collaboration** or **Assign a lead**. Choose a model and optionally add instructions to generate a lead, member responsibilities, assignment guidelines and a suggested workflow. Review and edit the suggestions, then select **Save responsibilities**. You can adjust them later under **Agents → All projects → Choose a project → Project agents → Edit roles**.
 
@@ -479,25 +487,11 @@ Issue visibility is set separately during project creation, in project settings,
 
 DingTalk controls access to AI Table records. Wework project roles control entry and editing in its table view.
 
-### Import more projects into the local space
+### Linking local code projects to project spaces
 
-Wework automatically adds local Task projects to the local space during initial
-setup. To add more projects, use the **New project** dropdown in a local group’s project list. Import options appear when local import is supported and are not repeated in the creation dialog:
+Opening a local code directory no longer creates a collaboration project. Existing local collaboration projects remain accessible and archived ones stay archived.
 
-- **Import existing project** lists projects that already exist on the Tasks
-  page but are not yet in the local space. Wework deduplicates them by runtime
-  project identity and normalized workspace roots, so projects already shown in
-  the local space are excluded.
-- **Create from local folder** selects a new local directory, registers its Task project, and
-  adds it to the local space immediately.
-
-Background synchronization does not automatically restore an archived local
-collaboration project, preventing a project the user removed from reappearing.
-Explicitly choosing its Task project from **Import existing project** restores
-the corresponding local collaboration project. The sidebar refreshes after the
-import, and restarting Wework does not create a duplicate.
-
-New conversations started in that local project inherit the selected project space. Before the first message is sent, the composer shows **Add to board · Project space name**. Sending creates a task in the selected local or cloud project space and links the conversation. Repeated synchronization of the same conversation does not create duplicate board tasks.
+New conversations started in a local project inherit the selected project space. Before the first message is sent, the composer shows **Add to board · Project space name**. Sending creates a task in the selected local or cloud project space and links the conversation. Repeated synchronization of the same conversation does not create duplicate board tasks.
 
 The default project space belongs to the local project's settings and is stored with that project's device-local state; the project space does not keep a reverse link. Use the composer's **+** menu to select, replace, or remove the project space for an individual conversation before sending.
 
@@ -792,6 +786,8 @@ Local project space Issues have no corresponding Wegent webpage, so this action 
 
 ## Independent Issues and My issues
 
+When creating or editing an independent issue, add an agent and open **Runtime (optional)**. Select a device and model for each agent. You can pair your device with an offered model or an offered device with your model. Saved settings are private to you and apply to that agent in this issue.
+
 Open an independent or project Issue from **Collaboration → My work → Participating**. Both use the same details panel on the right. Choose **All properties** below the title to see who created the Issue and when. Select the participants to view the list or add people if permitted. Expand **My tasks** to see linked tasks and available actions.
 
 When a cloud Issue is created, the creator and invited participants receive a notification in their connected private IM chats. When participants are added later, only the newly invited people receive an invitation notification. The message includes the Issue title and a link to open it, and follows the IM setting under **Notification settings → Collaboration notifications**. **Save without notifying** skips the assignee notification.
@@ -850,3 +846,15 @@ In the Issue comment composer toolbar, use the **Assignment mode** branch icon a
 In Issue details, the action row beneath each top-level comment places **Create child Issue** beside **Reply**; replies within a thread retain their own **Create child Issue** action. Use the action on any existing visible comment, including comments with or without mentions. The popover pre-fills an editable title from the comment and lets you choose an assignee before clicking **Create** (or **Cancel** to dismiss); confirming also adds a discussion reply linking to the new child. Current Issue edit and comment permissions apply; mentions grant no additional access. Children retain the stricter of parent visibility and the project default so copied comments do not become project-public.
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
+
+<a id="project-workbenches"></a>
+
+## Project workbenches
+
+In **Collaboration**, open a cloud project. Use **Workbench** above the project content to switch between **Native collaboration** and enabled apps. Native collaboration keeps the board, files and project settings available. Each app controls its own layout and may request native Issue details, a member picker or the project assistant when authorized. Local projects and personal tasks do not show the switcher.
+
+Project administrators can use **Manage workbenches** beside the switcher or open **Native collaboration → Project settings → Workbenches → Manage workbenches**. Install an available release, review capabilities and configuration, then choose the default. Publishers can import a build directory, publish and grant access to this project. Project members need no personal installation. External accounts still require individual authorization.
+
+Administrators can configure, reorder, change versions, roll back, disable or uninstall apps. Opening a project uses its default workbench. Direct Issue links keep native details available. Switching workbenches does not change the project default. If an app fails to load, retry or switch back to native collaboration.
+
+Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.

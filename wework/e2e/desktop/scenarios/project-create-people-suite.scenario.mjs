@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS, fetchJson } from '../modules/shared.mjs'
 import {
   inProjectCreateDialog,
+  openPersonalProjectCreation,
   revealCollaborationSidebarElement,
 } from '../modules/workspace-flows.mjs'
 import { createDesktopScenario as createSingleCollaboratorScenario } from './project-create-people.scenario.mjs'
@@ -63,10 +65,6 @@ async function verifyConsecutiveCollaborators(control, request, { workspace, que
   await revealCollaborationSidebarElement(control, actions)
   await control.command('clickWhenEnabled', actions)
   await control.command('clickWhenEnabled', testId('collaboration-workspace-nav-create-project'))
-  await control.command(
-    'clickWhenEnabled',
-    testId('collaboration-workspace-nav-create-blank-project')
-  )
   await control.command('waitFor', inProjectCreateDialog(), { visible: true })
   const projectName = `project-consecutive-collaborators-${process.pid}`
   await control.command('fill', testId('collaboration-project-name-input'), { value: projectName })
@@ -98,6 +96,58 @@ async function verifyConsecutiveCollaborators(control, request, { workspace, que
       `${person.user_name} must not become a member of the parent group`
     )
   }
+}
+
+async function verifyInviteAfterSoloCreation(control, request, person) {
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  const visible = { visible: true, timeoutMs }
+  const name = 'solo-then-invite-' + process.pid
+  await openPersonalProjectCreation(control, CONTENT)
+  await control.command(
+    'waitFor',
+    inProjectCreateDialog(testId('collaboration-project-workspace-select')),
+    visible
+  )
+  await control.command('fill', testId('collaboration-project-name-input'), { value: name })
+  await control.command('clickWhenEnabled', testId('collaboration-project-create-confirm'), {
+    timeoutMs,
+  })
+  await control.command('waitFor', testId('cloud-project-header-title'), { ...visible, text: name })
+  const prefix = 'collaboration-workspace-project-'
+  const row =
+    CONTENT + ' [data-testid^="' + prefix + '"][title="' + name + '"][aria-current="page"]'
+  await control.command('waitFor', row, visible)
+  const id = (await control.command('getAttribute', row, { value: 'data-testid' })).slice(
+    prefix.length
+  )
+  assert.match(id, /^\d+$/, 'Solo project must have a cloud ID')
+  const path = '/api/v1/cloud-projects/' + id
+  const [project, before] = await Promise.all([request(path), request(path + '/members')])
+  assert.equal(project.name, name)
+  assert.equal(before.length, 1, 'The creator must be the only initial member')
+  await selectCollaborationProjectView(control, CONTENT, 'manage')
+  await control.command('clickWhenEnabled', testId('collaboration-project-settings-members'), {
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', testId('cloud-project-members-toggle'), { timeoutMs })
+  await control.command('waitFor', testId('cloud-member-search'), visible)
+  await control.command('fill', testId('cloud-member-search'), { value: person.user_name })
+  await control.command('clickWhenEnabled', testId('cloud-member-result-' + person.id), {
+    timeoutMs,
+  })
+  await control.command('waitFor', testId('cloud-project-member-' + person.id), {
+    ...visible,
+    text: person.user_name,
+  })
+  const [members, group] = await Promise.all([
+    request(path + '/members'),
+    request('/api/v1/workspaces/' + project.workspace_id + '/members'),
+  ])
+  assert.equal(members.find(member => member.user_id === person.id)?.role, 'Developer')
+  assert.ok(
+    !group.items.some(member => member.user_id === person.id),
+    'Invitation must stay scoped to the project'
+  )
 }
 
 export function createDesktopScenario(options) {
@@ -139,6 +189,8 @@ export function createDesktopScenario(options) {
       console.info(
         `[desktop-e2e-case] PASS project-create-consecutive-collaborators durationMs=${Date.now() - startedAt}`
       )
+      await verifyInviteAfterSoloCreation(control, request, fixtures.people[0])
+      console.info('[desktop-e2e-case] PASS project-invite-after-solo-creation')
     },
   }
 }

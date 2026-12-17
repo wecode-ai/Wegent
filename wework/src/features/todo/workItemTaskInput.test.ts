@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { offeredRunInput } from '@wegent/collaboration/platform'
+
 import { describe, expect, it, vi } from 'vitest'
 import { createAgentResourceApi } from '@/api/agentResources'
 import type { HttpClient } from '@/api/http'
@@ -7,12 +9,7 @@ import { localDeviceSnapshot } from '@/features/workbench/workbenchDataRefreshHe
 import { mergeDeviceLists } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import {
-  createIssueRunSession,
-  offeredRunInput,
-  resolveIssueRunTarget,
-  selectedIssueRun,
-} from './issueRunDraft'
+import { createIssueRunSession, resolveIssueRunTarget, selectedIssueRun } from './issueRunDraft'
 import { prepareIssueStartStatus, workItemAssociationUpdate } from './workItemTaskInput'
 
 describe('delegated Issue execution targets', () => {
@@ -26,6 +23,20 @@ describe('delegated Issue execution targets', () => {
     executionDeviceId: 'personal',
     modelOptions: { reasoning: 'high' },
   }
+
+  it('lets a personal delegation replace the Agent defaults even when its device disappears', () => {
+    const model = { runtime: 'codex' as const, provider: 'openai', model_id: 'preferred' }
+    const target = (settings?: typeof draft, catalog = devices) =>
+      resolveIssueRunTarget(catalog, '7', settings, undefined, 'local', { model })
+    expect(target()).toMatchObject({ deviceId: 'agent', defaultModel: model })
+    expect(target(undefined, [])).toMatchObject({ deviceId: 'local', defaultModel: undefined })
+    expect(target(draft)).toMatchObject({ deviceId: 'personal', draft, defaultModel: undefined })
+    expect(target(undefined, [{ ...devices[0], status: 'offline' }])).toMatchObject({
+      deviceId: 'local',
+      defaultModel: undefined,
+    })
+    expect(target(draft, [])).toMatchObject({ deviceId: 'personal', draft })
+  })
 
   it('rechecks fixed settings at launch and never transfers the draft to another group leader', async () => {
     const group = { kind: 'group' as const, id: 8, team_id: 21, name: 'Design' }

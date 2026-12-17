@@ -18,6 +18,7 @@ use wegent_identity::{
 };
 use wegent_python_compat::json_compat;
 
+pub mod agent_authorization;
 pub mod board_snapshot;
 pub mod cloud_projects;
 pub mod delivery_storage;
@@ -54,6 +55,11 @@ pub trait DevicePresence: Send + Sync {
 /// The resolved role used when projecting editability of group-owned Teams.
 #[async_trait::async_trait]
 pub trait TeamGroupRoles: Send + Sync {
+    async fn effective_roles(
+        &self,
+        user_id: i64,
+        namespaces: &[String],
+    ) -> brz_mysql::MysqlResult<Vec<(String, String)>>;
     async fn effective_role(
         &self,
         user_id: i64,
@@ -108,6 +114,7 @@ pub trait RunnerCloudModels: Send + Sync {
 }
 
 pub struct ProjectState {
+    pub workbench_events: Arc<dyn cloud_projects::WorkbenchPublisher>,
     pub execution_cancellations: Arc<dyn loop_item_executions::ExecutionCancellations>,
     pub mysql: MysqlService,
     /// The shared Redis service, used for the `kind:v2` capability cache.

@@ -82,6 +82,7 @@ export function CollaborationApp({
     api,
     location: host.location,
     initialProject,
+    onProjectChange,
     messages,
     myWorkEnabled: host.capabilities.myWork === true,
     loadDefaultIssueCollections: !renderIssueDetail,
@@ -920,7 +921,6 @@ export function CollaborationApp({
                   commands,
                   settingsSectionId,
                   setSettingsSectionId,
-                  onProjectChange,
                 }),
               }}
             />

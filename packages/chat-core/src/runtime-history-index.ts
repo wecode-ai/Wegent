@@ -1,3 +1,4 @@
+import { compareNativePositions } from './runtime-conversation'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 import type {
@@ -314,13 +315,13 @@ function positioned(turn: Turn): turn is Turn & { position: number; id: string }
 }
 
 function extendTail(turns: Turn[], suffix?: Counts) {
-  if (!positioned(turns[0]) || !positioned(turns[turns.length - 1])) return
-  let previous = turns[0].position
+  let previous = turns[0]
+  if (!positioned(previous) || !positioned(turns[turns.length - 1])) return
   const ids = suffix?.fork() ?? new Counts()
   for (let index = 1; index < turns.length; index++) {
     const turn = turns[index]
-    if (!positioned(turn) || turn.position <= previous || ids.count(turn.id)) return
-    previous = turn.position
+    if (!positioned(turn) || compareNativePositions(turn, previous) <= 0 || ids.count(turn.id)) return
+    previous = turn
     ids.addTurn(turn)
   }
   return ids
@@ -335,7 +336,7 @@ function refreshTail(before: Turn[], after: Turn[]) {
   const reordered = before.some((old, index) => {
     const turn = after[index]
     if (old === turn) return false
-    if (turn.id !== old.id || turn.position !== old.position) return true
+    if (turn.id !== old.id || compareNativePositions(turn, old) !== 0) return true
     const deltas = index ? TurnAliasChanges.between(old, turn) : undefined
     if (deltas?.size) {
       if (next === ids) next = ids.fork()
@@ -358,10 +359,11 @@ export function independentHistoryTail(local: Turn[], snapshot: Turn[]) {
   const first = local[0]
   if (!positioned(first) || ids.count(first.id)) return
   for (const turn of snapshot) {
+    if (!positioned(turn)) return
+    const order = compareNativePositions(turn, first)
     if (
-      !positioned(turn) ||
-      turn.position > first.position ||
-      (turn.position === first.position && turn.id !== first.id) ||
+      order > 0 ||
+      (order === 0 && turn.id !== first.id) ||
       ids.count(turn.id) ||
       aliases(turn).users.some(id => ids.count(id)) ||
       aliases(turn).assistants.some(id => ids.count(id))
@@ -397,7 +399,7 @@ export function retainHistoryForReplacement(
     edits.propagateSleep(old, turn)
   }
   const ids = tails.get(before)
-  if (!ids || turn.position !== old.position || turn.id !== old.id) return
+  if (!ids || compareNativePositions(turn, old) !== 0 || turn.id !== old.id) return
   const deltas = index && !unchanged ? TurnAliasChanges.between(old, turn, edits) : undefined
   if (!deltas?.size) {
     tails.set(after, ids)

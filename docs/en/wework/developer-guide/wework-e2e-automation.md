@@ -246,8 +246,9 @@ speedup from a new CI run.
   packages use phased readiness checks.
 - Use `createLocalCollaborationProject` from
   `e2e/desktop/modules/workspace-flows.mjs` to prepare an existing local
-  project, or `completeLocalCollaborationFolderImport` to drive folder import
-  through the UI. They share isolated Git repository setup. For a cloud
+  project. If the scenario already has an isolated Git repository, use
+  `importLegacyCollaborationProject` to seed the legacy record. The
+  collaboration page creates only cloud projects. For a cloud
   collaboration project, `createWorkspaceAndProject` in
   `workspace-agent-setup.mjs` creates the project and waits for its board.
 - Record a cleanup action as soon as its resource is acquired. Pass the actions
