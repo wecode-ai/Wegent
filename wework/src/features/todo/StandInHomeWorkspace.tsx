@@ -38,6 +38,9 @@ type Props = {
   localDeviceId: string
   active: boolean
   settings: PersonalStandInSettings
+  roleLifecycleActions?(
+    definition: PersonalAssistantAccount['definitions'][number]
+  ): React.ReactNode
   account?: PersonalAssistantAccount
   isKnownAssistantDevice?: (id: string) => boolean
   projects: CollaborationProject[]
@@ -182,6 +185,8 @@ export function StandInHomeWorkspace(props: Props) {
               deviceId={conversationDevice}
               settings={conversationDevice === deviceId ? settings.primary : undefined}
               definition={definition}
+              roleStopped={definition?.stopped || definition?.startPending}
+              stoppedActions={definition && props.roleLifecycleActions?.(definition)}
               scope="collaboration"
               active={active && view === 'conversation'}
               onOpenTask={props.onOpenTask}
