@@ -2,10 +2,10 @@ import { File } from 'node:buffer'
 import { expect, test } from 'vitest'
 import { parseImports } from './browserImportParser'
 import {
+  IncrementalTabIndex,
   createBrowserMentionIndex,
   createBrowserSwitchTabIndex,
   recordBrowserStatesDelta,
-  tabSearch,
 } from './browserMentions'
 
 test('parses inert bookmark exports and separates visits while ignoring unsafe links and malformed files', async () => {
@@ -49,22 +49,18 @@ test('parses inert bookmark exports and separates visits while ignoring unsafe l
   ])
 })
 
-test('tabSearch indexes short and multi-character queries without full scans', () => {
-  const search = tabSearch(
-    () => [
-      { item: 'a', terms: ['团队文档', 'docs.example'] },
-      { item: 'b', terms: ['AI Roadmap', 'ai.example'] },
-      { item: 'c', terms: ['Billing Console', 'billing.example'] },
-    ],
-    2
-  )
-  expect(search('')).toEqual(['a', 'b'])
-  expect(search('文档')).toEqual(['a'])
-  expect(search('ai')).toEqual(['b'])
-  expect(search('road')).toEqual(['b'])
-  expect(search('example')).toEqual(['a', 'b'])
-  expect(search('missing')).toEqual([])
-  expect(search('bill')).toEqual(['c'])
+test('tab index supports short and multi-character queries without full scans', () => {
+  const index = new IncrementalTabIndex<string, string>()
+  index.upsert('a', 'a', () => ({ item: 'a', terms: ['团队文档', 'docs.example'] }))
+  index.upsert('b', 'b', () => ({ item: 'b', terms: ['AI Roadmap', 'ai.example'] }))
+  index.upsert('c', 'c', () => ({ item: 'c', terms: ['Billing Console', 'billing.example'] }))
+  expect(index.search('', 2)).toEqual(['a', 'b'])
+  expect(index.search('文档')).toEqual(['a'])
+  expect(index.search('ai')).toEqual(['b'])
+  expect(index.search('road')).toEqual(['b'])
+  expect(index.search('example', 2)).toEqual(['a', 'b'])
+  expect(index.search('missing')).toEqual([])
+  expect(index.search('bill')).toEqual(['c'])
 
   // Incremental tab index updates only changed tabs in O(Δ) across >32 consecutive updates with zero fallback full scans.
   type TabState = {
@@ -84,15 +80,24 @@ test('tabSearch indexes short and multi-character queries without full scans', (
       documentId: `${id}@doc1`,
       url:
         i === 173
-          ? `${sharedPrefix}${'segment/'.repeat(70)}billing-unique?ticket=z987`
-          : `${sharedPrefix}tab-${i}/overview`,
-      title: `Tab ${i}`,
+          ? `${sharedPrefix}${'segment/'.repeat(75)}middle-unique${'segment/'.repeat(35)}billing-unique?ticket=z987`
+          : i === 174
+            ? `${sharedPrefix}long-title-page?ticket=keep`
+            : `${sharedPrefix}tab-${i}/overview`,
+      title:
+        i === 174
+          ? `${'title-prefix-'.repeat(45)}middle-title-token${' title-tail'.repeat(30)}`
+          : `Tab ${i}`,
       isLoading: false,
       faviconUrl: '',
     }
   }
   const mentionIndex = createBrowserMentionIndex()
-  expect(mentionIndex.search(many as never, 'Browser', 'tab 173')).toHaveLength(1)
+  mentionIndex.sync(many as never, 'Browser')
+  expect(mentionIndex.search('tab 173')).toHaveLength(1)
+  expect(mentionIndex.updateCount).toBe(200)
+  expect(mentionIndex.fullSyncCount).toBe(1)
+  expect(mentionIndex.search('tab 173')).toHaveLength(1)
   expect(mentionIndex.updateCount).toBe(200)
   expect(mentionIndex.fullSyncCount).toBe(1)
 
@@ -105,7 +110,8 @@ test('tabSearch indexes short and multi-character queries without full scans', (
     } as never,
     ['browser-5']
   )
-  expect(mentionIndex.search(currentStates, 'Browser', 'tab 173')).toHaveLength(1)
+  mentionIndex.sync(currentStates, 'Browser')
+  expect(mentionIndex.search('tab 173')).toHaveLength(1)
   expect(mentionIndex.updateCount).toBe(200)
   expect(mentionIndex.fullSyncCount).toBe(1)
 
@@ -121,7 +127,8 @@ test('tabSearch indexes short and multi-character queries without full scans', (
       ['browser-5']
     )
   }
-  expect(mentionIndex.search(currentStates, 'Browser', 'renamed delta 99')).toHaveLength(1)
+  mentionIndex.sync(currentStates, 'Browser')
+  expect(mentionIndex.search('renamed delta 99')).toHaveLength(1)
   expect(mentionIndex.updateCount).toBe(201)
   expect(mentionIndex.fullSyncCount).toBe(1)
 
@@ -147,10 +154,12 @@ test('tabSearch indexes short and multi-character queries without full scans', (
     } as never,
     ['browser-7', 'browser-8']
   )
-  expect(mentionIndex.search(snapV1, 'Browser', 'stage one')).toHaveLength(1)
-  expect(mentionIndex.search(snapV1, 'Browser', 'sibling eight')).toEqual([])
-  expect(mentionIndex.search(snapV2, 'Browser', 'stage two')).toHaveLength(1)
-  expect(mentionIndex.search(snapV2, 'Browser', 'sibling eight')).toHaveLength(1)
+  mentionIndex.sync(snapV1, 'Browser')
+  expect(mentionIndex.search('stage one')).toHaveLength(1)
+  expect(mentionIndex.search('sibling eight')).toEqual([])
+  mentionIndex.sync(snapV2, 'Browser')
+  expect(mentionIndex.search('stage two')).toHaveLength(1)
+  expect(mentionIndex.search('sibling eight')).toHaveLength(1)
   expect(mentionIndex.fullSyncCount).toBe(1)
 
   // Long query on 200 tabs sharing a common URL prefix visits O(log N) AVL nodes instead of scanning all 200 tabs,
@@ -159,30 +168,34 @@ test('tabSearch indexes short and multi-character queries without full scans', (
     (tab: string): tab is `browser-${number}` => tab.startsWith('browser-'),
     4
   )
-  const longMatch = switchIndex.search('browser-0', snapV2, 'billing-unique?ticket=z987')
+  switchIndex.sync(snapV2)
+  const longMatch = switchIndex.search('browser-0', 'billing-unique?ticket=z987')
   expect(longMatch).toHaveLength(1)
   expect(longMatch[0].id).toBe('browser-173')
   expect(switchIndex.lastSearchVisitedNodes).toBeLessThan(40)
+  expect(switchIndex.search('browser-0', 'middle-unique')[0].id).toBe('browser-173')
+  expect(switchIndex.search('browser-0', 'middle-title-token')[0].id).toBe('browser-174')
   expect(switchIndex.updateCount).toBe(200)
   expect(switchIndex.fullSyncCount).toBe(1)
 
   // Switching activeView requires 0 index updates and excludes the newly active tab.
-  expect(switchIndex.search('browser-173', snapV2, 'billing-unique?ticket=z987')).toEqual([])
+  expect(switchIndex.search('browser-173', 'billing-unique?ticket=z987')).toEqual([])
   expect(switchIndex.updateCount).toBe(200)
 
   // Closing a tab removes it immediately on the same sync call without a full scan.
   const afterCloseRecord = { ...(snapV2 as Record<string, TabState>) }
   delete afterCloseRecord['browser-173']
   const afterClose = recordBrowserStatesDelta(snapV2, afterCloseRecord as never, ['browser-173'])
-  expect(switchIndex.search('browser-0', afterClose, 'billing-unique')).toEqual([])
+  switchIndex.sync(afterClose)
+  expect(switchIndex.search('browser-0', 'billing-unique')).toEqual([])
   expect(switchIndex.fullSyncCount).toBe(1)
 
-  // Pathological 2,000-char repeated URL on activeView stays strictly bounded in per-tab suffix count.
+  // A 2,000-char repeated URL remains searchable in the middle without scanning unrelated tabs.
   const adversarial = {
     'browser-active': {
       nativeLabel: 'browser-active',
       documentId: 'browser-active@doc1',
-      url: `https://repeat.test/${'a'.repeat(2000)}`,
+      url: 'https://active.test/alpha',
       title: 'Repeat Active',
       isLoading: false,
       faviconUrl: '',
@@ -190,7 +203,7 @@ test('tabSearch indexes short and multi-character queries without full scans', (
     'browser-other': {
       nativeLabel: 'browser-other',
       documentId: 'browser-other@doc1',
-      url: 'https://other.test/alpha',
+      url: `https://repeat.test/${'a'.repeat(900)}unique-middle${'b'.repeat(900)}`,
       title: 'Alpha Other',
       isLoading: false,
       faviconUrl: '',
@@ -200,8 +213,9 @@ test('tabSearch indexes short and multi-character queries without full scans', (
     (tab: string): tab is `browser-${string}` => tab.startsWith('browser-'),
     4
   )
-  expect(boundedIndex.search('browser-active', adversarial as never, 'a').map(r => r.id)).toEqual([
+  boundedIndex.sync(adversarial as never)
+  expect(boundedIndex.search('browser-active', 'unique-middle').map(r => r.id)).toEqual([
     'browser-other',
   ])
-  expect(boundedIndex.lastSearchVisitedNodes).toBeLessThan(600)
+  expect(boundedIndex.lastSearchVisitedNodes).toBeLessThan(80)
 })

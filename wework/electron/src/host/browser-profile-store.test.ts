@@ -346,6 +346,34 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       tabPage.emit('did-navigate', {}, `${allowed}/form-b`)
       manager.noteNavigationCommitted(tabPage.id, true)
       expect(manager.tabProtected('tab-a')).toBeNull()
+
+      // FIFO session-history eviction prunes retired dirty-history entries instead of retaining old keys forever.
+      const historyEntries: Array<{ url: string }> = Array.from({ length: 50 }, (_, index) => ({
+        url: `${allowed}/history-${index}`,
+      }))
+      tabPage.navigationHistory.getEntryAtIndex.mockImplementation(
+        index => historyEntries[index] ?? { url: 'about:blank' }
+      )
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+      tabPage.navigationHistory.canGoForward.mockReturnValue(false)
+      tabPage.commitUrl(`${allowed}/history-0`)
+      tabPage.emit('did-navigate', {}, `${allowed}/history-0`)
+      manager.markFormEdited(tabPage.id)
+      tabPage.navigationHistory.getActiveIndex.mockReturnValue(49)
+      tabPage.commitUrl(`${allowed}/history-49`)
+      tabPage.emit('did-navigate', {}, `${allowed}/history-49`)
+      manager.markFormEdited(tabPage.id)
+      historyEntries[0] = { url: `${allowed}/history-evicted` }
+      historyEntries[49] = { url: `${allowed}/history-50` }
+      tabPage.commitUrl(`${allowed}/history-50`)
+      tabPage.emit('did-navigate', {}, `${allowed}/history-50`)
+      const tabEntry = (
+        manager as unknown as {
+          entries: Map<string, { dirtyHistory?: DirtyHistoryIndex }>
+        }
+      ).entries.get('tab-a')
+      expect(tabEntry?.dirtyHistory?.get(0)).toBeUndefined()
+      expect(tabEntry?.dirtyHistory?.get(49)).toBe(`${allowed}/history-49`)
     } finally {
       untrack()
     }
@@ -523,16 +551,30 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   const winTarget = new EventTarget()
   let stoppedCount = 0
   let resolveStream!: (stream: { getTracks: () => unknown[] }) => void
+  interface FakeTrackSettings {
+    deviceId?: string
+    displaySurface?: string
+  }
   class FakeMediaStreamTrack extends EventTarget {
-    kind = 'video'
+    kind: string
     readyState = 'live'
+    constructor(
+      private readonly settings: FakeTrackSettings = { deviceId: 'camera-1' },
+      kind = 'video'
+    ) {
+      super()
+      this.kind = kind
+    }
+    getSettings() {
+      return this.settings
+    }
     stop() {
       if (this.readyState === 'ended') return
       this.readyState = 'ended'
       stoppedCount++
     }
     clone() {
-      return new FakeMediaStreamTrack()
+      return new FakeMediaStreamTrack(this.settings, this.kind)
     }
   }
   class FakeMediaStream {
@@ -652,6 +694,12 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   class ForeignTrack extends EventTarget {
     kind = 'video'
     readyState = 'live'
+    constructor(private readonly settings: FakeTrackSettings = { deviceId: 'foreign-camera' }) {
+      super()
+    }
+    getSettings() {
+      return this.settings
+    }
     stop() {
       if (this.readyState === 'ended') return
       this.readyState = 'ended'
@@ -689,7 +737,21 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     ) as FakeMediaStream
   ).getTracks()[0]!
 
-  const allTracks = [
+  // Canvas and display-capture clones are not camera devices and must survive camera revocation.
+  const canvasTrack = new FakeMediaStreamTrack({})
+  const canvasClone = canvasTrack.clone() as FakeMediaStreamTrack
+  const canvasStream = new FakeMediaStream([canvasTrack])
+  const canvasStreamClone = canvasStream.clone().getTracks()[0]!
+  const foreignCanvasTrack = new ForeignTrack({})
+  const crossFrameCanvasClone = FakeMediaStreamTrack.prototype.clone.call(
+    foreignCanvasTrack as unknown as FakeMediaStreamTrack
+  ) as FakeMediaStreamTrack
+  const displayTrack = new ForeignTrack({ deviceId: 'screen-1', displaySurface: 'monitor' })
+  const displayClone = FakeMediaStreamTrack.prototype.clone.call(
+    displayTrack as unknown as FakeMediaStreamTrack
+  ) as FakeMediaStreamTrack
+
+  const cameraTracks = [
     origTrack,
     clonedStreamTrack,
     protoClonedTrack,
@@ -699,6 +761,14 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     spoofedClonedTrack,
     crossFrameStreamClonedTrack,
   ]
+  const nonCameraTracks = [
+    canvasTrack,
+    canvasClone,
+    canvasStreamClone,
+    crossFrameCanvasClone,
+    displayClone,
+  ]
+  const allTracks = [...cameraTracks, ...nonCameraTracks]
   expect(allTracks.every(track => track.readyState === 'live')).toBe(true)
   // Tamper with Array.prototype[Symbol.iterator], MediaStream.prototype.then, and CustomEvent.prototype.detail
   // inside the page context to verify captured primitives remain immune to prototype-tampering bypasses.
@@ -729,8 +799,12 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
       mediaDevices.getUserMedia as unknown as (constraints: unknown) => Promise<FakeMediaStream>
     )({ video: true })
     allTracks.push(liveTrack)
+    cameraTracks.push(liveTrack)
     ipcHandlers.get('wework:browser-revoke-device')?.({}, 'camera')
-    expect(allTracks.map(track => track.readyState)).toEqual(allTracks.map(() => 'ended'))
+    expect(cameraTracks.map(track => track.readyState)).toEqual(cameraTracks.map(() => 'ended'))
+    expect(nonCameraTracks.map(track => track.readyState)).toEqual(
+      nonCameraTracks.map(() => 'live')
+    )
   } finally {
     vm.runInContext(
       'Function.prototype.call = __origFnCall; Array.prototype[Symbol.iterator] = __origIter',
@@ -804,6 +878,12 @@ test('DirtyHistoryIndex maintains AVL balance and truncates forward history in O
   index.pruneAbove(-1)
   expect(index.height).toBe(0)
   expect(index.get(0)).toBeUndefined()
+
+  for (let i = 0; i < 100; i++) index.set(i, `https://history.test/q/${i}`)
+  index.pruneBelow(40)
+  expect(index.height).toBeLessThanOrEqual(8)
+  for (let i = 0; i < 40; i++) expect(index.get(i)).toBeUndefined()
+  for (let i = 40; i < 100; i++) expect(index.get(i)).toBe(`https://history.test/q/${i}`)
 })
 
 test('openBrowserWindow enables sandboxed subframe preload so same-origin iframe media can be revoked', async () => {
@@ -1101,18 +1181,23 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
         this.defaultPrevented = true
       },
     }
-    willDownloadHandler?.(
-      downloadEvent,
-      {
-        getURL: () => 'https://blocked.example.test/export.zip',
-        getURLChain: () => [
-          'https://allowed.example.test/download',
-          'https://blocked.example.test/export.zip',
-        ],
-      },
-      page as unknown as WebContents
-    )
-    expect(downloadEvent.defaultPrevented).toBe(true)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+    try {
+      willDownloadHandler?.(
+        downloadEvent,
+        {
+          getURL: () => 'https://blocked.example.test/export.zip',
+          getURLChain: () => [
+            'https://allowed.example.test/download',
+            'https://blocked.example.test/export.zip',
+          ],
+        },
+        page as unknown as WebContents
+      )
+      expect(downloadEvent.defaultPrevented).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
 
     // 4b. blob: URLs on download-blocked origins, redirects to browse-blocked origins,
     // and cross-origin ask-rule redirects must all be blocked during will-download.
@@ -1186,6 +1271,28 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
         page as unknown as WebContents
       )
       expect(followUpEvt.defaultPrevented).toBe(true)
+
+      // A trusted user click transfers ownership back to the user for later downloads.
+      page.emit('before-mouse-event', {}, { type: 'mouseDown' })
+      const userDownload = makeDownloadEvent()
+      willDownloadHandler?.(
+        userDownload,
+        {
+          getFilename: () => 'manual.pdf',
+          getURL: () => 'https://allowed.example.test/manual.pdf',
+          getURLChain: () => ['https://allowed.example.test/manual.pdf'],
+          getSavePath: () => '',
+          getState: () => 'completed',
+          getReceivedBytes: () => 0,
+          getTotalBytes: () => 1,
+          setSavePath: vi.fn(),
+          cancel: vi.fn(),
+          on: vi.fn(),
+          once: vi.fn(),
+        } as never,
+        page as unknown as WebContents
+      )
+      expect(userDownload.defaultPrevented).toBe(false)
     } finally {
       watched.release()
       await manager.setSiteRule({

@@ -117,7 +117,7 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
       const nativeSetHas = Set.prototype.has
       const nativeSetDelete = Set.prototype.delete
       const nativeSetForEach = Set.prototype.forEach
-      const nativeIsPrototypeOf = Object.prototype.isPrototypeOf
+      const nativeHasOwn = Object.prototype.hasOwnProperty
       const nativePromiseThen = Promise.prototype.then
       const nativeDetailGetter =
         typeof CustomEvent === 'function'
@@ -131,6 +131,7 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
       const nativeTrackKindGetter = trackProto
         ? Object.getOwnPropertyDescriptor(trackProto, 'kind')?.get
         : undefined
+      const nativeTrackGetSettings = trackProto?.getSettings
       const nativeTrackStateGetter = trackProto
         ? Object.getOwnPropertyDescriptor(trackProto, 'readyState')?.get
         : undefined
@@ -150,10 +151,33 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
         else track.stop()
       }
 
+      // Cross-realm wrappers cannot share closure state. Device-bearing tracks identify
+      // camera/microphone capture without treating canvas, WebAudio or remote clones as devices.
+      const isDeviceTrack = (track: MediaStreamTrack): boolean => {
+        if (typeof nativeTrackGetSettings !== 'function') return false
+        try {
+          const settings = nativeApply(nativeTrackGetSettings, track, []) as Record<
+            string,
+            unknown
+          > | null
+          if (!settings || typeof settings !== 'object') return false
+          if (
+            nativeApply(nativeHasOwn, settings, ['displaySurface']) &&
+            typeof settings.displaySurface === 'string' &&
+            settings.displaySurface.length > 0
+          )
+            return false
+          return (
+            nativeApply(nativeHasOwn, settings, ['deviceId']) &&
+            typeof settings.deviceId === 'string' &&
+            settings.deviceId.length > 0
+          )
+        } catch {
+          return false
+        }
+      }
+
       const tracks = new NativeSet<MediaStreamTrack>()
-      // Track all live clones separately so cross-frame clone calls (even after Object.setPrototypeOf)
-      // cannot survive explicit device revocation while keeping the active-capture indicator accurate.
-      const revokableClones = new NativeSet<MediaStreamTrack>()
       let cameraRevokeSeq = 0
       let microphoneRevokeSeq = 0
       let lastCamera = false
@@ -169,12 +193,6 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
             else if (trackKind(track) === 'audio') microphone = true
           },
         ])
-        nativeApply(nativeSetForEach, revokableClones, [
-          (track: MediaStreamTrack) => {
-            if (trackState(track) === 'ended')
-              nativeApply(nativeSetDelete, revokableClones, [track])
-          },
-        ])
         if (camera === lastCamera && microphone === lastMicrophone) return
         lastCamera = camera
         lastMicrophone = microphone
@@ -186,20 +204,6 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
         nativeApply(nativeSetAdd, tracks, [track])
         if (typeof nativeAddListener === 'function') {
           nativeApply(nativeAddListener, track, ['ended', notify, { once: true }])
-        }
-      }
-
-      const rememberRevokableClone = (track: MediaStreamTrack) => {
-        if (nativeApply(nativeSetHas, revokableClones, [track])) return
-        nativeApply(nativeSetAdd, revokableClones, [track])
-        if (typeof nativeAddListener === 'function') {
-          nativeApply(nativeAddListener, track, [
-            'ended',
-            () => {
-              nativeApply(nativeSetDelete, revokableClones, [track])
-            },
-            { once: true },
-          ])
         }
       }
 
@@ -232,7 +236,6 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
       if (trackProto && typeof nativeStop === 'function') {
         trackProto.stop = function (this: MediaStreamTrack) {
           nativeApply(nativeStop, this, [])
-          nativeApply(nativeSetDelete, revokableClones, [this])
           if (nativeApply(nativeSetDelete, tracks, [this])) notify()
         }
       }
@@ -240,12 +243,9 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
       if (trackProto && typeof nativeTrackClone === 'function') {
         trackProto.clone = function (this: MediaStreamTrack) {
           const cloned = nativeApply(nativeTrackClone, this, [])
-          const foreignTrack = !nativeApply(nativeIsPrototypeOf, trackProto, [this])
-          if (nativeApply(nativeSetHas, tracks, [this]) || foreignTrack) {
+          if (nativeApply(nativeSetHas, tracks, [this]) || isDeviceTrack(this)) {
             monitor(cloned)
             notify()
-          } else {
-            rememberRevokableClone(cloned)
           }
           return cloned
         }
@@ -267,32 +267,29 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
 
       if (mediaStreamProto && typeof nativeStreamClone === 'function') {
         mediaStreamProto.clone = function (this: MediaStream) {
-          const foreignStream = !nativeApply(nativeIsPrototypeOf, mediaStreamProto, [this])
-          let tracksCamera = false
-          let tracksMicrophone = false
           const sourceTracks = streamTracksOf(this)
+          const sourceKinds: Array<'video' | 'audio' | null> = []
           for (let i = 0; i < sourceTracks.length; i++) {
             const sourceTrack = sourceTracks[i]!
-            const foreignSource =
-              foreignStream ||
-              (trackProto ? !nativeApply(nativeIsPrototypeOf, trackProto, [sourceTrack]) : false)
-            if (!foreignSource && !nativeApply(nativeSetHas, tracks, [sourceTrack])) continue
+            if (!nativeApply(nativeSetHas, tracks, [sourceTrack]) && !isDeviceTrack(sourceTrack)) {
+              sourceKinds[i] = null
+              continue
+            }
             const kind = trackKind(sourceTrack)
-            if (kind === 'video') tracksCamera = true
-            else if (kind === 'audio') tracksMicrophone = true
+            sourceKinds[i] = kind === 'video' || kind === 'audio' ? kind : null
           }
           const cloned = nativeApply(nativeStreamClone, this, [])
           const clonedTracks = streamTracksOf(cloned)
-          for (let i = 0; i < clonedTracks.length; i++) {
-            const clonedTrack = clonedTracks[i]!
-            const kind = trackKind(clonedTrack)
-            if ((kind === 'video' && tracksCamera) || (kind === 'audio' && tracksMicrophone)) {
-              monitor(clonedTrack)
-            } else {
-              rememberRevokableClone(clonedTrack)
+          let monitored = false
+          if (clonedTracks.length === sourceKinds.length) {
+            for (let i = 0; i < clonedTracks.length; i++) {
+              const sourceKind = sourceKinds[i]
+              if (!sourceKind || trackKind(clonedTracks[i]!) !== sourceKind) continue
+              monitor(clonedTracks[i]!)
+              monitored = true
             }
           }
-          if (tracksCamera || tracksMicrophone) notify()
+          if (monitored) notify()
           return cloned
         }
       }
@@ -382,7 +379,6 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
           }
         }
         nativeApply(nativeSetForEach, tracks, [revokeIfMatching])
-        nativeApply(nativeSetForEach, revokableClones, [revokeIfMatching])
         notify()
       }
       if (typeof nativeAddListener === 'function') {

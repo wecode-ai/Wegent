@@ -275,9 +275,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   )
   const onSelectSuggestedTab = useStableEvent((tab: RightWorkspacePanelTab) => selectTab(tab))
   const suggestTabs = useMemo(() => {
+    switchTabIndex.sync(browserStates)
     return (query: string) =>
       switchTabIndex
-        .search(activeView, browserStates, query)
+        .search(activeView, query)
         .map(item => ({ ...item, select: () => onSelectSuggestedTab(item.id) }))
   }, [activeView, browserStates, onSelectSuggestedTab, switchTabIndex])
   const getNewTabOptions = (): WorkspaceAddMenuItem[] => [

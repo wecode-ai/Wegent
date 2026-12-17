@@ -93,15 +93,24 @@ export function handleBrowserBoundaryHttp(request, response, url) {
           const iframeStream = await frameWin.navigator.mediaDevices.getUserMedia({ video: true })
           const iframeTrack = iframeStream.getVideoTracks()[0]
           const tracked = [track, clonedStreamTrack, protoClonedTrack, iframeTrack]
-          if (tracked.some(item => !item)) {
+          const canvas = document.createElement('canvas')
+          canvas.width = 1
+          canvas.height = 1
+          canvas.getContext('2d')?.fillRect(0, 0, 1, 1)
+          const canvasTrack = canvas.captureStream(1).getVideoTracks()[0]
+          const canvasClone = canvasTrack?.clone()
+          const nonCamera = [canvasTrack, canvasClone]
+          if (tracked.some(item => !item) || nonCamera.some(item => !item)) {
             setStatus('empty')
             return
           }
-          setStatus(tracked.every(item => item.readyState === 'live') ? 'live' : 'partial')
+          setStatus(
+            [...tracked, ...nonCamera].every(item => item.readyState === 'live') ? 'live' : 'partial'
+          )
           const timer = setInterval(() => {
             if (tracked.every(item => item.readyState === 'ended')) {
               clearInterval(timer)
-              setStatus('ended')
+              setStatus(nonCamera.every(item => item.readyState === 'live') ? 'ended' : 'overrevoked')
             }
           }, 50)
         } catch (error) {

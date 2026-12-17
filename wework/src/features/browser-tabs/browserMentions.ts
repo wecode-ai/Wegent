@@ -66,21 +66,12 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
   return next
 }
 
-const MAX_INDEXED_TERM_CHARS = 512
-const INDEXED_TERM_EDGE_CHARS = 256
-
 function sanitizeSegment(value: string): string {
   return value.replaceAll(FIELD_SEP, ' ')
 }
 
 function normalizeIndexedTerm(value: string): string {
-  const clean = sanitizeSegment(value)
-  if (/^data:/i.test(clean)) {
-    const comma = clean.indexOf(',')
-    return comma >= 0 ? clean.slice(0, Math.min(comma + 1, 64)) : clean.slice(0, 64)
-  }
-  if (clean.length <= MAX_INDEXED_TERM_CHARS) return clean
-  return clean.slice(0, INDEXED_TERM_EDGE_CHARS) + FIELD_SEP + clean.slice(-INDEXED_TERM_EDGE_CHARS)
+  return sanitizeSegment(value)
 }
 
 function suffixOffsets(text: string): number[] {
@@ -337,22 +328,6 @@ export class IncrementalTabIndex<K extends string, T> {
   }
 }
 
-/** Build an ordered AVL suffix index lazily on first query for O(log N + k) tab lookup. */
-export function tabSearch<T>(load: () => Array<{ item: T; terms: string[] }>, limit = Infinity) {
-  let index: IncrementalTabIndex<string, T> | undefined
-  const ensureIndex = () => {
-    if (index) return index
-    index = new IncrementalTabIndex<string, T>()
-    const items = load()
-    for (let i = 0; i < items.length; i++) {
-      const entry = items[i]
-      index.upsert(String(i), String(i), () => entry)
-    }
-    return index
-  }
-  return (query: string) => ensureIndex().search(query, limit)
-}
-
 function buildMentionEntry(
   tab: RightWorkspaceBrowserState | undefined,
   category: string
@@ -471,11 +446,8 @@ export interface BrowserMentionIndex {
   readonly updateCount: number
   readonly fullSyncCount: number
   readonly lastSearchVisitedNodes: number
-  search(
-    states: BrowserStatesMap,
-    category: string,
-    query: string
-  ): ComposerExternalMentionCandidate[]
+  sync(states: BrowserStatesMap, category: string): void
+  search(query: string): ComposerExternalMentionCandidate[]
 }
 
 /** Create a persistent incremental browser-mention index with unbounded O(Δ) sync and O(log N + k) search. */
@@ -499,6 +471,17 @@ export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): Browse
     else lastRefs.set(key, tab)
   }
 
+  const sync = (states: BrowserStatesMap, category: string) => {
+    const categoryChanged = lastCategory !== undefined && category !== lastCategory
+    tracker.sync(
+      states,
+      categoryChanged,
+      (key, tab) => syncKey(key, tab, category, categoryChanged),
+      () => lastRefs.keys()
+    )
+    lastCategory = category
+  }
+
   return {
     get updateCount() {
       return index.updateCount
@@ -509,17 +492,8 @@ export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): Browse
     get lastSearchVisitedNodes() {
       return index.lastSearchVisitedNodes
     },
-    search(states: BrowserStatesMap, category: string, query: string) {
-      const categoryChanged = lastCategory !== undefined && category !== lastCategory
-      tracker.sync(
-        states,
-        categoryChanged,
-        (key, tab) => syncKey(key, tab, category, categoryChanged),
-        () => lastRefs.keys()
-      )
-      lastCategory = category
-      return index.search(query, limit)
-    },
+    sync,
+    search: query => index.search(query, limit),
   }
 }
 
@@ -527,11 +501,8 @@ export interface BrowserSwitchTabIndex<T extends string> {
   readonly updateCount: number
   readonly fullSyncCount: number
   readonly lastSearchVisitedNodes: number
-  search(
-    activeView: string,
-    states: BrowserStatesMap,
-    query: string
-  ): Array<{ id: T; title: string; url: string }>
+  sync(states: BrowserStatesMap): void
+  search(activeView: string, query: string): Array<{ id: T; title: string; url: string }>
 }
 
 /** Create a persistent incremental switch-tab index with unbounded O(Δ) sync and O(log N + k) search. */
@@ -562,6 +533,10 @@ export function createBrowserSwitchTabIndex<T extends string>(
     else lastRefs.set(key, state)
   }
 
+  const sync = (states: BrowserStatesMap) => {
+    tracker.sync(states, false, syncKey, () => lastRefs.keys())
+  }
+
   return {
     get updateCount() {
       return index.updateCount
@@ -572,9 +547,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
     get lastSearchVisitedNodes() {
       return index.lastSearchVisitedNodes
     },
-    search(activeView: string, states: BrowserStatesMap, query: string) {
-      tracker.sync(states, false, syncKey, () => lastRefs.keys())
-      return index.search(query, limit, key => key !== activeView)
-    },
+    sync,
+    search: (activeView, query) => index.search(query, limit, key => key !== activeView),
   }
 }

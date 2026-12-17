@@ -125,7 +125,7 @@ interface BrowserEntry extends BrowserTab {
   firstHistoryUrl?: string
   pendingRestoredHistory?: { index: number; url: string }
   lastHistoryIndex?: number
-  lastAgentActivityAtMs?: number
+  agentAttributed?: boolean
   suspended?: boolean
   label: string
   nativeLabel: string
@@ -360,10 +360,7 @@ export class EmbeddedBrowserManager {
         return
       }
       const agentAttributed =
-        entry &&
-        (this.agentActive.has(entry.label) ||
-          (entry.lastAgentActivityAtMs !== undefined &&
-            Date.now() - entry.lastAgentActivityAtMs <= 10_000))
+        entry && (this.agentActive.has(entry.label) || entry.agentAttributed === true)
       const denyDownload = () => {
         event.preventDefault()
         this.downloads.rejectExpected(entry?.nativeLabel, item)
@@ -710,7 +707,7 @@ export class EmbeddedBrowserManager {
         !this.agentActive.has(entry.label) &&
         (input.type === 'keyDown' || input.type === 'mouseDown')
       ) {
-        entry.lastAgentActivityAtMs = undefined
+        entry.agentAttributed = false
       }
       if (input.type === 'keyDown' && input.key === 'Enter')
         this.markInteraction(entry.label, 'user')
@@ -870,6 +867,7 @@ export class EmbeddedBrowserManager {
         firstUrl !== entry.firstHistoryUrl
       ) {
         entry.dirtyHistoryOffset = (entry.dirtyHistoryOffset ?? 0) + 1
+        entry.dirtyHistory?.pruneBelow(entry.dirtyHistoryOffset)
       }
       entry.firstHistoryUrl = firstUrl
       const logicalIndex = activeIndex >= 0 ? (entry.dirtyHistoryOffset ?? 0) + activeIndex : -1
@@ -1030,6 +1028,7 @@ export class EmbeddedBrowserManager {
     this.updateVisibility(entry, input.visible)
     entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
+      if (!this.agentActive.has(entry.label)) entry.agentAttributed = false
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url
       entry.requestedUrlOwner = undefined
@@ -1152,6 +1151,7 @@ export class EmbeddedBrowserManager {
     entry.requestedUrl = normalizedUrl
     entry.nextActor = options?.actor ?? 'user'
     entry.nextActorUntil = undefined
+    entry.agentAttributed = entry.nextActor === 'agent'
     entry.requestedUrlOwner = callOwner
     try {
       await this.load(entry, normalizedUrl, options)
@@ -1207,7 +1207,7 @@ export class EmbeddedBrowserManager {
     if (!entry) return
     entry.nextActor = actor
     entry.nextActorUntil = performance.now() + 1500
-    entry.lastAgentActivityAtMs = actor === 'agent' ? Date.now() : undefined
+    entry.agentAttributed = actor === 'agent'
   }
 
   reload(label: string, ignoreCache = false): void {
@@ -2226,6 +2226,7 @@ export class EmbeddedBrowserManager {
 
   startHandoff(label: string) {
     const entry = this.required(label)
+    entry.agentAttributed = false
     const record = this.tabs.byGuest(entry.contents.id)
     entry.handoff = {
       origin: siteAccessOrigin(entry.contents.getURL()),
@@ -2386,13 +2387,10 @@ export class EmbeddedBrowserManager {
     const agentEntry = this.entries.get(normalizedLabel)
     if (status === 'running') {
       this.agentActive.add(normalizedLabel)
-      if (agentEntry) agentEntry.lastAgentActivityAtMs = Date.now()
+      if (agentEntry) agentEntry.agentAttributed = true
       this.clearAgentCursorHide(normalizedLabel)
     } else {
-      const wasActive = this.agentActive.delete(normalizedLabel)
-      if (wasActive && status === 'idle' && agentEntry) {
-        agentEntry.lastAgentActivityAtMs = Date.now()
-      }
+      this.agentActive.delete(normalizedLabel)
       if (status === 'idle') this.scheduleAgentCursorHide(normalizedLabel)
       else this.hideAgentCursor(normalizedLabel)
     }
@@ -2793,6 +2791,7 @@ export class EmbeddedBrowserManager {
 
   saveUrlAs(label: string, url: string): void {
     const entry = this.required(label)
+    this.markInteraction(label, 'user')
     if (this.downloadPolicy) {
       this.downloadPolicy.downloadUrlAs(entry.contents, url)
       return

@@ -256,7 +256,8 @@ function DesktopWorkbenchConversationSurface({
     const index = (browserMentionIndexRef.current ??= createBrowserMentionIndex())
     const states = model.browserStates
     const category = browserMentionCategory
-    return (query: string) => index.search(states, category, query)
+    index.sync(states, category)
+    return (query: string) => index.search(query)
   }, [browserMentionCategory, model.browserStates])
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)

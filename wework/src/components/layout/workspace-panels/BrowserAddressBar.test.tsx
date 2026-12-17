@@ -204,13 +204,13 @@ test('reflects renamed and closed tabs in address bar suggestions on the same re
         4
       )
     )
-    const suggestTabs = useMemo(
-      () => (query: string) =>
+    const suggestTabs = useMemo(() => {
+      index.sync(states as never)
+      return (query: string) =>
         index
-          .search('browser:1', states as never, query)
-          .map(item => ({ ...item, select: () => selectTab(item.id) })),
-      [index, states]
-    )
+          .search('browser:1', query)
+          .map(item => ({ ...item, select: () => selectTab(item.id) }))
+    }, [index, states])
     return (
       <BrowserAddressBar
         active
