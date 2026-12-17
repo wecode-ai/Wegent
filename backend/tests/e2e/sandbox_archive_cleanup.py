@@ -304,7 +304,7 @@ async def interrupted_deletion(client: httpx.AsyncClient, redis: Redis) -> None:
             interrupted = await cleanup(client, runtime)
         finally:
             redis.execute_command("ACL", "SETUSER", user, "+watch")
-        assert interrupted["reason"] == "delete_failed", interrupted
+        assert interrupted["reason"] == "sandbox_storage_unavailable", interrupted
         assert interrupted["archived"] and interrupted["deleted"], interrupted
         assert interrupted["redis_cleared"] is False, interrupted
         assert not docker(

@@ -25,6 +25,7 @@ import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
   supportedRuntimeCommandApprovals,
@@ -190,6 +191,7 @@ export function ComposerToolbar({
   const permissionModel = selectedModel ?? activeModel
   const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
   const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -220,6 +222,7 @@ export function ComposerToolbar({
         {...selectedPermissionControls}
         supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
         supportedCommandApprovals={commandApprovals}
+        aiCommandApprovalHelp={aiCommandApprovalHelp}
         onCommandApprovalChange={
           commandApprovals?.length === 0
             ? undefined

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 import app.stores.tasks as task_stores
 from app.models.kind import Kind
 from app.models.project import Project
-from app.models.subtask import Subtask
+from app.models.subtask import Subtask, SubtaskStatus
 from app.models.task import TaskResource
 from app.services import project_service
 from app.services.adapters.task_kinds import TaskKindsService
@@ -178,6 +178,92 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
             [],
         )
     assert task.is_active == TaskResource.STATE_DELETED
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "sandbox_metadata_cleared",
+        "lifecycle_busy",
+        "sandbox_lookup_failed",
+        "sandbox_storage_unavailable",
+    ],
+)
+def test_project_delete_completed_chat_shell_task(test_db, test_user, reason):
+    service = TaskKindsService(Kind)
+    project = Project(user_id=test_user.id, name="Chat", client_origin="frontend")
+    test_db.add(project)
+    test_db.flush()
+    task = TaskResource(
+        user_id=test_user.id,
+        kind="Task",
+        name="completed-chat",
+        project_id=project.id,
+        client_origin="frontend",
+        json={"status": {"status": "COMPLETED"}},
+    )
+    test_db.add(task)
+    test_db.flush()
+    message = Subtask(
+        task_id=task.id,
+        user_id=test_user.id,
+        team_id=1,
+        title="Chat",
+        bot_ids=[],
+        status=SubtaskStatus.COMPLETED,
+        executor_namespace="standalone",
+        executor_name="inprocess-chat",
+    )
+    test_db.add(message)
+    test_db.commit()
+
+    cleared = reason == "sandbox_metadata_cleared"
+    sandbox_cleanup = AsyncMock(
+        return_value={"reason": reason, "redis_cleared": cleared}
+    )
+    task_ids = [task.id, task.id + 1]
+    with (
+        patch(
+            "app.services.adapters.task_kinds.operations.settings.STANDALONE_MODE",
+            False,
+        ),
+        patch(
+            "app.services.execution.get_executor_runtime_client",
+            return_value=SimpleNamespace(cleanup_sandbox_by_task_id=sandbox_cleanup),
+        ),
+        patch(
+            "app.services.adapters.task_kinds.operations.executor_kinds_service"
+        ) as executors,
+        patch.object(service, "_cleanup_task_memories"),
+    ):
+        deleted, failed, busy, queued = service.bulk_delete_project_tasks(
+            test_db,
+            project_id=project.id,
+            user_id=test_user.id,
+            task_ids=task_ids,
+            client_origin="frontend",
+        )
+
+    sandbox_cleanup.assert_awaited_once_with(
+        task_id=task.id, archive_before_delete=False
+    )
+    executors.delete_executor_task_async.assert_not_called()
+    assert not busy and not queued
+    if cleared:
+        assert deleted == [str(task.id)] and not failed
+        assert task.is_active == TaskResource.STATE_DELETED
+        assert message.status == SubtaskStatus.DELETE
+        assert message.executor_deleted_at is True
+    else:
+        assert not deleted
+        expected = (
+            task_ids
+            if reason in {"sandbox_lookup_failed", "sandbox_storage_unavailable"}
+            else task_ids[:1]
+        )
+        assert failed == list(map(str, expected))
+        assert task.is_active == TaskResource.STATE_PROJECT_DELETING
+        assert message.status == SubtaskStatus.COMPLETED
 
 
 @pytest.mark.parametrize("legacy_running", [False, True])
@@ -515,8 +601,8 @@ def test_project_delete_requires_confirmed_executor_cleanup(
         ),
         patch(
             "app.services.adapters.task_kinds.operations.task_stores"
-            ".subtask_store.list_pending_executor_refs_for_task",
-            return_value=refs,
+            ".subtask_store.project_deletion_runtime_refs",
+            return_value=(refs, False),
         ),
         patch.object(service, "_cleanup_task_memories"),
         patch.object(service, "_mark_task_deleted") as mark_deleted,

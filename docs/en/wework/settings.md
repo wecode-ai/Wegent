@@ -33,7 +33,7 @@ In a Codex conversation, select **Full access** in the permission menu. Choose h
 - **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
-In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually** or **Run risky commands automatically**. Confirm each time you switch to automatic execution. A saved Codex AI review setting uses manual confirmation in Antigravity.
+In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually**, **Review risky commands with AI** (when the device supports Antigravity `auto` mode; safe commands run automatically and risky ones ask for confirmation), or **Run risky commands automatically**. Confirm each time you switch to automatic execution. If the current device or Antigravity version does not support `auto` mode, AI review falls back to manual confirmation.
 
 In a personal conversation with **Full access**, Antigravity and Codex can use native file tools to read, search, create, and edit local files without confirmation. This includes attachments and files outside the workspace that you have not uploaded. Terminal commands still follow your risky command setting. MCP tools follow their own permissions. The built-in browser also checks its browser control settings.
 
