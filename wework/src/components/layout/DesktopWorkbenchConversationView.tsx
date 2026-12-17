@@ -669,6 +669,11 @@ function DesktopWorkbenchConversationSurface({
                                   placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
                                   variant="desktop"
                                   projectChat={projectChatWithModelSelectorSignal}
+                                  runtimeTokenMetricsAddress={
+                                    paneVisible && workbenchVisible && currentRuntimeTask
+                                      ? currentRuntimeTask
+                                      : null
+                                  }
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
                                   queuedMessages={paneQueuedMessages}
@@ -851,6 +856,9 @@ function DesktopWorkbenchConversationSurface({
                       }
                       variant="desktop"
                       projectChat={newTaskChat}
+                      runtimeTokenMetricsAddress={
+                        paneVisible && workbenchVisible ? currentRuntimeTask : null
+                      }
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={newChatToolSelector}

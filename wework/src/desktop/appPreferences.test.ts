@@ -34,6 +34,7 @@ const mergedDefaultPreferences = {
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
+  runtimeTokenMetricsEnabled: true,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
   projectAiModelSelection: null,
@@ -167,6 +168,38 @@ describe('appPreferences', () => {
     await expect(getAppPreferences()).resolves.toMatchObject({
       performanceRecordingEnabled: expected,
       persistentModeEnabled: expected,
+    })
+  })
+
+  test.each([
+    [undefined, true],
+    [null, true],
+    ['true', true],
+    [true, true],
+    [false, false],
+  ])('loads runtime token metrics preference %j as %j', async (stored, expected) => {
+    // The metrics default is on, but a persisted false remains an explicit opt-out.
+    invokeMock.mockResolvedValue({ runtimeTokenMetricsEnabled: stored })
+
+    const { getAppPreferences } = await import('./appPreferences')
+
+    await expect(getAppPreferences()).resolves.toMatchObject({
+      runtimeTokenMetricsEnabled: expected,
+    })
+  })
+
+  test('persists runtime token metrics through desktop preferences', async () => {
+    invokeMock.mockResolvedValue({ runtimeTokenMetricsEnabled: true })
+
+    const { updateAppPreferences } = await import('./appPreferences')
+
+    await expect(updateAppPreferences({ runtimeTokenMetricsEnabled: true })).resolves.toMatchObject(
+      {
+        runtimeTokenMetricsEnabled: true,
+      }
+    )
+    expect(invokeMock).toHaveBeenCalledWith('preferences.update', {
+      patch: { runtimeTokenMetricsEnabled: true },
     })
   })
 

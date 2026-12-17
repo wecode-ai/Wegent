@@ -5,6 +5,7 @@ import type {
   LocalDeviceSkill,
   ModelOptions,
   RuntimeContextUsage,
+  RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
@@ -87,6 +88,7 @@ interface ProjectChatComposerProps {
   attachmentErrors: Map<string, string>
   onDismissAttachmentError?: (filename: string) => void
   contextUsage?: RuntimeContextUsage
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   onSelectModel: (model: UnifiedModel | null) => boolean | void
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
@@ -186,6 +188,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       attachmentErrors,
       onDismissAttachmentError,
       contextUsage,
+      runtimeTokenMetricsAddress,
       onSelectModel,
       onSelectModelAndOptions,
       onSelectModelOption,
@@ -485,6 +488,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onBlockedModelSelect={onBlockedModelSelect}
               modelSelectorOverride={modelSelectorOverride}
               contextUsage={contextUsage}
+              runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
               onFileSelect={onFileSelect}
               planModeActive={!hideDraftEditor && planModeActive}
               onSetPlanMode={hideDraftEditor ? undefined : onSetPlanMode}
