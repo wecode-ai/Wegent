@@ -119,7 +119,7 @@ impl LocalTaskStore {
             row.version == version
                 || matches!(row.status.as_str(), "accepted" | "rejected" | "reverted")
         });
-        let (mut cases, local_issues) =
+        let (mut cases, local_issues, prompt) =
             training_cases_on(&tx, user, device, role.unwrap_or("@primary"), None)?;
         let mut sampling = GhostSampling::from_cases(sampled_at, &cases);
         sampling.pool_token = tx
@@ -141,7 +141,7 @@ impl LocalTaskStore {
                 }
                 return Ok(None);
             }
-            let mut history = feedback::History::read(&tx, &owner, &data, &previous.status)?;
+            let mut history = feedback::History::read(&tx, &owner, &data, &prompt_digest(&prompt))?;
             let cutoff = data["sampling"]["sampledAt"]
                 .as_str()
                 .unwrap_or(&previous.evaluated_at);
@@ -356,6 +356,18 @@ mod tests {
         let report = store.ghost_learning_report(7, "mac", None).unwrap();
         assert_eq!(report["history"][1]["blockedBy"], "baseline_better");
         assert!(report["history"][1]["reason"].is_null());
+
+        let mut edited = settings;
+        edited["primary"]["prompt"] = json!("different responsibilities");
+        let edited = store.save_personal_stand_in(7, "mac", edited).unwrap();
+        let (cases, sampling) = store
+            .ghost_training_pool(7, "mac", None, edited["version"].as_i64().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(sampling.feedback["regressions"], 0);
+        assert!(cases
+            .iter()
+            .any(|case| case["id"] == evidence[1]["id"] && case["quarantined"] == true));
     }
 
     #[test]

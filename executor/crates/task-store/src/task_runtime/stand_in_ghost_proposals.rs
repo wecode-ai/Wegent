@@ -425,6 +425,9 @@ impl LocalTaskStore {
         if status == "pending" && profile["prompt"] == data["prompt"] {
             return Ok(false);
         }
+        if data["comparison"].is_null() && data["judgments"].is_array() {
+            data["feedbackPrompt"] = json!(prompt_digest(&profile["prompt"]));
+        }
         if !data["comparison"].is_null() {
             let candidate_digest = data["prompt"]
                 .as_str()

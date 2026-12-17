@@ -42,22 +42,24 @@ impl History {
         db: &Connection,
         owner: &str,
         latest: &Value,
-        status: &str,
+        current_prompt: &str,
     ) -> Result<Self, TaskRuntimeError> {
         let mut history = Self::default();
-        let mut same_prompt = status == "unchanged";
-        history.record(&latest["evidence"], &latest["judgments"], same_prompt)?;
+        history.record(
+            &latest["evidence"],
+            &latest["judgments"],
+            latest["feedbackPrompt"] == current_prompt,
+        )?;
         let mut statement = db.prepare(
-            "SELECT status,json_extract(metadata,'$.evidence','$.judgments')
+            "SELECT json_extract(metadata,'$.feedbackPrompt','$.evidence','$.judgments')
              FROM loop_items WHERE resource_type='ghost_evaluation' AND name=?1
              ORDER BY rowid DESC LIMIT 9 OFFSET 1",
         )?;
         let mut rows = statement.query([owner])?;
         while let Some(row) = rows.next()? {
-            same_prompt &= row.get::<_, String>(0)? == "unchanged";
-            let data: Value = serde_json::from_str(&row.get::<_, String>(1)?)
+            let data: Value = serde_json::from_str(&row.get::<_, String>(0)?)
                 .map_err(|_| invalid("Invalid Ghost feedback"))?;
-            history.record(&data[0], &data[1], same_prompt)?;
+            history.record(&data[1], &data[2], data[0] == current_prompt)?;
         }
         Ok(history)
     }

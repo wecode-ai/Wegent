@@ -445,7 +445,14 @@ async fn prior_assignment_binding_blocks_new_cloud_role_executions() {
 #[tokio::test]
 async fn waiting_assignment_skips_revalidation_but_retains_failed_binding_recovery() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = {
+        let _guard = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            root.path().to_str().unwrap(),
+        );
+        RuntimeWorkRpcHandler::new("mac", "unused")
+    };
     handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     let configs = ["review", "docs"].map(|id| {
