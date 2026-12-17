@@ -422,7 +422,7 @@ raise SystemExit(code)
                     process.kill()
                     process.wait(timeout=5)
 
-    def test_valid_token_reuses_thread_without_reloading(self) -> None:
+    def test_valid_token_is_reused_without_reloading(self) -> None:
         first = "reuse-first-" + self.marker
         second = "reuse-second-" + self.marker
         token_a = self.task_token(1, ttl_seconds=7200)
@@ -452,7 +452,7 @@ raise SystemExit(code)
                 "A valid task token must reuse the loaded thread",
             )
 
-        self.assertEqual(credential, token_b)
+        self.assertEqual(credential, token_a)
         self.assertEqual(status, 200)
         self.assertNotEqual(token_a, token_b)
         self.assertEqual(self.backend_status(token_a, TASK_TOKEN_ENDPOINT), 200)
@@ -583,8 +583,9 @@ raise SystemExit(code)
                 "The restarted process credential must remain recorded",
             )
 
-        self.assertEqual(used, final)
+        self.assertEqual(used, current)
         self.assertEqual(status, 200)
+        self.assertNotEqual(used, final)
 
 
 if __name__ == "__main__":

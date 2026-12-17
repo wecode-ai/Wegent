@@ -320,14 +320,24 @@ fn without_task_identity(configuration: &Map<String, Value>) -> Map<String, Valu
 }
 
 pub(super) fn thread_context_configuration_after_resume(
-    _previous: Option<&Map<String, Value>>,
+    previous: Option<&Map<String, Value>>,
     desired: Map<String, Value>,
-    _thread_reloaded: bool,
+    thread_reloaded: bool,
 ) -> Map<String, Value> {
-    // Every thread/resume receives the current shell environment. Native Codex
-    // applies those values even when the thread remains loaded, so the record
-    // must describe the submitted credential rather than an older token.
-    desired
+    if thread_reloaded {
+        return desired;
+    }
+    let Some(previous) = previous else {
+        return desired;
+    };
+    let mut configuration = without_task_identity(&desired);
+    configuration.extend(
+        previous
+            .iter()
+            .filter(|(key, _)| key.starts_with("taskShellIdentity."))
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    configuration
 }
 
 fn task_identity_reload_required(
@@ -668,34 +678,48 @@ mod tests {
     }
 
     #[test]
-    fn warm_resume_records_the_task_identity_applied_by_native() {
+    fn resume_without_reload_preserves_the_task_identity_loaded_by_native() {
+        let previous_token = synthetic_task_token(1_800_000_000);
         let previous = thread_context_configuration(&json!({
             "threadId": "thread-1",
             "config": {
-                "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_000_000),
+                "shell_environment_policy.set.AUTH_TOKEN": previous_token,
                 "mcp_servers.old": {"url": "old"},
             },
         }));
+        let mut preserved = previous.clone();
+        for (index, expires_at) in [1_800_086_400, 1_800_172_800].into_iter().enumerate() {
+            let desired = thread_context_configuration(&json!({
+                "threadId": "thread-1",
+                "config": {
+                    "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(expires_at),
+                    (format!("mcp_servers.turn-{index}")): {"url": "current"},
+                },
+            }));
+            preserved = thread_context_configuration_after_resume(Some(&preserved), desired, false);
+            assert_eq!(
+                preserved.get("taskShellIdentity.sha256"),
+                previous.get("taskShellIdentity.sha256")
+            );
+            assert_eq!(
+                preserved.get("taskShellIdentity.expires_at"),
+                previous.get("taskShellIdentity.expires_at")
+            );
+            assert_eq!(
+                preserved.get("taskShellIdentity.authorization_sha256"),
+                previous.get("taskShellIdentity.authorization_sha256")
+            );
+        }
+        assert!(!preserved.contains_key("mcp_servers.old"));
+        assert!(preserved.contains_key("mcp_servers.turn-1"));
+
         let desired = thread_context_configuration(&json!({
             "threadId": "thread-1",
-            "config": {
-                "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_086_400),
-                "mcp_servers.current": {"url": "current"},
-            },
+            "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_259_200)},
         }));
-
-        let recorded =
-            thread_context_configuration_after_resume(Some(&previous), desired.clone(), false);
-
-        assert_eq!(recorded, desired);
-        assert_ne!(
-            recorded.get("taskShellIdentity.sha256"),
-            previous.get("taskShellIdentity.sha256")
-        );
-        assert_eq!(
-            recorded.get("taskShellIdentity.expires_at"),
-            Some(&json!(1_800_086_400))
-        );
+        let reloaded =
+            thread_context_configuration_after_resume(Some(&previous), desired.clone(), true);
+        assert_eq!(reloaded, desired);
     }
 
     fn synthetic_task_token(expires_at: i64) -> String {
