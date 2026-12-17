@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectAutomationRun, loop_datetime_is_unset
 from app.models.loop_item_execution import EPOCH_TIME, LoopItemExecution
+from app.models.task import TaskResource
 from app.services.project_automation_domain import ACTIVE_RUN_STATUSES, utcnow
 
 
@@ -72,11 +73,24 @@ def _cancel_automation_runs(db: Session, project_id: str) -> None:
         loop_datetime_is_unset(run.deleted_at),
         ~pending,
     )
-    runs.filter(run.backend_task_id > 0).update(
-        {"status": "cancel_requested", "version": run.version + 1},
+    # A continuation can reference a pre-existing Task owned by another run.
+    labels = TaskResource.json["metadata", "labels"]
+    managed = (
+        db.query(TaskResource.id)
+        .filter(
+            TaskResource.id == run.backend_task_id,
+            TaskResource.user_id == run.created_by_user_id,
+            labels["source"].as_string() == "project_automation",
+            labels["projectAutomationRunId"].as_string() == run.id,
+            labels["weworkSpaceProjectId"].as_string() == project_id,
+        )
+        .exists()
+    )
+    runs.filter(run.backend_task_id > 0, managed).update(
+        {"status": "cancel_requested", "due_at": utcnow(), "version": run.version + 1},
         synchronize_session=False,
     )
-    runs.filter(or_(run.backend_task_id.is_(None), run.backend_task_id == 0)).update(
+    runs.update(
         {"status": "cancelled", "completed_at": utcnow(), "version": run.version + 1},
         synchronize_session=False,
     )

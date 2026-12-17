@@ -5,6 +5,7 @@
 
 import asyncio
 import logging
+from datetime import timedelta
 
 from app.core.celery_app import celery_app
 from app.db.session import SessionLocal
@@ -45,12 +46,17 @@ async def _cancel_managed_runs() -> int:
         project_automation_managed_execution_service,
     )
 
+    now = utcnow()
     run = ProjectAutomationRun
     with SessionLocal() as db:
         batch = (
             db.query(run.id, run.backend_task_id, run.created_by_user_id)
-            .filter(run.status == "cancel_requested", run.backend_task_id > 0)
-            .order_by(run.updated_at, run.id)
+            .filter(
+                run.status == "cancel_requested",
+                run.backend_task_id > 0,
+                run.due_at <= now,
+            )
+            .order_by(run.due_at, run.id)
             .limit(32)
             .with_for_update(skip_locked=True)
             .all()
@@ -59,7 +65,7 @@ async def _cancel_managed_runs() -> int:
             return 0
         # Rotate unacknowledged requests behind the rest of the queue.
         db.query(run).filter(run.id.in_([row.id for row in batch])).update(
-            {"updated_at": utcnow()}, synchronize_session=False
+            {"due_at": now + timedelta(minutes=2)}, synchronize_session=False
         )
         db.commit()
     cancelled = 0

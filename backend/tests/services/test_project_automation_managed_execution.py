@@ -491,11 +491,21 @@ async def test_cancelled_queued_task_cannot_be_dispatched_by_worker(
         backend_task_id=task.id,
         created_by_user_id=test_user.id,
     )
-    test_db.add(run)
+    continuation = ProjectAutomationRun(
+        id="continuation",
+        cloud_project_id="project-1",
+        title="Continue existing task",
+        status="running",
+        backend_task_id=task.id,
+        created_by_user_id=test_user.id,
+    )
+    test_db.add_all([run, continuation])
     test_db.flush()
     cancel_project_work(test_db, "project-1")
     test_db.commit()
     test_db.refresh(run)
+    test_db.refresh(continuation)
+    assert continuation.status == "cancelled"
     assert run.status == "cancel_requested"
     assert not project_automation_managed_execution_service._claim_pending_execution(
         handle=ManagedTeamExecutionHandle(task_id=task.id, subtask_id=assistant.id),
@@ -506,6 +516,7 @@ async def test_cancelled_queued_task_cannot_be_dispatched_by_worker(
 
     monkeypatch.setattr(project_automation_tasks, "SessionLocal", session)
     cancelled = await project_automation_tasks._cancel_managed_runs()
+    assert await project_automation_tasks._cancel_managed_runs() == 0
     dispatched = await project_automation_managed_execution_service.execute(
         handle=ManagedTeamExecutionHandle(
             task_id=task.id,
