@@ -21,6 +21,7 @@ export interface InvitationChoice {
 }
 
 interface PickerProps {
+  binding?: import('react').ReactNode
   selectedId: string
   loading: boolean
   loadError: string | null
@@ -106,6 +107,7 @@ export function ProjectAgentPicker({
 
 export function InvitationPicker({
   choices,
+  binding,
   hint,
   configure,
   pickProject = false,
@@ -427,6 +429,7 @@ export function InvitationPicker({
         </p>
       ) : null}
       <footer className="shrink-0 border-t border-border px-5 pb-4 pt-3">
+        {binding}
         {hint && !reviewLabel && (
           <p className="mb-4 flex items-start gap-2 text-xs leading-5 text-text-secondary">
             <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
