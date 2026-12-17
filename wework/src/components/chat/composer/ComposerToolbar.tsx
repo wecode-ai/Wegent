@@ -19,7 +19,7 @@ import { PluginPickerMenu } from './PluginPickerMenu'
 import { PopoutWorkspaceMenu } from './PopoutWorkspaceMenu'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
 import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import { useComposerDrawing } from './useComposerDrawing'
 
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
@@ -28,7 +28,7 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 
 interface ComposerToolbarProps extends Pick<
   ComponentProps<typeof SharedComposerToolbar>,
-  'isStreaming' | 'showPauseButton' | 'onPause' | 'permissionControls'
+  'isStreaming' | 'showPauseButton' | 'onPause' | 'permissionControls' | 'showPermissionSummary'
 > {
   composerScopeKey?: string
   captureInsertion?(): { insertText(text: string): boolean } | null
@@ -67,7 +67,7 @@ interface ComposerToolbarProps extends Pick<
   showWorkspaceMenu?: boolean
   projectWorkMenuContext?: Omit<ComponentProps<typeof PopoutWorkspaceMenu>, 'disabled'>
   projectPhrases?: QuickPhrase[]
-  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  sequenceMenu?: MessageSequenceMenu
   onQuickPhraseSelect: (phrase: QuickPhrase) => void
   onInsertPluginReference: (reference: string) => void
   onSubmit: (options?: ComposerSubmitOptions) => void
@@ -102,7 +102,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     pluginPickerIconOnly = false,
     onListLocalApps,
     projectPhrases,
-    onSelectQuickPhraseGroup,
+    sequenceMenu,
     onQuickPhraseSelect,
     workspaceTarget,
   } = props
@@ -142,7 +142,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     compact={compact}
                     projectPhrases={projectPhrases}
                     onSelect={onQuickPhraseSelect}
-                    onSelectGroup={onSelectQuickPhraseGroup}
+                    messageSequence={sequenceMenu}
                   />
                 )}
                 {permissionSelector}

@@ -1,3 +1,4 @@
+import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { createWeworkProjectSession } from './weworkProjectSession'
@@ -104,6 +105,7 @@ export function WeworkSharedProject({
   userId,
   workspace,
   personalIssue,
+  workbenchSettings,
 }: WeworkSharedProjectProps) {
   const { t } = useTranslation('common')
   const preferences = useAppPreferencesState()
@@ -247,6 +249,7 @@ export function WeworkSharedProject({
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      workbenchSettings,
       issueCreateDialog: {
         suspended: workspaceActive === false,
         persistentElements: [`#${WORKSPACE_TAB_LIST_ID}`],
@@ -333,22 +336,23 @@ export function WeworkSharedProject({
         rootView: 'home',
         projectSettingsSection: location.projectSettingsSection,
       },
-      navigate: next => {
-        if (session.openPersonalIssue(next.issueId)) return
-        session.retainConversationForIssue(next.issueId)
-        if (next.issueId) recordIssueOpen(next.issueId)
-        setLocation(current => ({
-          ...current,
-          workspaceId,
-          workspaceView: 'projects',
-          projectId: next.projectId,
-          projectView: next.view,
-          projectSettingsSection:
-            next.view === 'manage' ? (next.projectSettingsSection ?? null) : null,
-          issueId: next.issueId,
-        }))
-        if (!next.issueId && focusedItemId) onFocusedItemHandled?.()
-      },
+      navigate: next =>
+        leaveWorkbench(String(project.id), () => {
+          if (session.openPersonalIssue(next.issueId)) return
+          session.retainConversationForIssue(next.issueId)
+          if (next.issueId) recordIssueOpen(next.issueId)
+          setLocation(current => ({
+            ...current,
+            workspaceId,
+            workspaceView: 'projects',
+            projectId: next.projectId,
+            projectView: next.view,
+            projectSettingsSection:
+              next.view === 'manage' ? (next.projectSettingsSection ?? null) : null,
+            issueId: next.issueId,
+          }))
+          if (!next.issueId && focusedItemId) onFocusedItemHandled?.()
+        }),
       notify,
       ...(onOpenSettings
         ? {
@@ -369,6 +373,7 @@ export function WeworkSharedProject({
       session,
       workspaceActive,
       personalIssue,
+      workbenchSettings,
       focusedItemId,
       devices,
       experimentalFeaturesEnabled,

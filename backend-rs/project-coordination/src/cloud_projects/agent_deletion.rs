@@ -201,7 +201,7 @@ async fn archive(
 
 // The project row serializes removals. Grant writers lock a live binding
 // before adding an offer, so an archive cannot leave a reusable grant.
-async fn revoke_unbound_grant(
+pub(super) async fn revoke_unbound_grant(
     tx: &mut impl MysqlTransaction,
     project: &str,
     team: i64,

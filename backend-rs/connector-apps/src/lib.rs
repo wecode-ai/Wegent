@@ -8,7 +8,7 @@
 
 use std::{future::Future, sync::Arc};
 use wegent_backend_config as config;
-use wegent_http_compat as http_compat;
+use wegent_http_compat::{self as http_compat, log_safe_request_id};
 use wegent_identity::{auth, jwt_compat, sensitive_data, task_token};
 use wegent_python_compat::json_compat;
 
@@ -51,15 +51,6 @@ async fn with_request_id<T>(
             future,
         )
         .await
-}
-
-fn log_safe_request_id(value: &str) -> Option<&str> {
-    (!value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
-    .then_some(value)
 }
 
 fn request_id() -> Option<String> {

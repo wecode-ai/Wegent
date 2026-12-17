@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -58,7 +58,33 @@ describe('bundled plugin resources', () => {
     await expect(
       readFile(join(root, 'plugins/wework-image-generation-builtin/.mcp.json'), 'utf8')
     ).resolves.toContain('node')
+    const tools = join(root, 'plugins/smart-app-builder/scripts/project-sdk')
+    expect((await readdir(tools)).sort()).toEqual([
+      'README.md',
+      'build.mjs',
+      'scaffold.mjs',
+      'wegent.d.ts',
+      'wegent.js',
+    ])
     expect(await readdir(fixtureRoot)).not.toContain('bin')
+  })
+  test('builds an isolated project release even on a symlinked SDK path', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-project-sdk-'))
+    const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url))
+    const tools = join(fixtureRoot, 'project-sdk')
+    await symlink(join(workspaceRoot, 'packages/smart-app-sdk'), tools, 'junction')
+    const app = join(fixtureRoot, 'example')
+    const release = join(fixtureRoot, 'release')
+    const run = promisify(execFile)
+    await run(process.execPath, [join(tools, 'scaffold.mjs'), app], { cwd: fixtureRoot })
+    await writeFile(join(app, 'cases.json'), '[]')
+    await run(process.execPath, [join(tools, 'build.mjs'), app, release], { cwd: fixtureRoot })
+    expect((await readdir(release)).sort()).toEqual(['dist', 'project-app.json'])
+    const { entry } = JSON.parse(await readFile(join(release, 'project-app.json'), 'utf8'))
+    expect((await readFile(join(release, entry))).length).toBeGreaterThan(0)
+    expect(await readFile(join(release, 'dist/wegent.js'))).toEqual(
+      await readFile(join(workspaceRoot, 'packages/smart-app-sdk/wegent.js'))
+    )
   })
   test('rejects invalid source provenance before materializing resources', async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-cloud-builtin-provenance-'))

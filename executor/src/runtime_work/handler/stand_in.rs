@@ -467,9 +467,12 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                let periodic = tokio::select! {
-                    _ = interval.tick() => true,
-                    _ = handler.remote_role_result_wakeup.notified() => false,
+                // One coalescing signal per executor. Periodic reconciliation
+                // still recovers accepted work after restart or a missed signal.
+                let (periodic, local_dispatch) = tokio::select! {
+                    _ = interval.tick() => (true, false),
+                    _ = handler.remote_role_result_wakeup.notified() => (false, false),
+                    _ = handler.local_role_dispatch_wakeup.notified() => (false, true),
                 };
                 if periodic {
                     if let Err(error) = handler.flush_local_role_cancellations().await {
@@ -478,12 +481,17 @@ impl RuntimeWorkRpcHandler {
                             &[("code", error.code)],
                         );
                     }
+                }
+                if periodic || local_dispatch {
                     if let Err(error) = handler.flush_stand_in_role_dependencies().await {
                         log_executor_event(
                             "Specialist prerequisite dispatch failed",
                             &[("code", error.code)],
                         );
                     }
+                }
+                if local_dispatch {
+                    continue;
                 }
                 if let Err(error) = handler.flush_remote_stand_in_role_requests(periodic).await {
                     log_executor_event(
@@ -699,7 +707,8 @@ impl RuntimeWorkRpcHandler {
             }
             result
         } else {
-            self.start_cloud_assignment_attempt(configs, issue).await
+            self.start_cloud_assignment_attempt(configs, issue, !intents.is_empty())
+                .await
         };
         self.settle_stand_in_dispatches(&intents, result.as_ref().err());
         result
@@ -709,6 +718,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         configs: &[Value],
         issue: &Value,
+        has_dispatch_intent: bool,
     ) -> Result<(), AppIpcError> {
         let config = &configs[0];
         let gate = self.task_send_gate(&format!(
@@ -747,28 +757,36 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         }
-        let matching = super::personal_stand_in::matching_personal_roles(configs, issue);
-        if matching.is_empty() {
+        let matched = super::personal_stand_in::match_personal_roles(configs, issue);
+        if matched.automatic_role.is_none() {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
         // A concurrent dispatch can finish while we wait for the issue gate.
         // Check the actual owner before consulting per-role history and tombstones:
         // eligibility at assignment time can differ from today's role priority.
-        if (matching.len() > 1
-            && self
-                .store
-                .matching_role_accepted_assignment(&matching, issue, binding))
-            || matching.iter().all(|role| {
+        let handled_role = if matched.roles.len() > 1 {
+            self.store
+                .accepted_matching_role(&matched.roles, issue, binding)
+        } else {
+            matched.automatic_role.filter(|role| {
                 self.stand_in_assignment_is_handled(
                     role,
                     &self.stand_in_task_id(role, issue),
                     binding,
                 )
             })
-        {
+        };
+        if let Some(role) = handled_role {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
-            return Ok(());
+            // A caller that queued intent before waiting must settle its binding.
+            // An already handled notification has no new intent to reconcile.
+            return if has_dispatch_intent {
+                self.reconcile_accepted_stand_in_binding(role, issue, binding)
+                    .await
+            } else {
+                Ok(())
+            };
         }
         let assignments = self
             .runtime_http(
@@ -798,19 +816,29 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         };
-        let eligible_configs: Vec<Value> = matching
-            .into_iter()
-            .filter(|config| issue_after_enable(assignment, config, issue))
-            .cloned()
-            .collect();
-        let eligible =
-            super::personal_stand_in::automatic_assignment_roles(&eligible_configs, issue);
-        if eligible.is_empty() {
+        let Some(eligible_role) = matched
+            .select_automatic_role(issue, |role| issue_after_enable(assignment, role, issue))
+        else {
             self.log_stand_in_decision(config, issue, "assignment_before_role_enabled", json!({
                 "assignedAt":assignment["created_at"],
                 "roleEnableTimes":configs.iter().map(|role|json!({"id":role["id"],"enabledAfter":role["enabledAfter"]})).collect::<Vec<_>>()
             }));
             return Ok(());
+        };
+        if matched.roles.len() > 1
+            && self.stand_in_assignment_is_handled(
+                eligible_role,
+                &self.stand_in_task_id(eligible_role, issue),
+                binding,
+            )
+        {
+            self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
+            return if has_dispatch_intent {
+                self.reconcile_accepted_stand_in_binding(eligible_role, issue, binding)
+                    .await
+            } else {
+                Ok(())
+            };
         }
         let existing = self
             .runtime_http(
@@ -834,16 +862,15 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         }
-        if eligible.iter().any(|role| {
-            existing
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|row| self.assignment_handled_by_another_role(role, issue, binding, row))
-        }) {
+        if existing
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| self.assignment_handled_by_another_role(eligible_role, issue, binding, row))
+        {
             return Ok(());
         }
-        self.dispatch_cloud_stand_in_roles(&eligible, issue, binding, &existing)
+        self.dispatch_cloud_stand_in_roles(&[eligible_role], issue, binding, &existing)
             .await
     }
 

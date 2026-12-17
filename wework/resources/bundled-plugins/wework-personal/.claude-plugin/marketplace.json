@@ -17,14 +17,14 @@
       "name": "wework-space",
       "description": "Provides project-space, Issue, attachment, and delivery tools to Wework Agent sessions.",
       "source": "./plugins/wework-space",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "category": "Built-in Plugins"
     },
     {
       "name": "smart-app-builder",
-      "description": "Builds, tests, packages, and installs DeepSeek Harness Smart apps for Wework.",
+      "description": "Build and verify desktop DSH Smart apps and cross-client project workbenches.",
       "source": "./plugins/smart-app-builder",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "category": "Built-in Plugins"
     },
     {
@@ -52,7 +52,7 @@
       "name": "wework-web-search-builtin",
       "description": "Search the web through configured SearXNG and JSON search services with traceable result URLs.",
       "source": "./plugins/wework-web-search-builtin",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "category": "Built-in Plugins"
     }
   ]

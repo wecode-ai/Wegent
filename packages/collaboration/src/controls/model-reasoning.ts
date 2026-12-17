@@ -36,6 +36,10 @@ export const MODEL_INTERFACE_REASONING_OPTIONS: Record<
     label: "Ultra",
     labelKey: "workbench.local_model_reasoning_ultra",
   },
+  persistent: {
+    label: 'Persistent',
+    labelKey: 'workbench.intelligence_persistent',
+  },
 };
 
 export const OPENAI_REASONING_CONTROL: ModelControlConfig = {

@@ -129,6 +129,8 @@ for (const checkpoint of [
   'plugin-uninstall-lost-response',
   'runtime-load-performance',
   'cloud-model-recovery',
+  'stand-in-cloud-device',
+  'stand-in-assignment-notifications',
 ]) {
   test(`isolates ${checkpoint} from other Electron workloads`, async () => {
     const started = []

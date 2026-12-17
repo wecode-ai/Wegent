@@ -466,17 +466,29 @@ async fn verify(mysql: MysqlService) {
     let current = get_issue(&state, user(7), &private.id).await.unwrap();
     for (actor, status) in [(8, StatusCode::FORBIDDEN), (9, StatusCode::NOT_FOUND)] {
         assert_eq!(
-            invitations::remove_collaborator(&state, user(actor), &private.id, 8)
-                .await
-                .err()
-                .unwrap()
-                .status(),
+            invitations::remove_collaborator(
+                &state,
+                user(actor),
+                &private.id,
+                8,
+                Query(Default::default())
+            )
+            .await
+            .err()
+            .unwrap()
+            .status(),
             status
         );
     }
-    let removed = invitations::remove_collaborator(&state, user(7), &private.id, 8)
-        .await
-        .unwrap();
+    let removed = invitations::remove_collaborator(
+        &state,
+        user(7),
+        &private.id,
+        8,
+        Query(Default::default()),
+    )
+    .await
+    .unwrap();
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     let revoked = get_issue(&state, user(7), &private.id).await.unwrap();
     assert_eq!(revoked.version, current.version + 1);
@@ -1381,8 +1393,65 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             .iter()
             .any(|issue| issue["id"] == "project-guest-issue")
     );
-    let revoke =
-        |actor| invitations::remove_collaborator(state, user(actor), "project-guest-issue", 8);
+    // A provider assignee snapshot must not replace an explicit invitation.
+    for provider in ["gitlab", "github", "dingtalk_aitable"] {
+        mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider',?) WHERE id='1001'", (provider,)).await.unwrap();
+        mysql
+            .execute(
+                "UPDATE loop_items SET assignee_user_id=9 WHERE id='project-guest-issue'",
+                (),
+            )
+            .await
+            .unwrap();
+        let recipients =
+            wegent_project_coordination::loop_tasks::issue_invitation::invited_recipients(
+                mysql,
+                "project-guest-issue",
+                "1001",
+                &[8, 9].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recipients, [8].into());
+        for (user_id, expected) in [(8, true), (9, false)] {
+            let allowed = wegent_project_coordination::loop_tasks::issue_invitation::permits_read(
+                mysql,
+                "project-guest-issue",
+                user_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(allowed, expected, "{provider} user {user_id}");
+        }
+    }
+    mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider','local') WHERE id='1001'", ()).await.unwrap();
+    mysql
+        .execute(
+            "UPDATE loop_items SET assignee_user_id=0 WHERE id='project-guest-issue'",
+            (),
+        )
+        .await
+        .unwrap();
+    let mismatch = invitations::remove_collaborator(
+        state,
+        user(8),
+        "project-guest-issue",
+        8,
+        Query(invitations::InvitationQuery {
+            project_id: Some("1002".into()),
+        }),
+    )
+    .await;
+    assert_eq!(mismatch.err().unwrap().status(), StatusCode::NOT_FOUND);
+    let revoke = |actor| {
+        invitations::remove_collaborator(
+            state,
+            user(actor),
+            "project-guest-issue",
+            8,
+            Query(Default::default()),
+        )
+    };
     assert_eq!(
         revoke(9).await.err().unwrap().status(),
         StatusCode::NOT_FOUND
@@ -2194,7 +2263,7 @@ async fn verify_resource_invitations(state: &AppState) {
     let direct = update_issue(state, user(7), &row.id, grant).await.unwrap();
     assert_eq!(direct.metadata.0.direct_people(), &[8]);
     assert_eq!(collaborators(&state.mysql, &row.id).await, team_invitation);
-    invitations::remove_collaborator(state, user(7), &row.id, 8)
+    invitations::remove_collaborator(state, user(7), &row.id, 8, Query(Default::default()))
         .await
         .unwrap();
     let row = get_issue(state, user(7), &row.id).await.unwrap();

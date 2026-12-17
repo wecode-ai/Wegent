@@ -147,6 +147,7 @@ function item(overrides: Partial<SmartAppMarketplaceItem> = {}): SmartAppMarketp
 
 function api(items: SmartAppMarketplaceItem[] = [item()]): SmartAppsApi {
   return {
+    requestProjectReleases: vi.fn(),
     listMarketplace: vi.fn().mockResolvedValue({ items }),
     listOwned: vi.fn().mockResolvedValue({ items }),
     listTags: vi.fn().mockResolvedValue({ version: 1, items: [] }),
@@ -1135,8 +1136,19 @@ describe('SmartAppsMarketplacePage', () => {
     })
     fireEvent.click(advancedToggle)
     expect(advancedToggle).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.change(screen.getByTestId('smart-app-development-name'), {
-      target: { value: 'blank-workbench' },
+    const nameInput = screen.getByTestId('smart-app-development-name')
+    fireEvent.change(nameInput, {
+      target: { value: 'blank-' },
+    })
+    expect(nameInput).toHaveValue('blank-')
+    fireEvent.change(nameInput, {
+      target: { value: '-blank.workbench-' },
+    })
+    expect(nameInput).toHaveValue('blank-workbench-')
+    fireEvent.blur(nameInput)
+    expect(nameInput).toHaveValue('blank-workbench')
+    fireEvent.change(nameInput, {
+      target: { value: 'blank-workbench-' },
     })
     fireEvent.change(screen.getByTestId('smart-app-development-parent-path'), {
       target: { value: '/tmp' },
@@ -1167,7 +1179,11 @@ describe('SmartAppsMarketplacePage', () => {
       })
     )
     expect(createDirectory).toHaveBeenCalledWith(
-      expect.objectContaining({ description: '持续开发', template: 'web-host-remote' })
+      expect.objectContaining({
+        name: 'blank-workbench',
+        description: '持续开发',
+        template: 'web-host-remote',
+      })
     )
     expect(navigateTo).toHaveBeenCalledWith('/')
   })

@@ -9,7 +9,7 @@ import {
   releaseRuntimeTransportGate,
   resetRuntimeTransportGates,
 } from '@/e2e/runtime-transport-gates'
-import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
+import { registerRunnerSelectionHandler } from '@wegent/collaboration/runner-selection'
 
 describe('createHttpClient', () => {
   const fetchMock = vi.fn()
@@ -558,6 +558,26 @@ describe('createHttpClient', () => {
       expect(serializedCalls).toContain('"phase":"transport"')
       expect(serializedCalls).not.toContain('secret-cloud-token')
     } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('keeps a workbench session identifier out of HTTP diagnostics', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      fetchMock.mockResolvedValueOnce(new Response('{}', { status: 403 }))
+      const client = createHttpClient({ baseUrl: '/api' })
+      const path = '/v1/workbench-sessions/private-session-id/operations'
+      await expect(client.requestJson(path, { method: 'POST' })).rejects.toMatchObject({
+        status: 403,
+      })
+      expect(fetchMock.mock.calls[0][0]).toBe('/api' + path)
+      const logs = JSON.stringify([debug.mock.calls, warn.mock.calls])
+      expect(logs).toContain('/workbench-sessions/:session/operations')
+      expect(logs).not.toContain('private-session-id')
+    } finally {
+      debug.mockRestore()
       warn.mockRestore()
     }
   })

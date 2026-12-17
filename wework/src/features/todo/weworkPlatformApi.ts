@@ -75,7 +75,24 @@ export function createWeworkPlatformApi(
 ): SharedWorkspaceApi | null {
   if (!localWorkspaceApi) return cloudApi ? adaptWeworkWorkspaceApi(cloudApi) : null
   const localApi = localWorkspaceApi
-  if (!cloudApi?.workspaces) return adaptWeworkWorkspaceApi(localApi)
+  if (!cloudApi?.workspaces) {
+    return adaptWeworkWorkspaceApi({
+      ...localApi,
+      resources: localApi.resources && {
+        ...localApi.resources,
+        async list(options) {
+          if (options?.discovery) return { agents: [], execution_environments: [] }
+          return localApi.resources!.list(options)
+        },
+      },
+      projects: {
+        ...localApi.projects,
+        async create() {
+          throw new Error('Cloud project creation is unavailable')
+        },
+      },
+    })
+  }
 
   const isLocalWorkspace = (workspaceId: string | undefined) => workspaceId === LOCAL_WORKSPACE_ID
   const localProject = async (projectId: string) => {
@@ -226,16 +243,6 @@ export function createWeworkPlatformApi(
         } catch {
           return localProjects
         }
-      },
-      async create(input) {
-        if (isLocalWorkspace(input.workspaceId)) {
-          const project = await localApi.projects.create({
-            ...input,
-            workspaceId: undefined,
-          })
-          return { ...project, workspace_id: LOCAL_WORKSPACE_ID }
-        }
-        return cloudApi.projects.create(input)
       },
       async get(projectId) {
         const store = getProjectStore?.(projectId)
@@ -490,6 +497,10 @@ export function createWeworkPlatformApi(
         ...cloudApi.resources?.devices,
       },
       async list(options) {
+        if (options?.discovery) {
+          if (!cloudApi.resources) throw new Error('Cloud agent directory is unavailable')
+          return cloudApi.resources.list(options)
+        }
         if (options?.projectId && cloudApi.resources) return cloudApi.resources.list(options)
         const [local, cloud] = await Promise.allSettled([
           localApi.resources?.list(options) ??

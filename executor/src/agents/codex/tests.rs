@@ -5219,6 +5219,37 @@ fn codex_rejects_incomplete_dispatch_instead_of_exposing_personal_tools() {
 }
 
 #[test]
+fn persistent_effort_survives_thread_resume_and_collaboration_overrides() {
+    let _environment = environment::LaunchEnvironment::new();
+    let mut request = ExecutionRequest {
+        model_config: json!({
+            "model_id": "gpt-6.3-astra",
+            "reasoning": {"effort": "persistent"},
+        }),
+        ..Default::default()
+    };
+    for mode in ["default", "plan"] {
+        request
+            .extra
+            .insert("collaborationMode".into(), json!(mode));
+        let launch = build_codex_launch_config(&request).unwrap();
+        for params in [
+            thread_start_params(&request, &launch),
+            thread_resume_params("existing-thread", &request, &launch),
+        ] {
+            assert_eq!(params["config"]["model_reasoning_effort"], "persistent");
+        }
+        let turn = turn_start_params("existing-thread", &request, &launch, Vec::new());
+        assert_eq!(turn["effort"], "persistent");
+        assert_eq!(turn["collaborationMode"]["mode"], mode);
+        assert_eq!(
+            turn["collaborationMode"]["settings"]["reasoning_effort"],
+            "persistent"
+        );
+    }
+}
+
+#[test]
 fn turn_start_params_includes_default_collaboration_mode_when_requested() {
     let mut request = ExecutionRequest {
         prompt: Value::String("continue this".to_owned()),

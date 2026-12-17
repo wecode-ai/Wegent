@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { templateMessages } from '../templates/messages'
-import { templateRoutingResolver, materializeTemplateAgents } from '../templates/agents'
+import { materializeTemplateAgents } from '../templates/agents'
 import type { CollaborationTemplate } from '../templates/types'
 import { prepareTemplateProject, configureTemplateProject } from '../templates/projectConfiguration'
 import { ensureWorkspaceEnvironmentSharing } from '../execution-environment/ensureWorkspaceEnvironmentSharing'
@@ -132,6 +132,7 @@ export function renderPlatformProjectCreateDialog({
               : undefined
           }
           resourceSetup={{
+            modelHost: host.projectAgentConfiguration,
             location: projectCreateLocation,
             currentUser: host.currentUser ?? {
               id: projectWorkspace?.created_by_user_id ?? 0,
@@ -227,7 +228,7 @@ export function renderPlatformProjectCreateDialog({
                     selection.collaborationGroupDrafts,
                     templateMessages[locale].partial,
                     undefined,
-                    templateRoutingResolver()
+                    selection.templateRouting
                   )
                 : {
                     drafts: selection.collaborationGroupDrafts,

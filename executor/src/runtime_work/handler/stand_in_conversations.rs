@@ -361,6 +361,13 @@ impl RuntimeWorkRpcHandler {
             prepared["queueIfBusy"] = json!(true);
             if activity {
                 self.send_identity_activity(prepared).await?
+            } else if prepared["origin"]["type"] == "issue_dispatch" {
+                self.send_owner_message(
+                    prepared,
+                    Some(super::tasks::OwnerMessage::IssueWakeup),
+                    None,
+                )
+                .await?
             } else {
                 self.send_message_from_owner(prepared, true).await?
             }

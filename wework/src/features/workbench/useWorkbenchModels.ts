@@ -6,11 +6,14 @@ import {
 } from '@wegent/chat-core/runtime-permission'
 import { logModelLoading } from '@/lib/model-loading-diagnostics'
 import {
+  MODEL_SELECTION_OPTION,
   getDefaultModelOptions,
   inferModelFamily,
   isSameModelSelection,
   normalizeModelOptions,
+  withoutPersistentMode,
 } from '@/lib/model-ui'
+import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import {
   modelSelectionIdentityDiagnostics,
@@ -44,6 +47,14 @@ export function useWorkbenchModels({
 }: UseWorkbenchModelsOptions) {
   const traceId = useId()
   const source = useMemo(() => createWorkbenchModelSource(api, traceId), [api, traceId])
+  const persistentModeEnabled = usePersistentModeEnabled()
+  const getSelectedModelOptionsForScope = useCallback(
+    (scope: string) => {
+      const options = source.getSelectedModelOptionsForScope(scope)
+      return persistentModeEnabled ? options : withoutPersistentMode(options)
+    },
+    [source, persistentModeEnabled]
+  )
   const derive = useCallback(
     (snapshot = source.getSnapshot()) => {
       const catalog = source.getCatalog(filterModel)
@@ -112,13 +123,17 @@ export function useWorkbenchModels({
   const modelView = useMemo(() => derive(snapshot), [derive, snapshot])
   const {
     selectedModel,
-    selectedModelOptions,
+    selectedModelOptions: rawOptions,
     selectionKey,
     selectedModelAvailable,
     configuredModelUnavailable,
     isSelectionReady,
     modelSelectionDiagnostics,
   } = modelView
+  const selectedModelOptions = useMemo(
+    () => (persistentModeEnabled ? rawOptions : withoutPersistentMode(rawOptions)),
+    [persistentModeEnabled, rawOptions]
+  )
   const models = source.getCatalog(filterModel).models
   const refreshModels = source.refreshModels
   useDOMEvent<Event>(
@@ -157,8 +172,9 @@ export function useWorkbenchModels({
         return
       }
       const currentSelection = source.getSelectedModelForScope(targetScopeKey)
-      const currentOptions = source.getSelectedModelOptionsForScope(targetScopeKey)
-      const nextOptions = resolveOptions(model, currentSelection, currentOptions)
+      const currentOptions = getSelectedModelOptionsForScope(targetScopeKey)
+      const resolved = resolveOptions(model, currentSelection, currentOptions)
+      const nextOptions = persistentModeEnabled ? resolved : withoutPersistentMode(resolved)
       const commandApproval = currentOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
       if (model && commandApproval !== undefined) {
         nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
@@ -174,25 +190,36 @@ export function useWorkbenchModels({
             ?.fingerprint ?? 0,
         persist,
       })
-      if (
-        currentSelection &&
-        model &&
-        model.type === 'runtime' &&
-        isSameModelSelection(currentSelection, model) &&
-        currentOptions.runnerModelProvider
-      ) {
+      const sameRuntimeModel =
+        model?.type === 'runtime' && isSameModelSelection(currentSelection, model)
+      if (sameRuntimeModel && currentOptions.runnerModelProvider) {
         nextOptions.runnerModelProvider = currentOptions.runnerModelProvider
       } else {
         delete nextOptions.runnerModelProvider
       }
       // A manual choice must win over any restore lookup that is still in
       // flight; its late result or a 404 must not overwrite this selection.
-      source.select(targetScopeKey, model, nextOptions, !persist && Boolean(model))
-      if (model && persist) {
+      const localOnly = !persist || nextOptions.reasoning === 'persistent'
+      source.select(targetScopeKey, model, nextOptions, localOnly && Boolean(model))
+      const restoringEffort =
+        sameRuntimeModel &&
+        currentOptions.reasoning === 'persistent' &&
+        nextOptions.reasoning === currentOptions.reasoningBeforePersistent &&
+        nextOptions[MODEL_SELECTION_OPTION] === currentOptions[MODEL_SELECTION_OPTION] &&
+        nextOptions.speed === currentOptions.speed
+      if (model && !localOnly && !restoringEffort) {
         onSelectionChange?.(toSelectionConfig(model, nextOptions))
       }
     },
-    [source, locked, onSelectionBlocked, onSelectionChange, traceId]
+    [
+      source,
+      locked,
+      onSelectionBlocked,
+      onSelectionChange,
+      traceId,
+      getSelectedModelOptionsForScope,
+      persistentModeEnabled,
+    ]
   )
 
   const setSelectedModelForScope = useCallback(
@@ -242,11 +269,21 @@ export function useWorkbenchModels({
   const setSelectedModelOptionForScope = useCallback(
     (targetScopeKey: string, optionId: string, value: string, persist = false) => {
       if (locked) return
-      const nextOptions = {
-        ...source.getSelectedModelOptionsForScope(targetScopeKey),
-        [optionId]: value,
-      }
+      const current = getSelectedModelOptionsForScope(targetScopeKey)
+      if (!persistentModeEnabled && optionId === 'reasoning' && value === 'persistent') return
+      const nextOptions = { ...current, [optionId]: value }
       const currentModel = source.getSelectedModelForScope(targetScopeKey)
+      if (
+        currentModel &&
+        optionId === 'reasoning' &&
+        (value === 'persistent' || current.reasoning === 'persistent')
+      ) {
+        if (value === 'persistent' && current.reasoning !== 'persistent') {
+          nextOptions.reasoningBeforePersistent = current.reasoning
+        }
+        setSelectedModelAndOptionsForScope(targetScopeKey, currentModel, nextOptions, persist)
+        return
+      }
       if (optionId === 'collaborationMode') {
         logModelLoading(traceId, 'workbench.collaboration_mode_selected', {
           runtimeTaskScope: targetScopeKey.includes(':runtime:'),
@@ -261,13 +298,23 @@ export function useWorkbenchModels({
         }
         return
       }
+      const defaults = withoutPersistentMode(nextOptions)
       if (currentModel) {
-        onSelectionChange?.(toSelectionConfig(currentModel, nextOptions))
+        onSelectionChange?.(toSelectionConfig(currentModel, defaults))
       } else {
-        onSelectionChange?.(toDefaultModelSelectionConfig(nextOptions))
+        onSelectionChange?.(toDefaultModelSelectionConfig(defaults))
       }
     },
-    [source, locked, onSelectionChange, onScopedCommandApprovalChange, traceId]
+    [
+      source,
+      locked,
+      getSelectedModelOptionsForScope,
+      persistentModeEnabled,
+      setSelectedModelAndOptionsForScope,
+      onSelectionChange,
+      onScopedCommandApprovalChange,
+      traceId,
+    ]
   )
 
   const setSelectedModelOption = useCallback(
@@ -285,8 +332,10 @@ export function useWorkbenchModels({
       restoredSelectionConfig?: ModelSelectionConfig | null,
       persist = false
     ) => {
-      const nextOptions = model ? normalizeModelOptions(model, options) : options
-      const persistedSelection = persist && model ? toSelectionConfig(model, nextOptions) : null
+      const allowed = persistentModeEnabled ? options : withoutPersistentMode(options)
+      const nextOptions = model ? normalizeModelOptions(model, allowed) : allowed
+      const persistedSelection =
+        persist && model ? toSelectionConfig(model, withoutPersistentMode(nextOptions)) : null
       logModelLoading(traceId, 'workbench.selection_seeded', {
         scopeFingerprint: modelSelectionScopeFingerprint(targetScopeKey),
         selectedModelFingerprint:
@@ -305,7 +354,7 @@ export function useWorkbenchModels({
         onSelectionChange?.(persistedSelection)
       }
     },
-    [source, onSelectionChange, selectionKey, traceId]
+    [source, onSelectionChange, selectionKey, traceId, persistentModeEnabled]
   )
 
   const getSelectedModel = useCallback(
@@ -313,10 +362,10 @@ export function useWorkbenchModels({
     [source, scopeKey]
   )
   const getSelectedModelOptions = useCallback(
-    () => source.getSelectedModelOptionsForScope(scopeKey),
-    [source, scopeKey]
+    () => getSelectedModelOptionsForScope(scopeKey),
+    [getSelectedModelOptionsForScope, scopeKey]
   )
-  const { hasSelectionForScope, getSelectedModelForScope, getSelectedModelOptionsForScope } = source
+  const { hasSelectionForScope, getSelectedModelForScope } = source
 
   return {
     models,

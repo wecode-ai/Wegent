@@ -380,7 +380,9 @@ impl RuntimeWorkRpcHandler {
             }] = json!(native);
         }
         page_payload["sessionReadAscending"] = json!(after.is_some());
-        let mut response = self.read_session_page(page_payload, &link, &thread).await?;
+        let mut response = self
+            .read_session_page(page_payload, &link, &ids, index)
+            .await?;
         for (ascending, key, has_more) in [
             (false, "beforeCursor", "hasMoreBefore"),
             (true, "afterCursor", "hasMoreAfter"),
@@ -453,8 +455,13 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut payload: Value,
         link: &RuntimeTaskLink,
-        thread: &str,
+        ids: &[String],
+        index: usize,
     ) -> Result<Value, AppIpcError> {
+        let thread = ids[index].as_str();
+        // Rollout positions restart in each session. Counting back from the
+        // active thread keeps offsets stable when older sessions expire.
+        let session_offset = index as i64 - (ids.len() - 1) as i64;
         payload["threadId"] = json!(thread);
         let historical = link.thread_id.as_deref() != Some(thread);
         if historical {
@@ -483,6 +490,9 @@ impl RuntimeWorkRpcHandler {
             if let Some(items) = page[key].as_array_mut() {
                 for item in items {
                     item["sessionThreadId"] = json!(thread);
+                    if historical && matches!(key, "turns" | "runtimeTurns") {
+                        item["sessionOffset"] = json!(session_offset);
+                    }
                 }
             }
         }
@@ -500,9 +510,9 @@ impl RuntimeWorkRpcHandler {
         let mut turns = Vec::new();
         let mut navigation = Vec::new();
         let mut runtime_turns = Vec::new();
-        for thread in ids {
+        for index in 0..ids.len() {
             let mut page = self
-                .read_session_page(payload.clone(), link, thread)
+                .read_session_page(payload.clone(), link, ids, index)
                 .await?;
             for (key, target) in [
                 ("messages", &mut messages),

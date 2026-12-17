@@ -1,4 +1,7 @@
-import { registerRunnerSelectionHandler, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  registerRunnerSelectionHandler,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { createAssignmentRouting } from './assignmentRouting'
 import { createDefaultLocalModelCatalogEntry } from '@/features/model-settings/localModelCatalog'
 import {

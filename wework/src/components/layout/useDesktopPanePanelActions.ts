@@ -102,7 +102,6 @@ interface Input {
   syncActiveEmbeddedBrowserLabel: ReturnType<
     typeof useDesktopPaneBrowserActions
   >['syncActiveEmbeddedBrowserLabel']
-  openBrowserTab: ReturnType<typeof useDesktopPaneBrowserActions>['openBrowserTab']
   closeSmartAppDevelopmentPreviewBrowser: ReturnType<
     typeof useDesktopPaneBrowserActions
   >['closeSmartAppDevelopmentPreviewBrowser']
@@ -160,7 +159,6 @@ export function useDesktopPanePanelActions({
   paneMessages,
   updateBrowserState,
   syncActiveEmbeddedBrowserLabel,
-  openBrowserTab,
   closeSmartAppDevelopmentPreviewBrowser,
   loadSmartAppDevelopmentPreview,
 }: Input) {
@@ -504,9 +502,6 @@ export function useDesktopPanePanelActions({
       setEnvironmentInfoOpen(true)
     }
   }
-  const selectBrowserView = useCallback(() => {
-    openBrowserTab()
-  }, [openBrowserTab])
   const selectTerminalView = useCallback(() => {
     openRightPanelTab(allocateTerminalTab())
     remindOnUse?.(terminalDeviceId)
@@ -576,7 +571,6 @@ export function useDesktopPanePanelActions({
     focusComposerFromConversationClick,
     openAssistantPlan,
     closeRightPanelTab,
-    selectBrowserView,
     selectTerminalView,
     selectChatView,
     navigateRightWorkspace,

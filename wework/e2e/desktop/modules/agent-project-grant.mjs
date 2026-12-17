@@ -110,6 +110,89 @@ export async function verifyProjectGrant(control, { agent, project, sharing, cli
   assert.deepEqual(await definition(), initial)
   await removeBinding()
   assert.equal(await hasWorkspaceGrant(), false, 'Rejoining must not create a workspace grant')
+  await verifyProjectAgreement(control, agent, sharing, click, wait)
   await patch({ role: null })
   assert.deepEqual(await grants(), [])
+}
+
+// Use a project managed by the recipient so the owner never needs project membership.
+async function verifyProjectAgreement(control, agent, sharing, click, wait) {
+  const { request, participantToken, personal } = sharing
+  const root = '/api/v1/agent-project-agreements'
+  const target = await request(
+    '/api/v1/cloud-projects',
+    'POST',
+    { name: 'Invitation ' + process.pid, task_provider: 'local', visibility: 'private' },
+    participantToken,
+    201
+  )
+  const team = agent.id
+  const project = String(target.id)
+  const change = (action, body, token, status = 200) =>
+    request(root, 'POST', { action, team, ...body }, token, status)
+  const pending = async () => (await request(root + '?view=team&team=' + team)).items
+  const joined = async () => (await request(root + '?view=joined&team=' + team)).items
+  const invite = version =>
+    change('invite', { project, version, model: true, device: false }, participantToken)
+  const rule = { model: personal, device: sharing.device }
+  const policy = await change('policy', { ...rule, automatic: false, version: 0 })
+  assert.equal((await invite(policy.version)).status, 'pending')
+  const [first] = await pending()
+  assert.equal(first.project, project)
+  assert.equal(first.unread, 1)
+  assert.equal((await joined()).length, 0)
+  await change('accept', { id: first.id }, participantToken, 403)
+  await click(control, 'collaboration-agent-profile-manage-' + team)
+  await click(control, 'agent-studio-tab-projects')
+  const open = 'agreement-open-' + first.id
+  await wait(control, byId(open), { visible: true, text: target.name })
+  await click(control, open)
+  await wait(control, byId('agreement-reject-' + first.id) + ':not([disabled])', { visible: true })
+  assert.equal((await pending())[0].unread, 0)
+  await click(control, 'agreement-reject-' + first.id)
+  await wait(control, byId(open), { visible: false })
+  assert.equal((await joined()).length, 0)
+  const automatic = await change('policy', { ...rule, automatic: true, version: policy.version })
+  assert.equal((await invite(automatic.version)).status, 'accepted')
+  const [binding] = await joined()
+  assert.ok(binding.model)
+  assert.equal(binding.device, null)
+  await change('leave', { project, binding: binding.id })
+  assert.equal((await joined()).length, 0)
+  assert.equal((await invite(automatic.version)).status, 'pending')
+  const [second] = await pending()
+  assert.notEqual(second.id, first.id)
+  await change('accept', { id: first.id }, undefined, 409)
+  const other = await request(
+    '/api/v1/cloud-projects',
+    'POST',
+    { name: 'Other invitation ' + process.pid, task_provider: 'local', visibility: 'private' },
+    participantToken,
+    201
+  )
+  const otherProject = String(other.id)
+  const otherInvite = await change(
+    'invite',
+    { project: otherProject, version: automatic.version, model: false, device: true },
+    participantToken
+  )
+  assert.equal(otherInvite.status, 'accepted', 'Leaving one project must not affect another')
+  const [otherBinding] = await joined()
+  assert.equal(otherBinding.project, otherProject)
+  assert.ok(otherBinding.device)
+  assert.equal(otherBinding.model, null)
+  await change('leave', { project: otherProject, binding: otherBinding.id })
+  assert.equal((await pending())[0].id, second.id)
+  await change('accept', { id: second.id })
+  const [accepted] = await joined()
+  assert.equal(accepted.project, project)
+  await change('leave', { project, binding: accepted.id })
+  await change('policy', {
+    version: automatic.version,
+    automatic: false,
+    model: null,
+    device: null,
+  })
+  await click(control, 'wework-agent-resource-creator-close')
+  await wait(control, byId('collaboration-agent-profile-delegate-' + team), { visible: true })
 }

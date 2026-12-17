@@ -12,6 +12,8 @@ Each executable checkpoint declares a `resourceBudget` in `e2e/desktop/catalog/`
 
 The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests with normalized statement text, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
 
+Compare `mysqlServerVersion` before comparing local and CI results. Performance Schema coverage for prepared statements varies by server version. `mysqlPreparedStatementDigests` shows the PREPARE, EXECUTE and DEALLOCATE counts and rows examined by EXECUTE already included in the totals. A zero means no matching digest was recorded. Set `WEWORK_E2E_MYSQLD_BIN` to the same mysqld version used in CI for a direct comparison.
+
 Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
 
 ## Local SQLite operation budgets
@@ -77,6 +79,8 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 ### macOS Renderer and Executor CPU Gates
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
+
+If a later phase fails after idle sampling completes, `renderer-threshold-measurements.json` retains the starting and ending process CPU counters and timestamps in `idleCpuWindow`. A report with `incomplete: true` provides diagnostic evidence only and cannot establish a passing result.
 
 The gate uses one bounded renderer thread trace for the ten-task foreground conversation and Pending Issues phases. The CI artifact `renderer-threshold-measurements.json` includes the Pending Issues window's thread CPU lower bounds and whole-trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run; events are retained only in `concurrentTrace.traceEvents`. Run the separate manual `profile:renderer --capture --thread-timing` diagnostic for full native stacks.
 

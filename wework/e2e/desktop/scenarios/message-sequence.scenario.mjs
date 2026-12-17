@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openMessageSequence } from '../modules/message-sequence.mjs'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -339,10 +340,7 @@ async function verifyListPrefillsSequence(control) {
   await control.command('waitFor', `${ACTIVE_COMPOSER_SELECTOR} > ${listTag} > li:nth-child(2)`, {
     text: 'Summarize the findings',
   })
-  await control.command(
-    'clickWhenEnabled',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="composer-message-sequence"]`
-  )
+  await openMessageSequence(control)
   assert.equal(
     await control.command('getValueWhenReady', '[data-testid="sequence-content-1"]'),
     '**Review** the input\n\n- Record the result'
@@ -423,7 +421,7 @@ async function verifyNewConversationWithQuickPhrase({
   const composerAction = testId => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${testId}"]`
   await openConversation()
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: NEW_FIRST })
-  await control.command('clickWhenEnabled', composerAction('composer-message-sequence'))
+  await openMessageSequence(control)
   await verifySequenceEditorTools(control, previousDevice, previousTask, captureScreenshot)
   await control.command('clickWhenEnabled', '[data-testid="sequence-mode-1"]')
   await control.command('clickWhenEnabled', '[data-testid="sequence-mode-1-option-goal"]')

@@ -60,7 +60,8 @@ pub(in crate::runtime_work::handler) fn search_page(
     provider: Option<&str>,
     cursor: Option<&str>,
 ) -> Result<ModelPage, AppIpcError> {
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return if cursor.is_some() {
             Err(invalid_cursor())
         } else {
@@ -68,15 +69,37 @@ pub(in crate::runtime_work::handler) fn search_page(
         };
     }
     let mut db = provider_db()?;
+    let overlay = if stale_models::should_check_provider(provider) {
+        if cursor.is_none() {
+            stale_models::ensure_antigravity_clean(&mut db, &path)
+        } else {
+            // Avoid mutating `providers` while a caller is paging against an existing
+            // cursor revision; detect stale overlay read-only and apply it in memory.
+            stale_models::detect_stale_antigravity_models(&db, &path)
+        }
+    } else {
+        None
+    };
     let snapshot = db.transaction().map_err(store_error)?;
-    page_from(&snapshot, name, provider, cursor)
+    page_from_with_overlay(&snapshot, name, provider, cursor, overlay.as_deref())
 }
 
+#[cfg(test)]
 fn page_from(
     db: &Connection,
     name: &str,
     provider: Option<&str>,
     cursor: Option<&str>,
+) -> Result<ModelPage, AppIpcError> {
+    page_from_with_overlay(db, name, provider, cursor, None)
+}
+
+fn page_from_with_overlay(
+    db: &Connection,
+    name: &str,
+    provider: Option<&str>,
+    cursor: Option<&str>,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<ModelPage, AppIpcError> {
     let query = format!(
         "{:x}",
@@ -111,12 +134,12 @@ fn page_from(
         Some(Position::Exact {
             provider: after,
             ordinal,
-        }) => exact_page(db, name, provider, &after, ordinal)?,
-        Some(Position::Fuzzy(after)) => fuzzy_page(db, name, provider, after)?,
+        }) => collect_exact_page(db, name, provider, after, ordinal, overlay)?,
+        Some(Position::Fuzzy(after)) => collect_fuzzy_page(db, name, provider, after, overlay)?,
         None => {
-            let exact = exact_page(db, name, provider, "", -1)?;
+            let exact = collect_exact_page(db, name, provider, String::new(), -1, overlay)?;
             if exact.is_empty() {
-                fuzzy_page(db, name, provider, 0)?
+                collect_fuzzy_page(db, name, provider, 0, overlay)?
             } else {
                 exact
             }
@@ -138,6 +161,83 @@ fn page_from(
         models,
         next_cursor,
     })
+}
+
+fn collect_exact_page(
+    db: &Connection,
+    name: &str,
+    provider: Option<&str>,
+    mut after: String,
+    mut ordinal: i64,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
+) -> Result<Vec<(Value, Position)>, AppIpcError> {
+    let Some(overlay) = overlay else {
+        return exact_page(db, name, provider, &after, ordinal);
+    };
+    let mut kept = Vec::with_capacity(PAGE_SIZE + 1);
+    loop {
+        let batch = exact_page(db, name, provider, &after, ordinal)?;
+        let full_batch = batch.len() > PAGE_SIZE;
+        let last_pos = batch.last().map(|(_, pos)| pos.clone());
+        for mut item in batch {
+            if !overlay.is_stale_payload(&item.0) {
+                overlay.normalize_payload(&mut item.0);
+                kept.push(item);
+                if kept.len() > PAGE_SIZE {
+                    return Ok(kept);
+                }
+            }
+        }
+        if !full_batch {
+            return Ok(kept);
+        }
+        match last_pos {
+            Some(Position::Exact {
+                provider: next_provider,
+                ordinal: next_ordinal,
+            }) => {
+                after = next_provider;
+                ordinal = next_ordinal;
+            }
+            _ => return Ok(kept),
+        }
+    }
+}
+
+fn collect_fuzzy_page(
+    db: &Connection,
+    name: &str,
+    provider: Option<&str>,
+    mut after: i64,
+    overlay: Option<&stale_models::StaleAntigravityOverlay>,
+) -> Result<Vec<(Value, Position)>, AppIpcError> {
+    let Some(overlay) = overlay else {
+        return fuzzy_page(db, name, provider, after);
+    };
+    let mut kept = Vec::with_capacity(PAGE_SIZE + 1);
+    loop {
+        let batch = fuzzy_page(db, name, provider, after)?;
+        let full_batch = batch.len() > PAGE_SIZE;
+        let last_pos = batch.last().map(|(_, pos)| pos.clone());
+        for mut item in batch {
+            if !overlay.is_stale_payload(&item.0) {
+                overlay.normalize_payload(&mut item.0);
+                kept.push(item);
+                if kept.len() > PAGE_SIZE {
+                    return Ok(kept);
+                }
+            }
+        }
+        if !full_batch {
+            return Ok(kept);
+        }
+        match last_pos {
+            Some(Position::Fuzzy(next_after)) => {
+                after = next_after;
+            }
+            _ => return Ok(kept),
+        }
+    }
 }
 
 fn exact_page(
