@@ -1035,7 +1035,8 @@ impl CodexAppServerClient {
         commit: impl FnOnce() -> Result<T, String>,
     ) -> Result<Option<T>, CodexIdleMutationError> {
         let mut state = self.lock_idle_state().await?;
-        if busy() {
+        // An open app retains its MCP connection even between native requests.
+        if !state.mcp_app_sessions.is_empty() || busy() {
             return Ok(None);
         }
         state.thread_generations.clear();
