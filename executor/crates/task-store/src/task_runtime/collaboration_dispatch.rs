@@ -502,6 +502,12 @@ fn dispatch_assignments(
                 if turn.execution.is_none() {
                     payload["human_coordination_member"] =
                         json!({"issue":turn.issue,"member":assignee_id});
+                    if !agent.metadata["execution_policy"].is_object()
+                        && member["model_override"].is_object()
+                    {
+                        payload["human_coordination_member"]["model_override"] =
+                            member["model_override"].clone();
+                    }
                 }
                 if let Some(context) = manager_payload.get("project_coordination") {
                     payload["project_coordination"] = context.clone();

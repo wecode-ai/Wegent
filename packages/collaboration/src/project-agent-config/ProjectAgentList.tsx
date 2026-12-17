@@ -257,7 +257,7 @@ export function ProjectAgentList(props: Props) {
   )
   const ordered = tree?.order ?? agents
   const copy = agentMarketMessages[pages?.locale ?? 'zh-CN']
-  const [editingBinding, setEditingBinding] = useState<string>()
+  const [editingBinding, setEditingBinding] = useState<{ id: string; version: number }>()
   const bindingCopy = agentTeamMessages[pages?.locale ?? translate.locale ?? 'zh-CN']
   const [profile, setProfile] = useState<string>()
   const [cursor, setCursor] = useState({ query: '', index: 0 })
@@ -365,7 +365,7 @@ export function ProjectAgentList(props: Props) {
       actions.push({
         testId: 'project-agent-binding-' + id,
         label: bindingCopy.binding,
-        onSelect: () => setEditingBinding(id),
+        onSelect: () => setEditingBinding({ id, version: agent.version }),
       })
     const menu: ActionMenuItem[] = [
       {
@@ -391,12 +391,12 @@ export function ProjectAgentList(props: Props) {
         translate={translate}
       />
     )
-    if (editingBinding === id && canBind && props.host)
+    if (editingBinding?.id === id && canBind && props.host)
       return (
         <div key={id}>
           <h3>{displayName}</h3>
           <EditProjectBinding
-            key={agent.version}
+            key={editingBinding.version}
             host={props.host}
             projectId={projectId}
             copy={bindingCopy}
@@ -409,11 +409,11 @@ export function ProjectAgentList(props: Props) {
             cancel={() => setEditingBinding(undefined)}
             save={async value => {
               await props.api.agents.update(projectId, id, {
-                version: agent.version,
+                version: editingBinding.version,
                 ...value,
               })
               await props.resource.finishAgentChange()
-              setEditingBinding(current => (current === id ? undefined : current))
+              setEditingBinding(current => (current === editingBinding ? undefined : current))
             }}
           />
         </div>

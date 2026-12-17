@@ -417,10 +417,16 @@ export function IndependentIssueEditor({
     issueAgents.find(agent => agent.id === selectedAgent) ??
     issueAgents.find(agent => agent.id === draft.assignee_resource?.id) ??
     issueAgents[0]
+  const [settingsActivated, setSettingsActivated] = useState(false)
   const executionSettings = (
     <>
       {renderExecutionSettings && (!delegation || !draft.assignee_resource) && (
-        <CollapsibleRoot className="group min-w-0 border-t border-border pt-2">
+        <CollapsibleRoot
+          className="group min-w-0 border-t border-border pt-2"
+          onOpenChange={open => {
+            if (open) setSettingsActivated(true)
+          }}
+        >
           <CollapsibleTrigger
             data-testid="independent-issue-execution-settings"
             className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-md text-sm text-text-secondary hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring md:min-h-8 [&::-webkit-details-marker]:hidden"
@@ -453,17 +459,18 @@ export function IndependentIssueEditor({
                       ))}
                     </SelectContent>
                   </SelectRoot>
-                  {renderExecutionSettings(
-                    '',
-                    busy,
-                    {
-                      ...currentAgent,
-                      kind: 'agent',
-                      team_id: currentAgent.id,
-                    },
-                    undefined,
-                    savedAgents.has(currentAgent.id) ? issue?.id : undefined
-                  )}
+                  {settingsActivated &&
+                    renderExecutionSettings(
+                      '',
+                      busy,
+                      {
+                        ...currentAgent,
+                        kind: 'agent',
+                        team_id: currentAgent.id,
+                      },
+                      undefined,
+                      savedAgents.has(currentAgent.id) ? issue?.id : undefined
+                    )}
                 </>
               ) : (
                 <>
