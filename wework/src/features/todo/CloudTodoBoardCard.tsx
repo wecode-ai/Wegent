@@ -261,6 +261,7 @@ export function CloudTodoBoardCard({
       : showCurrentTask && currentTaskBinding
         ? [currentTaskBinding]
         : []
+  const markRead = useCallback(() => onMarkRead?.(item), [onMarkRead, item])
   return (
     <IssueBoardCard
       metadata={metadata}
@@ -288,7 +289,7 @@ export function CloudTodoBoardCard({
       onPreviewPinnedChange={onPreviewPinnedChange}
       previewDisabled={previewDisabled || issueDetailOnly}
       showOpenTaskAction={!issueDetailOnly}
-      onMarkRead={onMarkRead ? () => onMarkRead(item) : undefined}
+      onMarkRead={onMarkRead ? markRead : undefined}
       progressTaskBindings={progressTaskBindings}
       goal={
         currentTaskBinding && currentGoal.goal
