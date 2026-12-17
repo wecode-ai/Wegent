@@ -11,7 +11,7 @@ import { electronMocks, FakeWebContents } from '../../test-fixtures/embedded-bro
 import { installDevicePermissions } from './browser-device-permissions.js'
 import { DirtyHistoryIndex } from './browser-dirty-history.js'
 import { buildLibrarySearchIndexes, libraryRows } from './browser-library-search.js'
-import { checkSiteAccess } from './browser-site-access.js'
+import { canReadSite, checkSiteAccess } from './browser-site-access.js'
 import { openBrowserWindow, trackStandaloneBrowserContents } from './browser-window.js'
 import { EmbeddedBrowserBridge } from './embedded-browser-bridge.js'
 import { EmbeddedBrowserManager } from './embedded-browser-manager.js'
@@ -462,6 +462,7 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         expect((await manager.profile.bookmarks('🚀 launch', 10)).map(row => row.id)).toEqual([
           emojiBookmark.id,
         ])
+        expect(await manager.profile.bookmarks('foo\0bar', 10)).toEqual([])
 
         // Verify short-term and leapfrog 3+/4+ char coverage includes full titles, deep URL paths, query params,
         // repeated-char queries (aaaa vs aaa), and rejects non-adjacent trigram false positives.
@@ -1103,6 +1104,71 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       page as unknown as WebContents
     )
     expect(downloadEvent.defaultPrevented).toBe(true)
+
+    // 4b. blob: URLs on download-blocked origins, redirects to browse-blocked origins,
+    // and cross-origin ask-rule redirects must all be blocked during will-download.
+    await manager.setSiteRule({
+      origin: 'https://browse-blocked.example.test',
+      permission: 'browse',
+      decision: 'block',
+    })
+    await manager.setSiteRule({
+      origin: 'https://other-ask.example.test',
+      permission: 'download',
+      decision: 'ask',
+    })
+    const makeDownloadEvent = () => ({
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true
+      },
+    })
+    for (const [url, chain] of [
+      ['blob:https://blocked.example.test/doc-1', ['blob:https://blocked.example.test/doc-1']],
+      ['blob:null/opaque', ['blob:null/opaque']],
+      [
+        'https://browse-blocked.example.test/secret.pdf',
+        ['https://allowed.example.test/go', 'https://browse-blocked.example.test/secret.pdf'],
+      ],
+      [
+        'https://other-ask.example.test/report.pdf',
+        ['https://allowed.example.test/go', 'https://other-ask.example.test/report.pdf'],
+      ],
+    ] as const) {
+      const evt = makeDownloadEvent()
+      willDownloadHandler?.(
+        evt,
+        { getURL: () => url, getURLChain: () => [...chain] },
+        page as unknown as WebContents
+      )
+      expect(evt.defaultPrevented).toBe(true)
+    }
+
+    // 4c. Wildcard (*) browse/interact block rules must apply to file:// URLs in both checkSiteAccess and canReadSite.
+    await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'block' })
+    await manager.setSiteRule({ origin: '*', permission: 'interact', decision: 'block' })
+    const filePage = new FakeWebContents()
+    filePage.commitUrl('file:///etc/hosts')
+    filePage.isLoadingMainFrame.mockReturnValue(false)
+    manager.attach('file-guard', filePage as unknown as WebContents)
+    await manager.open({
+      label: 'file-guard',
+      ownerLabel: 'file-guard',
+      url: 'file:///etc/hosts',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    expect(canReadSite(manager, 'file-guard')).toBe(false)
+    for (const req of [
+      { action: 'navigate', url: 'file:///etc/hosts' },
+      { action: 'inspect' },
+      { action: 'click' },
+    ]) {
+      const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
+      expect(access.failure?.error.code).toBe('site_denied')
+    }
+    await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'inherit' })
+    await manager.setSiteRule({ origin: '*', permission: 'interact', decision: 'inherit' })
+    expect(canReadSite(manager, 'file-guard')).toBe(true)
 
     // 5. navigateHistoryAndWait must release managedNavigationOwner on in-page navigation
     // and roll back pendingUrl/requestedUrl when aborted before commit.

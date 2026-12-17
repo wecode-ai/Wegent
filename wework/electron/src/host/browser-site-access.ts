@@ -81,6 +81,8 @@ function serializeWebToolArguments(
   }
 }
 
+const isEmptyBootstrapUrl = (url?: string | null) => !url || url === 'about:blank'
+
 /** A read approval belongs only to its original site. Recheck redirects before returning any data. */
 export function canReadSite(
   browser: EmbeddedBrowserManager,
@@ -91,9 +93,11 @@ export function canReadSite(
   const currentUrl = browser.approvalPage(label)?.url ?? ''
   const current = siteAccessOrigin(currentUrl)
   if (!current && isRestrictedSchemeUrl(currentUrl)) return false
-  if (!current || current === granted) return true
+  if (!current && isEmptyBootstrapUrl(currentUrl)) return true
+  const effective = current ?? '*'
+  if (effective === granted) return true
   try {
-    return !['ask', 'block'].includes(browser.profile.rule(current, 'browse'))
+    return !['ask', 'block'].includes(browser.profile.rule(effective, 'browse'))
   } catch {
     return false
   }
@@ -118,7 +122,7 @@ export async function checkSiteAccess(
   const permission = operation(request)
   if (!origin && isRestrictedSchemeUrl(destination ?? '')) return { failure: siteDenied() }
   if (!origin && fileActions.has(request.action)) return { failure: siteDenied() }
-  if (!origin && !sensitive.has(permission)) {
+  if (!origin && !sensitive.has(permission) && isEmptyBootstrapUrl(destination)) {
     const version = browser.profile.version
     return {
       forceApproval: false,
@@ -126,20 +130,21 @@ export async function checkSiteAccess(
         browser.profile.version === version && canReadSite(browser, target, null),
     }
   }
+  const effectiveOrigin = origin ?? '*'
   const profile = browser.profile
   const version = profile.version
   let permissionDecision, browseDecision
   let interaction: SiteDecision = 'inherit'
   try {
-    browseDecision = permission === 'history' ? 'allow' : profile.rule(origin ?? '*', 'browse')
+    browseDecision = permission === 'history' ? 'allow' : profile.rule(effectiveOrigin, 'browse')
     permissionDecision =
-      permission === 'browse' ? browseDecision : profile.rule(origin ?? '*', permission)
+      permission === 'browse' ? browseDecision : profile.rule(effectiveOrigin, permission)
     if (
       (permission === 'download' && request.action === 'click') ||
       request.action === 'callWebTool' ||
       (request.action === 'clipboard' && request.options?.operation === 'paste')
     ) {
-      interaction = profile.rule(origin ?? '*', 'interact')
+      interaction = profile.rule(effectiveOrigin, 'interact')
     }
   } catch {
     return {
@@ -226,7 +231,10 @@ export async function checkSiteAccess(
         error: { code: 'approval_required' },
         approval: { risk: 'high', actionKind: request.action, reason: 'Site access', target },
       },
-      { pageUrl: origin ?? undefined, pageTitle: page?.title },
+      {
+        pageUrl: origin ?? (isEmptyBootstrapUrl(destination) ? undefined : destination),
+        pageTitle: page?.title,
+      },
       deadline
     )
     if (!approval) return { failure: siteDenied() }
@@ -259,9 +267,9 @@ export async function checkSiteAccess(
     forceApproval,
     valid,
     permission,
-    origin,
+    origin: effectiveOrigin,
     canRead: (target = label) =>
-      profile.version === version && canReadSite(browser, target, origin),
+      profile.version === version && canReadSite(browser, target, effectiveOrigin),
     allowUpload: permission === 'upload' && permissionDecision === 'allow',
   }
 }

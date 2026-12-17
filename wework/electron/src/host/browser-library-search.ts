@@ -172,6 +172,7 @@ export async function libraryRows<T extends { id: string }>(
 ): Promise<T[]> {
   const date = table === 'bookmarks' ? 'updated' : 'startedAtMs'
   const query = text.trim().toLocaleLowerCase()
+  if (query.includes('\0')) return []
   if (!query) {
     if (!before) {
       return db

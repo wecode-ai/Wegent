@@ -366,10 +366,15 @@ export class EmbeddedBrowserManager {
             Date.now() - entry.lastAgentActivityAtMs <= 10_000))
       if (agentAttributed) {
         try {
-          const candidates = [webContents.getURL(), ...item.getURLChain(), item.getURL()]
+          const pageUrl = webContents.getURL()
+          const pageOrigin =
+            pageUrl && pageUrl !== 'about:blank' && !/^data:/i.test(pageUrl)
+              ? siteAccessOrigin(pageUrl)
+              : null
+          const candidates = [pageUrl, ...item.getURLChain(), item.getURL()]
           const origins = new Set<string>()
           for (const candidate of candidates) {
-            if (!candidate || /^blob:|^data:/i.test(candidate)) continue
+            if (!candidate || candidate === 'about:blank' || /^data:/i.test(candidate)) continue
             const origin = siteAccessOrigin(candidate)
             if (!origin) {
               event.preventDefault()
@@ -379,10 +384,18 @@ export class EmbeddedBrowserManager {
           }
           if (!origins.size) origins.add('*')
           for (const origin of origins) {
-            const rule = this.profile.rule(origin, 'download')
+            const browseRule = this.profile.rule(origin, 'browse')
+            const downloadRule = this.profile.rule(origin, 'download')
+            if (browseRule === 'block' || downloadRule === 'block') {
+              event.preventDefault()
+              return
+            }
             if (
-              rule === 'block' ||
-              (rule === 'ask' && !this.downloads.isExpected(entry.nativeLabel, item))
+              (browseRule === 'ask' || downloadRule === 'ask') &&
+              !(
+                this.downloads.isExpected(entry.nativeLabel, item) &&
+                (origin === pageOrigin || (origin === '*' && !pageOrigin))
+              )
             ) {
               event.preventDefault()
               return
