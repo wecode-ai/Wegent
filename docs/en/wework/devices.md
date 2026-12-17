@@ -30,6 +30,8 @@ In **Cloud work → Devices**, select the pencil beside the device name, enter a
 
 In **Cloud work → Devices → Registered computers**, select the trash icon on an offline computer's card, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
 
+If a project task is queued, awaiting approval, or has a valid execution lease, wait for it to finish or cancel it before removing the offline computer. Project tasks with expired execution leases no longer block removal. Removing the registration preserves task history.
+
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
 ## Stop or resume assistants on a device
