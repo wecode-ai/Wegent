@@ -32,7 +32,7 @@
     "runner_owner_workspace": "Group environment",
     "runner_status_online": "Online",
     "runner_status_offline": "Offline; executions will wait",
-    "runner_default_hint": "Choose when running, or use the person running the Agent’s default environment.",
+    "runner_default_hint": "Choose a device when delegating. Without a selection, an existing binding is preserved or an eligible project device is selected.",
     "runner_model_unavailable": "Unavailable in this environment",
     "runner_model_conflict": "This environment does not support the selected model. Choose another model or environment.",
     "runner_selection_title": "Choose environment and model",

@@ -73,7 +73,7 @@ export function IssueExecutionStatusControl({
   taskId,
   status,
   error,
-  note,
+  note: executionNote,
   approvalLabel,
 }: {
   translate: CollaborationTranslate
@@ -102,6 +102,12 @@ export function IssueExecutionStatusControl({
     unknown: t('activity.queue_state_unknown'),
     interrupted: t('activity.task_activity_status_interrupted'),
   }
+  const note = executionNote?.startsWith('RUNNER_OFFLINE:')
+    ? t('activity.runner_offline')
+    : executionNote?.startsWith('RUNNER_BUSY:')
+      ? t('activity.runner_waiting_for_slot')
+      : executionNote ||
+        (kind === 'queued' && !error ? t('activity.runner_waiting_for_claim') : null)
   const label = labels[kind]
   const Icon =
     kind === 'succeeded'

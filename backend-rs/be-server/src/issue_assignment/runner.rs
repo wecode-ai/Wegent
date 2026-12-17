@@ -79,27 +79,32 @@ async fn admit<T>(
     }
     match plan.await {
         Ok(value) => Ok(Ok(Some(value))),
-        Err(error) => {
-            let reason = error.to_string();
-            if reason == PRIVATE_AGENT {
-                return Ok(Err(FastApiError::forbidden(reason)));
-            }
-            if let Some((code, message)) = reason.split_once(": ")
-                && matches!(
-                    code,
-                    "RUNNER_ENVIRONMENT_UNAVAILABLE"
-                        | "ISSUE_RUNNER_CONFLICT"
-                        | "ISSUE_RUNNER_CONFIGURATION_REQUIRED"
-                )
-            {
-                return Ok(Err(FastApiError::json_body(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    json!({"detail":{"error_code":code,"message":message}}),
-                )));
-            }
-            Err(dependency(error))
-        }
+        Err(error) => Ok(Err(admission_error(error)?)),
     }
+}
+
+fn admission_error(error: anyhow::Error) -> MysqlResult<FastApiError> {
+    let reason = error.to_string();
+    if reason == PRIVATE_AGENT {
+        return Ok(FastApiError::forbidden(reason));
+    }
+    if let Some((code, message)) = reason.split_once(": ")
+        && matches!(
+            code,
+            "RUNNER_ENVIRONMENT_UNAVAILABLE"
+                | "RUNNER_MODEL_REQUIRED"
+                | "RUNNER_MODEL_UNAVAILABLE"
+                | "RUNNER_RUNTIME_MISMATCH"
+                | "ISSUE_RUNNER_CONFLICT"
+                | "ISSUE_RUNNER_CONFIGURATION_REQUIRED"
+        )
+    {
+        return Ok(FastApiError::json_body(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"detail":{"error_code":code,"message":message}}),
+        ));
+    }
+    Err(dependency(error))
 }
 
 pub(super) async fn resolve(
@@ -387,7 +392,7 @@ async fn assign_group(
         .ok()
         .filter(|id| *id != 0);
     let actor = i64::from(actor);
-    let assignment = groups::prepare_assignment(
+    let assignment = match groups::prepare_assignment(
         state,
         &project,
         issue,
@@ -396,7 +401,10 @@ async fn assign_group(
         context(input),
     )
     .await
-    .map_err(dependency)?;
+    {
+        Ok(assignment) => assignment,
+        Err(error) => return Ok(Err(admission_error(error)?)),
+    };
     groups::apply_assignment_on(tx, &project, &assignment).await?;
     finish_group(
         tx,

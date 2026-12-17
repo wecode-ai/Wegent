@@ -58,6 +58,7 @@ from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.collaboration_group_execution import (
     collaboration_group_agent_matches,
     collaboration_group_snapshot_for_dispatch,
+    manager_runner_selection,
     resolve_collaboration_group_agent,
 )
 from app.services.collaboration_human_assignments import (
@@ -535,8 +536,7 @@ def admit_collaboration_batch(
             turn_scope = managed_turn_scope(db, manager_execution, task_id, subtask_id)
             values.manager_runtime_task_id = str(subtask_id)
         sender_id, sender_name = manager.id, manager.title or manager.name
-        origin = manager_execution.runtime_origin_context
-        runner_selection = origin.get("runner_selection")
+        runner_selection = manager_runner_selection(manager_execution.execution_intent)
     else:
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
         if values.runner_selection is not None:

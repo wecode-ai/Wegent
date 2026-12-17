@@ -123,6 +123,34 @@ describe('runner routing', () => {
       })
     ).toThrow('RUNNER_MODEL_UNAVAILABLE')
   })
+  it('limits deferred routing to project devices even with an offline personal default', () => {
+    const online = { ...environment('project'), status: 'online' as const }
+    const result = resolveRunnerSelection({
+      environments: [{ ...environment('personal'), project_authorized: false }, online],
+      runtime: 'codex',
+      executionPolicy: { mode: 'user_select' },
+      modelPolicy: { mode: 'user_select' },
+      defaultEnvironmentId: 'personal',
+    })
+    expect(result.execution_policy).toEqual({ mode: 'project_pool' })
+    expect(result.candidates).toEqual([online])
+    expect(result.model.model_id).toBe('x')
+  })
+  it('fills only the missing choice when delegating', () => {
+    const input = {
+      environments,
+      runtime: 'codex' as const,
+      executionPolicy: { mode: 'user_select' as const },
+      modelPolicy: { mode: 'user_select' as const },
+    }
+    const fixed = { mode: 'fixed' as const, environment_id: 'b' }
+    const deviceOnly = resolveRunnerSelection({ ...input, selection: { execution_policy: fixed } })
+    expect(deviceOnly.execution_policy).toEqual(fixed)
+    expect(deviceOnly.model.provider).toBe('other')
+    const modelOnly = resolveRunnerSelection({ ...input, selection: { model } })
+    expect(modelOnly.execution_policy.mode).toBe('project_pool')
+    expect(modelOnly.candidates.map(item => item.id)).toEqual(['a'])
+  })
   it('never moves a bound Issue when the personal default changes', () => {
     expect(
       resolveRunnerSelection({

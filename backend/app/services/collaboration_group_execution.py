@@ -234,6 +234,27 @@ def _notify_human_leader(
     )
 
 
+def manager_runner_selection(intent: dict[str, Any]) -> dict[str, Any]:
+    """Fill deferred choices from the claimed dispatch, never its runtime credentials."""
+    origin = intent.get("origin_context") or {}
+    selection = dict(origin.get("runner_selection") or {})
+    runtime = intent.get("runtime_selection") or {}
+    route = runtime.get("runner_routing") or {}
+    environment = runtime.get("resolved_environment_id")
+    if environment and route:
+        if (selection.get("execution_policy") or {}).get("mode") in (
+            None,
+            "user_select",
+        ):
+            selection["execution_policy"] = {
+                "mode": "fixed",
+                "environment_id": str(environment),
+            }
+        if not selection.get("model") and route.get("model"):
+            selection["model"] = route["model"]
+    return selection
+
+
 def collaboration_group_snapshot_for_dispatch(
     *,
     item: LoopItem,
