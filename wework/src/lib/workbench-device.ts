@@ -6,6 +6,7 @@ import {
   type WorkbenchDeviceResolver as SharedWorkbenchDeviceResolver,
 } from '@wegent/chat-core/runtime-device-identity'
 import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
+import { isRemoteTaskDevice } from './device-capabilities'
 import type {
   DeviceInfo,
   ProjectWithTasks,
@@ -23,10 +24,26 @@ export {
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
 type DeviceIndex = ReadonlyMap<string, number | null>
+interface CachedDeviceLookup {
+  resolver: WorkbenchDeviceResolver
+  hasLocalDevice: boolean
+}
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
 const registeredDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+const deviceLookups = new WeakMap<DeviceInfo[], CachedDeviceLookup>()
+
+function getCachedDeviceLookup(devices: DeviceInfo[]): CachedDeviceLookup {
+  const existing = deviceLookups.get(devices)
+  if (existing) return existing
+  const lookup: CachedDeviceLookup = {
+    resolver: createWorkbenchDeviceResolver(devices),
+    hasLocalDevice: devices.some(item => item.device_type === 'local'),
+  }
+  deviceLookups.set(devices, lookup)
+  return lookup
+}
 
 function indexDevice(index: Map<string, number | null>, key: string, position: number) {
   const previous = index.get(key)
@@ -231,7 +248,7 @@ export function findWorkbenchDevice(devices: DeviceInfo[], deviceId: string | nu
 
   let resolved: DeviceInfo | null
   try {
-    resolved = createWorkbenchDeviceResolver(devices).resolve(deviceId.trim())
+    resolved = getCachedDeviceLookup(devices).resolver.resolve(deviceId.trim())
   } catch (error) {
     // Ambiguous addresses are unavailable in the UI; writes keep the strict resolver.
     if (error instanceof AmbiguousExecutorIdentityError) return null
@@ -373,6 +390,23 @@ export function getExecutorOfflineDeviceId(error?: string | null): string | null
   if (!error?.startsWith(prefix)) return null
   const deviceId = error.slice(prefix.length).trim()
   return deviceId || null
+}
+
+/**
+ * Resolve the canonical remote/cloud device id whose runner model catalog should back a
+ * conversation or draft composer, or `null` when the local machine's catalog applies.
+ */
+export function resolveRemoteModelDeviceId(
+  devices: DeviceInfo[],
+  rawDeviceId?: string | null
+): string | null {
+  const trimmed = rawDeviceId?.trim()
+  if (!trimmed || trimmed === LOCAL_WORKBENCH_DEVICE_ALIAS) return null
+  const device = findWorkbenchDevice(devices, trimmed)
+  if (device) {
+    return isRemoteTaskDevice(device) ? device.device_id : null
+  }
+  return getCachedDeviceLookup(devices).hasLocalDevice ? trimmed : null
 }
 
 /** Compare task owners only through an exact address or unambiguous discovery proof. */

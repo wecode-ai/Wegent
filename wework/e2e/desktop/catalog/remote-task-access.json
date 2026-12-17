@@ -34,6 +34,10 @@
     "wework-mobile/src/services/runtimeApi*",
     "wework-mobile/src/components/RequestUserInput*",
     "wework/e2e/desktop/modules/mobile-runtime-questions.mjs",
+    "wework/e2e/desktop/modules/remote-model-sync.mjs",
+    "wework/src/api/hybrid/remoteDeviceCatalog.ts",
+    "wework/src/components/chat/composer/RemoteDeviceModelEmptyState.tsx",
+    "executor/src/runtime_work/handler/providers/codex/catalog.rs",
     "wework/dsh/ui-cloud-work/src/RemoteTaskAccessSetting*",
     "wework/src/desktop/remoteTaskAccess*",
     "executor/src/runtime_work/remote_task_access.rs"

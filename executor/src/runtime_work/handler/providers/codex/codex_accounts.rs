@@ -382,17 +382,21 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
-    let provider = model["provider"].as_str().unwrap_or_default();
-    if provider != CODEX_OFFICIAL_PROVIDER_ID {
-        return true;
-    }
+pub(super) fn codex_official_auth_configured() -> bool {
     if current_codex_account_type().ok().flatten().is_some() {
         return true;
     }
     env::var("OPENAI_API_KEY")
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
+}
+
+pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
+    let provider = model["provider"].as_str().unwrap_or_default();
+    if provider != CODEX_OFFICIAL_PROVIDER_ID {
+        return true;
+    }
+    codex_official_auth_configured()
 }
 
 #[cfg(test)]

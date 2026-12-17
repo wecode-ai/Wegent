@@ -142,6 +142,7 @@ interface ProjectChatComposerProps {
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
   modelSelectorOverride?: ReactNode
+  modelSelectorEmptyState?: ReactNode
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -240,6 +241,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       projectWorkBarTrailingContext,
       projectWorkBarEndContext,
       modelSelectorOverride,
+      modelSelectorEmptyState,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
@@ -484,6 +486,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onSelectModelOption={onSelectModelOption}
               onBlockedModelSelect={onBlockedModelSelect}
               modelSelectorOverride={modelSelectorOverride}
+              modelSelectorEmptyState={modelSelectorEmptyState}
               contextUsage={contextUsage}
               onFileSelect={onFileSelect}
               planModeActive={!hideDraftEditor && planModeActive}

@@ -23,6 +23,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { createMobileRuntimeQuestions } from '../modules/mobile-runtime-questions.mjs'
+import { verifyRemoteAntigravityModelSync } from '../modules/remote-model-sync.mjs'
 
 const TOGGLE = '[data-testid="remote-task-access-toggle"]'
 const LOCAL_PROMPT = 'WEWORK_LOCAL_TASK_REMOTE_ACCESS'
@@ -428,6 +429,15 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         route,
         models: targetCatalog.models,
         timeoutMs: workbenchReadyTimeoutMs,
+      })
+
+      await verifyRemoteAntigravityModelSync({
+        cloud,
+        control,
+        rpc,
+        resultDir,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
       })
 
       // Remount settings to prove consent persistence before revoking it locally.

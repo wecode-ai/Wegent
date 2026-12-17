@@ -155,6 +155,13 @@ export function modelSelectionIdentityOptions(
   if (codexProviderId) {
     options.codexProviderId = codexProviderId;
   }
+  const runnerModelProvider = getRawStringConfigValue(
+    model.config,
+    "runnerModelProvider",
+  );
+  if (runnerModelProvider) {
+    options.runnerModelProvider = runnerModelProvider;
+  }
   if (model.namespace) {
     options[CLOUD_MODEL_NAMESPACE_OPTION] = model.namespace;
   }

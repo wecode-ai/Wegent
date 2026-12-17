@@ -40,7 +40,7 @@ export function runnerModelCatalog(
     .map((nativeModel) => {
       const modelRuntime = nativeModel.runtime
       const providerFields = providerRunnerModelFields(nativeModel)
-      const source =
+      const codexSource =
         modelRuntime === 'codex'
           ? localCodexModelSource({
               providerId: nativeModel.provider,
@@ -49,6 +49,18 @@ export function runnerModelCatalog(
               defaultReasoningEffort: nativeModel.default_reasoning_effort,
               supportedReasoningEfforts: nativeModel.supported_reasoning_efforts ?? undefined
             })
+          : null
+      const source =
+        codexSource !== null
+          ? {
+              ...codexSource,
+              config: {
+                ...codexSource.config,
+                ...(nativeModel.model_id.startsWith('local-model:') && nativeModel.provider
+                  ? { runnerModelProvider: nativeModel.provider }
+                  : {})
+              }
+            }
           : {
               provider: 'local',
               ...(providerFields && { config: providerFields.config })

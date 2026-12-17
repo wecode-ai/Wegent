@@ -19,6 +19,8 @@ impl RuntimeWorkRpcHandler {
         {
             Ok(catalog) => {
                 runtimes.push("codex");
+                let official_auth_configured =
+                    super::codex_accounts::codex_official_auth_configured();
                 for model in catalog
                     .get("data")
                     .and_then(Value::as_array)
@@ -35,6 +37,9 @@ impl RuntimeWorkRpcHandler {
                     let Some(provider) = model.get("providerId").and_then(Value::as_str) else {
                         continue;
                     };
+                    if provider == CODEX_OFFICIAL_PROVIDER_ID && !official_auth_configured {
+                        continue;
+                    }
                     if model.get("hidden").and_then(Value::as_bool) == Some(true) {
                         continue;
                     }

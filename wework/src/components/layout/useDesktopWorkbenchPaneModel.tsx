@@ -45,11 +45,14 @@ import { useMcpAppPanels } from '@/features/mcp-apps/workspacePanels'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
+import { RemoteDeviceModelEmptyState } from '@/components/chat/composer/RemoteDeviceModelEmptyState'
+import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
 import {
   findNativeLocalWorkbenchDevice,
   findWorkbenchDevice,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
+  resolveRemoteModelDeviceId,
 } from '@/lib/workbench-device'
 import {
   WEWORK_MIN_EXECUTOR_VERSION,
@@ -428,6 +431,32 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
 
   const deviceIdForTools =
     paneContext.currentRuntimeTask?.deviceId ?? workspaceTargets.activeDeviceId
+  const paneModelDeviceId = resolveRemoteModelDeviceId(paneContext.devices, deviceIdForTools)
+  const usesWorkbenchModelCatalog =
+    paneModelDeviceId === (paneContext.projectChat.activeModelDeviceId ?? null)
+  const splitPaneDeviceModels = useWorkbenchModels({
+    api: paneContext.services.modelApi,
+    locked: false,
+    enabled: !usesWorkbenchModelCatalog && paneContext.paneVisible && props.workbenchVisible,
+    deviceId: paneModelDeviceId,
+    scopeKey: paneContext.paneSession.scopeKey,
+    persistSelection: false,
+  })
+  const paneDeviceModels = usesWorkbenchModelCatalog
+    ? paneContext.paneModelChat.models
+    : splitPaneDeviceModels.models
+  const paneModelProviderInstances = usesWorkbenchModelCatalog
+    ? paneContext.projectChat.modelProviderInstances
+    : splitPaneDeviceModels.providerInstances
+  const paneModelCatalogLoading = usesWorkbenchModelCatalog
+    ? Boolean(paneContext.projectChat.modelDeviceCatalogLoading)
+    : splitPaneDeviceModels.deviceCatalogLoading
+  const paneModelCatalogError = usesWorkbenchModelCatalog
+    ? (paneContext.projectChat.modelDeviceCatalogError ?? null)
+    : splitPaneDeviceModels.deviceCatalogError
+  const refreshPaneModels = usesWorkbenchModelCatalog
+    ? paneContext.projectChat.refreshModels
+    : splitPaneDeviceModels.refreshModels
   const nativeLocalDevice =
     !paneContext.currentProject && !paneContext.currentRuntimeTask
       ? findNativeLocalWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
@@ -442,16 +471,19 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     )
     return matched.length > 0 ? matched : EMPTY_PROVIDERS
   }, [usesLocalDevice, configuredFallbackProviders, localHarnesses])
-  const providerInstances = useConversationToolCatalog(
+  const polledProviderInstances = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
-    toolMenuOpen ||
-      (!paneContext.currentRuntimeTask && paneContext.paneActive && paneContext.paneVisible)
+    !paneModelDeviceId &&
+      !paneModelProviderInstances &&
+      (toolMenuOpen ||
+        (!paneContext.currentRuntimeTask && paneContext.paneActive && paneContext.paneVisible))
   )
+  const providerInstances = paneModelProviderInstances ?? polledProviderInstances
   const canSwitchTools = !paneContext.currentRuntimeTask
   const toolIndex = useMemo(() => {
     const tools = conversationExecutionTools(
-      paneContext.paneModelChat.models,
+      paneDeviceModels,
       providerInstances ?? [],
       canSwitchTools
     )
@@ -467,7 +499,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       }
     }
     return tools
-  }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders, canSwitchTools])
+  }, [paneDeviceModels, providerInstances, localFallbackProviders, canSwitchTools])
   const nativeFallbackRuntimes = useMemo(() => {
     if (
       localFallbackProviders.length === 0 &&
@@ -717,9 +749,21 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     currentProvider?.modelPolicy.resolveFallbackSelectedModel(
       paneContext.paneModelChat.activeModel
     ) ?? null
+  const remoteModelEmptyState = useMemo(
+    () =>
+      paneModelDeviceId ? (
+        <RemoteDeviceModelEmptyState
+          loading={paneModelCatalogLoading}
+          error={paneModelCatalogError}
+          onRetry={refreshPaneModels}
+        />
+      ) : undefined,
+    [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
+  )
   const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
+      models: paneDeviceModels,
       ...(selectedToolId
         ? {
             models: unavailableDraftTool ? [] : (conversationTool?.models ?? []),
@@ -730,6 +774,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
                 : fallbackSelectedModel,
           }
         : {}),
+      modelSelectorEmptyState: remoteModelEmptyState,
       scopeKey: paneContext.paneSession.scopeKey,
       attachments: paneContext.paneSession.attachments,
       uploadingFiles: paneContext.paneSession.uploadingFiles,
@@ -749,18 +794,26 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           }
         : undefined,
       onModelSelectorOpenChange: (open, closeReason) => {
-        paneContext.paneModelChat.onModelSelectorOpenChange?.(open, closeReason)
+        if (usesWorkbenchModelCatalog) {
+          paneContext.paneModelChat.onModelSelectorOpenChange?.(open, closeReason)
+        } else if (open) {
+          refreshPaneModels?.()
+        }
         if (!open && closeReason !== 'selection') panelSession.clearPendingModelRetry()
       },
       onRefineTrialPrompt: paneContext.refinePluginTrialPrompt,
     }),
     [
       paneContext.paneModelChat,
+      paneDeviceModels,
       modelTool?.id,
       selectedToolId,
       fallbackSelectedModel,
       conversationTool?.models,
       unavailableDraftTool,
+      remoteModelEmptyState,
+      usesWorkbenchModelCatalog,
+      refreshPaneModels,
       paneContext.paneSession.scopeKey,
       paneContext.paneSession.attachments,
       paneContext.paneSession.uploadingFiles,
@@ -1201,6 +1254,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     noStandaloneCompatibleDevice,
     composerDisabled,
     inlineComposerDisabledReason,
+    paneDeviceModels,
     projectChatWithModelSelectorSignal,
     emptyProjectWork,
     popoutComposerPlaceholder,

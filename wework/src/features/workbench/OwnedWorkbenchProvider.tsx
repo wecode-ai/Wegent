@@ -39,6 +39,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
+import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
+import { resolveProjectRuntimeWorkspaceTarget } from '@/lib/workspace-target'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
@@ -456,10 +458,33 @@ export function OwnedWorkbenchProvider({
   const requestTaskComposerCatalogs = useRequestTaskComposerCatalogs({
     setTaskComposerCatalogsRequested,
   })
+  const rawModelDeviceId = useMemo(
+    () =>
+      state.currentRuntimeTask?.deviceId ??
+      (state.currentProject
+        ? resolveProjectRuntimeWorkspaceTarget({
+            currentProject: state.currentProject,
+            runtimeWork: state.runtimeWork,
+            selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
+          })?.deviceId
+        : state.standaloneDeviceId),
+    [
+      state.currentProject,
+      state.currentRuntimeTask?.deviceId,
+      state.runtimeWork,
+      state.selectedDeviceWorkspaceId,
+      state.standaloneDeviceId,
+    ]
+  )
+  const activeModelDeviceId = useMemo(
+    () => resolveRemoteModelDeviceId(state.devices, rawModelDeviceId),
+    [state.devices, rawModelDeviceId]
+  )
   const modelSelection = useWorkbenchModels({
     api: resolvedServices.modelApi,
     locked: false,
     enabled: taskComposerCatalogsEnabled,
+    deviceId: activeModelDeviceId,
     scopeKey: modelSelectionScopeKey,
     persistSelection: !state.currentRuntimeTask && !projectModelSelection,
     selectionConfig: modelSelectionConfig,
@@ -848,6 +873,11 @@ export function OwnedWorkbenchProvider({
     personalHomeTaskDraftStore,
     setGoalDraftActiveForScope,
     models: conversationModels,
+    activeModelDeviceId,
+    modelProviderInstances: modelSelection.providerInstances,
+    modelDeviceCatalogLoading: modelSelection.deviceCatalogLoading,
+    modelDeviceCatalogError: modelSelection.deviceCatalogError,
+    refreshModels,
     skills: skillSelection.skills,
     selectedModel: modelSelection.selectedModel,
     activeModel,

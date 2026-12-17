@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { createHybridWorkbenchServices } from './hybridServices'
+import { createRemoteDeviceCatalogRegistry } from './remoteDeviceCatalog'
 
 const { localModel } = vi.hoisted(() => ({
   localModel: { name: 'local-model', type: 'runtime' },
@@ -80,4 +81,87 @@ test('reports cloud catalog failures, shares a retry, and removes revoked models
   })
   await expect(modelApi.listModels()).resolves.toEqual({ data: [localModel] })
   expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+test('remote device catalog isolates devices, converts Antigravity models, and clears models on remote_control_disabled', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  let machineBResponses = 0
+  const registry = createRemoteDeviceCatalogRegistry(async deviceId => {
+    if (deviceId === 'machine-b') {
+      machineBResponses += 1
+      if (machineBResponses === 1) {
+        return {
+          models: [
+            {
+              runtime: 'acp',
+              provider: 'antigravity',
+              provider_instance_id: 'antigravity',
+              model_id: 'gemini-4-hydrogen-thinking-high',
+              label: 'Gemini 4 Hydrogen (High)',
+              account_label: 'Antigravity',
+              is_default: true,
+            },
+          ],
+          provider_instances: [
+            {
+              id: 'antigravity',
+              label: 'Antigravity',
+              runtime: 'acp',
+              available: true,
+              managed_model_available: true,
+            },
+          ],
+        }
+      }
+      if (machineBResponses === 2) {
+        throw Object.assign(new Error('network blip'), { code: 'runtime_rpc_timeout' })
+      }
+      throw Object.assign(new Error('Remote control is disabled for this app device'), {
+        code: 'remote_control_disabled',
+      })
+    }
+    return { models: [], provider_instances: [] }
+  })
+
+  const machineB = registry.getOrCreate('machine-b')
+  const cloudDevice = registry.getOrCreate('cloud-device')
+  const unsubB = machineB.subscribe(() => {})
+  const unsubCloud = cloudDevice.subscribe(() => {})
+
+  await Promise.all([machineB.loadIfNeeded(), cloudDevice.loadIfNeeded()])
+
+  expect(machineB.getState().models).toEqual([
+    expect.objectContaining({
+      type: 'runtime',
+      runtime: { family: 'acp', provider: 'antigravity' },
+      config: expect.objectContaining({
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-hydrogen-thinking-high',
+      }),
+    }),
+  ])
+  expect(machineB.getState().providerInstances).toHaveLength(1)
+  expect(machineB.getState().error).toBeNull()
+  expect(cloudDevice.getState().models).toEqual([])
+
+  // Detaching and reattaching a settled entry preserves the warm LRU cache without re-fetching.
+  unsubB()
+  await Promise.resolve()
+  const resubB = machineB.subscribe(() => {})
+  await machineB.loadIfNeeded()
+  expect(machineBResponses).toBe(1)
+
+  // Transient timeout retains previously loaded models while surfacing the error.
+  await machineB.refresh()
+  expect(machineB.getState().models).toHaveLength(1)
+  expect(machineB.getState().error).toMatchObject({ code: 'runtime_rpc_timeout' })
+
+  // Authorization revocation clears cached remote models immediately.
+  await machineB.refresh()
+  expect(machineB.getState().models).toEqual([])
+  expect(machineB.getState().providerInstances).toBeUndefined()
+  expect(machineB.getState().error).toMatchObject({ code: 'remote_control_disabled' })
+
+  resubB()
+  unsubCloud()
 })

@@ -2,12 +2,16 @@ import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { LOCAL_USER } from '@/api/local/localSession'
 import type { ChatInputHandle, ProjectWorkControls } from '@/components/chat/ChatInput'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
+import { RemoteDeviceModelEmptyState } from '@/components/chat/composer/RemoteDeviceModelEmptyState'
 import { toWorkspaceRuntimeTaskAddress } from '@/features/workbench/projectTaskTracking'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
+import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { codeWorkspaceLabels } from './codeWorkspaceLabels'
 import { useTranslation } from '@/hooks/useTranslation'
+import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
 import { resolveProjectRuntimeWorkspaceTarget } from '@/lib/workspace-target'
 import { truncateRuntimeTaskTitle } from '@wegent/chat-core/runtime-task-title'
 import type { SharedWorkspaceApi } from '@wegent/collaboration'
@@ -18,6 +22,7 @@ import {
   useCallback,
   useId,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -169,6 +174,61 @@ function ProjectTaskComposer({
           source: 'runtime' as const,
         }
       : null)
+  const targetModelDeviceId = useMemo(
+    () =>
+      resolveRemoteModelDeviceId(
+        state.devices,
+        workspaceTarget?.deviceId ?? state.standaloneDeviceId
+      ),
+    [state.devices, state.standaloneDeviceId, workspaceTarget?.deviceId]
+  )
+  const usesSharedModelCatalog = targetModelDeviceId === (projectChat.activeModelDeviceId ?? null)
+  const deviceModels = useWorkbenchModels({
+    api: services.modelApi,
+    locked: false,
+    enabled: !usesSharedModelCatalog,
+    deviceId: targetModelDeviceId,
+    scopeKey: `personal-home-task:${scopeKey}`,
+    persistSelection: false,
+  })
+  const activeModels = usesSharedModelCatalog ? projectChat.models : deviceModels.models
+  const activeSelectedModel = usesSharedModelCatalog
+    ? projectChat.selectedModel
+    : deviceModels.selectedModel
+  const activeSelectedModelOptions = usesSharedModelCatalog
+    ? projectChat.selectedModelOptions
+    : deviceModels.selectedModelOptions
+  const activeModelSelectionReady = usesSharedModelCatalog
+    ? projectChat.isModelSelectionReady
+    : deviceModels.isSelectionReady && deviceModels.selectedModelAvailable
+  const remoteEmptyState = useMemo(
+    () =>
+      targetModelDeviceId ? (
+        <RemoteDeviceModelEmptyState
+          loading={
+            usesSharedModelCatalog
+              ? Boolean(projectChat.modelDeviceCatalogLoading)
+              : deviceModels.deviceCatalogLoading
+          }
+          error={
+            usesSharedModelCatalog
+              ? (projectChat.modelDeviceCatalogError ?? null)
+              : deviceModels.deviceCatalogError
+          }
+          onRetry={usesSharedModelCatalog ? projectChat.refreshModels : deviceModels.refreshModels}
+        />
+      ) : undefined,
+    [
+      deviceModels.deviceCatalogError,
+      deviceModels.deviceCatalogLoading,
+      deviceModels.refreshModels,
+      projectChat.modelDeviceCatalogError,
+      projectChat.modelDeviceCatalogLoading,
+      projectChat.refreshModels,
+      targetModelDeviceId,
+      usesSharedModelCatalog,
+    ]
+  )
   const removeTaskAttachment = async (id: number) => {
     const source = attachments.getSourceFile(id)
     if (!source) return attachments.removeAttachment(id)
@@ -185,7 +245,7 @@ function ProjectTaskComposer({
       draft.active === false ||
       !port ||
       submittingRef.current ||
-      !projectChat.isModelSelectionReady ||
+      !activeModelSelectionReady ||
       !attachments.isAttachmentReadyToSend ||
       attachments.errors.size
     )
@@ -241,9 +301,21 @@ function ProjectTaskComposer({
         project as unknown as CloudProject,
         issue as unknown as CloudLoopItem
       )
+      const explicitModelSelection =
+        !usesSharedModelCatalog && activeSelectedModel
+          ? (() => {
+              const selection = toSelectionConfig(activeSelectedModel, activeSelectedModelOptions)
+              return {
+                modelName: selection.modelName,
+                modelType: selection.modelType ?? null,
+                options: selection.options ?? {},
+              }
+            })()
+          : undefined
       const address = await workbench.createProjectRuntimeTask(content, {
         project: state.currentProject,
         deviceWorkspaceId: state.selectedDeviceWorkspaceId,
+        ...(explicitModelSelection ? { modelSelection: explicitModelSelection } : {}),
         attachments: selectedAttachments,
         ...(goalDraftActive
           ? { initialGoal: { objective: content, status: 'active' as const } }
@@ -323,7 +395,7 @@ function ProjectTaskComposer({
         onSubmit={submit}
         disabled={submitting || draft.active === false}
         submitDisabled={
-          !projectChat.isModelSelectionReady ||
+          !activeModelSelectionReady ||
           !attachments.isAttachmentReadyToSend ||
           attachments.errors.size > 0
         }
@@ -334,6 +406,27 @@ function ProjectTaskComposer({
         submitButtonTestId="personal-home-start-task"
         projectChat={{
           ...projectChat,
+          models: activeModels,
+          selectedModel: activeSelectedModel,
+          selectedModelOptions: activeSelectedModelOptions,
+          isModelSelectionReady: activeModelSelectionReady,
+          setSelectedModel: usesSharedModelCatalog
+            ? projectChat.setSelectedModel
+            : deviceModels.setSelectedModel,
+          setSelectedModelAndOptions: usesSharedModelCatalog
+            ? projectChat.setSelectedModelAndOptions
+            : deviceModels.setSelectedModelAndOptions,
+          setSelectedModelOption: usesSharedModelCatalog
+            ? projectChat.setSelectedModelOption
+            : deviceModels.setSelectedModelOption,
+          onModelSelectorOpenChange: open => {
+            if (usesSharedModelCatalog) {
+              projectChat.onModelSelectorOpenChange?.(open)
+            } else if (open) {
+              deviceModels.refreshModels()
+            }
+          },
+          modelSelectorEmptyState: remoteEmptyState,
           ...attachments,
           attachments: taskDraft.attachments.attachments,
           uploadingFiles: taskDraft.attachments.uploadingFiles,

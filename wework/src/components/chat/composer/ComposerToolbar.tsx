@@ -53,6 +53,7 @@ interface ComposerToolbarProps extends Pick<
   onSelectModelOption: (optionId: string, value: string) => void
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   modelSelectorOverride?: ReactNode
+  modelSelectorEmptyState?: ReactNode
   onFileSelect: (files: File | File[]) => void
   planModeActive?: boolean
   onSetPlanMode?: () => void
@@ -116,7 +117,9 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         hideFeatureActions={voiceActive}
         onDraw={openDrawing}
         translate={(key, fallback, options) => t(key, fallback ?? key, options)}
-        renderModelSelector={modelProps => <ModelSelector {...modelProps} />}
+        renderModelSelector={modelProps => (
+          <ModelSelector {...modelProps} emptyState={props.modelSelectorEmptyState} />
+        )}
         contextUsageIndicator={
           <ContextUsageIndicator
             usage={props.contextUsage}

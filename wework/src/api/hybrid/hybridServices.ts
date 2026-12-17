@@ -23,6 +23,7 @@ import {
   type ProjectDevicePluginApi,
 } from '@/providers'
 import {
+  AmbiguousExecutorIdentityError,
   attachDeletedDeviceIds,
   attachRegisteredDeviceIds,
   createWorkbenchDeviceResolver,
@@ -31,6 +32,7 @@ import {
   readDeletedDeviceIds,
   readRegisteredDeviceIds,
   workbenchDevicesShareRuntimeIdentity,
+  type WorkbenchDeviceResolver,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
@@ -55,6 +57,7 @@ import type { ChatStreamHandlers } from '@/stream/chatStream'
 import { createCloudProjectSpaceApi } from './cloudProjectSpaceApi'
 import { createCloudArchiveCache } from './cloudArchiveCache'
 import { createModelCatalog } from './modelCatalog'
+import { createRemoteDeviceCatalogRegistry } from './remoteDeviceCatalog'
 import {
   canonicalCloudTaskPort,
   registeredCloudDeviceId,
@@ -476,12 +479,34 @@ export function createHybridWorkbenchServices(
   const cloudSearchRequests = new Map<string, Promise<void>>()
   const cloudArchives = createCloudArchiveCache(notifyWorkbenchArchivesChanged)
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
+  let cachedKnownDeviceResolver: WorkbenchDeviceResolver | null = null
+  let cachedCurrentAppDeviceIds: Set<string> | null = null
+  const invalidateKnownDeviceLookups = () => {
+    cachedKnownDeviceResolver = null
+    cachedCurrentAppDeviceIds = null
+  }
+  const getCurrentAppDeviceIds = () => {
+    if (!cachedCurrentAppDeviceIds) {
+      const ids = new Set<string>()
+      for (const device of currentAppDeviceRegistrations()) {
+        for (const id of getWorkbenchDeviceIds(device)) ids.add(id)
+      }
+      cachedCurrentAppDeviceIds = ids
+    }
+    return cachedCurrentAppDeviceIds
+  }
+  const getKnownDeviceResolver = () => {
+    if (!cachedKnownDeviceResolver) {
+      cachedKnownDeviceResolver = createWorkbenchDeviceResolver([
+        ...rememberedLocalDevices,
+        ...currentAppDeviceRegistrations(),
+        ...rememberedCloudDevices,
+      ])
+    }
+    return cachedKnownDeviceResolver
+  }
   const observeProjectPluginDevices = () => {
-    const resolver = createWorkbenchDeviceResolver([
-      ...rememberedLocalDevices,
-      ...currentAppDeviceRegistrations(),
-      ...rememberedCloudDevices,
-    ])
+    const resolver = getKnownDeviceResolver()
     const localResolver = createWorkbenchDeviceResolver(rememberedLocalDevices)
     projectDevicePluginApis.forEach((api, id) => {
       const localSource = localResolver.resolve(id)
@@ -503,6 +528,7 @@ export function createHybridWorkbenchServices(
       localRuntimeProjectKeys.clear()
     }
     rememberedLocalDevices = devices
+    invalidateKnownDeviceLookups()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -516,6 +542,7 @@ export function createHybridWorkbenchServices(
   }
   const revokeLocalRuntimeIdentity = () => {
     rememberedLocalDevices = []
+    invalidateKnownDeviceLookups()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -554,6 +581,7 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
+    invalidateKnownDeviceLookups()
     appDeviceRegistrationIndex.clear()
     for (const registration of appDeviceRegistrations) {
       for (const id of new Set(getWorkbenchDeviceIds(registration))) {
@@ -584,7 +612,7 @@ export function createHybridWorkbenchServices(
       deviceId &&
       (deviceId === 'local-device' ||
         localDeviceIds.has(deviceId) ||
-        currentAppDeviceRegistrations().some(device => deviceMatchesId(device, deviceId)))
+        getCurrentAppDeviceIds().has(deviceId))
     )
   const isKnownCloudDeviceId = (deviceId?: string | null) =>
     Boolean(deviceId && rememberedCloudDevices.some(device => deviceMatchesId(device, deviceId)))
@@ -1149,6 +1177,24 @@ export function createHybridWorkbenchServices(
     if (!api) throw new Error('Executor settings are unavailable')
     return api
   }
+  const resolveRemoteCatalogDeviceId = (deviceId?: string | null): string | null => {
+    const trimmed = deviceId?.trim()
+    if (!trimmed || isLocalDeviceId(trimmed)) return null
+    let resolved: ReturnType<WorkbenchDeviceResolver['resolve']> = null
+    try {
+      resolved = getKnownDeviceResolver().resolve(trimmed)
+    } catch (error) {
+      if (!(error instanceof AmbiguousExecutorIdentityError)) throw error
+    }
+    if (resolved && (resolved.device_type === 'local' || isLocalDeviceId(resolved.device_id))) {
+      return null
+    }
+    return resolved?.device_id ?? trimmed
+  }
+  const remoteDeviceCatalogs = createRemoteDeviceCatalogRegistry(async deviceId => {
+    const api = await standInApiForDevice(deviceId, true)
+    return api.catalog(deviceId, { includeCodex: true })
+  })
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
     async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
@@ -1859,25 +1905,50 @@ export function createHybridWorkbenchServices(
       listProjects: localServices.projectApi.listProjects,
     },
     modelApi: {
-      subscribe(listener) {
-        const unsubscribeLocal = localModels.subscribe(listener)
+      subscribe(listener, subscribeOptions) {
+        const remoteDeviceId = resolveRemoteCatalogDeviceId(subscribeOptions?.deviceId)
+        const unsubscribeNative = remoteDeviceId
+          ? remoteDeviceCatalogs.getOrCreate(remoteDeviceId).subscribe(listener)
+          : localModels.subscribe(listener)
         const unsubscribeCloud = cloudModels.subscribe(listener)
         return () => {
-          unsubscribeLocal()
+          unsubscribeNative()
           unsubscribeCloud()
         }
       },
-      refresh(options) {
-        const scope = options?.scope
+      refresh(refreshOptions) {
+        const scope = refreshOptions?.scope
+        const remoteDeviceId = resolveRemoteCatalogDeviceId(refreshOptions?.deviceId)
+        if (scope === 'device' || remoteDeviceId) {
+          remoteDeviceCatalogs.refresh(remoteDeviceId, scope === 'device')
+          if (scope !== 'device' && scope !== 'local') cloudModels.refresh()
+          return
+        }
         if (scope !== 'cloud') {
           localModels.refresh({ invalidate: scope === 'local' })
         }
         if (scope !== 'local') cloudModels.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
-      async listModels(options): Promise<UnifiedModelListResponse> {
-        if (options?.cloudOnly) {
-          return { data: await cloudModels.read(options.forceRefresh) }
+      async listModels(listOptions): Promise<UnifiedModelListResponse> {
+        if (listOptions?.cloudOnly) {
+          return { data: await cloudModels.read(listOptions.forceRefresh) }
+        }
+        const remoteDeviceId = resolveRemoteCatalogDeviceId(listOptions?.deviceId)
+        if (remoteDeviceId) {
+          const remoteCatalog = remoteDeviceCatalogs.getOrCreate(remoteDeviceId)
+          if (listOptions?.forceRefresh) {
+            await Promise.allSettled([remoteCatalog.refresh(), cloudModels.loadIfNeeded()])
+          } else {
+            await Promise.race([remoteCatalog.loadIfNeeded(), cloudModels.loadIfNeeded()])
+          }
+          const remoteState = remoteCatalog.getState()
+          return {
+            data: mergeModelCatalogs(remoteState.models, cloudModels.getModels()),
+            providerInstances: remoteState.providerInstances,
+            deviceCatalogLoading: remoteState.loading || !remoteState.settled,
+            deviceCatalogError: remoteState.error,
+          }
         }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
