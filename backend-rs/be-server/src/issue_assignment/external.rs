@@ -381,11 +381,14 @@ fn update_metadata(meta: &mut Value, actor: i32, kind: &str, id: &str, name: &st
 }
 
 async fn save_index(tx: &mut Tx, node: &store::Node, exists: bool, group: bool) -> MysqlResult<()> {
+    // The in-memory projection uses zero for an absent team. The stored
+    // foreign key must reference a real Kind or be NULL.
+    let team_id = (node.assignee_team_id != 0).then_some(node.assignee_team_id);
     if !exists {
         let mut values = json!({
             "id":node.id,"cloud_project_id":node.cloud_project_id,"version":1,
             "assignee_user_id":node.assignee_user_id,"assignee_agent_id":node.assignee_agent_id,
-            "assignee_team_id":node.assignee_team_id,"metadata":node.metadata.0
+            "assignee_team_id":team_id,"metadata":node.metadata.0
         });
         if group {
             values["title"] = json!(node.title);
@@ -396,13 +399,13 @@ async fn save_index(tx: &mut Tx, node: &store::Node, exists: bool, group: bool) 
         store::insert(tx, "task", values).await?;
     } else if group {
         tx.execute(
-            "UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,metadata=?,title=?,description=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
+            "UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,metadata=?,title=?,description=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
             (Json(&node.metadata.0),node.title.as_str(),node.description.as_str(),node.priority.as_str(),node.status.as_str(),node.id.as_str()),
         ).await?;
     } else {
         tx.execute(
             "UPDATE loop_items SET assignee_user_id=?,assignee_agent_id=?,assignee_team_id=?,metadata=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
-            (node.assignee_user_id,node.assignee_agent_id.as_str(),node.assignee_team_id,Json(&node.metadata.0),node.id.as_str()),
+            (node.assignee_user_id,node.assignee_agent_id.as_str(),team_id,Json(&node.metadata.0),node.id.as_str()),
         ).await?;
     }
     Ok(())
