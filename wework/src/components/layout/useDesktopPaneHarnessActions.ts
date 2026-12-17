@@ -58,7 +58,6 @@ interface Input {
   currentRuntimeTask: RuntimeTaskAddress | null
   currentProject: WorkbenchPaneIdentity['currentProject']
   paneModelChat: ProjectChatControls
-  setPaneInput: ReturnType<typeof useWorkbenchPaneSession>['setInput']
   newChatLauncher: 'conversation' | RuntimeProviderId
   localHarnessModelKeys: Partial<Record<LocalHarnessId, string | null>>
   enabledLocalHarnesses: LocalHarnessPreference[]
@@ -96,7 +95,6 @@ export function useDesktopPaneHarnessActions({
   currentRuntimeTask,
   currentProject,
   paneModelChat,
-  setPaneInput,
   newChatLauncher,
   localHarnessModelKeys,
   enabledLocalHarnesses,
@@ -288,9 +286,6 @@ export function useDesktopPaneHarnessActions({
           }
           return null
         }
-        if (!resumeSession) {
-          setPaneInput('')
-        }
         const session: LocalHarnessWorkbenchSession = {
           sessionId,
           harnessId: preference.id,
@@ -336,7 +331,6 @@ export function useDesktopPaneHarnessActions({
       defaultEmbeddedBrowserLabel,
       onLocalHarnessSessionStarted,
       t,
-      setPaneInput,
     ]
   )
   const activeHarnessResumePreference =

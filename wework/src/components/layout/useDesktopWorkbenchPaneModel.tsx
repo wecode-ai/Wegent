@@ -108,10 +108,14 @@ function useConversationToolCatalog(
       ),
     [deviceId, readCatalog]
   )
-  return useSyncExternalStore(
+  const snapshot = useSyncExternalStore(
     enabled ? resource.subscribe : subscribeIdleResource,
     resource.getSnapshot
-  ).data
+  )
+  return {
+    providerInstances: snapshot.data,
+    refreshInventory: enabled && snapshot.status !== 'loading' ? resource.reload : undefined,
+  }
 }
 
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
@@ -133,7 +137,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   )
   const modelTool = conversationExecutionTool(paneContext.paneModelChat.selectedModel)
   const [toolChoice, setToolChoice] = useState<{ scope: string; id: string } | null>(null)
-  const [toolMenuOpen, setToolMenuOpen] = useState(false)
+  const [toolMenuOpen, setMenuOpen] = useState(false)
   const draftToolId =
     !paneContext.currentRuntimeTask && toolChoice?.scope === paneContext.paneSession.scopeKey
       ? toolChoice.id
@@ -445,7 +449,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     )
     return matched.length > 0 ? matched : EMPTY_PROVIDERS
   }, [usesLocalDevice, configuredFallbackProviders, localHarnesses])
-  const providerInstances = useConversationToolCatalog(
+  const { providerInstances, refreshInventory } = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
     toolMenuOpen ||
@@ -530,7 +534,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     currentRuntimeTask: paneContext.currentRuntimeTask,
     currentProject: paneContext.currentProject,
     paneModelChat: paneContext.paneModelChat,
-    setPaneInput: paneContext.setPaneInput,
     newChatLauncher,
     localHarnessModelKeys,
     enabledLocalHarnesses,
@@ -1133,7 +1136,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     selectedToolId,
     chooseConversationTool,
     nativeFallbackRuntimes,
-    setToolMenuOpen,
+    setToolMenuOpen(open: boolean) {
+      setMenuOpen(open)
+      if (open && usesLocalDevice && conversationToolSetup(toolIndex).claudeCode) {
+        void refreshInventory?.()
+      }
+    },
     requiresConversationToolSelection,
     selectedConversationToolUnavailable: Boolean(
       requiresConversationToolSelection ||
