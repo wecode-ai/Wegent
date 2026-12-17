@@ -122,11 +122,30 @@ impl CodexAppServerClient {
         recovery: Option<&mut CodexTurnRequestContext>,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
+        self.request_for_launch_config_with_recovery_decision(
+            method,
+            params,
+            launch_config,
+            recovery,
+            admission,
+        )
+        .await
+        .map(|(response, _)| response)
+    }
+
+    pub(super) async fn request_for_launch_config_with_recovery_decision(
+        &self,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        recovery: Option<&mut CodexTurnRequestContext>,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<(Value, bool), String> {
         let result = self
             .request_with_thread_admission(method, params.clone(), Some(launch_config), admission)
             .await;
         let Err(error) = &result else {
-            return result;
+            return result.map(|response| (response, false));
         };
         if !is_codex_cloud_config_error(error)
             || !self
@@ -139,7 +158,7 @@ impl CodexAppServerClient {
                 )
                 .await?
         {
-            return result;
+            return result.map(|response| (response, false));
         }
         if let Some(recovery) = recovery {
             recovery
@@ -148,6 +167,7 @@ impl CodexAppServerClient {
         }
         self.request_with_thread_admission(method, params, Some(launch_config), admission)
             .await
+            .map(|response| (response, true))
     }
 }
 

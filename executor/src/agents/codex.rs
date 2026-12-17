@@ -3150,6 +3150,7 @@ async fn drive_codex_turn(
             None => None,
         };
         let mut resolved_model = (None, None);
+        let mut process_restarted = false;
         let thread_id = match thread_plan.start {
             CodexThreadStart::Direct(thread_id) => {
                 if let Some(process) = client.state.lock().await.process.as_ref() {
@@ -3171,8 +3172,8 @@ async fn drive_codex_turn(
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
                 log_executor_event("codex shared thread request started", &thread_fields);
-                let response = client
-                    .request_for_launch_config_with_recovery(
+                let (response, restarted) = client
+                    .request_for_launch_config_with_recovery_decision(
                         operation,
                         params,
                         &launch_config,
@@ -3180,6 +3181,7 @@ async fn drive_codex_turn(
                         scoped_input_admission.as_ref(),
                     )
                     .await?;
+                process_restarted = restarted;
                 let thread_id = thread_id_from_response(
                     operation,
                     &response,
@@ -3232,7 +3234,7 @@ async fn drive_codex_turn(
             let next_configuration = mcp_reload::thread_context_configuration_after_resume(
                 previous_thread_configuration.as_ref(),
                 mcp_configuration,
-                requested_thread_reloaded,
+                requested_thread_reloaded || process_restarted,
             );
             client
                 .state
