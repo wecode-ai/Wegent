@@ -152,11 +152,10 @@ export function createDesktopScenario({
     if (selectPlugin) {
       await control.command('fill', composer, { value: '/' })
       const plugin = '[data-testid="slash-command-option-app-plugin-wework-space"]'
-      await control.command('waitFor', plugin, { visible: true, timeoutMs: 10_000 })
+      await control.command('waitFor', plugin, { visible: true })
       await control.command('click', plugin)
       await control.command('waitFor', composer + ' [data-composer-plugin-name="wework-space"]', {
         visible: true,
-        timeoutMs: 3_000,
       })
     }
     // Mounting the composer does not imply its asynchronous model selection is ready.
