@@ -13,6 +13,7 @@ import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  conversationToolSetup,
   modelForNewChatToolSwitch,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
@@ -140,22 +141,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [localHarnessModelKeys, setLocalHarnessModelKeys] = useState<
     Partial<Record<LocalHarnessId, string | null>>
   >({})
-  const localHarnessPreferences =
-    paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
-  const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog(
-    paneContext.experimentalFeaturesEnabled && props.pane.surface !== 'assistant',
-    localHarnessPreferences
-  )
-  const configuredFallbackProviders = useMemo(() => {
-    if (!paneContext.experimentalFeaturesEnabled) return EMPTY_PROVIDERS
-    const matched = listRuntimeProviders().filter(
-      provider =>
-        provider.capabilities.supportsNativeCliFallback &&
-        enabledLocalHarnesses.some(preference => preference.id === provider.id)
-    )
-    return matched.length > 0 ? matched : EMPTY_PROVIDERS
-  }, [paneContext.experimentalFeaturesEnabled, enabledLocalHarnesses])
-
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
   const [pendingSupervisorConfig, setPendingSupervisorConfig] =
@@ -435,6 +420,24 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const activeDevice =
     nativeLocalDevice ?? findWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
   const usesLocalDevice = !deviceIdForTools || (activeDevice && !isRemoteTaskDevice(activeDevice))
+  const localHarnessPreferences =
+    paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
+  const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog(
+    props.pane.surface !== 'assistant',
+    localHarnessPreferences,
+    (toolMenuOpen && Boolean(usesLocalDevice)) ||
+      harnessSessionPickerTarget !== null ||
+      newChatLauncher !== 'conversation'
+  )
+  const configuredFallbackProviders = useMemo(() => {
+    const matched = listRuntimeProviders().filter(
+      provider =>
+        provider.capabilities.supportsNativeCliFallback &&
+        enabledLocalHarnesses.some(preference => preference.id === provider.id)
+    )
+    return matched.length > 0 ? matched : EMPTY_PROVIDERS
+  }, [enabledLocalHarnesses])
+
   const localFallbackProviders = useMemo(() => {
     if (!usesLocalDevice || configuredFallbackProviders.length === 0) return EMPTY_PROVIDERS
     const matched = configuredFallbackProviders.filter(provider =>
@@ -519,10 +522,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     captureScope: panelSession.captureScope,
     onLocalHarnessSessionStarted: props.onLocalHarnessSessionStarted,
     activeLocalHarnessSession: props.activeLocalHarnessSession,
-    experimentalFeaturesEnabled: paneContext.experimentalFeaturesEnabled,
     projectChat: paneContext.projectChat,
     services: paneContext.services,
     t: paneContext.t,
+    pickerOpen: harnessSessionPickerTarget !== null,
     setHarnessSessionPickerTarget,
     currentRuntimeTask: paneContext.currentRuntimeTask,
     currentProject: paneContext.currentProject,
@@ -1122,6 +1125,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     conversationToolLabel: unavailableDraftTool
       ? undefined
       : conversationExecutionToolLabel(selectedToolId, conversationTool, modelTool),
+    toolSetup:
+      canSwitchTools && toolMenuOpen && usesLocalDevice
+        ? conversationToolSetup(toolIndex)
+        : undefined,
     conversationTools: canSwitchTools && toolMenuOpen ? [...toolIndex.values()] : [],
     selectedToolId,
     chooseConversationTool,

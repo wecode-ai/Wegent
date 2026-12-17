@@ -302,6 +302,8 @@ The task composer currently does not provide a direct cloud Wegent Agent selecto
 
 When starting a desktop task, click **Choose execution tool** or the current tool name in the composer. Choose an available tool such as Codex or Claude Code, then select one of its models. This works with **Experimental features** off. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
 
+For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
+
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.

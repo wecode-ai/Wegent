@@ -297,7 +297,7 @@ Select **Edit** to change an instance or choose **Remove** and confirm. Conversa
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
 harness. These switches apply to terminal sessions. For example, turning off Claude Code here
 still allows you to use a configured Claude Code instance in the conversation model picker.
-Under **Settings → Coding → Coding tools → Terminal coding tools** (experimental), you can:
+Under **Settings → Coding → Coding tools → Terminal coding tools**, you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.
@@ -359,7 +359,7 @@ Responses, or OpenAI Chat Completions according to the selected model. Native An
 requests and responses preserve their original fields. Closing or exiting a harness unregisters
 its route; abandoned routes expire after an idle timeout.
 
-Harnesses are experimental; Codex itself is not marked experimental. OpenCode, Claude Code, and
+OpenCode, Claude Code, and
 Kimi Code load Agent Plugins-standard Skills and MCP servers from the Wework plugins selected for
 the task. They also connect automatically to the `wework_browser` MCP server so they can operate
 the Wework built-in browser through controlled tools. Plugin data is isolated by plugin and reused

@@ -354,7 +354,7 @@ Wegent 市场发布和上传同时接受包含 `.codex-plugin/plugin.json` 或 `
 
 ### 在本地运行工具中使用插件
 
-实验性的 OpenCode、Claude Code 和 Kimi Code 运行工具会读取当前任务选择的 Wework 插件。
+OpenCode、Claude Code 和 Kimi Code 运行工具会读取当前任务选择的 Wework 插件。
 Wework 优先使用 [Agent Plugins](https://agent-plugins.org/) 标准的 `plugin.json`、`skills/`
 和 `mcp.json`，并兼容现有的 Codex/Claude 插件清单。启动会话时，Wework 为所选运行工具生成
 隔离的适配目录，把 Skill 和 MCP Server 转换为该工具的原生配置；插件自己的持久数据保存在

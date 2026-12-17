@@ -331,7 +331,7 @@ Local mode must be connected to Wegent cloud first. Click a plugin badge in the 
 
 ## Use plugins in local harnesses
 
-The experimental OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
+The OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
 for the task. Wework prefers the [Agent Plugins](https://agent-plugins.org/) `plugin.json`,
 `skills/`, and `mcp.json` standard while remaining compatible with existing Codex and Claude
 plugin manifests. At session launch, Wework creates an isolated adapter for the selected harness
