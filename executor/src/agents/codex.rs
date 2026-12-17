@@ -1744,6 +1744,15 @@ impl CodexAppServerClient {
             .expect("persistent Codex app-server should be initialized")
             .handle())
     }
+
+    async fn current_process_generation(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .await
+            .process
+            .as_ref()
+            .map(|process| process.notifications.process_generation)
+    }
 }
 
 struct CodexThreadUnsubscribeObservation {
@@ -3149,6 +3158,7 @@ async fn drive_codex_turn(
                 .cloned(),
             None => None,
         };
+        let process_generation = client.current_process_generation().await;
         let mut resolved_model = (None, None);
         let mut process_restarted = false;
         let thread_id = match thread_plan.start {
@@ -3181,7 +3191,8 @@ async fn drive_codex_turn(
                         scoped_input_admission.as_ref(),
                     )
                     .await?;
-                process_restarted = restarted;
+                process_restarted = restarted
+                    || client.current_process_generation().await != process_generation;
                 let thread_id = thread_id_from_response(
                     operation,
                     &response,

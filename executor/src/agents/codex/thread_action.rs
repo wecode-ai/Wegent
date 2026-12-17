@@ -64,6 +64,7 @@ impl CodexAppServerClient {
             params["path"] = json!(path);
         }
         self.ensure_process_for_launch_config(&launch).await?;
+        let process_generation = self.current_process_generation().await;
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let _admission = gate.lock().await;
         let configuration = mcp_reload::thread_context_configuration(&params);
@@ -89,13 +90,14 @@ impl CodexAppServerClient {
         let response = self
             .request_for_launch_config("thread/resume", params, &launch)
             .await?;
+        let process_restarted = self.current_process_generation().await != process_generation;
         let resumed =
             thread_id_from_response("thread/resume", &response, launch.model_provider.as_deref())?;
         bind_local_proxy_thread(&launch, &resumed)?;
         let next_configuration = mcp_reload::thread_context_configuration_after_resume(
             previous_configuration.as_ref(),
             configuration,
-            thread_reloaded,
+            thread_reloaded || process_restarted,
         );
         self.state
             .lock()
@@ -335,6 +337,40 @@ mod tests {
                 ["taskShellIdentity.sha256"],
             json!("previous")
         );
+    }
+
+    #[tokio::test]
+    async fn model_action_process_restart_records_the_desired_task_identity() {
+        let client = CodexAppServerClient::new("model-action-process-restart");
+        let previous = Map::from_iter([
+            ("taskShellIdentity.sha256".into(), json!("previous")),
+            ("taskShellIdentity.expires_at".into(), json!(1)),
+        ]);
+        let desired = Map::from_iter([
+            ("taskShellIdentity.sha256".into(), json!("next")),
+            ("taskShellIdentity.expires_at".into(), json!(86_400)),
+        ]);
+        let previous_generation = client.current_process_generation().await;
+
+        let mut child = super::super::tests::spawn_idle_app_server_child();
+        client.state.lock().await.process = Some(CodexAppServerProcess {
+            stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+            child,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            notifications: CodexNotificationHub::new(),
+            reader_task: tokio::spawn(async {}),
+        });
+        let current_generation = client.current_process_generation().await;
+
+        let next = mcp_reload::thread_context_configuration_after_resume(
+            Some(&previous),
+            desired.clone(),
+            previous_generation != current_generation,
+        );
+        client.restart().await;
+
+        assert_ne!(current_generation, previous_generation);
+        assert_eq!(next, desired);
     }
 
     #[tokio::test]
