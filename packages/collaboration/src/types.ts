@@ -374,6 +374,7 @@ export interface CollaborationPlatformResources {
 }
 
 export interface CollaborationGroupMember {
+  model_override?: import('./agent-form/runnerRouting').RunnerModelIdentity
   kind: "human" | "agent";
   id: string;
   /** Display name persisted with the roster so managers can resolve @names. */

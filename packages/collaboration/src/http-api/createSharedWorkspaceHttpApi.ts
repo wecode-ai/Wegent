@@ -229,6 +229,7 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
         kind: value.kind === "human" ? "human" : "agent",
         id: String(value.id),
         ...(value.name ? { name: String(value.name) } : {}),
+        ...(value.model_override ? { model_override: value.model_override as import('../agent-form/runnerRouting').RunnerModelIdentity } : {}),
         responsibility: String(value.responsibility ?? ""),
       };
     }),

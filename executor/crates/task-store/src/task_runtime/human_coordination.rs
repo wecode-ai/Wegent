@@ -296,7 +296,12 @@ mod tests {
             )
             .unwrap();
         let leader = json!({"kind":"human","id":"0","name":"Owner"});
-        let group = json!({"id":"group","leader":leader,"members":[leader,{"kind":"agent","id":agent.id},{"kind":"human","id":"42","name":"Reviewer"}],"stages":[]});
+        let mut group = json!({"id":"group","leader":leader,"members":[leader,{"kind":"agent","id":agent.id},{"kind":"human","id":"42","name":"Reviewer"}],"stages":[]});
+        let catalog = json!({"models":[{"runtime":"codex","provider":"test","model_id":"chosen","local_model_id":"upstream"}]});
+        if !historical {
+            group["members"][1]["model_override"] =
+                json!({"runtime":"codex","provider":"test","model_id":"chosen","source":"native"});
+        }
         let project = store
             .update_project(
                 &project.id,
@@ -379,13 +384,24 @@ mod tests {
             .unwrap();
         assert!(call("decide", 0, &decision).is_err());
         let execution = store
-            .claim_next_execution_with_catalog(Some("runner-a"), "runner-a", 300, None)
+            .claim_next_execution_with_catalog(
+                Some("runner-a"),
+                "runner-a",
+                300,
+                (!historical).then_some(&catalog),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(
             execution.id,
             first["assignments"][1]["execution_id"].as_i64().unwrap()
         );
+        if !historical {
+            assert_eq!(
+                execution.execution_payload.as_ref().unwrap()["modelId"],
+                "upstream"
+            );
+        }
         store
             .complete_execution(execution.id, Some("Reviewed"))
             .unwrap();
