@@ -25,12 +25,44 @@ import { currentRuntimeTaskFromDebugSnapshot } from '../modules/workspace-flows.
 
 const archiveMethod = 'runtime.tasks.archive'
 const ACTIVE_QUEUED_ARCHIVE_PROMPT = 'WEWORK_E2E_ARCHIVE_ACTIVE_HELD_TURN'
+const STOP_TIMEOUT_ARCHIVE_PROMPT = 'WEWORK_E2E_ARCHIVE_REAL_STOP_TIMEOUT_TURN'
 const QUEUED_ARCHIVE_FOLLOWUP_1 = 'WEWORK_E2E_ARCHIVE_QUEUED_FOLLOWUP_ONE'
 const QUEUED_ARCHIVE_FOLLOWUP_2 = 'WEWORK_E2E_ARCHIVE_QUEUED_FOLLOWUP_TWO'
 const taskRow = taskId => testId(`runtime-local-task-row-${taskId}`)
 function archiveButton({ deviceId, taskId }) {
   const suffix = `${deviceId}-${taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
   return testId(`archived-unarchive-button-${suffix}`)
+}
+
+async function currentCodexAppServerPid(resultDir) {
+  const text = await readFile(join(resultDir, 'executor.log'), 'utf8')
+  const matches = [
+    ...text.matchAll(/codex shared app-server process initialized process_id=(\d+)/g),
+  ]
+  const last = matches.at(-1)
+  return last ? Number(last[1]) : null
+}
+
+function closeHeldStreams(streams, prompt) {
+  const list = streams.get(prompt)
+  if (!list) return
+  for (const held of list) {
+    clearInterval(held.keepalive)
+    if (!held.response.writableEnded && !held.response.destroyed) {
+      held.response.end(createSse(held.stream.finish))
+    }
+  }
+}
+
+function destroyHeldStreams(streams, prompt) {
+  const list = streams.get(prompt)
+  if (!list) return
+  for (const held of list) {
+    clearInterval(held.keepalive)
+    if (!held.response.writableEnded && !held.response.destroyed) {
+      held.response.destroy()
+    }
+  }
 }
 
 async function waitForCondition(predicate, message, timeoutMs) {
@@ -40,6 +72,57 @@ async function waitForCondition(predicate, message, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   assert.fail(message)
+}
+
+async function startActiveUiTask(
+  control,
+  gates,
+  captureId,
+  prompt,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  streams
+) {
+  await control.command('navigate', 'body', { value: '/' })
+  await control.command('clickWhenEnabled', testId('new-chat-button'))
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+  await selectE2EModel(control)
+  await gates.arm({
+    id: captureId,
+    kind: 'response',
+    hold: false,
+    name: 'runtime.tasks.create',
+  })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+  await control.command('clickWhenEnabled', testId('send-message-button'))
+  await waitForCondition(
+    () => (streams.get(prompt)?.length ?? 0) > 0,
+    `The active task model request did not start for ${prompt}`,
+    modelResponseTimeoutMs
+  )
+  const createdCapture = await gates.wait(captureId, undefined, uiTimeoutMs)
+  const createdParams = createdCapture?.value?.params
+  const createdResult = createdCapture?.value?.result
+  const taskId = createdResult?.taskId ?? createdParams?.taskId
+  assert.ok(
+    taskId,
+    `Expected taskId in runtime.tasks.create capture: ${JSON.stringify(createdCapture?.value)}`
+  )
+  const taskSnapshot = currentRuntimeTaskFromDebugSnapshot(
+    JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  )
+  const deviceId =
+    createdResult?.deviceId ??
+    createdCapture?.value?.deviceId ??
+    taskSnapshot?.deviceId ??
+    createdParams?.deviceId
+  assert.ok(deviceId, 'The active task must have a deviceId')
+  assert.ok(
+    createdParams?.executionRequest,
+    `Expected executionRequest in runtime.tasks.create capture: ${JSON.stringify(createdParams)}`
+  )
+  await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
+  return { taskId, deviceId, executionRequest: createdParams.executionRequest }
 }
 
 async function verifyActiveQueuedArchiveStopsWithoutRestart(
@@ -52,52 +135,16 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
   unexpectedFollowups
 ) {
   const gates = runtimeTransportGates(control)
-  const captureCreateId = 'capture-active-archive-create'
-  // Leave /settings/archived-conversations and start the active task through the UI
-  // so its sidebar row is mounted and returning to archived settings loads fresh data.
-  await control.command('navigate', 'body', { value: '/' })
-  await control.command('clickWhenEnabled', testId('new-chat-button'))
-  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
-  await selectE2EModel(control)
-  await gates.arm({
-    id: captureCreateId,
-    kind: 'response',
-    hold: false,
-    name: 'runtime.tasks.create',
-  })
   try {
-    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-      value: ACTIVE_QUEUED_ARCHIVE_PROMPT,
-    })
-    await control.command('clickWhenEnabled', testId('send-message-button'))
-    await waitForCondition(
-      () => streams.has(ACTIVE_QUEUED_ARCHIVE_PROMPT),
-      'The active task model request did not start before archiving',
-      modelResponseTimeoutMs
+    const { taskId, deviceId, executionRequest } = await startActiveUiTask(
+      control,
+      gates,
+      'capture-active-archive-create',
+      ACTIVE_QUEUED_ARCHIVE_PROMPT,
+      uiTimeoutMs,
+      modelResponseTimeoutMs,
+      streams
     )
-    const createdCapture = await gates.wait(captureCreateId, undefined, uiTimeoutMs)
-    const createdParams = createdCapture?.value?.params
-    const createdResult = createdCapture?.value?.result
-    const taskId = createdResult?.taskId ?? createdParams?.taskId
-    assert.ok(
-      taskId,
-      `Expected taskId in runtime.tasks.create capture: ${JSON.stringify(createdCapture?.value)}`
-    )
-    const taskSnapshot = currentRuntimeTaskFromDebugSnapshot(
-      JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-    )
-    const deviceId =
-      createdResult?.deviceId ??
-      createdCapture?.value?.deviceId ??
-      taskSnapshot?.deviceId ??
-      createdParams?.deviceId
-    assert.ok(deviceId, 'The active task must have a deviceId')
-    assert.ok(
-      createdParams?.executionRequest,
-      `Expected executionRequest in runtime.tasks.create capture: ${JSON.stringify(createdParams)}`
-    )
-    const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
-    const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
     assert.equal(
       getActivePromptRequestCount(),
       1,
@@ -118,7 +165,7 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
           queueIfBusy: true,
           clientUserMessageId: `${taskId}-queued-${index}`,
           executionRequest: {
-            ...createdParams.executionRequest,
+            ...executionRequest,
             task_id: taskId,
             subtask_id: `${taskId}-queued-${index}`,
             prompt,
@@ -131,77 +178,31 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       assert.equal(queued.status, 'queued', JSON.stringify(queued))
     }
 
-    // Confirm the active task row is visible in the desktop sidebar.
-    await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
-
-    // 1. Simulate stop failure on the first desktop archive attempt: the task must
-    // remain visible in the sidebar, stay unarchived, and surface an archive error.
-    await control.command('failNextLocalExecutorRequest', 'body', {
-      value: JSON.stringify({
-        method: archiveMethod,
-        message: 'runtime task execution did not stop within timeout',
-      }),
-    })
-    await control.command('hover', taskRow(taskId))
-    await control.command('clickWhenEnabled', archiveRowButton)
-    await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
-    await control.command('waitFor', toastSelector, {
-      visible: false,
-      stableMs: 300,
-      timeoutMs: uiTimeoutMs,
-    })
-    await waitForCondition(
-      async () =>
-        Boolean(
-          JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))?.workbench?.error
-        ),
-      'Failed desktop archive did not surface a workbench error',
-      uiTimeoutMs
-    )
-    await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
-    assert.equal(
-      Number(await control.command('getElementCount', taskRow(taskId), { visible: true })),
-      1,
-      'Failed archive removed the active task row from the sidebar'
-    )
-    const stillActive = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
-    assert.equal(stillActive.success, true, JSON.stringify(stillActive))
-    assert.equal(
-      getActivePromptRequestCount(),
-      1,
-      'Failed archive caused the active task to send an extra model request'
-    )
-
-    // 2. Retry archiving from the desktop sidebar and wait for the real executor
-    // archive RPC response (not merely the optimistic sidebar hide during the undo window).
-    const retryArchiveId = 'capture-active-archive-retry'
+    const archiveGateId = 'capture-active-queued-archive'
     await gates.arm({
-      id: retryArchiveId,
+      id: archiveGateId,
       kind: 'response',
       hold: false,
       name: archiveMethod,
       where: [{ path: 'params.taskId', equals: taskId }],
     })
     await control.command('hover', taskRow(taskId))
-    await control.command('clickWhenEnabled', archiveRowButton)
-    await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
-    const retryArchiveCapture = await gates.wait(retryArchiveId, undefined, uiTimeoutMs)
+    await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${taskId}`))
+    await control.command('waitFor', testId(`runtime-local-task-archive-toast-${taskId}`), {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    const archiveCapture = await gates.wait(archiveGateId, undefined, uiTimeoutMs)
     assert.equal(
-      retryArchiveCapture?.value?.result?.accepted,
+      archiveCapture?.value?.result?.accepted,
       true,
-      `Retry archive RPC was not accepted: ${JSON.stringify(retryArchiveCapture?.value)}`
+      `Active+queued archive RPC was not accepted: ${JSON.stringify(archiveCapture?.value)}`
     )
     await control.command('waitFor', taskRow(taskId), { visible: false, timeoutMs: uiTimeoutMs })
 
-    // Complete or close the held response stream and confirm neither the active turn
-    // nor the drained queued follow-ups restart or overwrite the archived status.
-    const held = streams.get(ACTIVE_QUEUED_ARCHIVE_PROMPT)
-    if (held) {
-      clearInterval(held.keepalive)
-      if (!held.response.writableEnded && !held.response.destroyed) {
-        held.response.end(createSse(held.stream.finish))
-      }
-    }
+    // Complete the held stream only after the real archive RPC accepted, then confirm
+    // neither the original active turn nor the drained queued follow-ups ever restart.
+    closeHeldStreams(streams, ACTIVE_QUEUED_ARCHIVE_PROMPT)
 
     await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
     await control.command('waitFor', archiveButton({ deviceId, taskId }), {
@@ -233,11 +234,121 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       `Queued follow-up turns started after archiving: ${JSON.stringify(unexpectedFollowups)}`
     )
   } finally {
-    const held = streams.get(ACTIVE_QUEUED_ARCHIVE_PROMPT)
-    if (held) {
-      clearInterval(held.keepalive)
-      if (!held.response.writableEnded && !held.response.destroyed) held.response.destroy()
+    destroyHeldStreams(streams, ACTIVE_QUEUED_ARCHIVE_PROMPT)
+    await gates.reset()
+  }
+}
+
+async function verifyRealStopTimeoutRefusalAndDesktopRetry(
+  control,
+  resultDir,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  streams
+) {
+  if (process.platform === 'win32') return
+  const gates = runtimeTransportGates(control)
+  let frozenCodexPid = null
+  try {
+    const { taskId, deviceId } = await startActiveUiTask(
+      control,
+      gates,
+      'capture-stop-timeout-create',
+      STOP_TIMEOUT_ARCHIVE_PROMPT,
+      uiTimeoutMs,
+      modelResponseTimeoutMs,
+      streams
+    )
+    const codexPid = await currentCodexAppServerPid(resultDir)
+    assert.ok(codexPid && codexPid > 0, 'Expected live Codex app-server PID in executor.log')
+
+    const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
+    const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
+
+    // 1. Freeze the real Codex app-server process with SIGSTOP so turn/interrupt cannot
+    // acknowledge within Executor's 10s stop timeout; verify real runtime_task_stop_timeout
+    // refusal keeps the task visible in the sidebar and unarchived.
+    const failedArchiveId = 'capture-real-stop-timeout-archive'
+    await gates.arm({
+      id: failedArchiveId,
+      kind: 'response',
+      hold: false,
+      name: archiveMethod,
+      where: [{ path: 'params.taskId', equals: taskId }],
+    })
+    process.kill(codexPid, 'SIGSTOP')
+    frozenCodexPid = codexPid
+    await control.command('hover', taskRow(taskId))
+    await control.command('clickWhenEnabled', archiveRowButton)
+    await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
+    const failedArchiveCapture = await gates.wait(
+      failedArchiveId,
+      undefined,
+      Math.max(uiTimeoutMs, 30_000)
+    )
+    process.kill(codexPid, 'SIGCONT')
+    frozenCodexPid = null
+
+    assert.equal(
+      failedArchiveCapture?.value?.result?.accepted,
+      false,
+      `Expected real stop-timeout refusal: ${JSON.stringify(failedArchiveCapture?.value)}`
+    )
+    assert.equal(
+      failedArchiveCapture?.value?.result?.code,
+      'runtime_task_stop_timeout',
+      `Expected runtime_task_stop_timeout code: ${JSON.stringify(failedArchiveCapture?.value)}`
+    )
+    await waitForCondition(
+      async () =>
+        Boolean(
+          JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))?.workbench?.error
+        ),
+      'Real archive stop timeout did not surface a workbench error',
+      uiTimeoutMs
+    )
+    await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
+    const stillActive = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+    assert.equal(stillActive.success, true, JSON.stringify(stillActive))
+
+    // 2. Retry archiving from the desktop sidebar once Codex is responsive again.
+    const retryArchiveId = 'capture-real-stop-timeout-retry'
+    await gates.arm({
+      id: retryArchiveId,
+      kind: 'response',
+      hold: false,
+      name: archiveMethod,
+      where: [{ path: 'params.taskId', equals: taskId }],
+    })
+    await control.command('hover', taskRow(taskId))
+    await control.command('clickWhenEnabled', archiveRowButton)
+    await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
+    const retryArchiveCapture = await gates.wait(retryArchiveId, undefined, uiTimeoutMs)
+    assert.equal(
+      retryArchiveCapture?.value?.result?.accepted,
+      true,
+      `Retry archive RPC was not accepted: ${JSON.stringify(retryArchiveCapture?.value)}`
+    )
+    await control.command('waitFor', taskRow(taskId), { visible: false, timeoutMs: uiTimeoutMs })
+
+    closeHeldStreams(streams, STOP_TIMEOUT_ARCHIVE_PROMPT)
+    await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
+    await control.command('waitFor', archiveButton({ deviceId, taskId }), {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    const lookedUp = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+    assert.equal(lookedUp.success, false, JSON.stringify(lookedUp))
+    assert.equal(lookedUp.code, 'task_archived', JSON.stringify(lookedUp))
+  } finally {
+    if (frozenCodexPid !== null) {
+      try {
+        process.kill(frozenCodexPid, 'SIGCONT')
+      } catch {
+        // Ignore if process already exited during teardown.
+      }
     }
+    destroyHeldStreams(streams, STOP_TIMEOUT_ARCHIVE_PROMPT)
     await gates.reset()
   }
 }
@@ -301,12 +412,14 @@ async function createArchiveTasks(control, workspacePath, uiTimeoutMs) {
 
 export function createDesktopScenario({
   workspacePath,
+  resultDir,
   electronUserDataDirectory,
   uiTimeoutMs,
   modelResponseTimeoutMs = uiTimeoutMs,
 }) {
   let interceptActiveArchive = false
   let activePromptRequestCount = 0
+  let heldStreamSequence = 0
   const streams = new Map()
   const unexpectedFollowups = []
 
@@ -335,9 +448,13 @@ export function createDesktopScenario({
           return true
         }
       }
-      if (!text.includes(ACTIVE_QUEUED_ARCHIVE_PROMPT)) return false
-      activePromptRequestCount += 1
-      const id = `active-queued-archive-${activePromptRequestCount}`
+      const matchedPrompt = [ACTIVE_QUEUED_ARCHIVE_PROMPT, STOP_TIMEOUT_ARCHIVE_PROMPT].find(
+        prompt => text.includes(prompt)
+      )
+      if (!matchedPrompt) return false
+      if (matchedPrompt === ACTIVE_QUEUED_ARCHIVE_PROMPT) activePromptRequestCount += 1
+      heldStreamSequence += 1
+      const id = `active-queued-archive-${heldStreamSequence}`
       const stream = streamingTextEvents(id, 'Active turn held before archive')
       response.writeHead(200, {
         'cache-control': 'no-cache',
@@ -375,7 +492,9 @@ export function createDesktopScenario({
         )
       }, 2500)
       response.once('close', () => clearInterval(keepalive))
-      streams.set(ACTIVE_QUEUED_ARCHIVE_PROMPT, { id, response, stream, keepalive })
+      const promptStreams = streams.get(matchedPrompt) ?? []
+      promptStreams.push({ id, response, stream, keepalive })
+      streams.set(matchedPrompt, promptStreams)
       return true
     },
 
@@ -445,6 +564,13 @@ export function createDesktopScenario({
         streams,
         () => activePromptRequestCount,
         unexpectedFollowups
+      )
+      await verifyRealStopTimeoutRefusalAndDesktopRetry(
+        control,
+        resultDir,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        streams
       )
     },
   }

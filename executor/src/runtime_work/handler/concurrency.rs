@@ -235,146 +235,187 @@ impl RuntimeSettings {
 
 #[derive(Clone, Default)]
 struct QueuedTask {
-    // Issue visibility follows the first turn, which can also be a platform command.
-    visibility: VecDeque<bool>,
-    local_positions: VecDeque<i64>,
+    // Ordered sequence keys preserve FIFO position and first-entry visibility without scans.
+    seqs: std::collections::BTreeSet<i64>,
+    local_seqs: std::collections::BTreeSet<i64>,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct QueuedTurns {
-    turns: VecDeque<SpawnTurnRequest>,
+    entries: super::order_queue::OrderQueue<SpawnTurnRequest>,
     tasks: HashMap<String, QueuedTask>,
-    // Store absolute positions so adding or removing the head does not shift the index.
-    front: i64,
+    platform_keys: HashMap<platform_turns::Key, std::collections::BTreeSet<i64>>,
 }
 
-impl std::ops::Deref for QueuedTurns {
-    type Target = VecDeque<SpawnTurnRequest>;
+impl std::ops::Index<usize> for QueuedTurns {
+    type Output = SpawnTurnRequest;
 
-    fn deref(&self) -> &Self::Target {
-        &self.turns
+    fn index(&self, index: usize) -> &Self::Output {
+        self.entries
+            .get_at(index)
+            .expect("queued turn index out of bounds")
+    }
+}
+
+impl<'a> IntoIterator for &'a QueuedTurns {
+    type Item = &'a SpawnTurnRequest;
+    type IntoIter = super::order_queue::OrderQueueIter<'a, SpawnTurnRequest>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 
 impl QueuedTurns {
     fn new(turns: VecDeque<SpawnTurnRequest>) -> Self {
-        let mut tasks: HashMap<String, QueuedTask> = HashMap::new();
-        for (position, turn) in turns.iter().enumerate() {
-            let task = tasks.entry(turn.local_task_id.clone()).or_default();
-            task.visibility
-                .push_back(super::super::util::is_private_discussion(&turn.request));
-            if turn.platform_command.is_none() {
-                task.local_positions.push_back(position as i64);
-            }
+        let mut queue = Self::default();
+        for turn in turns {
+            queue.push_back(turn);
         }
-        Self {
-            turns,
-            tasks,
-            front: 0,
-        }
+        queue
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn front(&self) -> Option<&SpawnTurnRequest> {
+        self.entries.front()
+    }
+
+    #[cfg(test)]
+    pub(super) fn back(&self) -> Option<&SpawnTurnRequest> {
+        self.entries.back()
+    }
+
+    pub(super) fn iter(&self) -> super::order_queue::OrderQueueIter<'_, SpawnTurnRequest> {
+        self.entries.iter()
     }
 
     pub(super) fn snapshot(&self) -> VecDeque<SpawnTurnRequest> {
-        self.turns.clone()
+        self.entries.iter().cloned().collect()
     }
 
     pub(super) fn replace(&mut self, turns: VecDeque<SpawnTurnRequest>) {
         *self = Self::new(turns);
     }
 
-    pub(super) fn push_back(&mut self, turn: SpawnTurnRequest) {
-        let position = self.front + self.turns.len() as i64;
-        let task = self.tasks.entry(turn.local_task_id.clone()).or_default();
-        task.visibility
-            .push_back(super::super::util::is_private_discussion(&turn.request));
-        if turn.platform_command.is_none() {
-            task.local_positions.push_back(position);
+    fn unindex_turn(&mut self, seq: i64, turn: &SpawnTurnRequest) {
+        if let Some(task) = self.tasks.get_mut(&turn.local_task_id) {
+            task.seqs.remove(&seq);
+            if turn.platform_command.is_none() {
+                task.local_seqs.remove(&seq);
+            }
+            if task.seqs.is_empty() {
+                self.tasks.remove(&turn.local_task_id);
+            }
         }
-        self.turns.push_back(turn);
+        if let Some(command_id) = turn.platform_command.as_ref() {
+            let key = (turn.local_task_id.clone(), command_id.clone());
+            if let Some(seqs) = self.platform_keys.get_mut(&key) {
+                seqs.remove(&seq);
+                if seqs.is_empty() {
+                    self.platform_keys.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
+        let turn = self.entries.remove_by_seq(seq)?;
+        self.unindex_turn(seq, &turn);
+        Some(turn)
+    }
+
+    pub(super) fn push_back(&mut self, turn: SpawnTurnRequest) {
+        let seq = self.entries.push_back(turn);
+        let turn_ref = self.entries.get_by_seq(seq).expect("inserted queued turn");
+        let task_id = turn_ref.local_task_id.clone();
+        let platform_command = turn_ref.platform_command.clone();
+        let task = self.tasks.entry(task_id.clone()).or_default();
+        task.seqs.insert(seq);
+        if let Some(command_id) = platform_command {
+            self.platform_keys
+                .entry((task_id, command_id))
+                .or_default()
+                .insert(seq);
+        } else {
+            task.local_seqs.insert(seq);
+        }
     }
 
     pub(super) fn push_front(&mut self, turn: SpawnTurnRequest) {
-        self.front -= 1;
-        let task = self.tasks.entry(turn.local_task_id.clone()).or_default();
-        task.visibility
-            .push_front(super::super::util::is_private_discussion(&turn.request));
-        if turn.platform_command.is_none() {
-            task.local_positions.push_front(self.front);
+        let seq = self.entries.push_front(turn);
+        let turn_ref = self.entries.get_by_seq(seq).expect("inserted queued turn");
+        let task_id = turn_ref.local_task_id.clone();
+        let platform_command = turn_ref.platform_command.clone();
+        let task = self.tasks.entry(task_id.clone()).or_default();
+        task.seqs.insert(seq);
+        if let Some(command_id) = platform_command {
+            self.platform_keys
+                .entry((task_id, command_id))
+                .or_default()
+                .insert(seq);
+        } else {
+            task.local_seqs.insert(seq);
         }
-        self.turns.push_front(turn);
     }
 
     pub(super) fn remove(&mut self, position: usize) -> Option<SpawnTurnRequest> {
         if position == 0 {
             return self.pop_front();
         }
-        if position == self.turns.len().saturating_sub(1) {
-            let turn = self.turns.pop_back()?;
-            let task = self
-                .tasks
-                .get_mut(&turn.local_task_id)
-                .expect("queued task indexed");
-            task.visibility.pop_back();
-            if turn.platform_command.is_none() {
-                task.local_positions.pop_back();
-            }
-            if task.visibility.is_empty() {
-                self.tasks.remove(&turn.local_task_id);
-            }
-            return Some(turn);
-        }
-        let turn = self.turns.remove(position)?;
-        // Removing from the middle shifts following positions. Reorder and cancellation
-        // already walk the queue to persist it or to locate the requested turn.
-        let turns = std::mem::take(&mut self.turns);
-        self.replace(turns);
+        let (seq, turn) = if position == self.entries.len().saturating_sub(1) {
+            self.entries.pop_back()?
+        } else {
+            self.entries.remove_at(position)?
+        };
+        self.unindex_turn(seq, &turn);
         Some(turn)
     }
 
-    pub(super) fn retain(&mut self, predicate: impl FnMut(&SpawnTurnRequest) -> bool) {
-        let len = self.turns.len();
-        self.turns.retain(predicate);
-        if self.turns.len() != len {
-            let turns = std::mem::take(&mut self.turns);
-            self.replace(turns);
+    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&SpawnTurnRequest) -> bool) {
+        let to_remove: Vec<i64> = self
+            .entries
+            .iter_with_seq()
+            .filter_map(|(seq, turn)| (!predicate(turn)).then_some(seq))
+            .collect();
+        for seq in to_remove {
+            self.remove_by_seq(seq);
         }
     }
 
-    pub(super) fn drain_matching(
+    pub(super) fn remove_by_task_and_platform_keys(
         &mut self,
-        mut predicate: impl FnMut(&SpawnTurnRequest) -> bool,
+        local_task_id: &str,
+        platform_keys: &[platform_turns::Key],
     ) -> Vec<SpawnTurnRequest> {
-        let mut kept = VecDeque::with_capacity(self.turns.len());
-        let mut removed = Vec::new();
-        for turn in std::mem::take(&mut self.turns) {
-            if predicate(&turn) {
-                removed.push(turn);
-            } else {
-                kept.push_back(turn);
+        let mut seqs = std::collections::BTreeSet::new();
+        if let Some(task) = self.tasks.get(local_task_id) {
+            seqs.extend(task.seqs.iter().copied());
+        }
+        for key in platform_keys {
+            if let Some(key_seqs) = self.platform_keys.get(key) {
+                seqs.extend(key_seqs.iter().copied());
             }
         }
-        if removed.is_empty() {
-            self.turns = kept;
-        } else {
-            self.replace(kept);
+        let mut removed = Vec::with_capacity(seqs.len());
+        for seq in seqs {
+            if let Some(turn) = self.remove_by_seq(seq) {
+                removed.push(turn);
+            }
         }
         removed
     }
 
     pub(super) fn pop_front(&mut self) -> Option<SpawnTurnRequest> {
-        let turn = self.turns.pop_front()?;
-        let task = self
-            .tasks
-            .get_mut(&turn.local_task_id)
-            .expect("queued task indexed");
-        task.visibility.pop_front();
-        if turn.platform_command.is_none() {
-            task.local_positions.pop_front();
-        }
-        if task.visibility.is_empty() {
-            self.tasks.remove(&turn.local_task_id);
-        }
-        self.front += 1;
+        let (seq, turn) = self.entries.pop_front()?;
+        self.unindex_turn(seq, &turn);
         Some(turn)
     }
 
@@ -397,16 +438,23 @@ impl QueuedTurns {
     }
 
     fn local_position(&self, task: &str) -> Option<usize> {
-        let position = self.tasks.get(task)?.local_positions.front()?;
-        Some((position - self.front) as usize)
+        let seq = *self.tasks.get(task)?.local_seqs.first()?;
+        self.entries.rank_of_seq(seq)
     }
 
     pub(super) fn contains_task(&self, task: &str) -> bool {
         self.tasks.contains_key(task)
     }
 
+    pub(super) fn contains_platform_key(&self, key: &platform_turns::Key) -> bool {
+        self.platform_keys.contains_key(key)
+    }
+
     pub(super) fn first_private(&self, task: &str) -> Option<bool> {
-        self.tasks.get(task)?.visibility.front().copied()
+        let seq = *self.tasks.get(task)?.seqs.first()?;
+        self.entries
+            .get_by_seq(seq)
+            .map(|turn| super::super::util::is_private_discussion(&turn.request))
     }
 }
 
@@ -604,7 +652,7 @@ impl RuntimeTurnScheduler {
             return Vec::new();
         };
         keys.iter()
-            .filter(|key| self.queued_turns.contains_task(&key.0))
+            .filter(|key| self.queued_turns.contains_platform_key(key))
             .cloned()
             .collect()
     }
@@ -801,7 +849,7 @@ impl RuntimeTurnScheduler {
         self.queued_turns
             .tasks
             .get(task)
-            .is_some_and(|entry| entry.visibility.len() > entry.local_positions.len())
+            .is_some_and(|entry| entry.seqs.len() > entry.local_seqs.len())
     }
 
     pub(super) fn remove_queued_at(&mut self, position: usize) -> Option<SpawnTurnRequest> {

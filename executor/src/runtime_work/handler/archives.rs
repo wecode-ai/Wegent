@@ -28,7 +28,7 @@ pub(super) enum CodexInterruptOutcome {
     ReadFailed,
 }
 
-struct ArchiveLaunchFence {
+pub(super) struct ArchiveLaunchFence {
     archiving_tasks: Arc<Mutex<HashMap<String, usize>>>,
     local_task_id: String,
 }
@@ -77,7 +77,7 @@ impl RuntimeWorkRpcHandler {
             || self.store.is_deleted_archived_task_id(local_task_id)
     }
 
-    fn begin_archive_fence(&self, local_task_id: &str) -> ArchiveLaunchFence {
+    pub(super) fn begin_archive_fence(&self, local_task_id: &str) -> ArchiveLaunchFence {
         // Linearize against prepare_authorized_launch, which holds stand_in_lifecycle_gate
         // while registering new executions into active_local_executions.
         let _lifecycle_guard = self

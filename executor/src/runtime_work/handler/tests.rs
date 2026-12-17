@@ -831,6 +831,46 @@ async fn archive_still_checks_codex_after_draining_queued_turns() {
 }
 
 #[tokio::test]
+async fn force_start_returns_not_queued_when_fenced_by_archive() {
+    let root =
+        temp_runtime_work_index_path("force-start-fenced-by-archive").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-force".to_owned(),
+        "/tmp/project".to_owned(),
+        "Force start task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_queued(SpawnTurnRequest::new(
+            "task-force".to_owned(),
+            "claude_code".to_owned(),
+            ExecutionRequest {
+                task_id: "task-force".to_owned(),
+                subtask_id: "sub-force".to_owned(),
+                ..Default::default()
+            },
+        ));
+
+    let _fence = handler.begin_archive_fence("task-force");
+    let response = handler
+        .force_start_task(json!({"taskId": "task-force"}))
+        .await
+        .expect("force start should return structured refusal");
+    assert_eq!(response["success"], false);
+    assert_eq!(response["accepted"], false);
+    assert_ne!(response["started"], true);
+    assert!(!handler.is_active_local_task("task-force"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");

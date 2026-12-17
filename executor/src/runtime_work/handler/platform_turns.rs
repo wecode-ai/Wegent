@@ -713,6 +713,7 @@ impl RuntimeWorkRpcHandler {
 mod tests {
     use super::*;
     use crate::runner::ExecutionOutcome;
+    use crate::runtime_work::handler::turns::TurnAdmission;
     use wegent_execution_contracts::ipc::BoxFuture;
 
     #[derive(Default)]
@@ -1162,6 +1163,99 @@ mod tests {
                 "later queued platform cancellations must still be delivered after an earlier error"
             );
             assert_eq!(succeeding_job.delivered.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn reserve_authorized_turn_rejects_platform_enqueue_while_local_session_is_archiving_or_archived(
+    ) {
+        crate::test_env::run_with_executor_home(async {
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
+            let mut link = RuntimeTaskLink::new_pending(
+                "local-session".into(),
+                "/tmp/project".into(),
+                "Local session".into(),
+            );
+            link.runtime = "claude_code".into();
+            handler.upsert_local_task(link);
+
+            let request: ExecutionRequest = serde_json::from_value(json!({
+                "task_id": "41",
+                "subtask_id": "1",
+                "device_id": "device",
+                "user_id": 7,
+                "bot": [{"shell_type": "ClaudeCode"}]
+            }))
+            .unwrap();
+            let job = Arc::new(CountedTurn {
+                request: request.clone(),
+                ..Default::default()
+            });
+            let key = ("platform-task".to_owned(), "cmd-41".to_owned());
+            let mut turn = submission(&key.0, &key.1, request);
+            turn.platform_command = Some(key.1.clone());
+            let binding = Arc::new(Delivery {
+                job: job.clone(),
+                shell: job.clone(),
+                generation: AtomicU64::new(0),
+                stop_requested: AtomicBool::new(false),
+                done: tokio::sync::watch::channel(false).0,
+                local_session: Some("local-session".to_owned()),
+            });
+
+            // 1. While archiving fence is active, concurrent platform admission must be rejected.
+            {
+                let _fence = handler.begin_archive_fence("local-session");
+                let _operation = handler.turn_queue_operation.lock().await;
+                let err = handler
+                    .reserve_authorized_turn(
+                        turn.clone(),
+                        TurnAdmission::Normal,
+                        true,
+                        Some((key.clone(), binding.clone())),
+                    )
+                    .await
+                    .err()
+                    .expect("expected task_archived error while archiving fence is active");
+                assert_eq!(err.code, "task_archived");
+            }
+            assert!(handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty());
+
+            // 2. After archive completes, platform admission must remain rejected so unarchive
+            // cannot resurrect any concurrently submitted platform turn.
+            let archived = handler
+                .archive_task(json!({
+                    "taskId": "local-session",
+                    "workspacePath": "/tmp/project"
+                }))
+                .await
+                .unwrap();
+            assert_eq!(archived["accepted"], true);
+            {
+                let _operation = handler.turn_queue_operation.lock().await;
+                let err = handler
+                    .reserve_authorized_turn(
+                        turn,
+                        TurnAdmission::Normal,
+                        true,
+                        Some((key, binding)),
+                    )
+                    .await
+                    .err()
+                    .expect("expected task_archived error after archive completes");
+                assert_eq!(err.code, "task_archived");
+            }
+            assert!(handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty());
         });
     }
 }

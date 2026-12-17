@@ -813,6 +813,16 @@ impl RuntimeWorkRpcHandler {
                 .contains_key(&command_journal::key(&key.0, &key.1));
             if restored {
                 let (previous, starting, remaining) = {
+                    let _lifecycle_guard = self
+                        .stand_in_lifecycle_gate
+                        .lock()
+                        .expect("stand-in lifecycle gate poisoned");
+                    if self.turn_is_archiving_or_archived(&turn, Some(&binding)) {
+                        return Err(AppIpcError::new(
+                            "task_archived",
+                            "Restore the archived task before continuing it",
+                        ));
+                    }
                     let mut scheduler =
                         self.turn_scheduler.lock().expect("turn scheduler poisoned");
                     let previous = scheduler.clone();
@@ -1032,6 +1042,19 @@ impl RuntimeWorkRpcHandler {
             .clone()
             .map(|scope| (local_task_id.clone(), scope));
         let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
+            let _lifecycle_guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            if self.turn_is_archiving_or_archived(
+                &turn,
+                delivery.as_ref().map(|(_, binding)| binding.as_ref()),
+            ) {
+                return Err(AppIpcError::new(
+                    "task_archived",
+                    "Restore the archived task before continuing it",
+                ));
+            }
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
@@ -1960,14 +1983,14 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn launch_reserved_turn(
         &self,
         turn: SpawnTurnRequest,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<bool, AppIpcError> {
         if self.turn_is_archiving_or_archived(&turn, None) {
             self.cancel_unlaunched_archived_turn(turn);
-            return Ok(());
+            return Ok(false);
         }
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
             self.start_queued_turn(turn);
-            return Ok(());
+            return Ok(true);
         }
         if project_preparation::needs_preparation(&turn)
             && !turn
@@ -1976,10 +1999,11 @@ impl RuntimeWorkRpcHandler {
                 .contains_key(project_preparation::DEFERRED_ENVIRONMENT)
             && !turn.request.extra.contains_key(quota_recovery::MARKER)
         {
-            return self.prepare_and_start_reserved_turn(turn).await;
+            self.prepare_and_start_reserved_turn(turn).await?;
+            return Ok(true);
         }
         self.start_queued_turn(turn);
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) {
@@ -3173,14 +3197,10 @@ impl RuntimeWorkRpcHandler {
             if !has_local && bound_keys.is_empty() {
                 return Ok(false);
             }
-            let bound_key_set: HashSet<(String, String)> = bound_keys.into_iter().collect();
             let previous = scheduler.clone();
-            let removed = scheduler.queued_turns.drain_matching(|turn| {
-                turn.local_task_id == local_task_id
-                    || turn.platform_command.as_ref().is_some_and(|id| {
-                        bound_key_set.contains(&(turn.local_task_id.clone(), id.clone()))
-                    })
-            });
+            let removed = scheduler
+                .queued_turns
+                .remove_by_task_and_platform_keys(local_task_id, &bound_keys);
             let mut deliveries = Vec::new();
             for turn in removed {
                 if let Some(id) = turn.platform_command {
@@ -3572,6 +3592,13 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<bool, AppIpcError> {
         let operation = self.turn_queue_operation.lock().await;
         let (previous, turns, remaining) = {
+            let _lifecycle_guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            if forced_task.is_some_and(|id| self.is_task_archiving_or_archived(id)) {
+                return Ok(false);
+            }
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             if scheduler.queued_turns.is_empty()
                 || forced_task.is_some_and(|id| scheduler.queued_position(id).is_none())
@@ -3597,22 +3624,26 @@ impl RuntimeWorkRpcHandler {
         self.commit_reserved_turns(previous, remaining, &turns)
             .await?;
         drop(operation);
+        let mut started_any = false;
         for turn in turns {
             if self.turn_is_archiving_or_archived(&turn, None) {
                 self.cancel_unlaunched_archived_turn(turn);
                 continue;
             }
             if let Some(id) = forced_task {
-                log_executor_event(
-                    "runtime work queued turn force started",
-                    &[("local_task_id", id.to_owned())],
-                );
-                self.launch_reserved_turn(turn).await?;
+                if self.launch_reserved_turn(turn).await? {
+                    log_executor_event(
+                        "runtime work queued turn force started",
+                        &[("local_task_id", id.to_owned())],
+                    );
+                    started_any = true;
+                }
             } else {
                 self.start_queued_turn(turn);
+                started_any = true;
             }
         }
-        Ok(true)
+        Ok(started_any)
     }
 
     pub(super) fn dispatch_queued_turns(

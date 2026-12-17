@@ -295,9 +295,12 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    pub(super) fn project_quota_waits(&self, turns: &VecDeque<SpawnTurnRequest>) {
+    pub(super) fn project_quota_waits<'a>(
+        &self,
+        turns: impl IntoIterator<Item = &'a SpawnTurnRequest>,
+    ) {
         let waits: HashMap<_, _> = turns
-            .iter()
+            .into_iter()
             .enumerate()
             .filter_map(|(position, turn)| {
                 let wait = wait(turn)?;

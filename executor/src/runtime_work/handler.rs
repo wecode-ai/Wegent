@@ -179,6 +179,7 @@ mod mcp_approval_context;
 mod mcp_apps;
 mod multi_worktree;
 mod notifications;
+mod order_queue;
 mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
