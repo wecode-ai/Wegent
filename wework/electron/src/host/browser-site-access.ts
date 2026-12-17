@@ -134,6 +134,30 @@ export async function checkSiteAccess(
   const permission = operation(request)
   if (!origin && isRestrictedSchemeUrl(destination ?? '')) return { failure: siteDenied() }
   if (!origin && fileActions.has(request.action)) return { failure: siteDenied() }
+  if (
+    ['open', 'navigate', 'back', 'forward'].includes(request.action) &&
+    page?.url &&
+    !isEmptyBootstrapUrl(page.url)
+  ) {
+    const currentOrigin = siteAccessOrigin(page.url)
+    if (!currentOrigin && isRestrictedSchemeUrl(page.url)) return { failure: siteDenied() }
+    try {
+      const currentEffective = currentOrigin ?? '*'
+      const currentBrowse = browser.profile.rule(currentEffective, 'browse')
+      if (
+        currentBrowse === 'block' ||
+        (currentBrowse === 'ask' && currentEffective !== (origin ?? '*'))
+      ) {
+        return { failure: siteDenied() }
+      }
+    } catch {
+      return {
+        failure: siteDenied(
+          'Browser permissions could not be read. Repair the local settings before using automation.'
+        ),
+      }
+    }
+  }
   if (!origin && !sensitive.has(permission) && isEmptyBootstrapUrl(destination)) {
     const version = browser.profile.version
     return {

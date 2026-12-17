@@ -1153,6 +1153,93 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       expect(evt.defaultPrevented).toBe(true)
     }
 
+    // Blocking a watched download must immediately resolve 'blocked' and disarm pending state
+    // so a subsequent same-origin download under download=ask cannot reuse the armed slot.
+    await manager.setSiteRule({
+      origin: 'https://allowed.example.test',
+      permission: 'download',
+      decision: 'ask',
+    })
+    const watched = manager.downloads.watchNext(manager.state('nav-guard').nativeLabel)
+    try {
+      const firstEvt = makeDownloadEvent()
+      willDownloadHandler?.(
+        firstEvt,
+        {
+          getURL: () => 'https://other-ask.example.test/report.pdf',
+          getURLChain: () => [
+            'https://allowed.example.test/go',
+            'https://other-ask.example.test/report.pdf',
+          ],
+        },
+        page as unknown as WebContents
+      )
+      expect(firstEvt.defaultPrevented).toBe(true)
+      expect(await watched.result).toBe('blocked')
+      const followUpEvt = makeDownloadEvent()
+      willDownloadHandler?.(
+        followUpEvt,
+        {
+          getURL: () => 'https://allowed.example.test/second.pdf',
+          getURLChain: () => ['https://allowed.example.test/second.pdf'],
+        },
+        page as unknown as WebContents
+      )
+      expect(followUpEvt.defaultPrevented).toBe(true)
+    } finally {
+      watched.release()
+      await manager.setSiteRule({
+        origin: 'https://allowed.example.test',
+        permission: 'download',
+        decision: 'inherit',
+      })
+    }
+
+    // 4d. Navigating a browse=block tab away via back/forward/navigate/open must be denied,
+    // newTab stays allowed, and tabProtected retains the blocked tab from finishTabs cleanup.
+    const blockedPage = Object.assign(new FakeWebContents(), {
+      isCurrentlyAudible: () => false,
+    })
+    blockedPage.navigationHistory.canGoBack.mockReturnValue(true)
+    blockedPage.navigationHistory.canGoForward.mockReturnValue(true)
+    blockedPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+    blockedPage.navigationHistory.getEntryAtIndex.mockImplementation((idx: number) =>
+      idx === 0 || idx === 2
+        ? { url: 'https://allowed.example.test/prev' }
+        : { url: 'https://browse-blocked.example.test/account' }
+    )
+    blockedPage.commitUrl('https://browse-blocked.example.test/account')
+    blockedPage.isLoadingMainFrame.mockReturnValue(false)
+    manager.attach('blocked-tab', blockedPage as unknown as WebContents)
+    await manager.open({
+      label: 'blocked-tab',
+      ownerLabel: 'blocked-tab',
+      url: 'https://browse-blocked.example.test/account',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    for (const req of [
+      { action: 'back' },
+      { action: 'forward' },
+      { action: 'navigate', url: 'https://allowed.example.test/next' },
+      { action: 'open', url: 'https://allowed.example.test/next' },
+    ]) {
+      const denied = await checkSiteAccess(
+        manager,
+        'blocked-tab',
+        req,
+        new AbortController().signal
+      )
+      expect(denied.failure?.error.code).toBe('site_denied')
+    }
+    const newTabAccess = await checkSiteAccess(
+      manager,
+      'blocked-tab',
+      { action: 'newTab', url: 'https://allowed.example.test/fresh' },
+      new AbortController().signal
+    )
+    expect(newTabAccess.failure).toBeUndefined()
+    expect(manager.tabProtected('blocked-tab')).toBe('site_restricted')
+
     // 4c. Wildcard (*) browse/interact block rules must apply to file:// URLs in both checkSiteAccess and canReadSite.
     await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'block' })
     await manager.setSiteRule({ origin: '*', permission: 'interact', decision: 'block' })

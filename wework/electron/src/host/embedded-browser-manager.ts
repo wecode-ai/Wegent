@@ -364,6 +364,10 @@ export class EmbeddedBrowserManager {
         (this.agentActive.has(entry.label) ||
           (entry.lastAgentActivityAtMs !== undefined &&
             Date.now() - entry.lastAgentActivityAtMs <= 10_000))
+      const denyDownload = () => {
+        event.preventDefault()
+        this.downloads.rejectExpected(entry?.nativeLabel, item)
+      }
       if (agentAttributed) {
         try {
           const pageUrl = webContents.getURL()
@@ -377,7 +381,7 @@ export class EmbeddedBrowserManager {
             if (!candidate || candidate === 'about:blank' || /^data:/i.test(candidate)) continue
             const origin = siteAccessOrigin(candidate)
             if (!origin) {
-              event.preventDefault()
+              denyDownload()
               return
             }
             origins.add(origin)
@@ -387,7 +391,7 @@ export class EmbeddedBrowserManager {
             const browseRule = this.profile.rule(origin, 'browse')
             const downloadRule = this.profile.rule(origin, 'download')
             if (browseRule === 'block' || downloadRule === 'block') {
-              event.preventDefault()
+              denyDownload()
               return
             }
             if (
@@ -397,17 +401,20 @@ export class EmbeddedBrowserManager {
                 (origin === pageOrigin || (origin === '*' && !pageOrigin))
               )
             ) {
-              event.preventDefault()
+              denyDownload()
               return
             }
           }
         } catch {
-          event.preventDefault()
+          denyDownload()
           return
         }
       }
       this.downloadPolicy?.apply(item, webContents)
-      if (event.defaultPrevented) return
+      if (event.defaultPrevented) {
+        this.downloads.rejectExpected(entry?.nativeLabel, item)
+        return
+      }
       if (entry) this.downloads.track(entry, item)
     })
     browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -2550,6 +2557,16 @@ export class EmbeddedBrowserManager {
       return 'media'
     if (this.downloads.isActive(entry.nativeLabel)) return 'downloading'
     if (entry.visible && entry.contents.isFocused()) return 'focused'
+    const currentUrl = entry.contents.getURL()
+    if (currentUrl && currentUrl !== 'about:blank') {
+      try {
+        if (!this.profile.readable([currentUrl], value => value, true).length) {
+          return 'site_restricted'
+        }
+      } catch {
+        return 'site_restricted'
+      }
+    }
     return null
   }
 

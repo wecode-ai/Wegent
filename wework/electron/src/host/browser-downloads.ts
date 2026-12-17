@@ -119,6 +119,14 @@ export class BrowserDownloads {
     return !pending.expectedUrl || (item.getURLChain()[0] ?? item.getURL()) === pending.expectedUrl
   }
 
+  rejectExpected(nativeLabel: string | undefined, item: DownloadItem) {
+    if (!nativeLabel || !this.isExpected(nativeLabel, item)) return
+    const pending = this.pending.get(nativeLabel)
+    if (!pending) return
+    this.pending.delete(nativeLabel)
+    pending.block()
+  }
+
   // Check a guarded response before applying a path or exposing it to download history.
   acceptResponse(nativeLabel: string | undefined, item: DownloadItem) {
     const initial = item.getURLChain()[0] ?? item.getURL()
@@ -129,6 +137,9 @@ export class BrowserDownloads {
       if (pending.accepts(item)) return true
     } catch {
       // The tab or permission store may no longer be available.
+    }
+    if (nativeLabel && this.pending.get(nativeLabel) === pending) {
+      this.pending.delete(nativeLabel)
     }
     pending.block()
     return false
