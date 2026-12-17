@@ -136,7 +136,7 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
                 matches!(
                     *value,
                     "fixed"
-                        | "pool"
+                        | "project_pool"
                         | "project_agent"
                         | "execution_selection"
                         | "issue_binding"
