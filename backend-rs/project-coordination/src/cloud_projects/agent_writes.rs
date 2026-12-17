@@ -102,14 +102,17 @@ fn write_transaction_error() -> WriteError {
     WriteError::Response(FastApiError::internal())
 }
 
-async fn write(
+async fn write<M>(
     state: &Arc<ProjectState>,
-    mysql: &RequestMysql<'_>,
+    mysql: &M,
     project_id: &str,
     agent_id: Option<&str>,
     principal: TransactionSessionUser,
     body: Value,
-) -> Result<Response, FastApiError> {
+) -> Result<Response, FastApiError>
+where
+    M: Mysql<Transaction = MysqlTransactionService>,
+{
     let project_id = parse_project_id(project_id)?;
     let create = agent_id.is_none();
     let principal = &principal;
@@ -195,14 +198,17 @@ where
     Ok(outcome)
 }
 
-async fn write_once(
+async fn write_once<M>(
     state: &Arc<ProjectState>,
-    mysql: &RequestMysql<'_>,
+    mysql: &M,
     project_id: i64,
     agent_id: Option<&str>,
     principal: &TransactionSessionUser,
     body: Value,
-) -> Result<((UserRow, String), Option<PendingCancellations>), WriteError> {
+) -> Result<((UserRow, String), Option<PendingCancellations>), WriteError>
+where
+    M: Mysql<Transaction = MysqlTransactionService>,
+{
     let create = agent_id.is_none();
     transaction_outcome::run(
         mysql,
@@ -710,5 +716,529 @@ mod tests {
         assert_eq!(attempt.attempts.load(Ordering::Acquire), 1);
         assert_eq!(publishes.load(Ordering::Acquire), 0);
         assert!(mysql.committed.lock().unwrap().is_empty());
+    }
+
+    use crate::cloud_projects::WorkbenchPublisher;
+    use crate::loop_item_executions::{CancellationPublication, ExecutionCancellations};
+    use crate::project_execution::Execution;
+    use crate::{CloudModelDenial, DevicePresence, RunnerCloudModels, TeamGroupRoles};
+    use wegent_identity::auth::TransactionSessionUser;
+    use wegent_identity::user_reader::PublicUserReader;
+
+    #[derive(Default)]
+    struct TestCancellations {
+        published: Arc<AtomicUsize>,
+        runtime: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ExecutionCancellations for TestCancellations {
+        async fn terminal_on(
+            &self,
+            _: &mut MysqlTransactionService,
+            _: &Execution,
+            _: &str,
+        ) -> MysqlResult<CancellationPublication> {
+            let published = Arc::clone(&self.published);
+            Ok(Box::pin(async move {
+                published.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }))
+        }
+
+        async fn publish_runtime(&self, rows: &[Execution]) {
+            self.runtime.fetch_add(rows.len(), Ordering::AcqRel);
+        }
+    }
+
+    struct NoopWorkbench;
+
+    #[async_trait::async_trait]
+    impl WorkbenchPublisher for NoopWorkbench {
+        async fn invalidate(&self, _: String) {}
+    }
+
+    struct NoopPresence;
+
+    #[async_trait::async_trait]
+    impl DevicePresence for NoopPresence {
+        async fn online_statuses(&self, devices: &[(i32, String)]) -> Vec<Option<String>> {
+            vec![None; devices.len()]
+        }
+    }
+
+    struct NoopTeamRoles;
+
+    #[async_trait::async_trait]
+    impl TeamGroupRoles for NoopTeamRoles {
+        async fn effective_roles(
+            &self,
+            _: i64,
+            _: &[String],
+        ) -> MysqlResult<Vec<(String, String)>> {
+            Ok(Vec::new())
+        }
+
+        async fn effective_role(&self, _: i64, _: &str) -> MysqlResult<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    struct NoopCloudModels;
+
+    #[async_trait::async_trait]
+    impl RunnerCloudModels for NoopCloudModels {
+        async fn selection_options(
+            &self,
+            _: &TransactionView<'_>,
+            _: &UserRow,
+            _: &[i64],
+            _: &std::collections::HashSet<i64>,
+        ) -> Result<(Vec<Value>, Vec<Value>), FastApiError> {
+            Ok((Vec::new(), Vec::new()))
+        }
+
+        async fn require_cloud_model(
+            &self,
+            _: i32,
+            _: &Value,
+            _: Option<&UserRow>,
+            _: Option<i64>,
+        ) -> Result<(), CloudModelDenial> {
+            Ok(())
+        }
+
+        async fn require_cloud_model_on(
+            &self,
+            _: &mut MysqlTransactionService,
+            _: &UserRow,
+            _: &Value,
+            _: bool,
+        ) -> Result<(), CloudModelDenial> {
+            Ok(())
+        }
+    }
+
+    fn test_project_state(
+        mysql: &MysqlService,
+        cancellations: Arc<TestCancellations>,
+    ) -> ProjectState {
+        ProjectState {
+            workbench_events: Arc::new(NoopWorkbench),
+            execution_cancellations: cancellations,
+            mysql: mysql.clone(),
+            redis: None,
+            device_presence: Arc::new(NoopPresence),
+            attachment_http: brz_http::Client::new(),
+            issue_page_cache: crate::loop_item_pages::IssuePageCache::default(),
+            jwt_key: "test-jwt-key".to_owned(),
+            user_reader: Arc::new(PublicUserReader::new(mysql.clone())),
+            team_group_roles: Arc::new(NoopTeamRoles),
+            cloud_models: Arc::new(NoopCloudModels),
+        }
+    }
+
+    async fn create_write_tables(mysql: &MysqlService) {
+        mysql
+            .execute(
+                "CREATE TABLE users (id BIGINT PRIMARY KEY, user_name VARCHAR(255), password_hash VARCHAR(255) NOT NULL DEFAULT '', email VARCHAR(255), git_info JSON NOT NULL DEFAULT (JSON_OBJECT()), is_active BOOLEAN, role VARCHAR(32), auth_source VARCHAR(32) NOT NULL DEFAULT '', preferences TEXT NOT NULL DEFAULT ('{}'), created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', updated_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00')",
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "INSERT INTO users (id, user_name, is_active, role) VALUES (7, 'owner', true, 'user')",
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "CREATE TABLE kinds (id BIGINT PRIMARY KEY AUTO_INCREMENT, user_id INT, kind VARCHAR(50), name VARCHAR(255), namespace VARCHAR(128), json JSON, is_active BOOL, created_at DATETIME, updated_at DATETIME)",
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "INSERT INTO kinds (id, user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES (2001, 7, 'CollaborationWorkspace', 'Space', 'default', JSON_OBJECT(), true, now(), now())",
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT, resource_type VARCHAR(50), resource_id BIGINT, entity_type VARCHAR(50), entity_id VARCHAR(100), role VARCHAR(50), status VARCHAR(50), entity_display_name TEXT, user_id INT, invited_by_user_id INT, share_link_id INT, reviewed_by_user_id INT, reviewed_at DATETIME, copied_resource_id INT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME, UNIQUE(resource_type, resource_id, entity_type, entity_id))",
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, role, status) VALUES ('CloudProject', 1001, 'workspace', '2001', 'Owner', 'approved'), ('Workspace', 2001, 'user', '7', 'Maintainer', 'approved')",
+                (),
+            )
+            .await
+            .unwrap();
+
+        let integers = [
+            "sequence_number",
+            "next_item_number",
+            "created_by_user_id",
+            "updated_by_user_id",
+            "assignee_user_id",
+            "user_id",
+            "added_by_user_id",
+            "task_user_id",
+            "assignee_team_id",
+            "local_project_id",
+            "backend_task_id",
+            "linked_by_user_id",
+            "size_bytes",
+            "current_delivery_id",
+            "version",
+        ];
+        let dates = [
+            "start_at",
+            "due_at",
+            "created_at",
+            "updated_at",
+            "completed_at",
+            "delivered_at",
+            "deleted_at",
+            "linked_at",
+            "unlinked_at",
+        ];
+        let columns: Vec<String> = crate::cloud_projects::LOOP_ITEMS_COLUMNS
+            .split(", ")
+            .map(|field| {
+                let name = field
+                    .split(" AS ")
+                    .next()
+                    .unwrap()
+                    .trim_start_matches("loop_items.");
+                let kind = if name == "id" {
+                    "VARCHAR(64) PRIMARY KEY"
+                } else if name == "metadata" {
+                    "JSON"
+                } else if integers.contains(&name) {
+                    "BIGINT"
+                } else if dates.contains(&name) {
+                    "DATETIME(6)"
+                } else {
+                    "TEXT"
+                };
+                format!("{name} {kind}")
+            })
+            .collect();
+        mysql
+            .execute(
+                format!(
+                    "CREATE TABLE loop_items ({}) ENGINE=InnoDB",
+                    columns.join(",")
+                ),
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "INSERT INTO loop_items (id, resource_type, name, status, metadata, version, created_by_user_id) VALUES ('1001', 'project', 'Project', 'active', JSON_OBJECT('membership_mode', 'inherit'), 1, 7)",
+                (),
+            )
+            .await
+            .unwrap();
+
+        let execution_integers = [
+            "id",
+            "executor_owner_user_id",
+            "team_id",
+            "backend_task_id",
+            "automation_run_id",
+            "assigner_user_id",
+            "priority_weight",
+            "attempt_no",
+            "previous_execution_id",
+            "last_event_seq",
+            "retry_attempt",
+            "max_retries",
+            "approved_by_user_id",
+            "version",
+        ];
+        let execution_dates = [
+            "queued_at",
+            "started_at",
+            "completed_at",
+            "lease_expires_at",
+            "heartbeat_at",
+            "claimed_at",
+            "start_requested_at",
+            "observed_at",
+            "cancel_requested_at",
+            "approved_at",
+            "created_at",
+            "updated_at",
+        ];
+        let execution_columns: Vec<String> = crate::loop_tasks::loop_repository::EXECUTION_COLUMNS
+            .split(", ")
+            .map(|field| {
+                let name = field
+                    .split(" AS ")
+                    .next()
+                    .unwrap()
+                    .trim_start_matches("loop_item_executions.");
+                let kind = if name == "id" {
+                    "BIGINT PRIMARY KEY"
+                } else if execution_integers.contains(&name) {
+                    "BIGINT"
+                } else if execution_dates.contains(&name) {
+                    "DATETIME(6)"
+                } else {
+                    "TEXT"
+                };
+                format!("{name} {kind}")
+            })
+            .collect();
+        mysql
+            .execute(
+                format!(
+                    "CREATE TABLE loop_item_executions ({}) ENGINE=InnoDB",
+                    execution_columns.join(",")
+                ),
+                (),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn create_fixture_agent(state: &Arc<ProjectState>, mysql: &MysqlService) -> String {
+        write(
+            state,
+            mysql,
+            "1001",
+            None,
+            TransactionSessionUser {
+                user_name: "owner".to_owned(),
+            },
+            json!({"name": "Reviewer"}),
+        )
+        .await
+        .expect("the create write commits");
+        let (id,): (String,) = mysql
+            .fetch_one(
+                "SELECT id FROM loop_items WHERE resource_type = 'chat_agent' ORDER BY id LIMIT 1",
+                (),
+            )
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn seed_queued_execution(mysql: &MysqlService, agent_id: &str) {
+        mysql
+            .execute(
+                "INSERT INTO loop_item_executions (id, loop_item_id, cloud_project_id, agent_id, status, assigner_user_id, version, queued_at, created_at, updated_at) VALUES (1, 'missing-issue', '1001', ?, 'queued', 7, 1, now(), now(), now())",
+                (agent_id,),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn with_agent_write_database<F, Fut>(verify: F)
+    where
+        F: FnOnce(MysqlService) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+            .expect("set disposable loopback MySQL fixture address")
+            .parse()
+            .unwrap();
+        assert!(
+            address.ip().is_loopback(),
+            "use a disposable loopback fixture"
+        );
+        let url = |database: &str| format!("mysql://root@{address}/{database}?ssl-mode=disabled");
+        let admin = MysqlService::connect(&url("mysql")).await.unwrap();
+        let database = format!(
+            "agent_write_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        admin
+            .execute(format!("CREATE DATABASE {database}"), ())
+            .await
+            .unwrap();
+        let mysql = MysqlService::connect_with_options(
+            &url(&database),
+            brz_mysql::MysqlServiceOptions::default().with_max_connections(1),
+        )
+        .await
+        .unwrap();
+        let test_mysql = mysql.clone();
+        let result = tokio::spawn(async move { verify(test_mysql).await }).await;
+        mysql.close().await;
+        admin
+            .execute(format!("DROP DATABASE {database}"), ())
+            .await
+            .unwrap();
+        admin.close().await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+    async fn write_handler_retries_a_deadlock_and_publishes_only_the_committed_attempt() {
+        with_agent_write_database(|mysql| async move {
+            create_write_tables(&mysql).await;
+            let cancellations = Arc::new(TestCancellations::default());
+            let state = Arc::new(test_project_state(&mysql, Arc::clone(&cancellations)));
+            let agent_id = create_fixture_agent(&state, &mysql).await;
+            seed_queued_execution(&mysql, &agent_id).await;
+            mysql
+                .execute("SET @agent_write_deadlock_once = NULL", ())
+                .await
+                .unwrap();
+            mysql
+                .execute(
+                    "CREATE TRIGGER agent_write_deadlock_once BEFORE UPDATE ON loop_items FOR EACH ROW BEGIN IF @agent_write_deadlock_once IS NULL THEN SET @agent_write_deadlock_once = 1; SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'simulated deadlock'; END IF; END",
+                    (),
+                )
+                .await
+                .unwrap();
+
+            write(
+                &state,
+                &mysql,
+                "1001",
+                Some(&agent_id),
+                TransactionSessionUser {
+                    user_name: "owner".to_owned(),
+                },
+                json!({"version": 1, "name": "Renamed"}),
+            )
+            .await
+            .expect("the deadlocked update retries and commits");
+
+            let agent: (String, i64) = mysql
+                .fetch_one(
+                    "SELECT name, version FROM loop_items WHERE id = ?",
+                    (agent_id.as_str(),),
+                )
+                .await
+                .unwrap();
+            assert_eq!(agent, ("Renamed".to_owned(), 2));
+            let execution: (String, i64) = mysql
+                .fetch_one(
+                    "SELECT status, version FROM loop_item_executions WHERE id = 1",
+                    (),
+                )
+                .await
+                .unwrap();
+            assert_eq!(execution, ("cancelled".to_owned(), 2));
+            assert_eq!(
+                cancellations.published.load(Ordering::Acquire),
+                1,
+                "only the committed attempt publishes its terminal cancellation"
+            );
+            assert_eq!(cancellations.runtime.load(Ordering::Acquire), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+    async fn write_deadlock_retries_are_bounded_and_ordinary_errors_do_not_retry() {
+        with_agent_write_database(|mysql| async move {
+            create_write_tables(&mysql).await;
+            let cancellations = Arc::new(TestCancellations::default());
+            let state = Arc::new(test_project_state(&mysql, Arc::clone(&cancellations)));
+            let agent_id = create_fixture_agent(&state, &mysql).await;
+            seed_queued_execution(&mysql, &agent_id).await;
+            mysql
+                .execute("SET @agent_write_attempts = 0", ())
+                .await
+                .unwrap();
+            mysql
+                .execute(
+                    "CREATE TRIGGER agent_write_deadlock_always BEFORE UPDATE ON loop_items FOR EACH ROW BEGIN SET @agent_write_attempts = @agent_write_attempts + 1; SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'simulated deadlock'; END",
+                    (),
+                )
+                .await
+                .unwrap();
+            let error = write(
+                &state,
+                &mysql,
+                "1001",
+                Some(&agent_id),
+                TransactionSessionUser {
+                    user_name: "owner".to_owned(),
+                },
+                json!({"version": 1, "name": "Renamed"}),
+            )
+            .await
+            .expect_err("deadlocks beyond the retry budget fail");
+            assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let attempts: (i32,) = mysql
+                .fetch_one("SELECT @agent_write_attempts", ())
+                .await
+                .unwrap();
+            assert_eq!(attempts.0, 3);
+            let agent: (String, i64) = mysql
+                .fetch_one(
+                    "SELECT name, version FROM loop_items WHERE id = ?",
+                    (agent_id.as_str(),),
+                )
+                .await
+                .unwrap();
+            assert_eq!(agent, ("Reviewer".to_owned(), 1));
+            let execution: (String, i64) = mysql
+                .fetch_one(
+                    "SELECT status, version FROM loop_item_executions WHERE id = 1",
+                    (),
+                )
+                .await
+                .unwrap();
+            assert_eq!(execution, ("queued".to_owned(), 1));
+            assert_eq!(cancellations.published.load(Ordering::Acquire), 0);
+
+            mysql
+                .execute("DROP TRIGGER agent_write_deadlock_always", ())
+                .await
+                .unwrap();
+            mysql
+                .execute("SET @agent_write_attempts = 0", ())
+                .await
+                .unwrap();
+            mysql
+                .execute(
+                    "CREATE TRIGGER agent_write_ordinary_error BEFORE UPDATE ON loop_items FOR EACH ROW BEGIN SET @agent_write_attempts = @agent_write_attempts + 1; SIGNAL SQLSTATE '42000' SET MYSQL_ERRNO = 1146, MESSAGE_TEXT = 'simulated missing table'; END",
+                    (),
+                )
+                .await
+                .unwrap();
+            let error = write(
+                &state,
+                &mysql,
+                "1001",
+                Some(&agent_id),
+                TransactionSessionUser {
+                    user_name: "owner".to_owned(),
+                },
+                json!({"version": 1, "name": "Renamed"}),
+            )
+            .await
+            .expect_err("ordinary database failures fail immediately");
+            assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let attempts: (i32,) = mysql
+                .fetch_one("SELECT @agent_write_attempts", ())
+                .await
+                .unwrap();
+            assert_eq!(attempts.0, 1);
+            assert_eq!(cancellations.published.load(Ordering::Acquire), 0);
+        })
+        .await;
     }
 }
