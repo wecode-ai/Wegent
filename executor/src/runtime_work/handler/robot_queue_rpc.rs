@@ -364,8 +364,7 @@ impl RuntimeWorkRpcHandler {
         probe_external: bool,
     ) -> std::io::Result<(Option<&'static str>, bool)> {
         let snapshot = self.store.read_binding_task(task_id, |link| {
-            let private =
-                super::super::util::is_private_discussion(&runtime_event_request_from_link(link));
+            let private = super::super::util::stored_private_discussion(&link.runtime_handle);
             let link = link.with_runtime_handle(json!({
                 "origin": link.runtime_handle["origin"],
                 "personalPipeline": link.runtime_handle["personalPipeline"],
@@ -614,7 +613,7 @@ impl RuntimeWorkRpcHandler {
             (
                 crate::runtime_work::lifecycle::native_execution_state(link),
                 Self::runtime_link_status(link),
-                super::super::util::is_private_discussion(&runtime_event_request_from_link(link)),
+                super::super::util::stored_private_discussion(&link.runtime_handle),
             )
         }) {
             if let Some(native) = native {
@@ -640,7 +639,7 @@ impl RuntimeWorkRpcHandler {
         self.visible_issue_execution_status(
             &link.local_task_id,
             Self::runtime_link_status(link),
-            || super::super::util::is_private_discussion(&runtime_event_request_from_link(link)),
+            || super::super::util::stored_private_discussion(&link.runtime_handle),
         )
     }
 
@@ -691,7 +690,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn runtime_task_is_private_discussion(&self, local_task_id: &str) -> bool {
         self.store.read_task(local_task_id, |link| {
-            super::super::util::is_private_discussion(&runtime_event_request_from_link(link))
+            super::super::util::stored_private_discussion(&link.runtime_handle)
         }) == Some(true)
     }
 

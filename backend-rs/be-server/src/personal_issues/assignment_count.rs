@@ -2,20 +2,28 @@
 use super::*;
 use brz_redis::Redis;
 
-#[derive(FromMysqlRow, Serialize)]
-struct AssignmentCount {
-    count: i64,
+#[derive(Deserialize, Default)]
+pub(super) struct CountQuery {
+    #[serde(default)]
+    pub(super) unlinked: bool,
 }
 
 #[brz_http_server::get("/api/v1/me/issue-assignment-count")]
-async fn assignment_count(
+pub(super) async fn assignment_count(
     #[inject(state)] state: &AppState,
     #[auth] user: SessionUser,
-) -> Result<AssignmentCount, FastApiError> {
+    query: Query<CountQuery>,
+) -> Result<Value, FastApiError> {
     let user_id = user.0.id;
-    let visible = crate::cloud_projects::project_access_statement(user_id, None, None);
+    // The desktop already projects project assignments from live My Work pages.
+    let projects = if query.unlinked {
+        String::new()
+    } else {
+        let visible = crate::cloud_projects::project_access_statement(user_id, None, None);
+        format!("OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)")
+    };
     let invited = collaborator_exists("issue.id", "?");
-    state.mysql.fetch_one(
+    let (count,): (i64,) = state.mysql.fetch_one(
         format!(
             "SELECT COUNT(*) AS count FROM loop_items AS issue
              WHERE issue.assignee_user_id=? AND issue.resource_type='task'
@@ -25,11 +33,17 @@ async fn assignment_count(
                  ((issue.cloud_project_id IS NULL OR issue.cloud_project_id='') AND
                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(issue.metadata,'$.archived')),'false')='false' AND
                   (issue.created_by_user_id=? OR {invited}))
-                 OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)
+                 {projects}
              )"
         ),
         (user_id, user_id, user_id),
-    ).await.map_err(internal)
+    ).await.map_err(internal)?;
+    // Distinct fields prevent older servers' totals being added to project counts.
+    Ok(if query.unlinked {
+        json!({"unlinked_count": count})
+    } else {
+        json!({"count": count})
+    })
 }
 
 pub(super) async fn invalidate(state: &AppState, user_id: i32) {

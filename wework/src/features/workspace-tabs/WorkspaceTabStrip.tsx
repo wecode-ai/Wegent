@@ -113,7 +113,7 @@ interface WorkspaceTabButtonProps {
   onContextMenu: (position: MenuPosition, tabId: string) => void
   agentAvailable: boolean
   onUnavailableAgent: () => void
-  issueAssignmentCount: number | null
+  issueAssignmentCount: number | string | null
 }
 
 function PendingWorkspaceTabButton(props: WorkspaceTabButtonProps) {

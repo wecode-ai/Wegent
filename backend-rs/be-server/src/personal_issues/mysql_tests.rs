@@ -461,6 +461,15 @@ async fn verify(mysql: MysqlService) {
     );
     let message_ids = discussion_ids(&mysql, "", &private.id).await;
     assert_eq!(message_ids, [posted["id"].as_str().unwrap()]);
+    let independent_count = |id| {
+        assignment_count::assignment_count(
+            &state,
+            user(id),
+            Query(assignment_count::CountQuery { unlinked: true }),
+        )
+    };
+    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 1);
+    assert_eq!(independent_count(7).await.unwrap()["unlinked_count"], 0);
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();
     let device = verify_assistant_reservation(&state, &private.id, assignment).await;
     let current = get_issue(&state, user(7), &private.id).await.unwrap();
@@ -494,6 +503,7 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(revoked.version, current.version + 1);
     assert_eq!(revoked.title, current.title);
     assert!(revoked.assignee_id.is_none());
+    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 0);
     assert!(collaborators(&mysql, &private.id).await.is_empty());
     assert!(active_assignment_ids(&mysql, &private.id).await.is_empty());
     let reserved: (i64,) = mysql
