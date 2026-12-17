@@ -18,6 +18,17 @@ use serde_json::{Value, json};
 use wegent_protocol::chat_errors::classify_chat_error;
 
 const ENTRYPOINTS: [&str; 5] = ["web", "wework", "api", "automation", "other"];
+const WEWORK_ID_FIELDS: [&str; 2] = ["conversation", "previous_response_id"];
+const WEWORK_ID_REASONS: [&str; 8] = [
+    "invalid_prefix",
+    "invalid_base64url",
+    "incomplete_json",
+    "invalid_json",
+    "invalid_string_array",
+    "wrong_part_count",
+    "empty_part",
+    "too_long",
+];
 const SHELLS: [&str; 6] = ["Codex", "ClaudeCode", "Agno", "Dify", "Chat", "unknown"];
 const EXECUTION_MODES: [&str; 3] = ["local", "remote", "unknown"];
 const STAGES: [&str; 8] = [
@@ -171,6 +182,7 @@ struct Registry {
     runs: BTreeMap<(RunLabels, Outcome), u64>,
     failures: BTreeMap<FailureKey, u64>,
     requests: BTreeMap<(&'static str, bool), u64>,
+    invalid_wework_ids: BTreeMap<(&'static str, &'static str), u64>,
 }
 
 impl Default for Registry {
@@ -189,6 +201,11 @@ impl Default for Registry {
                 0,
             )]),
             requests: BTreeMap::new(),
+            // Start each series at zero so a scrape can observe the first rejection.
+            invalid_wework_ids: WEWORK_ID_FIELDS
+                .into_iter()
+                .flat_map(|field| WEWORK_ID_REASONS.map(|reason| ((field, reason), 0)))
+                .collect(),
         };
         // Expose a small baseline, then initialize run outcomes per observed
         // label set instead of preallocating every error/stage combination.
@@ -242,6 +259,13 @@ impl Registry {
         );
     }
 
+    fn record_invalid_wework_id(&mut self, field: &'static str, reason: &'static str) {
+        // Never create series from request data or arbitrary error text.
+        if let Some(count) = self.invalid_wework_ids.get_mut(&(field, reason)) {
+            *count = count.saturating_add(1);
+        }
+    }
+
     fn prometheus(&self) -> String {
         let mut text = String::new();
         text.push_str(
@@ -288,6 +312,16 @@ impl Registry {
                 "wegent_chat_requests_total{{outcome=\"{outcome}\",entrypoint=\"{entrypoint}\"}} {count}",
             );
         }
+        text.push_str(
+            "# HELP wegent_wework_invalid_resource_id_total Wework continuation IDs rejected during parsing\n\
+             # TYPE wegent_wework_invalid_resource_id_total counter\n",
+        );
+        for ((field, reason), count) in &self.invalid_wework_ids {
+            let _ = writeln!(
+                text,
+                "wegent_wework_invalid_resource_id_total{{field=\"{field}\",reason=\"{reason}\"}} {count}",
+            );
+        }
         text
     }
 }
@@ -329,6 +363,10 @@ pub fn record_terminal(
 
 pub fn record_request(accepted: bool, entrypoint: &str) {
     lock_registry(registry()).record_request(accepted, entrypoint);
+}
+
+pub fn record_invalid_wework_id(field: &'static str, reason: &'static str) {
+    lock_registry(registry()).record_invalid_wework_id(field, reason);
 }
 
 /// Observe one request, including rejected admissions and early-return paths.
@@ -517,6 +555,8 @@ mod tests {
         let labels = RunLabels::new(private, private, private);
         registry.record_terminal("FAILED", Some(private), Some(private), private, labels);
         registry.record_request(false, private);
+        registry.record_invalid_wework_id(private, "invalid_prefix");
+        registry.record_invalid_wework_id("conversation", private);
         let body = registry.prometheus();
         assert!(!body.contains("private-task"));
         assert!(!body.contains("sensitive-token-value"));

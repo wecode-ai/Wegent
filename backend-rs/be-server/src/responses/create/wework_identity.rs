@@ -46,6 +46,7 @@ pub(super) fn continuation_address(
         }
     };
     address.map_err(|reason| {
+        wegent_execution_completion::chat_metrics::record_invalid_wework_id(field, reason);
         // Handles contain device, task and message IDs. Never log the handle or parser input.
         tracing::warn!(
             request_id = request_id.and_then(log_safe_request_id),
