@@ -364,7 +364,11 @@ export async function verifyRemoteAntigravityModelSync({
     ) {
       await control.command('clickWhenEnabled', advancedToggle)
     }
-    await control.command('waitFor', primaryOption, { visible: true, timeoutMs: workbenchReadyTimeoutMs })
+    await control.command('waitFor', primaryOption, { timeoutMs: workbenchReadyTimeoutMs })
+    await control.command('scrollIntoView', primaryOption)
+    await control.command('waitFor', primaryOption, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', secondaryOption, { timeoutMs: uiTimeoutMs })
+    await control.command('scrollIntoView', secondaryOption)
     await control.command('waitFor', secondaryOption, { visible: true, timeoutMs: uiTimeoutMs })
     assert.equal(
       Number(await control.command('getElementCount', testId('model-selector-empty-state'))),
