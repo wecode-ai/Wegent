@@ -104,14 +104,18 @@ export function IssueExecutionStatusControl({
     unknown: t('activity.queue_state_unknown'),
     interrupted: t('activity.task_activity_status_interrupted'),
   }
-  const [queueNote, setQueueNote] = useState<string | null>(null)
+  const [queueNote, setQueueNote] = useState<string | null>()
   const request = useRef(0)
+  const pendingNote = useRef<Promise<string | null | undefined> | null>(null)
   const changeOpen = (next: boolean) => {
     setOpen(next)
-    setQueueNote(null)
+    setQueueNote(undefined)
     const current = ++request.current
-    if (next && kind === 'queued' && !savedNote && !error && loadNote) {
-      void loadNote().then(
+    if (next && kind === 'queued' && !error && loadNote) {
+      pendingNote.current ??= loadNote().finally(() => {
+        pendingNote.current = null
+      })
+      void pendingNote.current.then(
         value => {
           if (current === request.current) setQueueNote(value ?? null)
         },
@@ -121,7 +125,7 @@ export function IssueExecutionStatusControl({
       )
     }
   }
-  const executionNote = savedNote || (kind === 'queued' ? queueNote : null)
+  const executionNote = kind === 'queued' && queueNote !== undefined ? queueNote : savedNote
   const note = executionNote?.startsWith('RUNNER_OFFLINE:')
     ? t('activity.runner_offline')
     : executionNote?.startsWith('RUNNER_BUSY:')

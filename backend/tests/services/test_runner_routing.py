@@ -1349,7 +1349,7 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
         "model_policy": {"mode": "user_select"},
     }
 
-    def run(*, automatic=False):
+    def run(*, automatic=False, selection=None):
         return resolve_routing(
             test_db,
             config=config,
@@ -1357,14 +1357,26 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
             agent_id=agent.id,
             user_id=user.id,
             issue_id=issue.id,
-            selection={},
+            selection=selection or {},
             automatic=automatic,
         )
 
-    route = run()
-    assert route.source == "project_pool"
-    assert {row.id for row in route.candidates} == {row.id for row in devices}
-    assert route.model.model_id == MODEL["model_id"]
+    def assert_project_choices() -> None:
+        with pytest.raises(HTTPException) as error:
+            run()
+        assert error.value.detail["error_code"] == "RUNNER_MODEL_REQUIRED"
+        picker = error.value.detail["runner_selection_request"]
+        assert picker["execution_policy"] == {"mode": "user_select"}
+        assert not picker["cloud_only"]
+        assert {
+            row["id"] for row in picker["environments"] if row["project_authorized"]
+        } == {str(row.id) for row in devices}
+        route = run(selection={"model": MODEL})
+        assert route.source == "project_pool"
+        assert {row.id for row in route.candidates} == {row.id for row in devices}
+        assert route.model.model_id == MODEL["model_id"]
+
+    assert_project_choices()
     parent.entity_type = "project"
     parent.entity_id = project.id
     test_db.flush()
@@ -1372,10 +1384,7 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
     agent.metadata_json = {**agent.metadata_json, "authorization_version": 3}
     test_db.flush()
     # A v2 space share cannot substitute for the exact v3 installation.
-    route = run()
-    assert route.source == "project_pool"
-    assert {row.id for row in route.candidates} == {row.id for row in devices}
-    assert route.model.model_id == MODEL["model_id"]
+    assert_project_choices()
     definition = ResourceMember.create(
         resource_type="Team",
         resource_id=team.id,
@@ -1390,10 +1399,7 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
     assert run().candidates == [device]
     definition.status = "rejected"
     test_db.flush()
-    route = run()
-    assert route.source == "project_pool"
-    assert {row.id for row in route.candidates} == {row.id for row in devices}
-    assert route.model.model_id == MODEL["model_id"]
+    assert_project_choices()
     agent.metadata_json = {**agent.metadata_json, "authorization_version": 2}
     test_db.flush()
     route = run()

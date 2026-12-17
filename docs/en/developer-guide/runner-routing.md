@@ -77,7 +77,7 @@ flowchart TD
     H --> I
 ```
 
-For manual delegation to a `user_select` Agent, existing session and Issue bindings constrain the device. On a new Issue without an explicit selection or an offered device, use the authorized project pool. A personal default cannot expand project access. A device alone can supply its default model. A cloud model alone narrows the eligible devices. With neither specified, the pool can supply a default only if candidates agree on a compatible model. Automations must persist all deferred choices in `runnerSelection` before being enabled. A collaboration group requires one runner satisfying every member's requirements, while members may use different fixed models.
+For manual delegation to a `user_select` Agent, existing session and Issue bindings constrain the device. On a new Issue without an explicit selection or an offered device, use the authorized project pool. A personal default cannot expand project access. A device alone can supply its default model. A cloud model alone narrows the eligible devices. For cloud projects with neither choice specified and no inherited model, the picker defaults to the project pool and asks for a cloud model. Device defaults use native accounts and require a specific environment. Automations must persist all deferred choices in `runnerSelection` before being enabled. A collaboration group requires one runner satisfying every member's requirements, while members may use different fixed models.
 
 After claim, both batch delegation and direct handoffs within the group retain explicit choices and fill missing fields from the claimed environment and resolved model identity. Fixed member policies still win. Each member must pass authorization and model compatibility checks.
 

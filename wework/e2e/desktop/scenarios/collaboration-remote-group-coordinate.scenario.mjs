@@ -892,6 +892,29 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await replyToActivity(control, decisionCard, MANAGER_DECISION)
+      const executionResponse = await waitForValue(
+        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
+        response => {
+          const related = response.items.filter(candidate =>
+            issueExecution(candidate, rootIssue.id)
+          )
+          const groupDispatches = related.filter(
+            candidate => candidate.executorType === 'collaboration_group_dispatch'
+          )
+          const failed = related.find(row => row.status === 'failed')
+          if (failed) {
+            const reason = failed.errorMessage?.match(/^(?:RUNNER|ISSUE)_[A-Z_]+/)?.[0]
+            assert.fail(`Group execution failed: ${reason ?? failed.executionNote ?? 'unknown'}`)
+          }
+          return groupDispatches.length === 1 &&
+            related.length >= 4 &&
+            related.every(terminalExecution)
+            ? related
+            : null
+        },
+        'The real remote Executor did not finish the single root group dispatch',
+        modelResponseTimeoutMs
+      )
       await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
       await waitForCondition(
@@ -918,20 +941,6 @@ export async function createDesktopScenario({
         CONTENT
       )
 
-      const executionResponse = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response => {
-          const related = response.items.filter(candidate =>
-            issueExecution(candidate, rootIssue.id)
-          )
-          const groupDispatches = related.filter(
-            candidate => candidate.executorType === 'collaboration_group_dispatch'
-          )
-          return groupDispatches.length === 1 && related.every(terminalExecution) ? related : null
-        },
-        'The real remote Executor did not finish the single root group dispatch',
-        modelResponseTimeoutMs
-      )
       const dispatch = executionResponse.find(row => row.id === runningDispatch.id)
       assert.ok(dispatch, 'The original manager execution must complete')
       const leaderRoute = dispatch.runnerRouting.runner_routing

@@ -96,19 +96,20 @@ export async function verifyLocalIssueAssigneeRecovery(
     'Failed assignment lost the resource selection needed for retry'
   )
 
-  // Fixed devices can supply their default model without opening a dialog.
-  // Repair the workspace Team once. The project binding resolves its current policies.
+  // Retry the existing binding with a common default on create and a fixed runner on edit.
+  const policy = create
+    ? { execution_policy: { mode: 'user_select' }, model_policy: { mode: 'user_select' } }
+    : { execution_policy: source.execution_policy, model_policy: source.model_policy }
   const configured = await rpc('chat_agents.update', {
     project_id: resource.project_id,
     agent_id: resource.id,
     agent: {
       version: resource.version,
-      execution_policy: source.execution_policy,
-      model_policy: source.model_policy,
+      ...policy,
     },
   })
-  assert.deepEqual(configured.execution_policy, source.execution_policy)
-  assert.deepEqual(configured.model_policy, source.model_policy)
+  assert.deepEqual(configured.execution_policy, policy.execution_policy)
+  assert.deepEqual(configured.model_policy, policy.model_policy)
   await control.command('clickWhenEnabled', save)
   await control.command('waitFor', save, { visible: false, timeoutMs })
   await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {

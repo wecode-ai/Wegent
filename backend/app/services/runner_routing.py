@@ -278,8 +278,7 @@ def _resolve_routing(
         selected,
         offers,
     )
-    deferred = policy.mode == "user_select"
-    if deferred:
+    if policy.mode == "user_select":
         policy, source = _user_policy(selected, bound_id, automatic)
     elif (
         source != OFFER_SOURCE
@@ -336,8 +335,7 @@ def _resolve_routing(
         candidates,
         config["runtime"],
         automatic,
-        allow_default=(policy.mode == "fixed" and source != OFFER_SOURCE)
-        or (deferred and source == "project_pool" and config["runtime"] != "acp"),
+        allow_default=policy.mode == "fixed" and source != OFFER_SOURCE,
     )
     if source == OFFER_SOURCE and model.source != "cloud":
         raise routing_error(
@@ -567,11 +565,9 @@ def _resolve_model(
     model = policy.model if policy.mode == "fixed" else selection.model
     if policy.mode == "fixed" and selection.model and selection.model != policy.model:
         raise routing_error("RUNNER_MODEL_FIXED", "The agent's model is fixed")
+    # Device defaults use a native account and require a fixed environment.
     if model is None and not automatic and candidates and allow_default:
-        defaults = (_default_runtime_model(device, runtime) for device in candidates)
-        model = next(defaults)
-        if model and any(other != model for other in defaults):
-            model = None
+        model = _default_runtime_model(candidates[0], runtime)
     if model is None:
         raise routing_error(
             "RUNNER_MODEL_REQUIRED", "Select a model before starting this execution"

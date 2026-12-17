@@ -80,7 +80,12 @@ describe('Web adapter for the PC activity tools', () => {
   }
 
   it('looks up only the current queue reason when the status opens', async () => {
-    props.issue = { ...issue, execution_state: 'queued', execution_id: 42 }
+    props.issue = {
+      ...issue,
+      execution_state: 'queued',
+      execution_id: 42,
+      execution_note: 'RUNNER_BUSY: waiting',
+    }
     props.loadQueue = vi.fn(async () => [
       { id: 41, execution_note: 'RUNNER_BUSY: waiting' },
       { id: 42, execution_note: 'RUNNER_OFFLINE: waiting' },
@@ -89,6 +94,13 @@ describe('Web adapter for the PC activity tools', () => {
     expect(props.loadQueue).not.toHaveBeenCalled()
     await act(async () => button('execution-status')!.click())
     expect(document.body.textContent).toContain('符合条件的设备均离线')
+    await act(async () => button('execution-status')!.click())
+    vi.mocked(props.loadQueue).mockResolvedValueOnce([
+      { id: 42, execution_note: 'RUNNER_BUSY: waiting' },
+    ])
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
+    expect(document.body.textContent).not.toContain('符合条件的设备均离线')
   })
 
   it('approves the owning project and current version, coalesces clicks and displays retryable failure', async () => {

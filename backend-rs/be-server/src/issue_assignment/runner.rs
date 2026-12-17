@@ -115,10 +115,10 @@ async fn routing_error(
     let mut body = json!({"detail":{"error_code":"RUNNER_MODEL_REQUIRED","message":"Select a model for the project pool"}});
     body["detail"]["runner_selection_request"] = json!({
         "runtime":choice.runtime,
-        "execution_policy":{"mode":"project_pool"},
+        "execution_policy":{"mode":"user_select"},
         "model_policy":{"mode":"user_select"},
         "environments":environments,"cloud_models":models,
-        "cloud_only":true,"automatic":false
+        "cloud_only":false,"automatic":false
     });
     Ok(FastApiError::json_body(
         StatusCode::UNPROCESSABLE_ENTITY,

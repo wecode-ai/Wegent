@@ -338,31 +338,18 @@ pub(crate) async fn resolve(
     } else {
         selected.clone()
     };
+    // Device catalogs contain native models only. A pool cannot select a device account.
     if device_offer.is_none()
         && !model.is_object()
         && !automatic
-        && (policy["mode"] == "fixed" || deferred_pool)
+        && policy["mode"] == "fixed"
+        && let Some(models) = candidates[0].json.0["spec"]["runnerCatalog"]["models"].as_array()
     {
-        let mut defaults = candidates.iter().map(|device| {
-            device.json.0["spec"]["runnerCatalog"]["models"]
-                .as_array()
-                .and_then(|models| {
-                    let mut defaults = models.iter().filter(|model| {
-                        model["runtime"] == config["runtime"] && model["is_default"] == true
-                    });
-                    let first = defaults.next()?;
-                    // Different ACP instances can each publish a default.
-                    (config["runtime"] != "acp" || defaults.next().is_none()).then_some(first)
-                })
-        });
-        if let Some(Some(first)) = defaults.next()
-            && defaults.all(|v| {
-                v.is_some_and(|v| {
-                    same_model(v, first)
-                        && v["source"] == first["source"]
-                        && v["cloud_model"] == first["cloud_model"]
-                })
-            })
+        let mut defaults = models
+            .iter()
+            .filter(|model| model["runtime"] == config["runtime"] && model["is_default"] == true);
+        if let Some(first) = defaults.next()
+            && defaults.next().is_none()
         {
             model = identity(first);
         }
@@ -855,7 +842,7 @@ mod tests {
         .await
         .expect("the recorded routing inputs resolve");
         let deferred = json!({"runtime":"codex","execution_policy":{"mode":"user_select"},"model_policy":{"mode":"user_select"}});
-        let (route, ids) = resolve(
+        let error = resolve(
             &state,
             &deferred,
             "",
@@ -863,6 +850,25 @@ mod tests {
             &issue,
             2,
             &json!({}),
+            false,
+            None,
+            false,
+        )
+        .await
+        .err()
+        .expect("a device account requires a fixed environment");
+        assert_eq!(
+            error.downcast_ref::<PoolModelChoice>().unwrap().devices,
+            vec![273190]
+        );
+        let (route, ids) = resolve(
+            &state,
+            &deferred,
+            "",
+            "1",
+            &issue,
+            2,
+            &json!({"model":{"runtime":"codex","provider":"p","model_id":"m"}}),
             false,
             None,
             false,

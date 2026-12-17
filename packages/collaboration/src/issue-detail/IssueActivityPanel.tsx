@@ -73,7 +73,7 @@ export function IssueActivityPanel({
   commentActions?: import('./issueCommentActions').CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
   api: Pick<SharedWorkspaceApi, 'assignments' | 'comments' | 'activity'> &
-    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues'>>
+    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues' | 'executions'>>
   issue: CollaborationIssue
   project?: CollaborationProject
   onTaskUpdated?(issue: CollaborationIssue): void
@@ -93,6 +93,7 @@ export function IssueActivityPanel({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
 }) {
+  const queue = api.executions
   const memberNames = useMemo(
     () =>
       project?.project_store === 'local'
@@ -192,7 +193,11 @@ export function IssueActivityPanel({
           <div className="flex items-center gap-2">
             {api.issues ? (
               <BrowserIssueActivityTools
-                loadQueue={async () => executions}
+                loadQueue={
+                  queue && !issue.invited_only
+                    ? () => queue.list(issue.cloud_project_id, { issueId: issue.id, status: 'queued' })
+                    : undefined
+                }
                 key={issue.id}
                 api={{ ...api, issues: api.issues }}
                 issue={issue}

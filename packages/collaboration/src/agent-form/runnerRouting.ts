@@ -312,7 +312,10 @@ export function resolveRunnerSelection(input: {
     const defaults = candidates.map(environment =>
       environment.models.find(item => item.runtime === input.runtime && item.is_default)
     )
-    if (defaults.every(Boolean) && new Set(defaults.map(item => runnerModelKey(item!))).size === 1)
+    if (
+      defaults.every(item => item && (policy.mode === 'fixed' || item.source !== 'native')) &&
+      new Set(defaults.map(item => runnerModelKey(item!))).size === 1
+    )
       model = defaults[0]
   }
   if (!model) throw new Error('RUNNER_MODEL_REQUIRED: select a model before execution')
