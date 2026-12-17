@@ -169,7 +169,11 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       attachments: ReturnType<typeof captureAttachments>
     ) => {
       if (standalone) return
-      attachments.forEach(attachment => addExistingAttachmentForScope(scope, attachment))
+      // resetAttachments revokes blob preview URLs before async delivery; strip dead object URLs
+      // so restored image badges reload from local_path or remote attachment download.
+      persistAttachmentReferences(attachments).forEach(attachment =>
+        addExistingAttachmentForScope(scope, attachment)
+      )
     }
     const reportScopeError = (scopeKey: string, cause: unknown) => {
       const message =
@@ -335,9 +339,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           setQueuedMessages(messages => messages.filter(message => message.id !== baseMessage.id))
           if (!response.accepted) {
             restoreSubmittedInput(inputScopeKey, submittedInput)
-            currentAttachments.forEach(attachment =>
-              addExistingAttachmentForScope(inputScopeKey, attachment)
-            )
+            restoreAttachments(inputScopeKey, currentAttachments)
             setError(formatOperationError(response, i18n.t('workbench.goal_set_failed')))
             return false
           }
@@ -371,9 +373,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
         } else {
           restoreSubmittedInput(inputScopeKey, submittedInput)
-          currentAttachments.forEach(attachment =>
-            addExistingAttachmentForScope(inputScopeKey, attachment)
-          )
+          restoreAttachments(inputScopeKey, currentAttachments)
           setErrorForScope(inputScopeKey, sendError ?? i18n.t('workbench.project_chat_send_failed'))
         }
         return result.accepted

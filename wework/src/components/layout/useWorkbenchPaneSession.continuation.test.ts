@@ -1336,11 +1336,18 @@ describe('blank pane scope isolation', () => {
     emptySendOnError('请输入内容或添加附件后再发送')
     expect(mocks.setError).toHaveBeenCalledWith(blankScopeKey, '请输入内容或添加附件后再发送')
 
-    // Failed send restores attachments only to blankScopeKey and never overwrites a newer edit.
+    // Failed send restores attachments only to blankScopeKey, strips revoked blob preview URLs,
+    // and never overwrites a newer edit.
+    const blankImageAttachment = {
+      ...blankAttachment,
+      mime_type: 'image/png',
+      local_path: '/tmp/blank-image.png',
+      local_preview_url: 'blob:http://localhost/revoked-preview',
+    }
     projectChat.attachmentStateByScope = {
       [scopeKey]: { attachments: [attachment], uploadingFiles: new Map(), errors: new Map() },
       [blankScopeKey]: {
-        attachments: [blankAttachment],
+        attachments: [blankImageAttachment],
         uploadingFiles: new Map(),
         errors: new Map(),
       },
@@ -1364,7 +1371,10 @@ describe('blank pane scope isolation', () => {
     })
 
     expect(blankPane.result.current.getInput()).toBe('Newer draft while sending')
-    expect(addExistingAttachmentForScope).toHaveBeenCalledWith(blankScopeKey, blankAttachment)
+    expect(addExistingAttachmentForScope).toHaveBeenCalledWith(blankScopeKey, {
+      ...blankImageAttachment,
+      local_preview_url: '/tmp/blank-image.png',
+    })
     expect(addExistingAttachmentForScope).not.toHaveBeenCalledWith(scopeKey, expect.anything())
     expect(mocks.resetAttachments).toHaveBeenCalledWith(blankScopeKey)
     expect(mocks.resetAttachments).not.toHaveBeenCalledWith(scopeKey)
