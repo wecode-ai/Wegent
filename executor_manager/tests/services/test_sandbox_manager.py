@@ -1383,11 +1383,15 @@ class TestSandboxManager:
             index = {"session": 1, "identity": 2, "skills": 3}.get(storage_failure)
             return len(writes) != index
 
-        mocker.patch.object(
+        async def wait_for_ready(executor, container_name):
+            assert writes[-1] == (SandboxStatus.PENDING, container_name)
+            assert container_name == "cold-sandbox"
+            return "http://sandbox:8080"
+
+        wait_ready = mocker.patch.object(
             manager,
             "_wait_for_container_ready",
-            new_callable=AsyncMock,
-            return_value="http://sandbox:8080",
+            side_effect=wait_for_ready,
         )
 
         async def bind_before_running(base_url, sandbox_id):
@@ -1431,9 +1435,11 @@ class TestSandboxManager:
         assert writes[1] == (SandboxStatus.PENDING, "cold-sandbox")
         if storage_failure == "identity":
             assert error
+            wait_ready.assert_not_awaited()
             bind.assert_not_awaited()
             sync.assert_not_awaited()
             return
+        wait_ready.assert_awaited_once()
         assert sample_sandbox.status == SandboxStatus.RUNNING
         assert sample_sandbox.metadata["heartbeat_monitoring"] == "active"
         bind.assert_awaited_once_with("http://sandbox:8080", sample_sandbox.sandbox_id)
