@@ -2,63 +2,20 @@ import { TooltipContent, Tooltip as UiTooltip } from '@ui-sdk/react/tooltip'
 import {
   cloneElement,
   isValidElement,
-  useCallback,
-  useId,
-  useRef,
-  useState,
-  type FocusEvent,
-  type PointerEvent,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
   type Ref,
 } from 'react'
-import { useWindowEvent } from '../dom-events'
+import { createRoot, type Root } from 'react-dom/client'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
-import { useCollaborationPortalTheme } from '../theme'
 import { KeyboardShortcut } from './KeyboardShortcut'
 import { TooltipContext } from './tooltipContext'
 
 const SHOW_DELAY_MS = 700
 const WARM_HANDOFF_MS = 300
 const KEYBOARD_FOCUS_WINDOW_MS = 100
-
-let lastTooltipClosedAt = 0
-let activeDismiss: (() => void) | null = null
-let lastKeyboardNavigationAt = 0
-let modalityTracked = false
-
-function ensureKeyboardModalityTracking(): void {
-  if (modalityTracked || typeof window === 'undefined') return
-  modalityTracked = true
-  window.addEventListener(
-    'keydown',
-    event => {
-      if (
-        event.key === 'Tab' ||
-        event.key.startsWith('Arrow') ||
-        event.key === 'Home' ||
-        event.key === 'End'
-      ) {
-        lastKeyboardNavigationAt = Date.now()
-      } else if (
-        event.key !== 'Shift' &&
-        event.key !== 'Control' &&
-        event.key !== 'Alt' &&
-        event.key !== 'Meta'
-      ) {
-        lastKeyboardNavigationAt = 0
-      }
-    },
-    { capture: true }
-  )
-  window.addEventListener(
-    'pointerdown',
-    () => {
-      lastKeyboardNavigationAt = 0
-    },
-    { capture: true }
-  )
-}
+const POINTER_FOCUS_GUARD_MS = 100
 
 export interface TooltipProps {
   label: string
@@ -80,15 +37,46 @@ export interface TooltipProps {
 type TriggerProps = {
   ref?: Ref<HTMLElement>
   title?: string
+  children?: ReactNode
   'data-tooltip-trigger'?: string
   'data-tooltip-label'?: string
-  'aria-describedby'?: string
-  onPointerEnter?: (event: PointerEvent<HTMLElement>) => void
-  onPointerLeave?: (event: PointerEvent<HTMLElement>) => void
-  onPointerDown?: (event: PointerEvent<HTMLElement>) => void
-  onFocus?: (event: FocusEvent<HTMLElement>) => void
-  onBlur?: (event: FocusEvent<HTMLElement>) => void
+  'data-tooltip-side'?: string
+  'data-tooltip-align'?: string
+  'data-tooltip-shortcut'?: string
+  'data-tooltip-testid'?: string
+  'data-tooltip-class'?: string
+  'data-tooltip-mode'?: string
 }
+
+interface ActiveTooltipState {
+  id: string
+  anchor: HTMLElement
+  label: string
+  shortcut?: string
+  side: 'top' | 'bottom'
+  align: 'start' | 'center' | 'end'
+  testId?: string
+  className?: string
+  theme: {
+    className: string
+    'data-theme'?: string
+    style?: CSSProperties
+  }
+}
+
+let listenersInstalled = false
+let lastTooltipClosedAt = 0
+let lastKeyboardNavigationAt = 0
+let lastPointerDownAt = 0
+let nextTooltipSeq = 0
+let pendingTrigger: HTMLElement | null = null
+let pendingTimer: ReturnType<typeof setTimeout> | null = null
+let activeTrigger: HTMLElement | null = null
+let activeId: string | null = null
+let activePrevDescribedBy: string | null = null
+let portalHost: HTMLDivElement | null = null
+let portalRoot: Root | null = null
+let reconcileQueued = false
 
 function isHiddenOrDecorative(element: Element): boolean {
   return (
@@ -150,8 +138,185 @@ export function shouldOpenConditionalTooltip(
   return isElementOrDescendantClipped(trigger)
 }
 
-function setRefValue<T>(ref: Ref<T> | undefined, value: T | null): (() => void) | void {
-  if (!ref) return
+function readThemeFromElement(trigger: HTMLElement): ActiveTooltipState['theme'] {
+  const scope = trigger.closest<HTMLElement>('.collaboration-theme')
+  if (!scope) return { className: '' }
+  const style: Record<string, string> = {}
+  for (let index = 0; index < scope.style.length; index++) {
+    const property = scope.style[index]
+    if (property && property !== 'display') {
+      style[property] = scope.style.getPropertyValue(property)
+    }
+  }
+  return {
+    className: scope.className,
+    ...(scope.dataset.theme ? { 'data-theme': scope.dataset.theme } : {}),
+    style: style as CSSProperties,
+  }
+}
+
+function readStateFromTrigger(trigger: HTMLElement, id: string): ActiveTooltipState | null {
+  if (!trigger.isConnected || !trigger.hasAttribute('data-tooltip-trigger')) return null
+  const label = trigger.getAttribute('data-tooltip-label')?.trim() ?? ''
+  if (!label) return null
+  const sideAttr = trigger.getAttribute('data-tooltip-side')
+  const alignAttr = trigger.getAttribute('data-tooltip-align')
+  return {
+    id,
+    anchor: trigger,
+    label,
+    shortcut: trigger.getAttribute('data-tooltip-shortcut') || undefined,
+    side: sideAttr === 'bottom' ? 'bottom' : 'top',
+    align: alignAttr === 'start' || alignAttr === 'end' ? alignAttr : 'center',
+    testId: trigger.getAttribute('data-tooltip-testid') || undefined,
+    className: trigger.getAttribute('data-tooltip-class') || undefined,
+    theme: readThemeFromElement(trigger),
+  }
+}
+
+function ActiveTooltipOverlay({ state }: { state: ActiveTooltipState }) {
+  const portalContainer = typeof document !== 'undefined' ? document.body : undefined
+  return (
+    <UiTooltip open>
+      <TooltipContent
+        {...state.theme}
+        id={state.id}
+        anchor={state.anchor}
+        container={portalContainer}
+        data-testid={state.testId}
+        side={state.side}
+        align={state.align}
+        sideOffset={8}
+        collisionPadding={8}
+        className={cn(
+          state.theme.className,
+          'z-system-popover inline-flex max-w-xs items-center gap-2 rounded-lg border border-border bg-popover px-2 py-1 text-sm text-text-primary shadow-lg',
+          state.className
+        )}
+      >
+        <span className="[overflow-wrap:anywhere]">{state.label}</span>
+        {state.shortcut && <KeyboardShortcut value={state.shortcut} className="bg-muted" />}
+      </TooltipContent>
+    </UiTooltip>
+  )
+}
+
+function renderActiveOverlay(state: ActiveTooltipState | null): void {
+  if (typeof document === 'undefined') return
+  if (portalHost && !portalHost.isConnected) {
+    portalRoot?.unmount()
+    portalRoot = null
+    portalHost = null
+  }
+  if (!state) {
+    if (portalRoot) portalRoot.render(null)
+    return
+  }
+  if (!portalHost) {
+    portalHost = document.createElement('div')
+    portalHost.setAttribute('data-wegent-tooltip-host', '')
+    document.body.appendChild(portalHost)
+    portalRoot = createRoot(portalHost)
+  }
+  portalRoot?.render(<ActiveTooltipOverlay state={state} />)
+}
+
+function clearPendingTimer(): void {
+  if (pendingTimer !== null) {
+    clearTimeout(pendingTimer)
+    pendingTimer = null
+  }
+  pendingTrigger = null
+}
+
+function restoreDescribedBy(): void {
+  if (!activeTrigger) return
+  if (activePrevDescribedBy === null) {
+    activeTrigger.removeAttribute('aria-describedby')
+  } else {
+    activeTrigger.setAttribute('aria-describedby', activePrevDescribedBy)
+  }
+}
+
+function closeActiveTooltip(recordWarmTimestamp: boolean): void {
+  if (!activeTrigger) return
+  restoreDescribedBy()
+  activeTrigger = null
+  activeId = null
+  activePrevDescribedBy = null
+  if (recordWarmTimestamp) lastTooltipClosedAt = Date.now()
+  renderActiveOverlay(null)
+}
+
+function openTooltipFor(trigger: HTMLElement): void {
+  if (!trigger.isConnected || !trigger.hasAttribute('data-tooltip-trigger')) return
+  const label = trigger.getAttribute('data-tooltip-label')?.trim() ?? ''
+  if (!label) return
+  const mode = trigger.getAttribute('data-tooltip-mode')
+  if (
+    (mode === 'truncated' || mode === 'not-full') &&
+    !shouldOpenConditionalTooltip(trigger, mode === 'not-full' ? 'not-full' : true, label)
+  ) {
+    return
+  }
+  if (activeTrigger && activeTrigger !== trigger) closeActiveTooltip(true)
+  const id = activeTrigger === trigger && activeId ? activeId : `wegent-tooltip-${++nextTooltipSeq}`
+  const state = readStateFromTrigger(trigger, id)
+  if (!state) return
+  if (activeTrigger !== trigger) {
+    activeTrigger = trigger
+    activeId = id
+    activePrevDescribedBy = trigger.getAttribute('aria-describedby')
+    trigger.setAttribute(
+      'aria-describedby',
+      activePrevDescribedBy ? `${activePrevDescribedBy} ${id}` : id
+    )
+  }
+  renderActiveOverlay(state)
+}
+
+function scheduleOpenFor(trigger: HTMLElement): void {
+  clearPendingTimer()
+  const elapsed = Date.now() - lastTooltipClosedAt
+  if (elapsed >= 0 && elapsed <= WARM_HANDOFF_MS) {
+    openTooltipFor(trigger)
+    return
+  }
+  pendingTrigger = trigger
+  pendingTimer = setTimeout(() => {
+    const target = pendingTrigger
+    pendingTimer = null
+    pendingTrigger = null
+    if (target) openTooltipFor(target)
+  }, SHOW_DELAY_MS)
+}
+
+function reconcileActiveTooltip(): void {
+  reconcileQueued = false
+  if (!activeTrigger || !activeId) return
+  const next = readStateFromTrigger(activeTrigger, activeId)
+  if (!next) {
+    closeActiveTooltip(false)
+    return
+  }
+  renderActiveOverlay(next)
+}
+
+function queueActiveReconcile(): void {
+  if (!activeTrigger || reconcileQueued) return
+  reconcileQueued = true
+  queueMicrotask(reconcileActiveTooltip)
+}
+
+function detachIfActive(node: HTMLElement | null): (() => void) | undefined {
+  if (!node) return undefined
+  return () => {
+    if (activeTrigger === node) closeActiveTooltip(false)
+    if (pendingTrigger === node) clearPendingTimer()
+  }
+}
+
+function setRefValue<T>(ref: Ref<T>, value: T | null): (() => void) | void {
   if (typeof ref === 'function') {
     const cleanup = ref(value)
     return typeof cleanup === 'function' ? cleanup : undefined
@@ -159,67 +324,128 @@ function setRefValue<T>(ref: Ref<T> | undefined, value: T | null): (() => void) 
   ;(ref as { current: T | null }).current = value
 }
 
-function ActiveTooltipOverlay({
-  id,
-  anchor,
-  label,
-  shortcut,
-  side,
-  align,
-  testId,
-  className,
-  onDismiss,
-}: {
-  id: string
-  anchor: HTMLElement
-  label: string
-  shortcut?: string
-  side: 'top' | 'bottom'
-  align: 'start' | 'center' | 'end'
-  testId?: string
-  className?: string
-  onDismiss: () => void
-}) {
-  const theme = useCollaborationPortalTheme()
-  useWindowEvent('resize', onDismiss)
-  useWindowEvent('scroll', onDismiss, { capture: true })
-  useWindowEvent('pointerdown', onDismiss, { capture: true })
-  useWindowEvent(
+const composedRefCache = new WeakMap<object, Ref<HTMLElement>>()
+
+function composeDetachRef(childRef: Ref<HTMLElement>): Ref<HTMLElement> {
+  if (typeof childRef !== 'function' && typeof childRef !== 'object') return detachIfActive
+  const key = childRef as object
+  const cached = composedRefCache.get(key)
+  if (cached) return cached
+  const composed: Ref<HTMLElement> = (node: HTMLElement | null) => {
+    const childCleanup = setRefValue(childRef, node)
+    return () => {
+      if (childCleanup) childCleanup()
+      else setRefValue(childRef, null)
+      if (!node || !node.isConnected) {
+        if (activeTrigger === node) closeActiveTooltip(false)
+        if (pendingTrigger === node) clearPendingTimer()
+      } else if (activeTrigger === node) {
+        queueActiveReconcile()
+      }
+    }
+  }
+  composedRefCache.set(key, composed)
+  return composed
+}
+
+function closestTooltipTrigger(target: EventTarget | null): HTMLElement | null {
+  if (target instanceof HTMLElement) {
+    return target.closest<HTMLElement>('[data-tooltip-trigger]')
+  }
+  if (target instanceof Element) {
+    return target.closest<HTMLElement>('[data-tooltip-trigger]')
+  }
+  return null
+}
+
+function ensureDelegatedTooltipListeners(): void {
+  if (listenersInstalled || typeof document === 'undefined' || typeof window === 'undefined') return
+  listenersInstalled = true
+
+  document.addEventListener('pointerover', event => {
+    if (event.pointerType === 'touch') return
+    const trigger = closestTooltipTrigger(event.target)
+    if (trigger && (trigger === activeTrigger || trigger === pendingTrigger)) return
+    if (activeTrigger && activeTrigger !== trigger) closeActiveTooltip(true)
+    clearPendingTimer()
+    if (!trigger) return
+    scheduleOpenFor(trigger)
+  })
+
+  document.addEventListener('pointerout', event => {
+    const related = event.relatedTarget
+    if (pendingTrigger && !(related instanceof Node && pendingTrigger.contains(related))) {
+      clearPendingTimer()
+    }
+    if (activeTrigger && !(related instanceof Node && activeTrigger.contains(related))) {
+      closeActiveTooltip(true)
+    }
+  })
+
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      lastKeyboardNavigationAt = 0
+      lastPointerDownAt = Date.now()
+      clearPendingTimer()
+      closeActiveTooltip(false)
+    },
+    true
+  )
+
+  document.addEventListener('focusin', event => {
+    if (Date.now() - lastPointerDownAt < POINTER_FOCUS_GUARD_MS) return
+    const elapsed = Date.now() - lastKeyboardNavigationAt
+    if (lastKeyboardNavigationAt === 0 || elapsed < 0 || elapsed > KEYBOARD_FOCUS_WINDOW_MS) return
+    const trigger = closestTooltipTrigger(event.target)
+    if (!trigger || trigger !== event.target) return
+    clearPendingTimer()
+    openTooltipFor(trigger)
+  })
+
+  document.addEventListener('focusout', event => {
+    if (pendingTrigger && event.target === pendingTrigger) clearPendingTimer()
+    if (activeTrigger && event.target === activeTrigger) closeActiveTooltip(false)
+  })
+
+  window.addEventListener(
     'keydown',
     event => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      onDismiss()
+      if (event.key === 'Escape' && activeTrigger) {
+        const stillValid =
+          activeTrigger.isConnected && activeTrigger.hasAttribute('data-tooltip-trigger')
+        closeActiveTooltip(false)
+        if (stillValid) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (
+        event.key === 'Tab' ||
+        event.key.startsWith('Arrow') ||
+        event.key === 'Home' ||
+        event.key === 'End'
+      ) {
+        lastPointerDownAt = 0
+        lastKeyboardNavigationAt = Date.now()
+      } else if (
+        event.key !== 'Shift' &&
+        event.key !== 'Control' &&
+        event.key !== 'Alt' &&
+        event.key !== 'Meta'
+      ) {
+        lastKeyboardNavigationAt = 0
+      }
     },
-    { capture: true }
+    true
   )
 
-  const portalContainer = typeof document !== 'undefined' ? document.body : undefined
-
-  return (
-    <UiTooltip open>
-      <TooltipContent
-        {...theme}
-        id={id}
-        anchor={anchor}
-        container={portalContainer}
-        data-testid={testId}
-        side={side}
-        align={align}
-        sideOffset={8}
-        collisionPadding={8}
-        className={cn(
-          theme.className,
-          'z-system-popover inline-flex max-w-xs items-center gap-2 rounded-lg border border-border bg-popover px-2 py-1 text-sm text-text-primary shadow-lg',
-          className
-        )}
-      >
-        <span className="[overflow-wrap:anywhere]">{label}</span>
-        {shortcut && <KeyboardShortcut value={shortcut} className="bg-muted" />}
-      </TooltipContent>
-    </UiTooltip>
-  )
+  window.addEventListener('scroll', () => closeActiveTooltip(false), {
+    capture: true,
+    passive: true,
+  })
+  window.addEventListener('resize', () => closeActiveTooltip(false), { passive: true })
 }
 
 export function Tooltip({
@@ -233,168 +459,46 @@ export function Tooltip({
   onlyWhenTruncated = false,
   children,
 }: TooltipProps) {
-  const tooltipId = useId()
-  const triggerRef = useRef<HTMLElement | null>(null)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pointerDownRef = useRef(false)
-  const [open, setOpen] = useState(false)
   const effectiveDisabled = disabled || !label.trim()
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
-
-  const close = useCallback(
-    (recordWarmTimestamp = true) => {
-      clearTimer()
-      setOpen(current => {
-        if (current && recordWarmTimestamp) lastTooltipClosedAt = Date.now()
-        return false
-      })
-      if (activeDismiss === closeLatest.current) activeDismiss = null
-    },
-    [clearTimer]
-  )
-
-  if (effectiveDisabled && open) {
-    clearTimer()
-    setOpen(false)
-  }
-
-  const openIfAllowed = useCallback(() => {
-    if (effectiveDisabled) return
-    const trigger = triggerRef.current
-    if (trigger && !trigger.isConnected) return
-    if (onlyWhenTruncated && !shouldOpenConditionalTooltip(trigger, onlyWhenTruncated, label)) {
-      return
-    }
-    if (activeDismiss && activeDismiss !== close) activeDismiss()
-    activeDismiss = close
-    setOpen(true)
-  }, [close, effectiveDisabled, label, onlyWhenTruncated])
-
-  const scheduleOpen = useCallback(
-    (immediate: boolean) => {
-      if (effectiveDisabled) return
-      clearTimer()
-      if (activeDismiss && activeDismiss !== close) activeDismiss()
-      const elapsed = Date.now() - lastTooltipClosedAt
-      const warm = elapsed >= 0 && elapsed <= WARM_HANDOFF_MS
-      if (immediate || warm) {
-        openIfAllowed()
-        return
-      }
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null
-        openIfAllowed()
-      }, SHOW_DELAY_MS)
-    },
-    [clearTimer, close, effectiveDisabled, openIfAllowed]
-  )
-
   const baseElement: ReactElement<TriggerProps> = isValidElement<TriggerProps>(children) ? (
     children
   ) : (
     <span>{children}</span>
   )
   const childProps = baseElement.props
-  const childRef = childProps.ref
-  const closeLatest = useRef(close)
-  closeLatest.current = close
 
-  const attachTrigger = useCallback(
-    (node: HTMLElement | null) => {
-      if (node) ensureKeyboardModalityTracking()
-      triggerRef.current = node
-      const childCleanup = setRefValue(childRef, node)
-      return () => {
-        if (childCleanup) childCleanup()
-        else setRefValue(childRef, null)
-        if (!node || !node.isConnected) {
-          clearTimer()
-          if (activeDismiss === closeLatest.current) activeDismiss = null
-          triggerRef.current = null
-        }
-      }
-    },
-    [childRef, clearTimer]
-  )
+  if (activeTrigger) queueActiveReconcile()
 
-  const existingDescribedBy = childProps['aria-describedby']
-  const describedBy =
-    !effectiveDisabled && open
-      ? existingDescribedBy
-        ? `${existingDescribedBy} ${tooltipId}`
-        : tooltipId
-      : existingDescribedBy
-
-  const mergedProps: TriggerProps = effectiveDisabled
-    ? {
-        ...('title' in childProps && childProps.title !== undefined ? { title: undefined } : {}),
-      }
-    : {
-        ref: attachTrigger,
+  const triggerElement = effectiveDisabled
+    ? 'title' in childProps && childProps.title !== undefined
+      ? cloneElement(baseElement, { title: undefined })
+      : baseElement
+    : (ensureDelegatedTooltipListeners(),
+      cloneElement(baseElement, {
+        ref: childProps.ref ? composeDetachRef(childProps.ref) : detachIfActive,
         title: undefined,
         'data-tooltip-trigger': '',
         'data-tooltip-label': label,
-        'aria-describedby': describedBy,
-        onPointerEnter: event => {
-          childProps.onPointerEnter?.(event)
-          if (event.pointerType === 'touch') return
-          scheduleOpen(false)
-        },
-        onPointerLeave: event => {
-          childProps.onPointerLeave?.(event)
-          close(true)
-        },
-        onPointerDown: event => {
-          childProps.onPointerDown?.(event)
-          pointerDownRef.current = true
-          close(false)
-        },
-        onFocus: event => {
-          childProps.onFocus?.(event)
-          if (pointerDownRef.current) {
-            pointerDownRef.current = false
-            return
-          }
-          const elapsed = Date.now() - lastKeyboardNavigationAt
-          if (lastKeyboardNavigationAt === 0 || elapsed < 0 || elapsed > KEYBOARD_FOCUS_WINDOW_MS) {
-            return
-          }
-          scheduleOpen(true)
-        },
-        onBlur: event => {
-          childProps.onBlur?.(event)
-          pointerDownRef.current = false
-          close(false)
-        },
-      }
+        ...(side !== 'top' ? { 'data-tooltip-side': side } : {}),
+        ...(align !== 'center' ? { 'data-tooltip-align': align } : {}),
+        ...(shortcut ? { 'data-tooltip-shortcut': shortcut } : {}),
+        ...(testId ? { 'data-tooltip-testid': testId } : {}),
+        ...(className ? { 'data-tooltip-class': className } : {}),
+        ...(onlyWhenTruncated
+          ? { 'data-tooltip-mode': onlyWhenTruncated === 'not-full' ? 'not-full' : 'truncated' }
+          : {}),
+      }))
 
-  const triggerElement =
-    effectiveDisabled && !('title' in childProps && childProps.title !== undefined)
-      ? baseElement
-      : cloneElement(baseElement, mergedProps)
+  const isLeafIntrinsic =
+    typeof baseElement.type === 'string' &&
+    (childProps.children === null ||
+      childProps.children === undefined ||
+      typeof childProps.children === 'string' ||
+      typeof childProps.children === 'number')
 
-  return (
-    <TooltipContext.Provider value={true}>
-      {triggerElement}
-      {!effectiveDisabled && open && triggerRef.current ? (
-        <ActiveTooltipOverlay
-          id={tooltipId}
-          anchor={triggerRef.current}
-          label={label}
-          shortcut={shortcut}
-          side={side}
-          align={align}
-          testId={testId}
-          className={className}
-          onDismiss={close}
-        />
-      ) : null}
-    </TooltipContext.Provider>
+  return isLeafIntrinsic ? (
+    triggerElement
+  ) : (
+    <TooltipContext.Provider value={true}>{triggerElement}</TooltipContext.Provider>
   )
 }
