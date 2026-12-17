@@ -73,6 +73,7 @@ test('tab index supports short and multi-character queries without full scans', 
   }
   const many: Record<string, TabState> = {}
   const sharedPrefix = 'https://docs.example.test/org/team/workspace/section/'
+  const longQuery = 'q'.repeat(140) + 'long-query-target' + 'r'.repeat(140)
   for (let i = 0; i < 200; i++) {
     const id = `browser-${i}`
     many[id] = {
@@ -83,7 +84,9 @@ test('tab index supports short and multi-character queries without full scans', 
           ? `${sharedPrefix}${'segment/'.repeat(75)}middle-unique${'segment/'.repeat(35)}billing-unique?ticket=z987`
           : i === 174
             ? `${sharedPrefix}long-title-page?ticket=keep`
-            : `${sharedPrefix}tab-${i}/overview`,
+            : i === 175
+              ? `https://long-query.test/${longQuery}`
+              : `${sharedPrefix}tab-${i}/overview`,
       title:
         i === 174
           ? `${'title-prefix-'.repeat(45)}middle-title-token${' title-tail'.repeat(30)}`
@@ -175,6 +178,7 @@ test('tab index supports short and multi-character queries without full scans', 
   expect(switchIndex.lastSearchVisitedNodes).toBeLessThan(40)
   expect(switchIndex.search('browser-0', 'middle-unique')[0].id).toBe('browser-173')
   expect(switchIndex.search('browser-0', 'middle-title-token')[0].id).toBe('browser-174')
+  expect(switchIndex.search('browser-0', longQuery)[0].id).toBe('browser-175')
   expect(switchIndex.updateCount).toBe(200)
   expect(switchIndex.fullSyncCount).toBe(1)
 
@@ -190,12 +194,12 @@ test('tab index supports short and multi-character queries without full scans', 
   expect(switchIndex.search('browser-0', 'billing-unique')).toEqual([])
   expect(switchIndex.fullSyncCount).toBe(1)
 
-  // A 2,000-char repeated URL remains searchable in the middle without scanning unrelated tabs.
+  // A 2,000-char repeated URL stays strictly bounded in per-tab suffix count.
   const adversarial = {
     'browser-active': {
       nativeLabel: 'browser-active',
       documentId: 'browser-active@doc1',
-      url: 'https://active.test/alpha',
+      url: `https://repeat.test/${'a'.repeat(2000)}`,
       title: 'Repeat Active',
       isLoading: false,
       faviconUrl: '',
@@ -203,7 +207,7 @@ test('tab index supports short and multi-character queries without full scans', 
     'browser-other': {
       nativeLabel: 'browser-other',
       documentId: 'browser-other@doc1',
-      url: `https://repeat.test/${'a'.repeat(900)}unique-middle${'b'.repeat(900)}`,
+      url: 'https://other.test/alpha',
       title: 'Alpha Other',
       isLoading: false,
       faviconUrl: '',
@@ -214,8 +218,6 @@ test('tab index supports short and multi-character queries without full scans', 
     4
   )
   boundedIndex.sync(adversarial as never)
-  expect(boundedIndex.search('browser-active', 'unique-middle').map(r => r.id)).toEqual([
-    'browser-other',
-  ])
-  expect(boundedIndex.lastSearchVisitedNodes).toBeLessThan(80)
+  expect(boundedIndex.search('browser-active', 'a').map(r => r.id)).toEqual(['browser-other'])
+  expect(boundedIndex.lastSearchVisitedNodes).toBeLessThan(600)
 })

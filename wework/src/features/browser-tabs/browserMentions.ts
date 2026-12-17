@@ -6,6 +6,9 @@ import type {
 
 const FIELD_SEP = '\u0000'
 const BROWSER_MENTION_LIMIT = 50
+const INDEXED_WINDOW_CHARS = 512
+const INDEXED_WINDOW_STRIDE = 256
+const MAX_INDEXED_TERM_CHARS = 16_384
 
 type BrowserStatesMap = RightWorkspacePanelProps['browserStates']
 type BrowserTabKey = keyof BrowserStatesMap
@@ -71,7 +74,8 @@ function sanitizeSegment(value: string): string {
 }
 
 function normalizeIndexedTerm(value: string): string {
-  return sanitizeSegment(value)
+  const clean = sanitizeSegment(value)
+  return clean.length <= MAX_INDEXED_TERM_CHARS ? clean : clean.slice(0, MAX_INDEXED_TERM_CHARS)
 }
 
 function suffixOffsets(text: string): number[] {
@@ -229,7 +233,32 @@ interface IndexedEntry<T> {
   signature: string
   item: T
   search: string
-  offsets: number[]
+  windows: Array<{ text: string; offsets: number[] }>
+}
+
+function indexedWindows(text: string): Array<{ text: string; offsets: number[] }> {
+  if (!text) return []
+  const unique = new Set<string>()
+  const windows: string[] = []
+  const addWindow = (start: number) => {
+    const value = text.slice(start, start + INDEXED_WINDOW_CHARS)
+    if (unique.has(value)) return
+    unique.add(value)
+    windows.push(value)
+  }
+  if (text.length <= INDEXED_WINDOW_CHARS) {
+    addWindow(0)
+  } else {
+    for (
+      let start = 0;
+      start + INDEXED_WINDOW_CHARS <= text.length;
+      start += INDEXED_WINDOW_STRIDE
+    ) {
+      addWindow(start)
+    }
+    addWindow(text.length - INDEXED_WINDOW_CHARS)
+  }
+  return windows.map(value => ({ text: value, offsets: suffixOffsets(value) }))
 }
 
 /** Incrementally maintained AVL suffix index supporting O(log N + k) substring search for any query length. */
@@ -254,14 +283,16 @@ export class IncrementalTabIndex<K extends string, T> {
   upsert(key: K, signature: string, build: () => { item: T; terms: string[] }): boolean {
     const existing = this.records.get(key)
     if (existing && existing.signature === signature) return false
-    if (existing) this.detachSuffixes(key, existing.search, existing.offsets)
+    if (existing) this.detachSuffixes(key, existing.windows)
     const { item, terms } = build()
     const search = terms.map(normalizeIndexedTerm).join(FIELD_SEP).toLocaleLowerCase()
-    const offsets = suffixOffsets(search)
-    for (const offset of offsets) {
-      this.root = insertSuffixNode(this.root, key, search, offset)
+    const windows = indexedWindows(search)
+    for (const window of windows) {
+      for (const offset of window.offsets) {
+        this.root = insertSuffixNode(this.root, key, window.text, offset)
+      }
     }
-    this.records.set(key, { signature, item, search, offsets })
+    this.records.set(key, { signature, item, search, windows })
     this.updates++
     return true
   }
@@ -269,7 +300,7 @@ export class IncrementalTabIndex<K extends string, T> {
   remove(key: K): boolean {
     const existing = this.records.get(key)
     if (!existing) return false
-    this.detachSuffixes(key, existing.search, existing.offsets)
+    this.detachSuffixes(key, existing.windows)
     this.records.delete(key)
     this.updates++
     return true
@@ -279,24 +310,15 @@ export class IncrementalTabIndex<K extends string, T> {
     return this.records.get(key)?.item
   }
 
-  private detachSuffixes(key: K, search: string, offsets: number[]): void {
-    for (const offset of offsets) {
-      this.root = deleteSuffixNode(this.root, key, search, offset)
+  private detachSuffixes(key: K, windows: Array<{ text: string; offsets: number[] }>): void {
+    for (const window of windows) {
+      for (const offset of window.offsets) {
+        this.root = deleteSuffixNode(this.root, key, window.text, offset)
+      }
     }
   }
 
-  search(query: string, limit = Infinity, accept?: (key: K) => boolean): T[] {
-    const needle = query.trim().toLocaleLowerCase()
-    const hits: T[] = []
-    this.lastVisitedNodes = 0
-    if (!needle) {
-      for (const [key, entry] of this.records) {
-        if (accept && !accept(key)) continue
-        hits.push(entry.item)
-        if (hits.length >= limit) break
-      }
-      return hits
-    }
+  private visitMatches(needle: string, visit: (node: SuffixNode<K>) => boolean): void {
     const stack: SuffixNode<K>[] = []
     let cursor = this.root
     while (cursor) {
@@ -308,22 +330,54 @@ export class IncrementalTabIndex<K extends string, T> {
         cursor = cursor.right
       }
     }
-    const seen = new Set<K>()
-    while (stack.length > 0 && hits.length < limit) {
+    while (stack.length > 0) {
       const node = stack.pop()!
       this.lastVisitedNodes++
       if (!suffixStartsWith(node.text, node.offset, needle)) break
-      if (!seen.has(node.key) && (!accept || accept(node.key))) {
-        seen.add(node.key)
-        const entry = this.records.get(node.key)
-        if (entry) hits.push(entry.item)
-      }
+      if (visit(node)) break
       let next = node.right
       while (next) {
         stack.push(next)
         next = next.left
       }
     }
+  }
+
+  search(query: string, limit = Infinity, accept?: (key: K) => boolean): T[] {
+    const needle = query.trim().toLocaleLowerCase()
+    const hits: T[] = []
+    this.lastVisitedNodes = 0
+    if (limit <= 0 || query.includes(FIELD_SEP)) return hits
+    if (!needle) {
+      for (const [key, entry] of this.records) {
+        if (accept && !accept(key)) continue
+        hits.push(entry.item)
+        if (hits.length >= limit) break
+      }
+      return hits
+    }
+    const seen = new Set<K>()
+    if (needle.length > INDEXED_WINDOW_STRIDE) {
+      const prefix = needle.slice(0, INDEXED_WINDOW_STRIDE)
+      this.visitMatches(prefix, node => {
+        if (seen.has(node.key)) return false
+        seen.add(node.key)
+        if (accept && !accept(node.key)) return false
+        const entry = this.records.get(node.key)
+        if (!entry || !entry.search.includes(needle)) return false
+        hits.push(entry.item)
+        return hits.length >= limit
+      })
+      return hits
+    }
+    this.visitMatches(needle, node => {
+      if (seen.has(node.key)) return false
+      seen.add(node.key)
+      if (accept && !accept(node.key)) return false
+      const entry = this.records.get(node.key)
+      if (entry) hits.push(entry.item)
+      return hits.length >= limit
+    })
     return hits
   }
 }
