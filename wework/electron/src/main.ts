@@ -138,7 +138,9 @@ import {
   presentWindow,
   presentWorkbenchWindow,
   registerApplicationActivation,
+  setWindowActivationDiagnostics,
 } from './host/window-presentation.js'
+import { createWindowActivationDiagnostics } from './host/window-activation-diagnostics.js'
 import { handlePopoutWindowInput } from './host/popout-window-shortcuts.js'
 import { createProcessExplorerFixture } from './host/process-explorer-fixture.js'
 import { createWeworkProcessExplorerService } from './host/process-explorer-service.js'
@@ -471,6 +473,20 @@ const applicationShutdown = new ApplicationShutdownCoordinator({
 const isShuttingDown = (): boolean => applicationShutdown.isShuttingDown
 let dockVisible = true
 let e2eForegroundActivationAllowed = false
+
+const windowActivationDiagnostics = createWindowActivationDiagnostics({
+  isDockVisible: () => dockVisible,
+})
+setWindowActivationDiagnostics(windowActivationDiagnostics)
+
+/** Enable/disable the window-activation diagnostics from the persisted preference. */
+function applyWindowActivationDiagnosticsPreference(preferences: Record<string, unknown>): void {
+  if (preferences.windowActivationDiagnosticsEnabled === true) {
+    windowActivationDiagnostics.enable()
+  } else {
+    windowActivationDiagnostics.disable()
+  }
+}
 let preferences: PreferencesStore | null = null
 let modelDiagnosticsServer: ModelDiagnosticsServer | null = null
 let desktopPreferences: DesktopPreferencesController | null = null
@@ -571,6 +587,7 @@ function openSchemeInMainWindow(url: string): void {
 app.on('open-url', (event, url) => {
   event.preventDefault()
   queueScheme(url)
+  windowActivationDiagnostics.recordPresentRequest('open-url', 'main')
   if (mainWindow?.isMinimized()) mainWindow.restore()
   mainWindow?.show()
   mainWindow?.focus()
@@ -826,7 +843,7 @@ function focusStartupSplashIfActive(): boolean {
   if (!startupSplashBlocksMainWindowActivation(snapshot ?? null)) return false
 
   const target = startupSplashWindow
-  return target ? presentWindow(target) : false
+  return target ? presentWindow(target, { source: 'startup-splash', windowLabel: 'splash' }) : false
 }
 
 app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
@@ -849,6 +866,7 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
   if (focusStartupRecoveryIfActive()) return
   if (focusStartupSplashIfActive()) return
   if (!mainWindow) return
+  windowActivationDiagnostics.recordPresentRequest('second-instance', 'main')
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
@@ -1310,7 +1328,7 @@ async function openWorkspaceWindow(input: {
   }
   const existing = workspaceWindows.get(input.label)
   if (existing && !existing.isDestroyed()) {
-    presentWindow(existing)
+    presentWindow(existing, { source: 'workspace-window', windowLabel: input.label })
     return
   }
   const dshUrl = desktopRuntime.coreDshUrl()
@@ -1349,7 +1367,7 @@ async function openWorkspaceWindow(input: {
     await workspaceWindow.loadURL(target.toString(), {
       extraHeaders: `X-Wework-Window-Label: ${input.label}`,
     })
-    presentWindow(workspaceWindow)
+    presentWindow(workspaceWindow, { source: 'workspace-window', windowLabel: input.label })
   } catch (error) {
     workspaceWindows.delete(input.label)
     workspaceWindow.destroy()
@@ -1629,7 +1647,7 @@ async function showPopoutWindow(): Promise<void> {
     Math.round(display.workArea.x + (display.workArea.width - bounds.width) / 2),
     Math.round(display.workArea.y + (display.workArea.height - bounds.height) / 2)
   )
-  presentWindow(target)
+  presentWindow(target, { source: 'popout-window', windowLabel: 'popout-window' })
 }
 
 async function togglePopoutWindow(): Promise<void> {
@@ -1668,6 +1686,9 @@ async function updateDesktopPreferences(
   const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision)
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
+  }
+  if (Object.hasOwn(patch, 'windowActivationDiagnosticsEnabled')) {
+    applyWindowActivationDiagnosticsPreference(updated)
   }
   if (
     Object.hasOwn(patch, 'browserDownloadDirectory') ||
@@ -2048,7 +2069,9 @@ async function reactivateWorkbenchWindow(preferredWindow: BrowserWindow | null):
   } else {
     await setDockVisible(true)
   }
-  const presented = presentWorkbenchWindow(preferredWindow, mainWindow)
+  const presented = presentWorkbenchWindow(preferredWindow, mainWindow, {
+    source: 'workbench-reactivate',
+  })
   if (presented && presented === mainWindow) await loadPrimaryDshView()
 }
 
@@ -3071,6 +3094,10 @@ async function configureDesktopRuntime(): Promise<void> {
   startStartupMaintenance('performance recording', () =>
     desktopPreferences?.restorePerformanceRecording()
   )
+  startStartupMaintenance('window activation diagnostics', async () => {
+    const snapshot = await preferences?.read()
+    if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
+  })
   desktopRuntime = new DesktopRuntime({
     applicationId,
     managedMcpNode:
@@ -3288,7 +3315,7 @@ async function configureDesktopRuntime(): Promise<void> {
                 : windowLabel === 'popout-window'
                   ? popoutWindow
                   : (workspaceWindows.get(windowLabel) ?? null)
-            if (target) presentWindow(target)
+            if (target) presentWindow(target, { source: 'desktop-control', windowLabel })
           },
           hideMainWindow: hideMainWindowToBackground,
           openProcessExplorer: () => openProcessExplorerWindow(),
@@ -4301,6 +4328,7 @@ app.on('browser-window-focus', (_event, window) => {
 registerApplicationActivation(app, {
   keepInBackground: () => keepE2EWindowInBackground && !e2eForegroundActivationAllowed,
   openWorkbenchWindow: () => reactivateWorkbenchWindow(lastFocusedWorkbenchWindow),
+  diagnostics: windowActivationDiagnostics,
   reportError: error => {
     console.error('[window] failed to reactivate workbench window', error)
   },

@@ -1,5 +1,6 @@
 import { resolveRuntimeProviderExtension } from '@/providers'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import {
   isRuntimeChatStreamDebugEnabled,
   setRuntimeChatStreamDebugEnabled,
@@ -28,6 +29,8 @@ const DEBUG_PANEL_OCCLUSION_ID = 'debug-panel'
 
 let codexStreamDebugEnabled: boolean | null = null
 let codexStreamDebugLoad: Promise<void> | null = null
+let windowActivationDiagnosticsEnabled: boolean | null = null
+let windowActivationDiagnosticsLoad: Promise<void> | null = null
 const roots = new Map<string, { root: Root; container: HTMLDivElement }>()
 function mount(id: string, element: ReactNode) {
   const container = document.createElement('div')
@@ -65,7 +68,7 @@ export function openDeveloperCommandMenu() {
     MENU_ID,
     <DeveloperCommands
       getCommands={getDeveloperCommands}
-      refreshStatus={refreshCodexStreamDebugStatus}
+      refreshStatus={refreshDeveloperCommandStatus}
       close={closeDeveloperCommandMenu}
     />
   )
@@ -122,6 +125,20 @@ function getDeveloperCommands(): DeveloperCommand[] {
       run: toggleCodexStreamDebug,
     },
     {
+      id: 'toggle-window-activation-logs',
+      label:
+        windowActivationDiagnosticsEnabled === null
+          ? 'Toggle Window Activation Logs'
+          : windowActivationDiagnosticsEnabled
+            ? 'Disable Window Activation Logs'
+            : 'Enable Window Activation Logs',
+      description:
+        windowActivationDiagnosticsEnabled === null
+          ? 'Read and toggle main-process window activation attribution logs ([window-activation] in wework-main.log).'
+          : `Main-process window activation attribution logs are currently ${windowActivationDiagnosticsEnabled ? 'enabled' : 'disabled'}.`,
+      run: toggleWindowActivationLogs,
+    },
+    {
       id: 'print-performance-snapshot',
       label: 'Print Performance Snapshot',
       description: 'Print window.__WEWORK_PERF__.snapshot() to the console.',
@@ -165,6 +182,11 @@ function getDeveloperCommands(): DeveloperCommand[] {
   ]
 }
 
+async function refreshDeveloperCommandStatus(onLoaded?: () => void) {
+  await Promise.all([refreshCodexStreamDebugStatus(), refreshWindowActivationLogsStatus()])
+  onLoaded?.()
+}
+
 async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
   if (!isElectronRuntime()) return
   if (!codexStreamDebugLoad) {
@@ -183,6 +205,46 @@ async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
 
   await codexStreamDebugLoad
   onLoaded?.()
+}
+
+async function refreshWindowActivationLogsStatus(onLoaded?: () => void) {
+  if (!isElectronRuntime()) return
+  if (!windowActivationDiagnosticsLoad) {
+    windowActivationDiagnosticsLoad = getAppPreferences()
+      .then(preferences => {
+        windowActivationDiagnosticsEnabled = preferences.windowActivationDiagnosticsEnabled
+      })
+      .catch(error => {
+        console.warn('[Wework dev] Failed to read window activation log state', error)
+      })
+      .finally(() => {
+        windowActivationDiagnosticsLoad = null
+      })
+  }
+
+  await windowActivationDiagnosticsLoad
+  onLoaded?.()
+}
+
+async function toggleWindowActivationLogs() {
+  if (!isElectronRuntime()) {
+    console.warn('[Wework dev] Window activation logs are only available in the Electron app.')
+    return
+  }
+
+  if (windowActivationDiagnosticsEnabled === null) {
+    await refreshWindowActivationLogsStatus()
+  }
+  const previous = windowActivationDiagnosticsEnabled ?? false
+  const enabled = !previous
+  windowActivationDiagnosticsEnabled = enabled
+  try {
+    await updateAppPreferences({ windowActivationDiagnosticsEnabled: enabled })
+    console.info(`[Wework dev] Window activation logs ${enabled ? 'enabled' : 'disabled'}.`)
+  } catch (error) {
+    windowActivationDiagnosticsEnabled = previous
+    console.error('[Wework dev] Failed to toggle window activation logs', error)
+  }
 }
 
 async function toggleCodexStreamDebug() {

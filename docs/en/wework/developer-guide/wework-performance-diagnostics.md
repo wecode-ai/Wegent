@@ -249,6 +249,23 @@ WEGENT_CODEX_STREAM_DEBUG=1          # enable raw Codex delta / classification d
 WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # enable runtime work cache/emit mapping details
 ```
 
+## Window Activation Logs
+
+Window Activation Logs is an opt-in Electron **main-process** diagnostics switch for attributing which code path presented or activated a window. It is a general attribution facility (not a one-off trace for a single bug): internal presentation requests are recorded with a bounded correlation id before the window is shown/focused, observed app activation/focus events are recorded alongside, and an activation with no pending request is itself recorded as evidence of an external or system trigger. The primary use case is the intermittent macOS foreground switch in [#5013](https://github.com/wecode-ai/Wegent/issues/5013).
+
+The switch is **off by default** and persisted per installation. When disabled, the facility attaches no event listeners, registers no correlation state, and writes no records (zero cost).
+
+To toggle it, open the **Developer Commands** menu (the hidden shortcut from [Enabling Diagnostics](#enabling-diagnostics)) and select **Enable Window Activation Logs** / **Disable Window Activation Logs**. The setting persists across restarts.
+
+When enabled, the facility writes bounded, redacted, one-line records to the existing `wework-main.log` with a stable `[window-activation]` prefix, for example:
+
+```text
+[window-activation] event="present-request" requestId=1 source="workbench-reactivate" windowLabel="main" appActive=false dockVisible=true
+[window-activation] event="app-did-become-active" correlated=true requestId=1 source="workbench-reactivate" windowLabel="main" appActive=true dockVisible=true
+```
+
+Recorded fields are fixed: `event`, `requestId`, `source`, `windowLabel`, `appActive`, `dockVisible`, and target `visible`/`focused`/`minimized`. `correlated=false` on `app-did-become-active` marks an activation with no matching internal request. The facility never logs URLs, scheme arguments, command arguments, paths, credentials, or user content, and a logging failure never blocks the presentation being described.
+
 ## Streaming Message Rendering
 
 The desktop conversation cache keeps the full executor text as deltas arrive and coalesces high-frequency presentation notifications. Shared Markdown batches appended text before passing it to Streamdown. Terminal and interactive updates publish immediately. The inline visualization callback changes only when its renderer or file-change summary changes, so text deltas do not cause extra Markdown renders.
