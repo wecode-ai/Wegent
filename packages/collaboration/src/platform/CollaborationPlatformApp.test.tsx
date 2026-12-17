@@ -1543,7 +1543,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(button).not.toBeNull()
     expect(button.textContent).toBe('')
     expect(button.getAttribute('aria-label')).toBe('设置')
-    expect(button.getAttribute('title')).toBe('设置')
+    expect(button.getAttribute('data-tooltip-label')).toBe('设置')
     expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
     await click(button)
     expect(manageResource).toHaveBeenCalledOnce()
@@ -1567,7 +1567,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     )
     expect(status?.textContent).toBe('可选择')
     expect(status?.getAttribute('data-tone')).toBe('unchecked')
-    expect(status?.getAttribute('title')).toBe('执行时会检查智能体配置及当前权限。')
+    expect(status?.getAttribute('data-tooltip-label')).toBe('执行时会检查智能体配置及当前权限。')
     await click(byTestId(`collaboration-agent-profile-manage-${agent.id}`))
     expect(manageResource).toHaveBeenCalledOnce()
   })
@@ -1664,7 +1664,11 @@ describe('CollaborationPlatformApp real component flow', () => {
   })
   it('creates cloud agents from the local domain independently of workspace navigation', async () => {
     const local = { ...agent, location: 'local' as const }
-    const cloud = { ...availableAgent, owner_type: 'user' as const, owner_id: '7' }
+    const cloud = {
+      ...availableAgent,
+      owner_type: 'user' as const,
+      owner_id: '7',
+    }
     const { api } = createApi({
       initialResources: { agents: [local], execution_environments: [] },
     })
@@ -1685,7 +1689,11 @@ describe('CollaborationPlatformApp real component flow', () => {
       render(
         <PlatformHarness
           api={api}
-          start={{ ...initialLocation, rootView: 'agents', collaborationDomain: 'local' }}
+          start={{
+            ...initialLocation,
+            rootView: 'agents',
+            collaborationDomain: 'local',
+          }}
           cloudAccess={{ authenticated, requestLogin }}
           currentUser={{ id: 7, name: 'Alice' }}
           projectAgentConfiguration={{
@@ -2037,7 +2045,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialProjects: [sharedProject],
         initialWorkspaces: role === 'Owner' ? [workspace] : [],
       })
-      const start = { ...initialLocation, workspaceId: workspace.id, projectId: project.id }
+      const start = {
+        ...initialLocation,
+        workspaceId: workspace.id,
+        projectId: project.id,
+      }
       const renderProject = ({ workspace: context }: CollaborationProjectRendererContext) => (
         <output data-testid="project-workspace-role">
           {context && 'access_role' in context ? context.access_role : 'project-only'}
@@ -3815,18 +3827,20 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('shows the project leader once and preserves its coordinated dispatch target', async () => {
     const { api } = createApi()
-    api.projects.listCollaborationGroups = vi.fn(
-      async () => [
-        {
-          ...collaborationGroup,
-          id: 'squad-1',
-          owner_type: 'project' as const,
-          owner_id: project.id,
-          name: '交付小队',
-          leader: { kind: 'agent' as const, id: agent.id, responsibility: 'Review' },
+    api.projects.listCollaborationGroups = vi.fn(async () => [
+      {
+        ...collaborationGroup,
+        id: 'squad-1',
+        owner_type: 'project' as const,
+        owner_id: project.id,
+        name: '交付小队',
+        leader: {
+          kind: 'agent' as const,
+          id: agent.id,
+          responsibility: 'Review',
         },
-      ]
-    )
+      },
+    ])
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-issue-owner'))
     expect(
@@ -4544,7 +4558,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(header?.textContent).not.toContain('Leader')
     expect(leader?.textContent).toBe('智能体')
     expect(leader?.textContent).not.toContain(unresolvedAgentId)
-    expect(leader?.querySelector('span')?.getAttribute('title')).toBe('智能体')
+    expect(leader?.querySelector('span')?.getAttribute('data-tooltip-label')).toBe('智能体')
 
     await act(async () => failDirectory())
     expect(byTestId('collaboration-teams-settings-group-unresolved-agent')).toBeTruthy()
@@ -4734,7 +4748,9 @@ describe('CollaborationPlatformApp real component flow', () => {
       team_id: undefined,
       name: input.name,
     }))
-    api.agents.list = vi.fn(async () => Promise.all(vi.mocked(api.agents.create).mock.results.map(result => result.value)))
+    api.agents.list = vi.fn(async () =>
+      Promise.all(vi.mocked(api.agents.create).mock.results.map(result => result.value))
+    )
     const templateStore = new CollaborationTemplateStore({
       scope: 'local-template',
       ownerId: 7,
@@ -5835,7 +5851,10 @@ describe('CollaborationPlatformApp real component flow', () => {
       const intersect = intersections.get(panel)
       expect(intersect).toBeDefined()
       expect(onInvitedIssueViewed).not.toHaveBeenCalled()
-      const entry = { isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry
+      const entry = {
+        isIntersecting: true,
+        intersectionRatio: 1,
+      } as IntersectionObserverEntry
       intersect!([entry], {} as IntersectionObserver)
       intersect!([entry], {} as IntersectionObserver)
       expect(onInvitedIssueViewed).toHaveBeenCalledExactlyOnceWith()
@@ -6337,7 +6356,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-tab-table'))
     expect(byTestId('collaboration-issue-table')).toBeTruthy()
     await click(
-      byTestId(`collaboration-issue-table-row-${issue.id}`).querySelector('button[title]')!
+      byTestId(`collaboration-issue-table-row-${issue.id}`).querySelector(
+        'button[data-tooltip-label]'
+      )!
     )
     expect(byTestId('collaboration-issue-activity')).toBeTruthy()
 
@@ -6470,7 +6491,11 @@ describe('CollaborationPlatformApp real component flow', () => {
     vi.mocked(api.issues.update)
       .mockRejectedValueOnce(new Error('Field save failed'))
       .mockRejectedValueOnce(new Error('Redelivery failed'))
-      .mockResolvedValueOnce({ ...assigned, priority: 'urgent', version: assigned.version + 1 })
+      .mockResolvedValueOnce({
+        ...assigned,
+        priority: 'urgent',
+        version: assigned.version + 1,
+      })
     await render(
       <PlatformHarness
         api={api}

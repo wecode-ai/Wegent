@@ -177,7 +177,7 @@ describe('ModelSelector desktop layout', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  test('exposes the current model name when the picker label is truncated', () => {
+  test('exposes the current model name when the picker label is truncated', async () => {
     render(
       <ModelSelector
         models={[SAMPLE_MODEL]}
@@ -189,8 +189,9 @@ describe('ModelSelector desktop layout', () => {
     )
     const button = screen.getByTestId('model-selector-button')
     expect(button).toHaveAccessibleName(/GPT 5\.5/)
+    fireEvent.pointerOver(button, { pointerType: 'mouse' })
+    expect(await screen.findByTestId('model-selector-tooltip')).toHaveTextContent('GPT 5.5 High')
     expect(button).toHaveAccessibleDescription('Model selector, GPT 5.5 High')
-    expect(screen.getByTestId('model-selector-tooltip')).toHaveTextContent('GPT 5.5 High')
   })
 
   test('shows tool selection guidance separately from a genuinely empty model catalog', () => {

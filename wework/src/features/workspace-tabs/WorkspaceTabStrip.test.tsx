@@ -468,7 +468,7 @@ describe('WorkspaceTabStrip', () => {
       expect(button).toHaveTextContent(
         (language === 'zh-CN' ? '待你处理' : 'Needs your input') + count
       )
-      expect(button).toHaveAttribute('title', title)
+      expect(button).toHaveAttribute('data-tooltip-label', title)
       expect(
         screen.getByTestId('workspace-tab-pending-count-pending-interactions')
       ).toHaveTextContent(String(count))

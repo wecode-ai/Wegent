@@ -524,17 +524,18 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             )}
           </ControlButton>
           {splitGroup && splitGroupLabel ? (
-            <span
-              data-testid={`runtime-local-task-split-group-${task.taskId}`}
-              data-split-group={splitGroup.groupId}
-              data-split-group-active={splitGroup.active ? 'true' : undefined}
-              title={splitGroupLabel}
-              aria-label={splitGroupLabel}
-              className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1.5 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
-            >
-              <Columns2 className="h-3 w-3" aria-hidden="true" />
-              <span>{splitGroup.displayNumber}</span>
-            </span>
+            <Tooltip label={splitGroupLabel}>
+              <span
+                data-testid={`runtime-local-task-split-group-${task.taskId}`}
+                data-split-group={splitGroup.groupId}
+                data-split-group-active={splitGroup.active ? 'true' : undefined}
+                aria-label={splitGroupLabel}
+                className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1.5 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
+              >
+                <Columns2 className="h-3 w-3" aria-hidden="true" />
+                <span>{splitGroup.displayNumber}</span>
+              </span>
+            </Tooltip>
           ) : null}
           <span
             data-testid={`runtime-local-task-trailing-${task.taskId}`}
@@ -555,10 +556,8 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                 )}
               <span className="flex h-[30px] w-[30px] items-center justify-center">
                 {showQueuedStatus ? (
-                  <span
-                    data-testid={`runtime-local-task-queued-${task.taskId}`}
-                    role="status"
-                    title={
+                  <Tooltip
+                    label={
                       queuePosition
                         ? `${t('workbench.runtime_task_queued')} · ${t(
                             'workbench.runtime_task_queue_position',
@@ -567,43 +566,49 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                           )}`
                         : t('workbench.runtime_task_queued')
                     }
-                    aria-label={
-                      queuePosition
-                        ? `${t('workbench.runtime_task_queued')} · ${t(
-                            'workbench.runtime_task_queue_position',
-                            'Position {{position}}',
-                            { position: queuePosition }
-                          )}`
-                        : t('workbench.runtime_task_queued')
-                    }
-                    className="flex h-[30px] min-w-[30px] items-center justify-center gap-0.5"
                   >
-                    <List
-                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                      aria-hidden="true"
-                    />
-                    {queuePosition ? (
-                      <span
-                        data-testid={`runtime-local-task-queue-position-${task.taskId}`}
-                        className="text-xs tabular-nums text-[rgb(var(--color-sidebar-text-muted))]"
-                      >
-                        {queuePosition}
-                      </span>
-                    ) : null}
-                  </span>
+                    <span
+                      data-testid={`runtime-local-task-queued-${task.taskId}`}
+                      role="status"
+                      aria-label={
+                        queuePosition
+                          ? `${t('workbench.runtime_task_queued')} · ${t(
+                              'workbench.runtime_task_queue_position',
+                              'Position {{position}}',
+                              { position: queuePosition }
+                            )}`
+                          : t('workbench.runtime_task_queued')
+                      }
+                      className="flex h-[30px] min-w-[30px] items-center justify-center gap-0.5"
+                    >
+                      <List
+                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                        aria-hidden="true"
+                      />
+                      {queuePosition ? (
+                        <span
+                          data-testid={`runtime-local-task-queue-position-${task.taskId}`}
+                          className="text-xs tabular-nums text-[rgb(var(--color-sidebar-text-muted))]"
+                        >
+                          {queuePosition}
+                        </span>
+                      ) : null}
+                    </span>
+                  </Tooltip>
                 ) : showQueuePausedStatus ? (
-                  <span
-                    data-testid={`runtime-local-task-queue-paused-${task.taskId}`}
-                    role="status"
-                    title={t('workbench.runtime_task_queue_paused')}
-                    aria-label={t('workbench.runtime_task_queue_paused')}
-                    className="flex h-[30px] w-[30px] items-center justify-center"
-                  >
-                    <CirclePause
-                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                      aria-hidden="true"
-                    />
-                  </span>
+                  <Tooltip label={t('workbench.runtime_task_queue_paused')}>
+                    <span
+                      data-testid={`runtime-local-task-queue-paused-${task.taskId}`}
+                      role="status"
+                      aria-label={t('workbench.runtime_task_queue_paused')}
+                      className="flex h-[30px] w-[30px] items-center justify-center"
+                    >
+                      <CirclePause
+                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </Tooltip>
                 ) : showWaitingStatus ? (
                   <Tooltip
                     label={t('workbench.priority_filter_waiting')}
@@ -624,70 +629,76 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     taskId={task.taskId}
                   />
                 ) : running && rateLimitWaiting ? (
-                  <span
-                    data-testid={`runtime-local-task-rate-limit-wait-${task.taskId}`}
-                    role="status"
-                    title={t('workbench.runtime_task_rate_limit_wait')}
-                    aria-label={t('workbench.runtime_task_rate_limit_wait')}
-                    className="flex h-[30px] w-[30px] items-center justify-center"
-                  >
-                    <Hourglass
-                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                      aria-hidden="true"
-                    />
-                  </span>
-                ) : running ? (
-                  <span
-                    data-testid={`runtime-local-task-running-${task.taskId}`}
-                    role="status"
-                    title={
-                      hasActiveGoal
-                        ? t('workbench.runtime_task_running_with_goal')
-                        : t('workbench.runtime_task_running')
-                    }
-                    aria-label={
-                      hasActiveGoal
-                        ? t('workbench.runtime_task_running_with_goal')
-                        : t('workbench.runtime_task_running')
-                    }
-                    className="flex h-[30px] w-[30px] items-center justify-center"
-                  >
+                  <Tooltip label={t('workbench.runtime_task_rate_limit_wait')}>
                     <span
-                      data-testid={
-                        hasActiveGoal ? `runtime-local-task-goal-dot-${task.taskId}` : undefined
-                      }
-                      className="relative inline-flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                      aria-hidden="true"
+                      data-testid={`runtime-local-task-rate-limit-wait-${task.taskId}`}
+                      role="status"
+                      aria-label={t('workbench.runtime_task_rate_limit_wait')}
+                      className="flex h-[30px] w-[30px] items-center justify-center"
                     >
-                      <SteppedDotSpinner
-                        className="h-full w-full"
-                        goalCenterTestId={
-                          hasActiveGoal
-                            ? `runtime-local-task-goal-center-${task.taskId}`
-                            : undefined
-                        }
+                      <Hourglass
+                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                        aria-hidden="true"
                       />
                     </span>
-                  </span>
+                  </Tooltip>
+                ) : running ? (
+                  <Tooltip
+                    label={
+                      hasActiveGoal
+                        ? t('workbench.runtime_task_running_with_goal')
+                        : t('workbench.runtime_task_running')
+                    }
+                  >
+                    <span
+                      data-testid={`runtime-local-task-running-${task.taskId}`}
+                      role="status"
+                      aria-label={
+                        hasActiveGoal
+                          ? t('workbench.runtime_task_running_with_goal')
+                          : t('workbench.runtime_task_running')
+                      }
+                      className="flex h-[30px] w-[30px] items-center justify-center"
+                    >
+                      <span
+                        data-testid={
+                          hasActiveGoal ? `runtime-local-task-goal-dot-${task.taskId}` : undefined
+                        }
+                        className="relative inline-flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                        aria-hidden="true"
+                      >
+                        <SteppedDotSpinner
+                          className="h-full w-full"
+                          goalCenterTestId={
+                            hasActiveGoal
+                              ? `runtime-local-task-goal-center-${task.taskId}`
+                              : undefined
+                          }
+                        />
+                      </span>
+                    </span>
+                  </Tooltip>
                 ) : unread ? (
-                  <span
-                    data-testid={`runtime-local-task-unread-dot-${task.taskId}`}
-                    aria-label={t('workbench.runtime_task_unread', '未读')}
-                    title={t('workbench.runtime_task_unread', '未读')}
-                    className="h-1.5 w-1.5 rounded-full bg-primary"
-                  />
+                  <Tooltip label={t('workbench.runtime_task_unread', '未读')}>
+                    <span
+                      data-testid={`runtime-local-task-unread-dot-${task.taskId}`}
+                      aria-label={t('workbench.runtime_task_unread', '未读')}
+                      className="h-1.5 w-1.5 rounded-full bg-primary"
+                    />
+                  </Tooltip>
                 ) : (
                   formatRelativeSidebarTime(getRuntimeTaskTime(task), nowMs)
                 )}
               </span>
               {showDeviceMarker && (
-                <span
-                  data-testid={`runtime-local-task-device-marker-${task.taskId}`}
-                  title={workspaceTitle}
-                  aria-label={workspaceTitle}
-                  className="h-3.5 w-0.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: deviceColor }}
-                />
+                <Tooltip label={workspaceTitle ?? ''}>
+                  <span
+                    data-testid={`runtime-local-task-device-marker-${task.taskId}`}
+                    aria-label={workspaceTitle}
+                    className="h-3.5 w-0.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: deviceColor }}
+                  />
+                </Tooltip>
               )}
             </span>
             <span
@@ -960,9 +971,11 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             className="electron-titlebar-interactive-region pointer-events-auto fixed left-1/2 top-5 z-[200] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-popover py-1 pl-3 pr-1 text-sm text-text-primary shadow-lg"
           >
             <Archive className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
-            <span className="min-w-0 max-w-sm truncate" title={task.title}>
-              {t('workbench.archive_runtime_task_pending', { title: task.title })}
-            </span>
+            <Tooltip label={task.title} onlyWhenTruncated>
+              <span className="min-w-0 max-w-sm truncate">
+                {t('workbench.archive_runtime_task_pending', { title: task.title })}
+              </span>
+            </Tooltip>
             <ControlButton
               variant="unstyled"
               type="button"

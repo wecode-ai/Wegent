@@ -56,7 +56,6 @@ export const InstalledPluginStrip = memo(function InstalledPluginStrip({
                   key={plugin.id}
                   type="button"
                   data-testid={`plugins-installed-strip-item-${plugin.id}`}
-                  data-tooltip={plugin.name}
                   aria-label={plugin.name}
                   className="plugin-installed-strip-item"
                   onClick={() => onOpen(plugin)}

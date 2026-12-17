@@ -249,7 +249,7 @@ export function WeworkSharedProject({
       onInvitedIssueViewed: reportInvitedIssueViewed,
       renderBoardToolbarAction: onOpenProjectConversation
         ? () => (
-            <Tooltip label={t('workbench.project_space_chat.open')} side="bottom">
+            <Tooltip label={t('workbench.project_space_chat.open')} side="bottom" onlyWhenTruncated>
               <ControlButton
                 variant="unstyled"
                 type="button"
@@ -630,11 +630,6 @@ export function WeworkSharedProject({
               type="button"
               data-testid="personal-issue-detail-expand"
               aria-label={t(
-                detailExpanded
-                  ? 'workbench.restore_right_workspace_panel'
-                  : 'workbench.expand_right_workspace_panel'
-              )}
-              title={t(
                 detailExpanded
                   ? 'workbench.restore_right_workspace_panel'
                   : 'workbench.expand_right_workspace_panel'

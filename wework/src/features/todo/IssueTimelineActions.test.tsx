@@ -42,7 +42,7 @@ describe('IssueTimelineActions', () => {
     })
     const failed = screen.getByRole('button', { name: 'Copy failed' })
     expect(failed).toHaveTextContent('Copy failed')
-    expect(failed).toHaveAttribute('title', 'Copy failed')
+    expect(failed).toHaveAttribute('data-tooltip-label', 'Copy failed')
 
     await act(async () => fireEvent.click(failed))
     expect(copyText).toHaveBeenCalledTimes(2)

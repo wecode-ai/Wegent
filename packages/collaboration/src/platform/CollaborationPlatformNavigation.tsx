@@ -35,6 +35,7 @@ import type { PlatformMessages } from './platformMessages'
 import { navigationMessages } from './navigationMessages'
 import { buildWorkspaceNavigation } from './workspaceNavigation'
 import './collaborationNavigation.css'
+import { Tooltip } from '../controls/Tooltip'
 
 function projectPinKey(project: CollaborationProject) {
   return `${project.project_store}:${project.id}`
@@ -229,7 +230,6 @@ export function CollaborationPlatformNavigation({
       type="button"
       className="collaboration-workspace-section-create"
       aria-label={messages.createWorkspace}
-      title={messages.createWorkspace}
       data-testid="collaboration-workspace-create"
       onClick={onCreateWorkspace}
     >
@@ -630,7 +630,7 @@ function ProjectNavigationRow({
           host.location.projectId === project.id ? ' active' : ''
         }`}
         aria-current={host.location.projectId === project.id ? 'page' : undefined}
-        title={project.name}
+        aria-label={project.name}
         data-testid={`collaboration-workspace-project-${project.id}`}
         onClick={() =>
           host.navigate({
@@ -656,20 +656,20 @@ function ProjectNavigationRow({
             className="collaboration-project-offline"
             data-testid={`collaboration-project-convert-${project.id}`}
             aria-label={messages.convertProjectToCloud}
-            title={messages.convertProjectToCloud}
             onClick={() => host.convertLocalProjectToCloud?.(project)}
           >
             <CloudOff aria-hidden="true" />
           </ControlButton>
         ) : (
-          <span
-            className="collaboration-project-offline"
-            title={messages.offlineProject}
-            role="img"
-            aria-label={messages.offlineProject}
-          >
-            <CloudOff aria-hidden="true" />
-          </span>
+          <Tooltip label={messages.offlineProject ?? ''} onlyWhenTruncated="not-full">
+            <span
+              className="collaboration-project-offline"
+              role="img"
+              aria-label={messages.offlineProject}
+            >
+              <CloudOff aria-hidden="true" />
+            </span>
+          </Tooltip>
         )
       ) : null}
       <div className="collaboration-project-row-actions">

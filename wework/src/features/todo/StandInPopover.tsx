@@ -178,7 +178,7 @@ export function StandInPopover({
           setOpen(true)
           void settingsResource?.reload()
         }}
-        title={t(enabled ? 'standIn.enabled' : 'standIn.title')}
+        tooltip={enabled ? t('standIn.enabled') : undefined}
         className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted"
       >
         <StandInIcon enabled={enabled} className="size-5 shrink-0 -translate-y-0.5" />

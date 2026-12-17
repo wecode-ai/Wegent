@@ -32,6 +32,7 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from '@/components/settings/settings-ui'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export function HarnessSettingsPage() {
   const { t } = useTranslation('common')
@@ -215,13 +216,14 @@ export function HarnessSettingsPage() {
                     )}
                     children={
                       <div className="flex w-72 min-w-0 items-center gap-1.5 max-sm:w-full">
-                        <span
-                          data-testid={`harness-executable-path-${id}`}
-                          title={resolvedExecutable}
-                          className="min-w-0 flex-1 truncate text-right text-code text-text-secondary"
-                        >
-                          {resolvedExecutable}
-                        </span>
+                        <Tooltip label={resolvedExecutable ?? ''} onlyWhenTruncated="not-full">
+                          <span
+                            data-testid={`harness-executable-path-${id}`}
+                            className="min-w-0 flex-1 truncate text-right text-code text-text-secondary"
+                          >
+                            {resolvedExecutable}
+                          </span>
+                        </Tooltip>
                         <ControlButton
                           variant="outline"
                           size="sm"
@@ -239,7 +241,6 @@ export function HarnessSettingsPage() {
                             type="button"
                             data-testid={`harness-executable-reset-${id}`}
                             aria-label={t('workbench.harness_executable_reset', '恢复自动检测')}
-                            title={t('workbench.harness_executable_reset', '恢复自动检测')}
                             onClick={() => void applyExecutablePath(id, null)}
                             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
                           >

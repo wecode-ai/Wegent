@@ -696,7 +696,7 @@ export function GeneralSettingsPage() {
                       data-testid={option.testId}
                       type="button"
                       aria-pressed={selected}
-                      title={option.description}
+                      tooltip={option.description}
                       disabled={loading || saving}
                       onClick={() => void handlePreferenceChange(option.preferenceKey, !selected)}
                       className={`group flex h-11 items-center justify-between gap-2 rounded-md border px-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 md:h-9 ${
@@ -898,7 +898,6 @@ export function GeneralSettingsPage() {
                   disabled={loading || saving || !preferences.popoutWindowShortcut}
                   onClick={() => void savePopoutShortcut(null)}
                   aria-label={t('workbench.keyboard_shortcuts_clear')}
-                  title={t('workbench.keyboard_shortcuts_clear')}
                 />
               </div>
             }

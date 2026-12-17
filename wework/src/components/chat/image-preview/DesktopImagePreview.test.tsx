@@ -953,7 +953,7 @@ test('renders existing pins and merges an unsaved comment draft when sending', a
   })
   fireEvent.click(screen.getByTestId('attachment-image-tool-comment'))
   expect(screen.getByTestId('attachment-image-comment-pin')).toHaveAttribute(
-    'title',
+    'data-tooltip-label',
     'Existing pin'
   )
   const surface = screen.getByTestId('attachment-image-edit-surface')

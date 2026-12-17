@@ -555,7 +555,7 @@ function ChangeRequestRow({
         onClick={() => {
           if (changeRequest.url) void openExternalUrl(changeRequest.url)
         }}
-        title={`${changeRequest.title} · ${statusLabel}`}
+        tooltip={`${changeRequest.title} · ${statusLabel}`}
         className="flex h-9 min-w-0 flex-1 items-center gap-1.5 text-left text-sm text-text-primary"
       >
         <span data-testid="change-request-number" className="shrink-0 font-medium">
