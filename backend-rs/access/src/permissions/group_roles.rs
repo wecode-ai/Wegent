@@ -326,10 +326,16 @@ pub fn effective_roles_in_groups(
     entries: &[GroupRoleEntry],
     group_names: &[String],
 ) -> Vec<(String, String)> {
-    let map: std::collections::HashMap<&str, &str> = entries
-        .iter()
-        .map(|entry| (entry.group_name.as_str(), entry.role.as_str()))
-        .collect();
+    let mut map = std::collections::HashMap::<&str, &str>::new();
+    for entry in entries {
+        let Some(level) = crate::roles::role_level(&entry.role) else {
+            continue;
+        };
+        let role = map.entry(&entry.group_name).or_insert(&entry.role);
+        if crate::roles::role_level(role).is_some_and(|current| level < current) {
+            *role = &entry.role;
+        }
+    }
     let mut result = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for name in group_names {
@@ -694,7 +700,7 @@ mod tests {
 
     #[test]
     fn effective_roles_inherit_from_the_nearest_parent() {
-        let entries = vec![entry("a", "Developer", "1")];
+        let entries = vec![entry("a", "Developer", "1"), entry("a", "Viewer", "2")];
         let roles =
             effective_roles_in_groups(&entries, &names(&["a", "a/b", "a/b/c", "a/x/y", "other"]));
         assert_eq!(

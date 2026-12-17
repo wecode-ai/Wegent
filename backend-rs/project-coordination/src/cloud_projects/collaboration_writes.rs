@@ -171,7 +171,16 @@ async fn save_on(
     let rename = rename.is_some();
     let doc = input.merge(item.as_ref(), &previous, version)?;
     if doc.validate_roster {
-        validate_members(&db, project, workspace, &doc).await?;
+        validate_members(
+            &db,
+            state,
+            project,
+            workspace,
+            &doc,
+            caller.id,
+            item.as_ref(),
+        )
+        .await?;
     }
     drop(db);
     let saved = if let Some(id) = id {
@@ -333,15 +342,35 @@ fn identities(doc: &Document) -> Result<Vec<(String, String)>, FastApiError> {
 
 async fn validate_members(
     mysql: &impl Mysql,
+    state: &ProjectState,
     project: i64,
     workspace: i64,
     doc: &Document,
+    actor: i32,
+    previous: Option<&CollaborationGroupItem>,
 ) -> Result<(), FastApiError> {
+    let old: std::collections::HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|g| &g.members)
+        .filter(|m| m["kind"] == "agent")
+        .filter_map(|m| Some((m["id"].as_str()?, m.get("model_override")?)))
+        .collect();
+    let changed: HashSet<_> = doc
+        .members
+        .iter()
+        .filter(|m| {
+            m.kind == "agent" && old.get(m.id.as_str()).copied() != m.model_override.as_ref()
+        })
+        .map(|m| m.id.as_str())
+        .collect();
     let ids = identities(doc)?;
     let agents = ids
         .iter()
         .filter_map(|(kind, id)| (kind == "agent").then_some(id.as_str()))
         .collect::<Vec<_>>();
+    if !changed.is_empty() {
+        check_model_edits(mysql, state, project, actor, &changed).await?;
+    }
     let available = available_agents(mysql, project, workspace, &agents)
         .await
         .map_err(internal_error)?;
@@ -375,6 +404,86 @@ async fn validate_members(
         }
     }
     Ok(())
+}
+
+async fn check_model_edits(
+    mysql: &impl Mysql,
+    state: &ProjectState,
+    project: i64,
+    actor: i32,
+    changed: &HashSet<&str>,
+) -> Result<(), FastApiError> {
+    // Only project agent IDs can bind a model. A workspace Team grant alone is insufficient.
+    let params = changed
+        .iter()
+        .map(|id| Str((*id).to_owned()))
+        .collect::<Vec<_>>();
+    let keys = vec!["?"; params.len()].join(",");
+    let edits:Vec<ModelEditor> = mysql.fetch_all(format!(
+        "SELECT a.team,t.user_id AS owner,t.namespace,a.visible FROM (SELECT \
+         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')),'null') AS team, \
+         IF(created_by_user_id={actor} OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.visibility')),'') <> 'private',1,0) AS visible \
+         FROM loop_items WHERE id IN ({keys}) AND cloud_project_id='{project}' AND status='active' AND resource_type='chat_agent' FOR UPDATE) a \
+         LEFT JOIN kinds t ON t.id=a.team AND t.kind='Team' AND t.is_active=1"),params).await.map_err(internal_error)?;
+    let names = required_namespaces(edits, changed.len(), actor)?;
+    if !names.is_empty() {
+        let roles = state
+            .team_group_roles
+            .effective_roles(i64::from(actor), &names)
+            .await
+            .map_err(internal_error)?;
+        if roles.len() != names.len()
+            || roles
+                .iter()
+                .any(|(_, role)| !has_permission(role, "Developer"))
+        {
+            return Err(model_denied());
+        }
+    }
+    Ok(())
+}
+
+fn model_denied() -> FastApiError {
+    FastApiError::forbidden("Cannot edit this project agent's model")
+}
+
+#[derive(FromMysqlRow)]
+struct ModelEditor {
+    team: Option<String>,
+    owner: Option<i32>,
+    namespace: Option<String>,
+    visible: i64,
+}
+
+// Inline agents already require project Maintainer access. Team definitions
+// additionally require ownership or the effective Developer role.
+fn required_namespaces(
+    edits: Vec<ModelEditor>,
+    expected: usize,
+    actor: i32,
+) -> Result<Vec<String>, FastApiError> {
+    if edits.len() != expected {
+        return Err(model_denied());
+    }
+    let mut namespaces = HashSet::new();
+    for edit in edits {
+        if edit.visible != 1 {
+            return Err(model_denied());
+        }
+        if edit.team.is_none() {
+            continue;
+        }
+        let owner = edit.owner.ok_or_else(model_denied)?;
+        let name = edit.namespace.ok_or_else(model_denied)?;
+        if name == "default" {
+            if actor != owner {
+                return Err(model_denied());
+            }
+        } else {
+            namespaces.insert(name);
+        }
+    }
+    Ok(namespaces.into_iter().collect())
 }
 
 fn team_id(id: &str) -> Option<i64> {
