@@ -499,6 +499,7 @@ export function SubscriptionForm({
         local: {
           notification_level: notificationLevelRef.current,
           notification_channel_ids: notificationChannelsRef.current,
+          channel_binding_configs: channelBindingConfigsRef.current,
         },
         incoming: snapshot,
       })

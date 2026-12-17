@@ -320,6 +320,159 @@ describe('atomic notification settings snapshots', () => {
     ).toEqual({ status: 'conflict' })
   })
 
+  test('binding events preserve a local bind_private change and adopt new group metadata', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      channel_binding_configs: [
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'new-group',
+          group_name: 'New Group',
+        },
+      ],
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline,
+      local: {
+        notification_level: 'notify',
+        notification_channel_ids: [410],
+        channel_binding_configs: [
+          {
+            channel_id: 410,
+            bind_private: false,
+            bind_group: false,
+          },
+        ],
+      },
+      incoming: incoming!,
+    })
+
+    expect(merged).toMatchObject({
+      status: 'applied',
+      snapshot: {
+        channel_binding_configs: [
+          {
+            channel_id: 410,
+            bind_private: false,
+            bind_group: true,
+            group_conversation_id: 'new-group',
+            group_name: 'New Group',
+          },
+        ],
+        channel_binding_revision: 5,
+      },
+    })
+  })
+
+  test('binding events accept concurrent bind_private changes with the same result', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      channel_binding_configs: [
+        { channel_id: 410, bind_private: false, bind_group: true, group_name: 'New Group' },
+      ],
+      channel_binding_revision: 5,
+    })
+
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline,
+      local: {
+        notification_level: 'notify',
+        notification_channel_ids: [410],
+        channel_binding_configs: [{ channel_id: 410, bind_private: false, bind_group: false }],
+      },
+      incoming: incoming!,
+    })
+
+    expect(merged).toMatchObject({
+      status: 'applied',
+      snapshot: {
+        channel_binding_configs: [
+          {
+            channel_id: 410,
+            bind_private: false,
+            bind_group: true,
+            group_name: 'New Group',
+          },
+        ],
+        channel_binding_revision: 5,
+      },
+    })
+  })
+
+  test('binding configs keep incoming order and append local-only selected channels in local order', () => {
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...baseline,
+      channel_binding_configs: [
+        { channel_id: 420, bind_private: true, bind_group: true, group_name: 'Incoming First' },
+        { channel_id: 410, bind_private: true, bind_group: false },
+      ],
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline,
+      local: {
+        notification_level: 'notify',
+        notification_channel_ids: [520, 510],
+        channel_binding_configs: [
+          { channel_id: 510, bind_private: false, bind_group: false },
+          { channel_id: 520, bind_private: false, bind_group: false },
+        ],
+      },
+      incoming: incoming!,
+    })
+
+    expect(merged).toMatchObject({
+      status: 'applied',
+      snapshot: {
+        notification_channel_ids: [520, 510],
+        channel_binding_configs: [
+          { channel_id: 420, group_name: 'Incoming First' },
+          { channel_id: 410 },
+          { channel_id: 520, bind_private: false },
+          { channel_id: 510, bind_private: false },
+        ],
+      },
+    })
+  })
+
+  test('binding configs drop baseline channels absent from incoming and local selection', () => {
+    const changedBaseline = {
+      ...baseline,
+      notification_channel_ids: [410, 430],
+      channel_binding_configs: [
+        ...baseline.channel_binding_configs,
+        { channel_id: 430, bind_private: true, bind_group: false },
+      ],
+    }
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...changedBaseline,
+      notification_channel_ids: [410],
+      channel_binding_configs: changedBaseline.channel_binding_configs.filter(
+        config => config.channel_id === 410
+      ),
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline: changedBaseline,
+      local: {
+        notification_level: 'notify',
+        notification_channel_ids: [410],
+        channel_binding_configs: changedBaseline.channel_binding_configs,
+      },
+      incoming: incoming!,
+    })
+
+    expect(merged.status).toBe('applied')
+    if (merged.status === 'applied') {
+      expect(merged.snapshot.channel_binding_configs.map(config => config.channel_id)).toEqual([
+        410,
+      ])
+    }
+  })
+
   test('adopts a rejected stale-session snapshot without clearing its latest group', () => {
     const operationToken = Symbol('operation')
 

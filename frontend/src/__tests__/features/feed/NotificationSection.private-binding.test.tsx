@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 
 import { NotificationSection } from '@/features/feed/components/subscription-form/NotificationSection'
+import { mergeBindingNotificationSettingsSnapshot } from '@/features/feed/components/subscription-form/binding-feedback'
 import type {
   NotificationChannelBindingConfig,
   NotificationChannelInfo,
@@ -562,6 +563,102 @@ describe('NotificationSection private binding dialog', () => {
     expect(screen.getByText('已绑定至：New Group')).toBeInTheDocument()
     const configs = JSON.parse(screen.getByTestId('race-binding-configs').textContent || '[]')
     expect(configs[0]).toMatchObject({
+      group_conversation_id: 'new-group',
+      group_name: 'New Group',
+    })
+  })
+
+  test('keeps local private delivery disabled after a group rebind snapshot', async () => {
+    const user = userEvent.setup()
+    const baseline = {
+      notification_level: 'notify' as const,
+      notification_channel_ids: [410],
+      channel_binding_configs: [
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'old-group',
+          group_name: 'Old Group',
+        },
+      ],
+      channel_binding_revision: 1,
+    }
+    const incoming = {
+      ...baseline,
+      channel_binding_configs: [
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'new-group',
+          group_name: 'New Group',
+        },
+      ],
+      channel_binding_revision: 2,
+    }
+
+    function PrivateGroupMergeHarness() {
+      const [devNotificationLevel, setDevNotificationLevel] = useState<NotificationLevel>('notify')
+      const [devNotificationChannels, setDevNotificationChannels] = useState<number[]>([410])
+      const [notificationWebhooks, setNotificationWebhooks] = useState<NotificationWebhook[]>([])
+      const [channelBindingConfigs, setChannelBindingConfigs] = useState<
+        NotificationChannelBindingConfig[]
+      >(baseline.channel_binding_configs)
+
+      return (
+        <>
+          <NotificationSection
+            devNotificationLevel={devNotificationLevel}
+            setDevNotificationLevel={setDevNotificationLevel}
+            devNotificationChannels={devNotificationChannels}
+            setDevNotificationChannels={setDevNotificationChannels}
+            devAvailableChannels={[
+              { id: 410, name: '钉钉', channel_type: 'dingtalk', is_bound: true },
+            ]}
+            devSettingsLoading={false}
+            notificationWebhooks={notificationWebhooks}
+            setNotificationWebhooks={setNotificationWebhooks}
+            channelBindingConfigs={channelBindingConfigs}
+            setChannelBindingConfigs={setChannelBindingConfigs}
+            onStartBinding={jest.fn().mockResolvedValue(undefined)}
+            onCancelBinding={jest.fn().mockResolvedValue(undefined)}
+            bindingWaitingState={{}}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const merged = mergeBindingNotificationSettingsSnapshot({
+                baseline,
+                local: {
+                  notification_level: devNotificationLevel,
+                  notification_channel_ids: devNotificationChannels,
+                  channel_binding_configs: channelBindingConfigs,
+                },
+                incoming,
+              })
+              if (merged.status === 'applied') {
+                setChannelBindingConfigs(merged.snapshot.channel_binding_configs)
+              }
+            }}
+          >
+            apply-group-rebind
+          </button>
+          <output data-testid="merged-binding-configs">
+            {JSON.stringify(channelBindingConfigs)}
+          </output>
+        </>
+      )
+    }
+
+    render(<PrivateGroupMergeHarness />)
+    await user.click(screen.getByRole('switch', { name: '已启用私聊' }))
+    await user.click(screen.getByRole('button', { name: 'apply-group-rebind' }))
+
+    const configs = JSON.parse(screen.getByTestId('merged-binding-configs').textContent || '[]')
+    expect(configs[0]).toMatchObject({
+      bind_private: false,
+      bind_group: true,
       group_conversation_id: 'new-group',
       group_name: 'New Group',
     })

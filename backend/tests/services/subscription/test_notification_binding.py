@@ -1417,6 +1417,56 @@ def test_non_owner_follow_get_does_not_read_subscription_json(test_db, test_user
     assert subscription_accesses == [(False, False)]
 
 
+def test_owner_follow_get_uses_one_joined_settings_snapshot(test_db, test_user):
+    subscription_id = 1041
+    _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=subscription_id
+    )
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        expected_channel_binding_revision=0,
+    )
+    subscription_accesses: list[tuple[bool, bool]] = []
+
+    def capture_subscription_access(orm_execute_state):
+        statement = orm_execute_state.statement
+        if not getattr(statement, "is_select", False):
+            return
+        if not any(
+            description.get("entity") is Kind
+            for description in statement.column_descriptions
+        ):
+            return
+        compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        if (
+            f"kinds.id = {subscription_id}" in compiled
+            and "kinds.kind = 'Subscription'" in compiled
+        ):
+            subscription_accesses.append(
+                (
+                    "kinds.json" in compiled,
+                    "subscription_follows.config" in compiled,
+                )
+            )
+
+    event.listen(test_db, "do_orm_execute", capture_subscription_access)
+    try:
+        settings = subscription_notification_service.get_follow_settings(
+            test_db, subscription_id=subscription_id, user_id=test_user.id
+        )
+    finally:
+        event.remove(test_db, "do_orm_execute", capture_subscription_access)
+
+    assert subscription_accesses == [(False, False), (True, True)]
+    assert settings.notification_level == updated.notification_level
+    assert settings.notification_channel_ids == updated.notification_channel_ids
+    assert settings.notification_settings_revision == updated.channel_binding_revision
+
+
 def test_group_message_from_another_channel_does_not_touch_pending_session(
     test_db, test_user, mocker
 ):

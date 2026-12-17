@@ -296,7 +296,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
     def _cleanup(self) -> None:
         with Redis.from_url(os.environ["REDIS_URL"]) as redis:
             redis.delete(
-                f"subscription:binding:pending:{self.user_id}",
+                f"subscription:binding:pending:{self.user_id}:{self.channel_id}",
                 f"subscription:binding:pending:index:{self.user_id}",
             )
         with SessionLocal() as db:
@@ -630,7 +630,9 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             groups[0]["openSpaceId"], f"dtv1.card//IM_GROUP.{original_group}"
         )
 
-    def test_new_subscription_stream_confirmation_then_unbind(self) -> None:
+    def test_new_subscription_confirm_then_cancel_before_creation_and_unbind(
+        self,
+    ) -> None:
         """Protocol integration: idless binding survives creation and unbind.
 
         DingTalk Stream and session webhook boundaries are local doubles.
@@ -647,7 +649,8 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             },
         )
         self.assertEqual(started.status_code, 200, started.text)
-        self.assertTrue(started.json()["session_id"])
+        started_body = started.json()
+        self.assertTrue(started_body["session_id"])
 
         self._stream_binding_message(
             conversation_type="2",
@@ -655,6 +658,18 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             group_name="New subscription protocol group",
         )
         self.assertEqual(self._pending_binding_keys(), (None, None))
+
+        cancelled = self.client.post(
+            "/api/subscriptions/developer/binding/cancel",
+            headers=self.auth_headers,
+            json={
+                "channel_id": self.channel_id,
+                "session_id": started_body["session_id"],
+                "clear_group_binding": True,
+            },
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertFalse(cancelled.json()["applied"])
 
         subscription_id = self._create_subscription_via_api()
         self.addCleanup(
@@ -673,35 +688,37 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
                     {
                         "channel_id": self.channel_id,
                         "bind_private": True,
-                        "bind_group": True,
-                        "group_conversation_id": group_id,
-                        "group_name": "New subscription protocol group",
+                        "bind_group": False,
+                        "group_conversation_id": None,
+                        "group_name": None,
                     }
                 ],
                 "expected_channel_binding_revision": 0,
             },
         )
         self.assertEqual(settings.status_code, 200, settings.text)
-
-        cancelled = self.client.post(
-            f"/api/subscriptions/{subscription_id}/developer/binding/cancel",
-            headers=self.auth_headers,
-            json={
-                "channel_id": self.channel_id,
-                "clear_group_binding": True,
-            },
-        )
-        self.assertEqual(cancelled.status_code, 200, cancelled.text)
-        cancelled_body = cancelled.json()
-        self.assertTrue(cancelled_body["applied"], cancelled_body)
-        self.assertEqual(cancelled_body["notification_channel_ids"], [self.channel_id])
+        settings_body = settings.json()
+        self.assertEqual(settings_body["notification_channel_ids"], [self.channel_id])
         binding = next(
             item
-            for item in cancelled_body["channel_binding_configs"]
+            for item in settings_body["channel_binding_configs"]
             if item["channel_id"] == self.channel_id
         )
         self.assertFalse(binding["bind_group"])
         self.assertIsNone(binding["group_conversation_id"])
+
+        persisted = self.client.get(
+            f"/api/subscriptions/{subscription_id}/developer/notification-settings",
+            headers=self.auth_headers,
+        )
+        self.assertEqual(persisted.status_code, 200, persisted.text)
+        persisted_binding = next(
+            item
+            for item in persisted.json()["channel_binding_configs"]
+            if item["channel_id"] == self.channel_id
+        )
+        self.assertFalse(persisted_binding["bind_group"])
+        self.assertIsNone(persisted_binding["group_conversation_id"])
 
     def test_cross_subscription_cancel_keeps_other_pending_session(self) -> None:
         second_subscription_id = self._create_subscription_via_api()
@@ -745,7 +762,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
 
         with Redis.from_url(os.environ["REDIS_URL"]) as redis:
             redis.delete(
-                f"subscription:binding:pending:{self.user_id}",
+                f"subscription:binding:pending:{self.user_id}:{self.channel_id}",
                 f"subscription:binding:pending:index:{self.user_id}",
             )
 

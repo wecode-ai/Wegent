@@ -26,6 +26,7 @@ export interface NotificationSettingsSnapshot {
 export interface LocalNotificationSettings {
   notification_level: NotificationLevel
   notification_channel_ids: number[]
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }
 
 function equalNotificationChannelIds(left: number[], right: number[]): boolean {
@@ -104,6 +105,47 @@ export function mergeBindingNotificationSettingsSnapshot(options: {
     return { status: 'conflict' }
   }
 
+  const baselineBindings = new Map(
+    (options.baseline.channel_binding_configs ?? []).map(config => [config.channel_id, config])
+  )
+  const localBindings = new Map(
+    (options.local.channel_binding_configs ?? []).map(config => [config.channel_id, config])
+  )
+  const mergedBindings: NotificationChannelBindingConfig[] = []
+  const incomingChannelIds = new Set<number>()
+
+  for (const incomingBinding of options.incoming.channel_binding_configs) {
+    const channelId = incomingBinding.channel_id
+    incomingChannelIds.add(channelId)
+    const baselineBinding = baselineBindings.get(channelId)
+    const localBinding = localBindings.get(channelId)
+    const baselinePrivate = baselineBinding?.bind_private ?? false
+    const localPrivateChanged = Boolean(
+      localBinding && localBinding.bind_private !== baselinePrivate
+    )
+    const incomingPrivateChanged = incomingBinding.bind_private !== baselinePrivate
+
+    if (
+      localPrivateChanged &&
+      incomingPrivateChanged &&
+      localBinding!.bind_private !== incomingBinding!.bind_private
+    ) {
+      return { status: 'conflict' }
+    }
+    mergedBindings.push({
+      ...incomingBinding,
+      bind_private: localPrivateChanged ? localBinding!.bind_private : incomingBinding.bind_private,
+    })
+  }
+
+  for (const channelId of options.local.notification_channel_ids) {
+    if (incomingChannelIds.has(channelId)) continue
+    const localBinding = localBindings.get(channelId)
+    if (localBinding) {
+      mergedBindings.push(localBinding)
+    }
+  }
+
   return {
     status: 'applied',
     snapshot: {
@@ -114,7 +156,7 @@ export function mergeBindingNotificationSettingsSnapshot(options: {
         localChannelsChanged && !incomingChannelsChanged
           ? [...options.local.notification_channel_ids]
           : [...options.incoming.notification_channel_ids],
-      channel_binding_configs: [...options.incoming.channel_binding_configs],
+      channel_binding_configs: mergedBindings,
       channel_binding_revision: options.incoming.channel_binding_revision,
     },
   }

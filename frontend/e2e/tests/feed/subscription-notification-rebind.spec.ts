@@ -589,3 +589,35 @@ test('a stale edit gets a real 409 then retries without restoring the other page
     await history.api.delete(`/api/subscriptions/${subscriptionId}`)
   }
 })
+test('detail page notification settings saves the loaded binding revision', async ({
+  page,
+  history,
+}) => {
+  const { subscriptionId, channelIds } = await prepare(history)
+  try {
+    await page.goto('/feed/subscriptions/' + subscriptionId, {
+      waitUntil: 'domcontentloaded',
+    })
+    await expect(page.getByText(history.prefix + '-subscription', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: /notification settings|通知设置/i }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    const saveButton = dialog.getByRole('button', { name: /^(save|保存)$/i })
+    await expect(saveButton).toBeEnabled()
+
+    const saved = page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname === settingsPath(subscriptionId)
+    )
+    await saveButton.click()
+    expect((await saved).status()).toBe(200)
+    await expect(dialog).toBeHidden()
+  } finally {
+    await fixture(history, subscriptionId, {
+      operation: 'cleanup',
+      channel_ids: channelIds,
+    })
+    await history.api.delete('/api/subscriptions/' + subscriptionId)
+  }
+})

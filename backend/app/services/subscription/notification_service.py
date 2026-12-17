@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import redis
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -245,18 +246,36 @@ class SubscriptionNotificationService:
         if not subscription_owner:
             raise ValueError("Subscription not found")
 
-        # Get the follow record
-        follow = (
-            db.query(SubscriptionFollow)
-            .filter(
-                SubscriptionFollow.subscription_id == subscription_id,
-                SubscriptionFollow.follower_user_id == user_id,
-                SubscriptionFollow.invitation_status == InvitationStatus.ACCEPTED.value,
-            )
-            .first()
+        follow_condition = and_(
+            SubscriptionFollow.subscription_id == subscription_id,
+            SubscriptionFollow.follower_user_id == user_id,
+            SubscriptionFollow.invitation_status == InvitationStatus.ACCEPTED.value,
         )
+        if subscription_owner.user_id == user_id:
+            snapshot_row = (
+                db.query(
+                    Kind.id,
+                    Kind.user_id,
+                    Kind.json,
+                    SubscriptionFollow.config,
+                )
+                .outerjoin(SubscriptionFollow, follow_condition)
+                .filter(
+                    Kind.id == subscription_id,
+                    Kind.kind == SUBSCRIPTION_KIND,
+                    Kind.is_active == True,
+                )
+                .first()
+            )
+            follow_config_json = snapshot_row.config if snapshot_row else None
+            subscription_json = snapshot_row.json if snapshot_row else None
+        else:
+            follow_config_json = (
+                db.query(SubscriptionFollow.config).filter(follow_condition).scalar()
+            )
+            subscription_json = None
 
-        if not follow:
+        if follow_config_json is None:
             # Return default settings if not following
             return FollowSettingsResponse(
                 notification_level=SchemaNotificationLevel.DEFAULT,
@@ -267,7 +286,7 @@ class SubscriptionNotificationService:
             )
 
         # Parse config
-        config = self._parse_follow_config(follow.config)
+        config = self._parse_follow_config(follow_config_json)
 
         # Get selected channel info
         selected_channels = []
@@ -277,15 +296,6 @@ class SubscriptionNotificationService:
             )
 
         if subscription_owner.user_id == user_id:
-            subscription_json = (
-                db.query(Kind.json)
-                .filter(
-                    Kind.id == subscription_id,
-                    Kind.kind == SUBSCRIPTION_KIND,
-                    Kind.is_active == True,
-                )
-                .scalar()
-            )
             revision = _get_channel_binding_revision(subscription_json or {})
         else:
             revision = config.notification_settings_revision
