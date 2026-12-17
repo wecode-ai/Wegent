@@ -445,7 +445,6 @@ class CollaborationPermissionService:
                     ProjectChatAgent.status == "active",
                     loop_datetime_is_unset(ProjectChatAgent.deleted_at),
                     Kind.kind == "Team",
-                    supported_team(db),
                     Kind.is_active.is_(True),
                     or_(
                         config["visibility"].as_string().is_(None),
