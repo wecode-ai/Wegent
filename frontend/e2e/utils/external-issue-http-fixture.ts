@@ -36,7 +36,7 @@ export async function createExternalIssueHttpFixture(
     created_at: '2026-10-01T00:00:00Z',
     updated_at: '2026-10-01T00:00:00Z',
   })
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const url = new URL(request.url || '/', 'http://fixture')
     const isList = url.pathname === collection
     const number = numbers.get(url.pathname)
@@ -44,9 +44,17 @@ export async function createExternalIssueHttpFixture(
       provider === 'github'
         ? request.headers.authorization === `Bearer ${token}`
         : request.headers['private-token'] === token
+    const update = provider === 'gitlab' && request.method === 'PUT' && number === 1
+    if (authenticated && update) {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const { labels } = JSON.parse(body) as { labels: string }
+      const owner = labels.split(',').find(label => label.startsWith('wegent:assignee:user:'))
+      assigneeId = owner ? Number(owner.split(':')[3]) : undefined
+    }
     const status = !authenticated
       ? 401
-      : request.method === 'GET' && (number !== undefined || isList)
+      : update || (request.method === 'GET' && (number !== undefined || isList))
         ? 200
         : 404
     requests.push({ method: request.method, path: request.url || '', status })

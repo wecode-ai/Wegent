@@ -35,7 +35,26 @@ pub(super) struct NewAssignment<'a> {
     pub(super) workflow_step: &'a str,
     pub(super) notify: bool,
     pub(super) trigger: &'a str,
-    pub(super) redeliver: bool,
+    pub(super) repeat: Repeat,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Repeat {
+    Reuse,
+    Redeliver,
+    ProviderChange { expected_version: i64 },
+}
+
+impl Repeat {
+    fn reuse(self, locked_version: i64) -> bool {
+        match self {
+            Self::Reuse => true,
+            Self::Redeliver => false,
+            // A competing writer already committed this change if our own
+            // index update did not produce the expected next version.
+            Self::ProviderChange { expected_version } => locked_version != expected_version,
+        }
+    }
 }
 
 pub(super) struct Assignment {
@@ -94,10 +113,10 @@ pub(super) async fn record(
     input: &NewAssignment<'_>,
 ) -> MysqlResult<(Assignment, Option<LoopNodeSchema>)> {
     let issue = quote_sql_literal(scope.issue);
-    let _: (String,) = tx
+    let (locked_version,): (i64,) = tx
         .fetch_one(
             format!(
-                "SELECT loop_items.id AS loop_items_id FROM loop_items \
+                "SELECT loop_items.version FROM loop_items \
                  WHERE loop_items.id = {issue} AND loop_items.resource_type IN ('task') FOR UPDATE",
             ),
             (),
@@ -124,7 +143,7 @@ pub(super) async fn record(
                     == step
         };
     if let Some(existing) = active.iter().rev().find(|event| matches_member(event))
-        && !input.redeliver
+        && input.repeat.reuse(locked_version)
         && (existing.metadata.trigger.as_deref() != Some("default") || input.trigger == "default")
     {
         return Ok((
@@ -156,7 +175,9 @@ pub(super) async fn record(
                 .workflow_step
                 .as_deref()
                 .unwrap_or_default();
-            if !previous_step.is_empty() || input.redeliver && !matches_member(&previous) {
+            if !previous_step.is_empty()
+                || input.repeat == Repeat::Redeliver && !matches_member(&previous)
+            {
                 continue;
             }
             if let Some(Json(mut raw)) = raw
@@ -309,4 +330,20 @@ async fn refresh_index(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Repeat;
+
+    #[test]
+    fn only_the_first_writer_replaces_a_returning_owners_active_assignment() {
+        let change = Repeat::ProviderChange {
+            expected_version: 8,
+        };
+        assert!(!change.reuse(8));
+        assert!(change.reuse(9));
+        assert!(Repeat::Reuse.reuse(9));
+        assert!(!Repeat::Redeliver.reuse(9));
+    }
 }
