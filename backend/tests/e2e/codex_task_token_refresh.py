@@ -367,6 +367,7 @@ raise SystemExit(code)
             "DEVICE_ID": self.marker,
             "WEGENT_APP_IPC_DEVICE_ID": self.marker,
             "BIND_SHELL": "claudecode",
+            "VITE_WEWORK_E2E": "1",
         }
         for name in (
             "WEGENT_APP_IPC_ENDPOINT",
@@ -389,6 +390,15 @@ raise SystemExit(code)
                 executor = Executor(process, log_path)
                 self.connect(executor)
                 yield executor
+            except Exception:
+                print(
+                    re.sub(
+                        r"\b(?:wg-[a-zA-Z0-9_-]+|eyJ[a-zA-Z0-9_.-]+)\b",
+                        "[credential]",
+                        log_path.read_text()[-12000:],
+                    )
+                )
+                raise
             finally:
                 process.terminate()
                 try:
