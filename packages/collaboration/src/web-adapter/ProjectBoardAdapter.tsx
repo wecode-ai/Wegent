@@ -393,12 +393,16 @@ export function ProjectBoardAdapter({
         ? `collaboration-board-column-sort:v2:${project.current_user_id}:${project.id}${savedViews.view ? `:view:${savedViews.view.id}` : ''}`
         : null,
   })
-  const display = project.card_display ?? {
-    show_assignee: true,
-    show_priority: true,
-    show_tags: true,
-    show_date: true,
-  }
+  const display = project.card_display
+  const issueDisplay = useMemo(
+    () => ({
+      showAssignee: display?.show_assignee ?? true,
+      showDate: display?.show_date ?? true,
+      showPriority: display?.show_priority ?? true,
+      showTags: display?.show_tags ?? true,
+    }),
+    [display?.show_assignee, display?.show_date, display?.show_priority, display?.show_tags]
+  )
   const cardLabels = {
     ...createIssueBoardCardLabels(translate),
     statuses: Object.fromEntries(statuses.map(status => [status.id, status.name])),
@@ -681,12 +685,6 @@ export function ProjectBoardAdapter({
           const focused =
             controller.state.focusExecutionColumns &&
             isExecutionBoardColumn(column, controller.state.groupBy)
-          const issueDisplay = {
-            showAssignee: display.show_assignee,
-            showDate: display.show_date,
-            showPriority: display.show_priority,
-            showTags: display.show_tags,
-          }
           const metadata = renderMilestoneMetadata(issue)
           const cardProps = {
             metadata,
