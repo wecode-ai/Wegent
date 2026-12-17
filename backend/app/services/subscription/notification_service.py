@@ -906,6 +906,10 @@ class SubscriptionNotificationService:
             raise ValueError("Only subscription owner can configure bindings")
         return subscription
 
+    def _lock_binding_user(self, db: Session, *, user_id: int) -> None:
+        """Serialize all binding attempts sharing one user-scoped Redis index."""
+        db.query(User).filter(User.id == user_id).with_for_update().first()
+
     def get_subscription_channel_binding_config(
         self, db: Session, *, subscription_id: int, channel_id: int
     ) -> Optional[Dict[str, Any]]:
@@ -1030,6 +1034,7 @@ class SubscriptionNotificationService:
         previous_payload: Optional[str] = None
         previous_index: Optional[str] = None
         try:
+            self._lock_binding_user(db, user_id=user_id)
             if subscription_id is not None:
                 subscription = self._get_subscription_for_owner(
                     db,
@@ -1133,15 +1138,31 @@ class SubscriptionNotificationService:
         expected_session_id = binding_session_id
         applied = True
 
-        if subscription_id is None and expected_session_id is None:
-            redis_client = self._get_redis_client()
-            try:
-                current_session_id = self._get_current_binding_session_id(
-                    redis_client, key=key, index_key=index_key
-                )
-            finally:
-                redis_client.close()
-            expected_session_id = current_session_id
+        self._lock_binding_user(db, user_id=user_id)
+
+        if subscription_id is None:
+            if expected_session_id is None:
+                redis_client = self._get_redis_client()
+                try:
+                    expected_session_id = self._get_current_binding_session_id(
+                        redis_client, key=key, index_key=index_key
+                    )
+                finally:
+                    redis_client.close()
+            if expected_session_id is None:
+                applied = False
+            else:
+                redis_client = self._get_redis_client()
+                try:
+                    deleted = self._delete_binding_session_if_current(
+                        redis_client,
+                        key=key,
+                        index_key=index_key,
+                        session_id=expected_session_id,
+                    )
+                finally:
+                    redis_client.close()
+                applied = bool(deleted)
 
         if subscription_id is not None:
             subscription = self._get_subscription_for_owner(
@@ -1154,15 +1175,6 @@ class SubscriptionNotificationService:
             # is waiting for the subscription row lock. Re-read under the lock so
             # this cancel cannot mistake the replacement for the attempt it read
             # before acquiring the lock.
-            redis_client = self._get_redis_client()
-            try:
-                current_session_id = self._get_current_binding_session_id(
-                    redis_client, key=key, index_key=index_key
-                )
-            finally:
-                redis_client.close()
-            if expected_session_id is None:
-                expected_session_id = current_session_id
             binding_map = (
                 (subscription.json or {})
                 .get("_internal", {})
@@ -1170,11 +1182,22 @@ class SubscriptionNotificationService:
             )
             existing = binding_map.get(str(channel_id), {})
             persisted_session_id = existing.get("binding_session_id")
-            applied = not (
-                persisted_session_id is not None
-                and expected_session_id is not None
-                and persisted_session_id != expected_session_id
-            )
+            if binding_session_id is not None:
+                applied = persisted_session_id == binding_session_id
+            else:
+                redis_client = self._get_redis_client()
+                try:
+                    current_session_id = self._get_current_binding_session_id(
+                        redis_client, key=key, index_key=index_key
+                    )
+                finally:
+                    redis_client.close()
+                expected_session_id = current_session_id
+                applied = not (
+                    persisted_session_id is not None
+                    and current_session_id is not None
+                    and persisted_session_id != current_session_id
+                )
             if applied and (existing or clear_group_binding):
                 self._upsert_subscription_channel_binding(
                     db,
@@ -1185,7 +1208,7 @@ class SubscriptionNotificationService:
                 )
 
         deleted = 0
-        if applied and expected_session_id is not None:
+        if subscription_id is not None and applied and expected_session_id is not None:
             try:
                 redis_client = self._get_redis_client()
                 try:
@@ -1238,6 +1261,7 @@ class SubscriptionNotificationService:
         group_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Complete a pending binding from an inbound DingTalk message."""
+        self._lock_binding_user(db, user_id=user_id)
         index_key = self._get_binding_pending_index_key(user_id=user_id)
         redis_client = self._get_redis_client()
         try:

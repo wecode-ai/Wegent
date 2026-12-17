@@ -304,16 +304,7 @@ export function NotificationSection({
 
   const handleRebind = async (channelId: number) => {
     const config = getBindingConfig(channelId)
-    const previousGroupConversationId = config.group_conversation_id
-    const started = await startBindingSession(
-      channelId,
-      config.bind_private,
-      config.bind_group,
-      () => undefined
-    )
-    if (started) {
-      clearGroupBinding(channelId, previousGroupConversationId, true)
-    }
+    await startBindingSession(channelId, config.bind_private, config.bind_group, () => undefined)
   }
 
   const handleUnbind = async (channelId: number) => {

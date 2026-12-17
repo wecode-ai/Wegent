@@ -802,6 +802,105 @@ def test_unbind_returns_applied_when_post_commit_redis_cleanup_fails(
     assert "binding_session_id" not in binding
 
 
+def test_create_flow_cancel_reports_replaced_attempt(test_db, test_user, mocker):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+    old_attempt = subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=None,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+    subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=None,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+
+    cancelled = subscription_notification_service.cancel_developer_binding_session(
+        test_db,
+        subscription_id=None,
+        user_id=test_user.id,
+        channel_id=123,
+        binding_session_id=old_attempt["session_id"],
+    )
+
+    assert cancelled["applied"] is False
+    assert fake_redis.get(_pending_key(test_user.id)) is not None
+
+
+def test_create_flow_cancel_surfaces_redis_failure(test_db, test_user, mocker):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+    attempt = subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=None,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=False,
+        bind_group=True,
+    )
+    mocker.patch.object(
+        subscription_notification_service,
+        "_delete_binding_session_if_current",
+        side_effect=RuntimeError("redis unavailable"),
+    )
+
+    with pytest.raises(RuntimeError, match="redis unavailable"):
+        subscription_notification_service.cancel_developer_binding_session(
+            test_db,
+            subscription_id=None,
+            user_id=test_user.id,
+            channel_id=123,
+            binding_session_id=attempt["session_id"],
+        )
+
+
+def test_stale_explicit_cancel_does_not_clear_confirmed_group(
+    test_db, test_user, mocker
+):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1022)
+    _persist_channel_binding(
+        test_db,
+        subscription_id=1022,
+        user_id=test_user.id,
+        bind_private=True,
+        bind_group=True,
+        group_conversation_id="confirmed-group",
+        group_name="Confirmed Group",
+    )
+
+    cancelled = subscription_notification_service.cancel_developer_binding_session(
+        test_db,
+        subscription_id=1022,
+        user_id=test_user.id,
+        channel_id=123,
+        binding_session_id="already-completed-attempt",
+        clear_group_binding=True,
+    )
+
+    assert cancelled["applied"] is False
+    binding = _get_persisted_binding(test_db, subscription_id=1022)
+    assert binding["bind_group"] is True
+    assert binding["group_conversation_id"] == "confirmed-group"
+
+
 def test_cancel_clears_expired_orphan_generation(test_db, test_user, mocker):
     fake_redis = _FakeRedis()
     mocker.patch(

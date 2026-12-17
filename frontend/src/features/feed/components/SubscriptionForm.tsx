@@ -456,11 +456,8 @@ export function SubscriptionForm({
           group_name: payload.group_name,
         }
       })
-      clearBindingAttemptRefs(payload.channel_id)
-      setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
-      toast.success(t('notification_settings.binding_success'))
     },
-    [clearBindingAttemptRefs, t, updateChannelBinding]
+    [updateChannelBinding]
   )
 
   const applyBindingUpdate = useCallback(
@@ -472,12 +469,15 @@ export function SubscriptionForm({
             : channel
         )
       )
-      if (payload.completed && !payload.group_bound) {
+      if (payload.completed) {
         clearBindingAttemptRefs(payload.channel_id)
         setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
+        if (payload.group_bound) {
+          toast.success(t('notification_settings.binding_success'))
+        }
       }
     },
-    [clearBindingAttemptRefs]
+    [clearBindingAttemptRefs, t]
   )
 
   // Load developer notification settings
