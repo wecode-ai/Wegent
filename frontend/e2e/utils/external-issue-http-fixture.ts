@@ -44,12 +44,13 @@ export async function createExternalIssueHttpFixture(
       provider === 'github'
         ? request.headers.authorization === `Bearer ${token}`
         : request.headers['private-token'] === token
-    const update = provider === 'gitlab' && request.method === 'PUT' && number === 1
+    const update = number === 1 && request.method === (provider === 'github' ? 'PATCH' : 'PUT')
     if (authenticated && update) {
       let body = ''
       for await (const chunk of request) body += chunk
-      const { labels } = JSON.parse(body) as { labels: string }
-      const owner = labels.split(',').find(label => label.startsWith('wegent:assignee:user:'))
+      const { labels } = JSON.parse(body) as { labels: string | string[] }
+      const values = Array.isArray(labels) ? labels : labels.split(',')
+      const owner = values.find(label => label.startsWith('wegent:assignee:user:'))
       assigneeId = owner ? Number(owner.split(':')[3]) : undefined
     }
     const status = !authenticated
