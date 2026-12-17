@@ -94,6 +94,7 @@ async fn reconcile_builtin_plugins(
 }
 
 /// The ordinary device reconcile is also used by already deployed cloud Runtimes.
+#[cfg(test)]
 pub(crate) async fn reconcile_bound(
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
@@ -107,6 +108,7 @@ pub(crate) async fn reconcile_bound(
     reconcile_owned(
         mysql,
         redis,
+        std::sync::Arc::default(),
         user_id,
         ReconcileRequest {
             device_id: binding.canonical_id().to_owned(),
@@ -129,6 +131,7 @@ async fn reconcile_or_defer(
     let result = reconcile_owned(
         state.mysql.clone(),
         state.redis.clone(),
+        std::sync::Arc::clone(&state.write_tracker),
         user_id,
         body.clone(),
         request_id,
@@ -181,12 +184,16 @@ pub async fn reconcile_builtin_for_device(
         .await?
         .filter(|binding| binding.is_cloud() && binding.canonical_id() == device_id)
         .ok_or_else(|| coordination_error("device_binding_changed"))?;
-    reconcile_bound(
+    reconcile_owned(
         state.mysql.clone(),
         state.redis.clone(),
+        std::sync::Arc::clone(&state.write_tracker),
         user_id,
-        &binding,
-        "builtin-history-ready",
+        ReconcileRequest {
+            device_id: binding.canonical_id().to_owned(),
+            device_record_id: binding.record_id(),
+        },
+        "builtin-history-ready".to_owned(),
     )
     .await
     .map(|_| ())
@@ -216,6 +223,7 @@ pub(crate) async fn reconcile_state_bound(
 async fn reconcile_owned(
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
+    write_tracker: std::sync::Arc<super::write_coordination::PluginWriteTracker>,
     user_id: i64,
     body: ReconcileRequest,
     request_id: String,
@@ -225,7 +233,7 @@ async fn reconcile_owned(
     } else {
         format!("{:x}", Sha256::digest(request_id.as_bytes()))
     };
-    super::write_coordination::complete_plugin_write(async move {
+    super::write_coordination::complete_plugin_write(&write_tracker, async move {
         let started = Instant::now();
         tracing::info!(
             %request_id_hash, user_id, device_record_id = body.device_record_id,

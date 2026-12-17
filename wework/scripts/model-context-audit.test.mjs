@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { assertNativeModelContext } from '../e2e/desktop/modules/model-context-audit.mjs'
-import { startModelRequestCapture } from '../e2e/desktop/modules/model-request-capture.mjs'
+import {
+  parseCapturedModelRequests,
+  startModelRequestCapture,
+} from '../e2e/desktop/modules/model-request-capture.mjs'
 
 const native = 'Native Codex instruction fixture'
 const host = [
@@ -67,9 +70,21 @@ describe('actual model context audit', () => {
       expect(await response.json()).toEqual({ ok: true })
       expect(received).toEqual(body)
       const evidence = await readFile(join(directory, 'model-requests.jsonl'), 'utf8')
-      expect(JSON.parse(evidence)).toEqual(body)
+      expect(parseCapturedModelRequests(evidence)).toEqual([body])
       expect(evidence).not.toContain('synthetic-header-not-for-evidence')
       expect(() => assertNativeModelContext(JSON.parse(evidence), native)).not.toThrow()
+      const secondBody = { ...request(), sequence: 2 }
+      const secondResponse = await fetch(`${capture.url}/v1/responses`, {
+        method: 'POST',
+        body: JSON.stringify(secondBody),
+      })
+      expect(await secondResponse.json()).toEqual({ ok: true })
+      const updatedEvidence = await readFile(join(directory, 'model-requests.jsonl'), 'utf8')
+      expect(parseCapturedModelRequests(updatedEvidence)).toEqual([body, secondBody])
+      expect(parseCapturedModelRequests(`${updatedEvidence}{"partial":`)).toEqual([
+        body,
+        secondBody,
+      ])
     } finally {
       capture?.close()
       upstream.closeAllConnections()

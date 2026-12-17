@@ -9,7 +9,10 @@ import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { startModelRequestCapture } from '../modules/model-request-capture.mjs'
+import {
+  parseCapturedModelRequests,
+  startModelRequestCapture,
+} from '../modules/model-request-capture.mjs'
 import { assertNativeModelContext } from '../modules/model-context-audit.mjs'
 import { verifyLargeNativeCatalog } from '../modules/native-catalog-size.mjs'
 import {
@@ -379,14 +382,12 @@ export function createDesktopScenario(options) {
       await verifyNewSkillInOpenConversation(control, options.codexHome)
       await verifyProjectAstraFixedModel(control)
       await context.verifyPersistentMode(control)
-      const requests = (await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8'))
-        .trim()
-        .split('\n')
-        .map(JSON.parse)
-        .filter(
-          body =>
-            body.model === MODEL_ID && JSON.stringify(body).includes('WEWORK_CATALOG_CONTEXT_500K')
-        )
+      const requests = parseCapturedModelRequests(
+        await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8')
+      ).filter(
+        body =>
+          body.model === MODEL_ID && JSON.stringify(body).includes('WEWORK_CATALOG_CONTEXT_500K')
+      )
       assert.ok(requests.length >= 3, 'The independent model service missed the real conversation')
       const audits = requests.map(body =>
         assertNativeModelContext(body, baseline.base_instructions, unusedSkillBodies)

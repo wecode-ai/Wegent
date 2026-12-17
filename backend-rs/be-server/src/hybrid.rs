@@ -348,9 +348,11 @@ where
     .await;
     let shutdown_result = jobs.shutdown(job_grace).await;
     let socketio_result = socketio.close().await;
-    if !Box::pin(wegent_plugin_runtime::drain_plugin_writes(
-        config.shutdown_grace,
-    ))
+    if !Box::pin(
+        state
+            .plugin_write_tracker
+            .close_and_drain(config.shutdown_grace),
+    )
     .await
     {
         tracing::warn!("timed out waiting for in-flight plugin writes to release leases");

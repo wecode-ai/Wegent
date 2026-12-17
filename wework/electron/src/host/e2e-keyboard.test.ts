@@ -8,10 +8,13 @@ const environment = {
 }
 
 function fixture() {
+  let focused = false
   const view = {
     isDestroyed: () => false,
-    isFocused: vi.fn(() => false),
-    focus: vi.fn(),
+    isFocused: vi.fn(() => focused),
+    focus: vi.fn(() => {
+      focused = true
+    }),
     insertText: vi.fn(),
     sendInputEvent: vi.fn(),
   }
@@ -62,7 +65,7 @@ describe('isolated native keyboard verification', () => {
       focus: vi.fn(),
       insertText: vi.fn(),
       sendInputEvent: vi.fn(),
-      once: vi.fn((event: string, listener: () => void) => {
+      on: vi.fn((event: string, listener: () => void) => {
         const set = listeners.get(event) ?? new Set()
         set.add(listener)
         listeners.set(event, set)
@@ -81,6 +84,67 @@ describe('isolated native keyboard verification', () => {
       [{ type: 'keyDown', keyCode: 'F', modifiers: ['control'] }],
       [{ type: 'keyUp', keyCode: 'F', modifiers: ['control'] }],
     ])
+    expect(listeners.get('focus')?.size ?? 0).toBe(0)
+    expect(listeners.get('destroyed')?.size ?? 0).toBe(0)
+  })
+
+  test('rejects when WebContents does not acquire focus before timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const listeners = new Map<string, Set<() => void>>()
+      const view = {
+        isDestroyed: () => false,
+        isFocused: vi.fn(() => false),
+        focus: vi.fn(),
+        insertText: vi.fn(),
+        sendInputEvent: vi.fn(),
+        on: vi.fn((event: string, listener: () => void) => {
+          const set = listeners.get(event) ?? new Set()
+          set.add(listener)
+          listeners.set(event, set)
+        }),
+        off: vi.fn((event: string, listener: () => void) => {
+          listeners.get(event)?.delete(listener)
+        }),
+      }
+      const input = sendE2EKey(view as unknown as WebContents, 'Control+F', vi.fn(), environment)
+      const rejection = expect(input).rejects.toThrow(
+        'Verification view did not acquire focus within 2000ms'
+      )
+      await vi.advanceTimersByTimeAsync(2000)
+      await rejection
+      expect(view.sendInputEvent).not.toHaveBeenCalled()
+      expect(listeners.get('focus')?.size ?? 0).toBe(0)
+      expect(listeners.get('destroyed')?.size ?? 0).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('rejects when WebContents is destroyed while waiting for focus', async () => {
+    let destroyed = false
+    const listeners = new Map<string, Set<() => void>>()
+    const view = {
+      isDestroyed: () => destroyed,
+      isFocused: vi.fn(() => false),
+      focus: vi.fn(),
+      insertText: vi.fn(),
+      sendInputEvent: vi.fn(),
+      on: vi.fn((event: string, listener: () => void) => {
+        const set = listeners.get(event) ?? new Set()
+        set.add(listener)
+        listeners.set(event, set)
+      }),
+      off: vi.fn((event: string, listener: () => void) => {
+        listeners.get(event)?.delete(listener)
+      }),
+    }
+    const input = sendE2EKey(view as unknown as WebContents, 'Control+F', vi.fn(), environment)
+    await vi.waitFor(() => expect(view.focus).toHaveBeenCalledOnce())
+    destroyed = true
+    for (const listener of [...(listeners.get('destroyed') ?? [])]) listener()
+    await expect(input).rejects.toThrow('Verification view is unavailable')
+    expect(view.sendInputEvent).not.toHaveBeenCalled()
     expect(listeners.get('focus')?.size ?? 0).toBe(0)
     expect(listeners.get('destroyed')?.size ?? 0).toBe(0)
   })

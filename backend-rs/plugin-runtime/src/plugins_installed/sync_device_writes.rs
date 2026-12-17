@@ -12,6 +12,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 use brz_mysql::{FromMysqlRow, MysqlIsolationLevel, MysqlResult, MysqlTransactionOptions};
+use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
@@ -28,6 +29,23 @@ use super::super::write_coordination::{
 };
 use super::DesiredInstalledKind;
 use super::ensure_pending_for_installs;
+
+/// Cap concurrent per-installation write tasks per sync batch so large plugin
+/// lists never fan out into unbounded detached Tokio tasks or simultaneous
+/// Redis/MySQL lock bursts while preserving per-plugin isolation.
+pub(super) const MAX_CONCURRENT_INSTALLATION_WRITES: usize = 8;
+
+pub(super) async fn run_bounded_installation_writes<F, T>(
+    writes: impl IntoIterator<Item = F>,
+) -> Vec<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    stream::iter(writes)
+        .buffer_unordered(MAX_CONCURRENT_INSTALLATION_WRITES)
+        .collect()
+        .await
+}
 
 /// Candidate `InstalledPlugin` rows for account-wide sync preparation.
 const SYNC_TARGET_INSTALLATIONS_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \
@@ -252,7 +270,7 @@ async fn prepare_device_plugins_for_target_until(
         binding.pin_snapshot(&mut devices);
     }
     let devices = Arc::new(devices);
-    let writes = groups.iter().map(|group| {
+    let writes = groups.into_iter().map(|group| {
         let devices = Arc::clone(&devices);
         async move {
             if retry_busy {
@@ -261,7 +279,7 @@ async fn prepare_device_plugins_for_target_until(
                         state,
                         user_id,
                         device_id,
-                        group,
+                        &group,
                         Arc::clone(&devices),
                         deadline,
                         binding,
@@ -273,7 +291,7 @@ async fn prepare_device_plugins_for_target_until(
                     state,
                     user_id,
                     device_id,
-                    group,
+                    &group,
                     Arc::clone(&devices),
                     deadline,
                     binding,
@@ -284,7 +302,7 @@ async fn prepare_device_plugins_for_target_until(
     });
     let mut pending_count = 0usize;
     let mut failure = None;
-    for outcome in futures_util::future::join_all(writes).await {
+    for outcome in run_bounded_installation_writes(writes).await {
         match outcome {
             Ok(changed) => pending_count += changed,
             Err(error) => failure = Some(error),
@@ -305,6 +323,7 @@ async fn prepare_installation_group(
     deadline: Instant,
     binding: Option<&DeviceBinding>,
 ) -> MysqlResult<usize> {
+    let tracker = Arc::clone(&state.write_tracker);
     let state = state.clone();
     let device_id = device_id.to_owned();
     let group_ids = group_ids.to_vec();
@@ -312,7 +331,7 @@ async fn prepare_installation_group(
     // Cancellation (including graceful shutdown) must not drop an acquired
     // Redis write lease before its short transaction commits or rolls back and
     // releases the lease.
-    complete_plugin_write(async move {
+    complete_plugin_write(&tracker, async move {
         let mut lease = PluginWriteLease::acquire_installed_until(
             &state.mysql,
             state.redis.as_ref(),
@@ -425,10 +444,11 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
     .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
     let devices = Arc::new(devices);
     let shared_result = Arc::new(result.clone());
-    // The MySQL pool bounds transaction concurrency; lease waits own no pool
-    // slot. Poll all receipts so a contended plugin cannot consume its peers'
-    // shared budget. join_all also drains cleanup after individual failures.
-    let writes = target_ids.iter().map(|&installed_id| {
+    // Bound concurrent per-installation tasks so a large plugin catalog cannot
+    // spawn unbounded detached Tokio tasks while independent plugins still make
+    // progress around one contended lease. Collecting the full stream drains
+    // every in-flight write even after individual failures.
+    let writes = target_ids.into_iter().map(|installed_id| {
         let devices = Arc::clone(&devices);
         let shared_result = Arc::clone(&shared_result);
         async move {
@@ -447,7 +467,7 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
         }
     });
     let mut failure = None;
-    for (installed_id, outcome) in futures_util::future::join_all(writes).await {
+    for (installed_id, outcome) in run_bounded_installation_writes(writes).await {
         if let Err(error) = outcome {
             tracing::error!(
                 %error,
@@ -470,13 +490,14 @@ async fn persist_installation_sync_result(
     devices: Arc<DeviceIdentitySnapshot>,
     deadline: Instant,
 ) -> MysqlResult<()> {
+    let tracker = Arc::clone(&state.write_tracker);
     let state = state.clone();
     // A complete ACK still commits one installation at a time. Other plugins
     // stay writable while this one waits for a foreground writer. Each retry
     // revalidates current state without replaying the executed device RPC.
     // Run the lease-holding write inside `complete_plugin_write` so task
     // cancellation or shutdown never orphans the 180s Redis write lease.
-    complete_plugin_write(async move {
+    complete_plugin_write(&tracker, async move {
         let mut lease = PluginWriteLease::acquire_installed_until(
             &state.mysql,
             state.redis.as_ref(),

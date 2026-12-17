@@ -1,6 +1,6 @@
 import { fork } from 'node:child_process'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readRequestBody } from './response-protocol.mjs'
@@ -38,21 +38,26 @@ export async function startModelRequestCapture({ target, resultDir }) {
   }
 }
 
+/** Parse only complete newline-terminated JSONL entries from a capture file. */
+export function parseCapturedModelRequests(raw) {
+  const lastNewline = raw.lastIndexOf('\n')
+  if (lastNewline === -1) return []
+  return raw
+    .slice(0, lastNewline)
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line))
+}
+
 async function serve(target, resultDir) {
   await mkdir(resultDir, { recursive: true })
   const capturePath = join(resultDir, 'model-requests.jsonl')
-  const capturedLines = []
   let persistChain = Promise.resolve()
   const persistRequest = serialized => {
-    capturedLines.push(serialized)
-    const snapshot = `${capturedLines.join('\n')}\n`
-    const writeSnapshot = async () => {
-      const tempPath = `${capturePath}.tmp-${process.pid}`
-      await writeFile(tempPath, snapshot, 'utf8')
-      await rename(tempPath, capturePath)
-    }
-    persistChain = persistChain.then(writeSnapshot, writeSnapshot)
-    return persistChain
+    const writeLine = () => appendFile(capturePath, `${serialized}\n`, 'utf8')
+    const current = persistChain.then(writeLine, writeLine)
+    persistChain = current.catch(() => {})
+    return current
   }
   const server = createServer((request, response) => {
     void forward(request, response).catch(error => {

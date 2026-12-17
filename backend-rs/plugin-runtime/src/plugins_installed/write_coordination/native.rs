@@ -17,23 +17,35 @@ end
 return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 ";
 
-pub(crate) async fn complete_native_write<T, F>(
-    operation: impl FnOnce(oneshot::Sender<()>) -> F,
-) -> Result<T, tokio::task::JoinError>
+#[derive(Debug)]
+pub(crate) enum NativeWriteSpawnError {
+    Closing,
+    Join,
+}
+
+pub(crate) fn complete_native_write<T, F>(
+    tracker: &Arc<PluginWriteTracker>,
+    operation: impl FnOnce(oneshot::Sender<()>) -> F + Send + 'static,
+) -> impl Future<Output = Result<T, NativeWriteSpawnError>> + Send + 'static
 where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    // Either stop before the transaction or keep ownership of it through cleanup.
-    let (liveness, response) = oneshot::channel();
-    let guard = ActivePluginWriteGuard::enter();
-    let guarded = GuardedFuture {
-        future: Box::pin(operation(liveness)),
-        _guard: guard,
-    };
-    let result = tokio::spawn(guarded.in_current_span()).await;
-    drop(response);
-    result
+    let tracker = Arc::clone(tracker);
+    async move {
+        // Either stop before the transaction or keep ownership of it through cleanup.
+        let guard = tracker.try_enter().ok_or(NativeWriteSpawnError::Closing)?;
+        let (liveness, response) = oneshot::channel();
+        let guarded = GuardedFuture {
+            future: Box::pin(operation(liveness)),
+            _guard: guard,
+        };
+        let result = tokio::spawn(guarded.in_current_span())
+            .await
+            .map_err(|_| NativeWriteSpawnError::Join);
+        drop(response);
+        result
+    }
 }
 
 pub(crate) enum NativeAdmissionError {

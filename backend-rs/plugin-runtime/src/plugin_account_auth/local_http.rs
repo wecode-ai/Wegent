@@ -98,9 +98,10 @@ async fn exchange(
         && !read_only(&body.operation, &body.data);
     let timing = ExchangeTiming::new(request_id, &body.operation, short_admission);
     if short_admission {
+        let tracker = Arc::clone(&app.write_tracker);
         let app = Arc::clone(app);
         let capability = ResultCapability::from_header(result_capability);
-        complete_native_write(|liveness| async move {
+        complete_native_write(&tracker, move |liveness| async move {
             let is_cancelled = || liveness.is_closed();
             execute_exchange(&app, body, Some(&is_cancelled), capability, timing).await
         })
@@ -200,9 +201,10 @@ async fn exchange_authorization(
     } else if admission.is_some() {
         exchange_write(app, &principal, &body, &action, admission, &mut timing).await
     } else {
+        let tracker = Arc::clone(&app.write_tracker);
         let app = Arc::clone(app);
         // Legacy writes keep their lease through cancellation once admitted here.
-        return complete_plugin_write(async move {
+        return complete_plugin_write(&tracker, async move {
             let result = exchange_write(&app, &principal, &body, &action, None, &mut timing).await;
             Ok(finish_exchange(result, capability, &timing))
         })

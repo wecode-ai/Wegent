@@ -669,3 +669,44 @@ async fn shared_device_snapshot_reconciles_alias_rows_without_querying_devices()
         "no Device kind query should be executed: {queries:#?}"
     );
 }
+
+#[tokio::test]
+async fn bounded_installation_writes_caps_concurrency_and_drains_all_items() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let total = MAX_CONCURRENT_INSTALLATION_WRITES * 3;
+    let writes = (0..total).map(|index| {
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        async move {
+            let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+            peak.fetch_max(current, Ordering::AcqRel);
+            tokio::task::yield_now().await;
+            active.fetch_sub(1, Ordering::AcqRel);
+            if index % 5 == 0 {
+                Err(index)
+            } else {
+                Ok(index)
+            }
+        }
+    });
+
+    let outcomes = run_bounded_installation_writes(writes).await;
+    assert_eq!(outcomes.len(), total);
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    assert!(
+        peak.load(Ordering::Acquire) <= MAX_CONCURRENT_INSTALLATION_WRITES,
+        "peak concurrency {} exceeded cap {}",
+        peak.load(Ordering::Acquire),
+        MAX_CONCURRENT_INSTALLATION_WRITES
+    );
+    assert!(
+        peak.load(Ordering::Acquire) > 1,
+        "bounded installation writes should preserve parallel progress across independent plugins"
+    );
+}

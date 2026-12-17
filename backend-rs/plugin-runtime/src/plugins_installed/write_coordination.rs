@@ -6,7 +6,10 @@
 //! covers this user's plugin writes; it never locks the `users` table.
 
 use std::{
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -130,64 +133,84 @@ pub(crate) fn business_revision(document: &serde_json::Value) -> MysqlResult<i64
     }
 }
 
-pub(super) struct PluginWriteTracker {
-    active: AtomicUsize,
+const TRACKER_CLOSED_BIT: usize = 1usize << (usize::BITS - 1);
+
+/// Tracks cancellation-protected plugin write tasks owned by one runtime state
+/// so shutdown can atomically close new admission and drain in-flight lease
+/// cleanups before exit.
+#[derive(Default)]
+pub struct PluginWriteTracker {
+    state: AtomicUsize,
     drained: Notify,
 }
 
 impl PluginWriteTracker {
-    const fn new() -> Self {
-        Self {
-            active: AtomicUsize::new(0),
-            drained: Notify::const_new(),
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn close(&self) {
+        self.state.fetch_or(TRACKER_CLOSED_BIT, Ordering::AcqRel);
+    }
+
+    pub(super) fn try_enter(self: &Arc<Self>) -> Option<ActivePluginWriteGuard> {
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            if current & TRACKER_CLOSED_BIT != 0 {
+                return None;
+            }
+            let next = current.checked_add(1)?;
+            if next & TRACKER_CLOSED_BIT != 0 {
+                return None;
+            }
+            match self.state.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(ActivePluginWriteGuard {
+                        tracker: Arc::clone(self),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
         }
     }
 
-    pub(super) fn enter(&'static self) -> ActivePluginWriteGuard {
-        self.active.fetch_add(1, Ordering::AcqRel);
-        ActivePluginWriteGuard { tracker: self }
-    }
-
-    pub(super) async fn drain(&self, grace: Duration) -> bool {
+    /// Closes new write admission and waits up to `grace` for all in-flight
+    /// cancellation-protected plugin writes to finish releasing their Redis
+    /// write leases.
+    pub async fn close_and_drain(&self, grace: Duration) -> bool {
+        self.close();
         let deadline = Instant::now() + grace;
         loop {
             let notified = self.drained.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.active.load(Ordering::Acquire) == 0 {
+            if (self.state.load(Ordering::Acquire) & !TRACKER_CLOSED_BIT) == 0 {
                 return true;
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return self.active.load(Ordering::Acquire) == 0;
+                return (self.state.load(Ordering::Acquire) & !TRACKER_CLOSED_BIT) == 0;
             }
         }
     }
 }
 
-static PLUGIN_WRITE_TRACKER: PluginWriteTracker = PluginWriteTracker::new();
-
 pub(super) struct ActivePluginWriteGuard {
-    tracker: &'static PluginWriteTracker,
-}
-
-impl ActivePluginWriteGuard {
-    pub(super) fn enter() -> Self {
-        PLUGIN_WRITE_TRACKER.enter()
-    }
+    tracker: Arc<PluginWriteTracker>,
 }
 
 impl Drop for ActivePluginWriteGuard {
     fn drop(&mut self) {
-        if self.tracker.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let prev = self.tracker.state.fetch_sub(1, Ordering::AcqRel);
+        if (prev & !TRACKER_CLOSED_BIT) == 1 {
             self.tracker.drained.notify_waiters();
         }
     }
-}
-
-/// Waits for cancellation-protected plugin write tasks to finish releasing
-/// their Redis write leases before process exit.
-pub async fn drain_plugin_writes(grace: Duration) -> bool {
-    PLUGIN_WRITE_TRACKER.drain(grace).await
 }
 
 pub(super) struct GuardedFuture<T> {
@@ -206,34 +229,31 @@ impl<T> std::future::Future for GuardedFuture<T> {
     }
 }
 
-pub(crate) async fn complete_plugin_write<T, F>(operation: F) -> MysqlResult<T>
-where
-    T: Send + 'static,
-    F: std::future::Future<Output = MysqlResult<T>> + Send + 'static,
-{
-    complete_plugin_write_on(&PLUGIN_WRITE_TRACKER, operation).await
-}
-
-async fn complete_plugin_write_on<T, F>(
-    tracker: &'static PluginWriteTracker,
+pub(crate) fn complete_plugin_write<T, F>(
+    tracker: &Arc<PluginWriteTracker>,
     operation: F,
-) -> MysqlResult<T>
+) -> impl std::future::Future<Output = MysqlResult<T>> + Send + 'static
 where
     T: Send + 'static,
     F: std::future::Future<Output = MysqlResult<T>> + Send + 'static,
 {
-    // Client cancellation must not drop the transaction before its lease is released.
-    // The operation retains its existing acquisition, transaction and release bounds.
-    let guard = tracker.enter();
-    let guarded = GuardedFuture {
-        future: Box::pin(operation),
-        _guard: guard,
-    };
-    tokio::spawn(guarded.in_current_span()).await.map_err(|_| {
-        brz_mysql::MysqlError::InvalidQuery {
-            reason: "plugin write task failed".into(),
-        }
-    })?
+    let tracker = Arc::clone(tracker);
+    async move {
+        // Client cancellation must not drop the transaction before its lease is released.
+        // Once shutdown closes the tracker, reject new writes before acquiring any lease.
+        let guard = tracker
+            .try_enter()
+            .ok_or_else(|| coordination_error("plugin_write_unavailable"))?;
+        let guarded = GuardedFuture {
+            future: Box::pin(operation),
+            _guard: guard,
+        };
+        tokio::spawn(guarded.in_current_span()).await.map_err(|_| {
+            brz_mysql::MysqlError::InvalidQuery {
+                reason: "plugin write task failed".into(),
+            }
+        })?
+    }
 }
 
 impl<'a, R: Redis> PluginWriteLease<'a, R> {

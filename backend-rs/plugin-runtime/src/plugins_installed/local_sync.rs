@@ -106,7 +106,7 @@ async fn local_sync(
     let user_id = i64::from(user.id);
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
-    super::write_coordination::complete_plugin_write(async move {
+    super::write_coordination::complete_plugin_write(&state.write_tracker, async move {
         super::plugin_sync_protocol::ensure_sync_state(&mysql, redis.as_ref(), user_id).await?;
         super::plugin_sync_protocol::retry_sync_write(|| {
             mysql.with_transaction_options(
