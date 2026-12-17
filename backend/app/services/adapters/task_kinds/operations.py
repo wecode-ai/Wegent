@@ -710,7 +710,11 @@ class TaskOperationsMixin:
             or (
                 isinstance(cleanup_result, dict)
                 and cleanup_result.get("reason")
-                in {"executor_manager_error", "sandbox_lookup_failed"}
+                in {
+                    "executor_manager_error",
+                    "sandbox_lookup_failed",
+                    "sandbox_storage_unavailable",
+                }
             )
         ):
             raise ProjectCleanupUnavailable("Runtime cleanup service unavailable")

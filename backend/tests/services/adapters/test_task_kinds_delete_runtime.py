@@ -181,7 +181,13 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
 
 
 @pytest.mark.parametrize(
-    "reason", ["sandbox_metadata_cleared", "lifecycle_busy", "sandbox_lookup_failed"]
+    "reason",
+    [
+        "sandbox_metadata_cleared",
+        "lifecycle_busy",
+        "sandbox_lookup_failed",
+        "sandbox_storage_unavailable",
+    ],
 )
 def test_project_delete_completed_chat_shell_task(test_db, test_user, reason):
     service = TaskKindsService(Kind)
@@ -250,7 +256,11 @@ def test_project_delete_completed_chat_shell_task(test_db, test_user, reason):
         assert message.executor_deleted_at is True
     else:
         assert not deleted
-        expected = task_ids if reason == "sandbox_lookup_failed" else task_ids[:1]
+        expected = (
+            task_ids
+            if reason in {"sandbox_lookup_failed", "sandbox_storage_unavailable"}
+            else task_ids[:1]
+        )
         assert failed == list(map(str, expected))
         assert task.is_active == TaskResource.STATE_PROJECT_DELETING
         assert message.status == SubtaskStatus.COMPLETED
