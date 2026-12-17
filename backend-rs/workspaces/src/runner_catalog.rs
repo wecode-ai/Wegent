@@ -443,6 +443,25 @@ pub async fn selection_environments(
         "SELECT d.id AS kinds_id, d.user_id AS kinds_user_id, d.name AS kinds_name, d.json AS kinds_json \
         FROM kinds d WHERE d.kind='Device' AND d.namespace='default' AND d.is_active=1 AND ({scope})"
     ),args).await.map_err(dependency_error)?;
+    picker_entries(&devices, allowed)
+}
+
+pub async fn personal_selection_environments(
+    mysql: &impl brz_mysql::Mysql,
+    user_id: i32,
+) -> Result<Vec<Value>, FastApiError> {
+    let mut devices: Vec<DeviceKindRow> = mysql
+        .fetch_all(owned_devices_sql(user_id), ())
+        .await
+        .map_err(dependency_error)?;
+    devices.retain(|device| !python_truthy(&device.json.0["spec"]["workspaceOwnerId"]));
+    picker_entries(&devices, &HashSet::new())
+}
+
+fn picker_entries(
+    devices: &[DeviceKindRow],
+    allowed: &HashSet<i64>,
+) -> Result<Vec<Value>, FastApiError> {
     devices
         .iter()
         .map(|device| {

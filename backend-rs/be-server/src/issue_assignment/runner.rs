@@ -80,43 +80,54 @@ async fn admit<T>(
     plan.await.map(Some)
 }
 
-async fn routing_error(
+pub(super) async fn routing_error(
     tx: &mut brz_mysql::MysqlTransactionService,
     state: &AppState,
-    actor: i64,
+    actor: i32,
     error: anyhow::Error,
 ) -> MysqlResult<FastApiError> {
-    use crate::background_jobs::project::routing::PoolModelChoice;
+    use crate::background_jobs::project::routing::DeferredChoice;
+    use brz_mysql::Mysql;
     use wegent_project_coordination::loop_item_executions::TransactionView;
 
-    let Some(choice) = error.downcast_ref::<PoolModelChoice>() else {
+    let Some(choice) = error.downcast_ref::<DeferredChoice>() else {
         return admission_error(error);
     };
-    let user = tx
-        .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
-        .await?;
-    let catalog = crate::runner_cloud_models::RunnerCloudModels::new(state);
     let mysql = TransactionView::new(tx, &state.mysql);
-    let environments = match wegent_workspaces::selection_environments(
-        &mysql,
-        None,
-        &choice.devices,
-        &choice.devices.iter().copied().collect(),
-    )
-    .await
-    {
+    let options = if choice.devices.is_empty() {
+        wegent_workspaces::personal_selection_environments(&mysql, actor).await
+    } else {
+        wegent_workspaces::selection_environments(
+            &mysql,
+            None,
+            &choice.devices,
+            &choice.devices.iter().copied().collect(),
+        )
+        .await
+    };
+    let environments = match options {
+        Ok(values) if values.is_empty() => {
+            return admission_error(anyhow::anyhow!(
+                "RUNNER_ENVIRONMENT_UNAVAILABLE: No execution environment is authorized for this selection"
+            ));
+        }
         Ok(values) => values,
         Err(error) => return Ok(error),
     };
+    let user = mysql
+        .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
+        .await?;
+    let catalog = crate::runner_cloud_models::RunnerCloudModels::new(state);
     let models = match catalog.model_choices(&mysql, &user).await {
         Ok(values) => values,
         Err(error) => return Ok(error),
     };
-    let mut body = json!({"detail":{"error_code":"RUNNER_MODEL_REQUIRED","message":"Select a model for the project pool"}});
+    let (code, message) = choice.detail();
+    let mut body = json!({"detail":{"error_code":code,"message":message}});
     body["detail"]["runner_selection_request"] = json!({
         "runtime":choice.runtime,
         "execution_policy":{"mode":"user_select"},
-        "model_policy":{"mode":"user_select"},
+        "model_policy":choice.model_policy,
         "environments":environments,"cloud_models":models,
         "cloud_only":false,"automatic":false
     });
@@ -234,7 +245,7 @@ pub(super) async fn resolve(
         .await
         {
             Ok(value) => value,
-            Err(error) => return Ok(Err(routing_error(tx, state, actor, error).await?)),
+            Err(error) => return Ok(Err(routing_error(tx, state, scope.actor, error).await?)),
         };
         return Ok(Ok(Target {
             kind: "agent",
@@ -435,13 +446,12 @@ async fn assign_group(
     let previous_user = i32::try_from(issue.assignee_user_id)
         .ok()
         .filter(|id| *id != 0);
-    let actor = i64::from(actor);
     let assignment = match groups::prepare_assignment(
         state,
         &project,
         issue,
         &input.assignee_id,
-        actor,
+        i64::from(actor),
         context(input),
     )
     .await

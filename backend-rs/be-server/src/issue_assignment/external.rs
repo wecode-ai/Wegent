@@ -297,6 +297,11 @@ pub(super) async fn assign(
             .await
             {
                 Ok(assignment) => Ok(Recipient::Group(Box::new((project_node, assignment)))),
+                Err(error)
+                    if error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
+                {
+                    Err(runner::routing_error(tx, state, actor.id, error).await?)
+                }
                 Err(_) => Err(invalid("Collaboration group is not in this project")),
             }
         }

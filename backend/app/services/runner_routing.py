@@ -278,7 +278,8 @@ def _resolve_routing(
         selected,
         offers,
     )
-    if policy.mode == "user_select":
+    policy_was_deferred = policy.mode == "user_select"
+    if policy_was_deferred:
         policy, source = _user_policy(selected, bound_id, automatic)
     elif (
         source != OFFER_SOURCE
@@ -300,14 +301,18 @@ def _resolve_routing(
         )
     except HTTPException as error:
         if (
-            source == "issue_binding"
-            and isinstance(error.detail, dict)
+            isinstance(error.detail, dict)
             and error.detail.get("error_code") == "RUNNER_ENVIRONMENT_UNAVAILABLE"
         ):
-            raise routing_error(
-                "ISSUE_RUNNER_CONFLICT",
-                "The bound execution environment is no longer available or authorized",
-            ) from error
+            if source == "issue_binding":
+                raise routing_error(
+                    "ISSUE_RUNNER_CONFLICT",
+                    "The bound execution environment is no longer available or authorized",
+                ) from error
+            if policy_was_deferred and source == "project_pool":
+                raise routing_error(
+                    "RUNNER_SELECTION_REQUIRED", "Choose an execution environment"
+                ) from error
         raise
     recovery_from = None
     if bound_id:

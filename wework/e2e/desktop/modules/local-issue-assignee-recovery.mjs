@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 
+import { selectNativeRunner } from './local-template-runner.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { selectWorkspaceIssueAgent, waitForValue } from './workspace-agent-setup.mjs'
 
@@ -96,7 +97,7 @@ export async function verifyLocalIssueAssigneeRecovery(
     'Failed assignment lost the resource selection needed for retry'
   )
 
-  // Retry the existing binding with a common default on create and a fixed runner on edit.
+  // Retry the existing binding with a native model choice on create and a fixed runner on edit.
   const policy = create
     ? { execution_policy: { mode: 'user_select' }, model_policy: { mode: 'user_select' } }
     : { execution_policy: source.execution_policy, model_policy: source.model_policy }
@@ -111,6 +112,7 @@ export async function verifyLocalIssueAssigneeRecovery(
   assert.deepEqual(configured.execution_policy, policy.execution_policy)
   assert.deepEqual(configured.model_policy, policy.model_policy)
   await control.command('clickWhenEnabled', save)
+  if (create) await selectNativeRunner(control, timeoutMs)
   await control.command('waitFor', save, { visible: false, timeoutMs })
   await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
     text: completion,

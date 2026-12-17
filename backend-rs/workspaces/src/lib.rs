@@ -12,7 +12,7 @@ use wegent_identity::auth::{self, AppAuthenticator};
 use wegent_identity::user_reader;
 
 mod runner_catalog;
-pub use runner_catalog::selection_environments;
+pub use runner_catalog::{personal_selection_environments, selection_environments};
 mod workspace_detail;
 mod workspace_members;
 mod workspace_rendering;

@@ -64,7 +64,16 @@ def test_cp12_user_selection_resolves_owner_consent_without_sharing(
         user.preferences = json.dumps({"default_execution_target": devices[0].name})
         with pytest.raises(HTTPException) as error:
             resolve(test_db, user, issue, "user_select")
-        assert error.value.detail["error_code"] == "RUNNER_ENVIRONMENT_UNAVAILABLE"
+        assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+        choices = error.value.detail["runner_selection_request"]["environments"]
+        assert any(
+            row["id"] == target and not row["project_authorized"] for row in choices
+        )
+        with pytest.raises(HTTPException) as unavailable:
+            resolve(test_db, user, issue, "project_pool")
+        assert (
+            unavailable.value.detail["error_code"] == "RUNNER_ENVIRONMENT_UNAVAILABLE"
+        )
         return
     else:
         issue.metadata_json = {"runner_binding": {"environment_id": target}}

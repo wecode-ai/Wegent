@@ -301,22 +301,8 @@ export function resolveRunnerSelection(input: {
   ) {
     throw new Error('RUNNER_MODEL_FIXED: this agent has a fixed model')
   }
-  if (
-    !model &&
-    !input.automatic &&
-    (policy.mode === 'fixed' ||
-      (input.runtime !== 'acp' &&
-        input.executionPolicy.mode === 'user_select' &&
-        source === 'project_pool'))
-  ) {
-    const defaults = candidates.map(environment =>
-      environment.models.find(item => item.runtime === input.runtime && item.is_default)
-    )
-    if (
-      defaults.every(item => item && (policy.mode === 'fixed' || item.source !== 'native')) &&
-      new Set(defaults.map(item => runnerModelKey(item!))).size === 1
-    )
-      model = defaults[0]
+  if (!model && !input.automatic && policy.mode === 'fixed') {
+    model = candidates[0].models.find(item => item.runtime === input.runtime && item.is_default)
   }
   if (!model) throw new Error('RUNNER_MODEL_REQUIRED: select a model before execution')
   if (model.runtime !== input.runtime)

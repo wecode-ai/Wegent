@@ -104,11 +104,13 @@ export function IssueExecutionStatusControl({
     unknown: t('activity.queue_state_unknown'),
     interrupted: t('activity.task_activity_status_interrupted'),
   }
+  const [refreshFailed, setRefreshFailed] = useState(false)
   const [queueNote, setQueueNote] = useState<string | null>()
   const request = useRef(0)
   const pendingNote = useRef<Promise<string | null | undefined> | null>(null)
   const changeOpen = (next: boolean) => {
     setOpen(next)
+    setRefreshFailed(false)
     setQueueNote(undefined)
     const current = ++request.current
     if (next && kind === 'queued' && !error && loadNote) {
@@ -117,10 +119,10 @@ export function IssueExecutionStatusControl({
       })
       void pendingNote.current.then(
         value => {
-          if (current === request.current) setQueueNote(value ?? null)
+          if (current === request.current) setQueueNote(value)
         },
         () => {
-          // Keep the issue's queue guidance if the live status is unavailable.
+          if (current === request.current) setRefreshFailed(true)
         }
       )
     }
@@ -219,6 +221,19 @@ export function IssueExecutionStatusControl({
               >
                 <span>{t('activity.task_activity_error_label')}</span>
                 <span>{error}</span>
+              </span>
+            ) : null}
+            {refreshFailed ? (
+              <span role="alert" className="task-detail-execution-status-detail is-error">
+                {t('activity.queue_refresh_failed')}
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`queue-refresh-retry-${taskId}`}
+                  onClick={() => changeOpen(true)}
+                >
+                  {t('activity.retry')}
+                </ControlButton>
               </span>
             ) : null}
             {note ? (

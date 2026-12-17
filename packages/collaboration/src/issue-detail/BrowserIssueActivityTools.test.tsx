@@ -101,6 +101,20 @@ describe('Web adapter for the PC activity tools', () => {
     await act(async () => button('execution-status')!.click())
     expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
     expect(document.body.textContent).not.toContain('符合条件的设备均离线')
+    await act(async () => button('execution-status')!.click())
+    vi.mocked(props.loadQueue).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).toContain('刷新执行状态失败')
+    expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
+    await act(async () =>
+      document.querySelector<HTMLElement>('[data-testid^="queue-refresh-retry-"]')!.click()
+    )
+    expect(document.body.textContent).not.toContain('刷新执行状态失败')
+    expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
+    await act(async () => button('execution-status')!.click())
+    vi.mocked(props.loadQueue).mockResolvedValueOnce([{ id: 42, execution_note: null }])
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).not.toContain('等待在线设备有空闲执行名额')
   })
 
   it('approves the owning project and current version, coalesces clicks and displays retryable failure', async () => {

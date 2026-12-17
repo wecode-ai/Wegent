@@ -126,6 +126,8 @@ describe('runner routing', () => {
   it('limits deferred routing to project devices even with an offline personal default', () => {
     const online = { ...environment('project'), status: 'online' as const }
     const result = resolveRunnerSelection({
+      cloudModels,
+      selection: { model: cloudModels[0] },
       environments: [{ ...environment('personal'), project_authorized: false }, online],
       runtime: 'codex',
       executionPolicy: { mode: 'user_select' },
@@ -163,18 +165,21 @@ describe('runner routing', () => {
       }).candidates[0].id
     ).toBe('a')
   })
-  it('does not infer a native account from matching identifiers across devices', () => {
-    const local = environment('local')
-    local.models[0].source = 'native'
-    expect(() =>
-      resolveRunnerSelection({
-        environments: [environment('legacy'), local],
-        runtime: 'codex',
-        executionPolicy: { mode: 'user_select' },
-        modelPolicy: { mode: 'user_select' },
-      })
-    ).toThrow('RUNNER_MODEL_REQUIRED')
-  })
+  it.each(['native', undefined] as const)(
+    'does not infer a %s local account from matching identifiers',
+    source => {
+      const local = environment('local')
+      local.models[0].source = source
+      expect(() =>
+        resolveRunnerSelection({
+          environments: [environment('legacy'), local],
+          runtime: 'codex',
+          executionPolicy: { mode: 'user_select' },
+          modelPolicy: { mode: 'user_select' },
+        })
+      ).toThrow('RUNNER_MODEL_REQUIRED')
+    }
+  )
   it('does not infer a device-local ACP instance from a pool', () => {
     const device = environment('a')
     device.models[0].runtime = 'acp'

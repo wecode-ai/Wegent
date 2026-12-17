@@ -16,14 +16,32 @@ use std::collections::BTreeSet;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(Debug)]
-pub(crate) struct PoolModelChoice {
+pub(crate) struct DeferredChoice {
     pub runtime: String,
     pub devices: Vec<i64>,
+    pub model_policy: Value,
 }
 
-impl std::fmt::Display for PoolModelChoice {
+impl DeferredChoice {
+    pub(crate) fn detail(&self) -> (&'static str, &'static str) {
+        if self.devices.is_empty() {
+            (
+                "RUNNER_SELECTION_REQUIRED",
+                "Choose an execution environment",
+            )
+        } else {
+            (
+                "RUNNER_MODEL_REQUIRED",
+                "Select a model for the project pool",
+            )
+        }
+    }
+}
+
+impl std::fmt::Display for DeferredChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RUNNER_MODEL_REQUIRED: Select a model for the project pool")
+        let (code, message) = self.detail();
+        write!(f, "{code}: {message}")
     }
 }
 
@@ -286,6 +304,17 @@ pub(crate) async fn resolve(
         }
         .record(&mut &state.mysql)
         .await;
+        if deferred_pool {
+            return Err(anyhow::Error::msg(DeferredChoice {
+                runtime: config["runtime"].as_str().unwrap_or_default().to_owned(),
+                devices: vec![],
+                model_policy: if config["model_policy"]["mode"] == "fixed" {
+                    json!({"mode":"fixed","model":identity(&config["model_policy"]["model"])})
+                } else {
+                    json!({"mode":"user_select"})
+                },
+            }));
+        }
         if source == "issue_binding" {
             bail!(
                 "ISSUE_RUNNER_CONFLICT: The bound environment is no longer available or authorized"
@@ -355,9 +384,10 @@ pub(crate) async fn resolve(
         }
     }
     if !model.is_object() && deferred_pool && !automatic {
-        return Err(anyhow::Error::msg(PoolModelChoice {
+        return Err(anyhow::Error::msg(DeferredChoice {
             runtime: runtime.to_owned(),
             devices: candidates.iter().map(|device| device.id).collect(),
+            model_policy: json!({"mode":"user_select"}),
         }));
     }
     if !model.is_object() {
@@ -858,7 +888,7 @@ mod tests {
         .err()
         .expect("a device account requires a fixed environment");
         assert_eq!(
-            error.downcast_ref::<PoolModelChoice>().unwrap().devices,
+            error.downcast_ref::<DeferredChoice>().unwrap().devices,
             vec![273190]
         );
         let (route, ids) = resolve(

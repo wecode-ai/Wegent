@@ -101,7 +101,8 @@ export function IssueActivityTools({
             loadQueue && task.execution_id
               ? async () => {
                   const rows = await loadQueue()
-                  return rows.find(row => row.id === task.execution_id)?.execution_note
+                  const current = rows.find(row => row.id === task.execution_id)
+                  return current ? (current.execution_note ?? null) : undefined
                 }
               : undefined
           }
