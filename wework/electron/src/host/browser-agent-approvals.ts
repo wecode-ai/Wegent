@@ -25,8 +25,13 @@ function sanitizeApprovalPageUrl(rawUrl: unknown): string | null {
   if (!trimmed) return null
   try {
     const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    return `${parsed.origin}${parsed.pathname}`
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+    if (parsed.protocol === 'file:') {
+      return `file://${parsed.pathname.slice(0, 240)}`
+    }
+    return null
   } catch {
     return null
   }

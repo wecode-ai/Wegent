@@ -944,7 +944,16 @@ test('interact=ask site rule requires approval for closeTab on agent-owned tabs 
 test('browser_back blocks navigation to a blocked origin before calling goBack and waits for async commits on allowed origins', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-back-access-'))
   electronMocks.browserSession.on.mockClear()
-  const manager = new EmbeddedBrowserManager(directory)
+  let latestFileApproval: { pageUrl?: string | null; target?: { origin?: string } } | null = null
+  const manager = new EmbeddedBrowserManager(directory, event => {
+    if (
+      event.type === 'agent-state' &&
+      event.payload.label === 'file-guard' &&
+      event.payload.approval
+    ) {
+      latestFileApproval = event.payload.approval as typeof latestFileApproval
+    }
+  })
   const willDownloadHandler = electronMocks.browserSession.on.mock.calls.find(
     ([eventName]) => eventName === 'will-download'
   )?.[1] as
@@ -1158,6 +1167,20 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       bounds: { x: 0, y: 0, width: 800, height: 600 },
     })
     expect(canReadSite(manager, 'file-guard')).toBe(false)
+    expect(
+      manager.profile
+        .readable(
+          [
+            { id: 'web', url: 'https://allowed.example.test/page' },
+            { id: 'file', url: 'file:///etc/hosts' },
+            { id: 'data', url: 'data:text/html,<title>Secret</title>' },
+            { id: 'blank', url: 'about:blank' },
+          ],
+          item => item.url,
+          true
+        )
+        .map(item => item.id)
+    ).toEqual(['blank'])
     for (const req of [
       { action: 'navigate', url: 'file:///etc/hosts' },
       { action: 'inspect' },
@@ -1166,6 +1189,19 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
       expect(access.failure?.error.code).toBe('site_denied')
     }
+    await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'ask' })
+    const askController = new AbortController()
+    const askPending = checkSiteAccess(
+      manager,
+      'file-guard',
+      { action: 'inspect' },
+      askController.signal
+    )
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(latestFileApproval?.pageUrl).toBe('file:///etc/hosts')
+    expect(latestFileApproval?.target?.origin).toBe('file:///etc/hosts')
+    askController.abort()
+    await askPending
     await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'inherit' })
     await manager.setSiteRule({ origin: '*', permission: 'interact', decision: 'inherit' })
     expect(canReadSite(manager, 'file-guard')).toBe(true)

@@ -150,7 +150,12 @@ export class BrowserProfileStore {
     const fallback = rules.get('*')?.get('browse')
     return items.filter((_item, index) => {
       const origin = origins[index]
-      if (!origin) return !isRestrictedSchemeUrl(urls[index]) && includeLocal
+      if (!origin) {
+        const raw = urls[index]
+        if (isRestrictedSchemeUrl(raw) || !includeLocal) return false
+        if (!raw || raw === 'about:blank') return true
+        return fallback !== 'ask' && fallback !== 'block'
+      }
       const decision = rules.get(origin)?.get('browse') ?? fallback
       return decision !== 'ask' && decision !== 'block'
     })

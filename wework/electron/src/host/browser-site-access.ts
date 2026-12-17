@@ -83,6 +83,18 @@ function serializeWebToolArguments(
 
 const isEmptyBootstrapUrl = (url?: string | null) => !url || url === 'about:blank'
 
+function approvalScopeLabel(origin: string | null, destination?: string): string | null {
+  if (origin) return origin
+  if (!destination || isEmptyBootstrapUrl(destination)) return null
+  try {
+    const parsed = new URL(destination)
+    if (parsed.protocol === 'file:') return `file://${parsed.pathname.slice(0, 240)}`
+    return parsed.protocol.replace(/:$/, '')
+  } catch {
+    return null
+  }
+}
+
 /** A read approval belongs only to its original site. Recheck redirects before returning any data. */
 export function canReadSite(
   browser: EmbeddedBrowserManager,
@@ -197,7 +209,7 @@ export async function checkSiteAccess(
   if (requireSitePrompt) {
     const target = {
       permission,
-      origin,
+      origin: approvalScopeLabel(origin, destination),
       operation: request.action,
       ...(plan
         ? { format: plan.format, ...('language' in plan ? { language: plan.language } : {}) }
