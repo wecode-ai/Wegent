@@ -163,6 +163,64 @@ fn changed_mcp_paths(previous: Option<&Value>, desired: Option<&Value>) -> Vec<S
     paths
 }
 
+pub(super) fn thread_reload_decision_fields(
+    thread_id: &str,
+    previous: Option<&Map<String, Value>>,
+    desired: &Map<String, Value>,
+) -> Vec<(&'static str, String)> {
+    let changed = |key: &str| previous.and_then(|config| config.get(key)) != desired.get(key);
+    vec![
+        ("thread_id", thread_id.to_owned()),
+        (
+            "previous_configuration_known",
+            previous.is_some().to_string(),
+        ),
+        ("mcp_servers_changed", changed("mcp_servers").to_string()),
+        (
+            "mcp_changed_paths",
+            changed_mcp_paths(
+                previous.and_then(|config| config.get("mcp_servers")),
+                desired.get("mcp_servers"),
+            )
+            .join(","),
+        ),
+        (
+            "runtime_shell_identity_changed",
+            changed("runtimeShellIdentity.sha256").to_string(),
+        ),
+        (
+            "task_shell_identity_changed",
+            changed("taskShellIdentity.sha256").to_string(),
+        ),
+        (
+            "task_authorization_changed",
+            changed("taskShellIdentity.authorization_sha256").to_string(),
+        ),
+        (
+            "previous_task_expires_at",
+            previous
+                .and_then(|config| config.get("taskShellIdentity.expires_at"))
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            "desired_task_expires_at",
+            desired
+                .get("taskShellIdentity.expires_at")
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            "developer_instructions_changed",
+            changed("developerInstructions.sha256").to_string(),
+        ),
+        (
+            "inference_profile_changed",
+            changed("inferenceProfile.sha256").to_string(),
+        ),
+    ]
+}
+
 pub(super) fn config_reload_resume_thread_id<'a>(
     thread_plan: &'a CodexThreadPlan,
     request: &ExecutionRequest,
@@ -206,24 +264,14 @@ fn without_task_identity(configuration: &Map<String, Value>) -> Map<String, Valu
 }
 
 pub(super) fn thread_context_configuration_after_resume(
-    previous: Option<&Map<String, Value>>,
+    _previous: Option<&Map<String, Value>>,
     desired: Map<String, Value>,
-    thread_reloaded: bool,
+    _thread_reloaded: bool,
 ) -> Map<String, Value> {
-    if thread_reloaded {
-        return desired;
-    }
-    let Some(previous) = previous else {
-        return desired;
-    };
-    let mut configuration = without_task_identity(&desired);
-    configuration.extend(
-        previous
-            .iter()
-            .filter(|(key, _)| key.starts_with("taskShellIdentity."))
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
-    configuration
+    // Every thread/resume receives the current shell environment. Native Codex
+    // applies those values even when the thread remains loaded, so the record
+    // must describe the submitted credential rather than an older token.
+    desired
 }
 
 fn task_identity_reload_required(
@@ -365,65 +413,13 @@ impl CodexAppServerClient {
                             (diagnostics, &plan.start)
                         {
                             let desired = thread_context_configuration(params);
-                            let previous = loaded.as_ref();
-                            let changed = |key: &str| {
-                                previous.and_then(|config| config.get(key)) != desired.get(key)
-                            };
                             log_executor_event(
                                 "codex thread admission requires unloading",
-                                &[
-                                    ("thread_id", thread_id.to_owned()),
-                                    (
-                                        "previous_configuration_known",
-                                        previous.is_some().to_string(),
-                                    ),
-                                    ("mcp_servers_changed", changed("mcp_servers").to_string()),
-                                    (
-                                        "mcp_changed_paths",
-                                        changed_mcp_paths(
-                                            previous.and_then(|config| config.get("mcp_servers")),
-                                            desired.get("mcp_servers"),
-                                        )
-                                        .join(","),
-                                    ),
-                                    (
-                                        "runtime_shell_identity_changed",
-                                        changed("runtimeShellIdentity.sha256").to_string(),
-                                    ),
-                                    (
-                                        "task_shell_identity_changed",
-                                        changed("taskShellIdentity.sha256").to_string(),
-                                    ),
-                                    (
-                                        "task_authorization_changed",
-                                        changed("taskShellIdentity.authorization_sha256")
-                                            .to_string(),
-                                    ),
-                                    (
-                                        "previous_task_expires_at",
-                                        previous
-                                            .and_then(|config| {
-                                                config.get("taskShellIdentity.expires_at")
-                                            })
-                                            .map(|value| value.to_string())
-                                            .unwrap_or_default(),
-                                    ),
-                                    (
-                                        "desired_task_expires_at",
-                                        desired
-                                            .get("taskShellIdentity.expires_at")
-                                            .map(|value| value.to_string())
-                                            .unwrap_or_default(),
-                                    ),
-                                    (
-                                        "developer_instructions_changed",
-                                        changed("developerInstructions.sha256").to_string(),
-                                    ),
-                                    (
-                                        "inference_profile_changed",
-                                        changed("inferenceProfile.sha256").to_string(),
-                                    ),
-                                ],
+                                &thread_reload_decision_fields(
+                                    thread_id,
+                                    loaded.as_ref(),
+                                    &desired,
+                                ),
                             );
                         }
                         if let Err(error) = self
@@ -616,48 +612,34 @@ mod tests {
     }
 
     #[test]
-    fn resume_without_reload_preserves_the_task_identity_loaded_by_native() {
-        let previous_token = synthetic_task_token(1_800_000_000);
+    fn warm_resume_records_the_task_identity_applied_by_native() {
         let previous = thread_context_configuration(&json!({
             "threadId": "thread-1",
             "config": {
-                "shell_environment_policy.set.AUTH_TOKEN": previous_token,
+                "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_000_000),
                 "mcp_servers.old": {"url": "old"},
             },
         }));
-        let mut preserved = previous.clone();
-        for (index, expires_at) in [1_800_086_400, 1_800_172_800].into_iter().enumerate() {
-            let desired = thread_context_configuration(&json!({
-                "threadId": "thread-1",
-                "config": {
-                    "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(expires_at),
-                    (format!("mcp_servers.turn-{index}")): {"url": "current"},
-                },
-            }));
-            preserved = thread_context_configuration_after_resume(Some(&preserved), desired, false);
-            assert_eq!(
-                preserved.get("taskShellIdentity.sha256"),
-                previous.get("taskShellIdentity.sha256")
-            );
-            assert_eq!(
-                preserved.get("taskShellIdentity.expires_at"),
-                previous.get("taskShellIdentity.expires_at")
-            );
-            assert_eq!(
-                preserved.get("taskShellIdentity.authorization_sha256"),
-                previous.get("taskShellIdentity.authorization_sha256")
-            );
-        }
-        assert!(!preserved.contains_key("mcp_servers.old"));
-        assert!(preserved.contains_key("mcp_servers.turn-1"));
-
         let desired = thread_context_configuration(&json!({
             "threadId": "thread-1",
-            "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_259_200)},
+            "config": {
+                "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_086_400),
+                "mcp_servers.current": {"url": "current"},
+            },
         }));
-        let reloaded =
-            thread_context_configuration_after_resume(Some(&previous), desired.clone(), true);
-        assert_eq!(reloaded, desired);
+
+        let recorded =
+            thread_context_configuration_after_resume(Some(&previous), desired.clone(), false);
+
+        assert_eq!(recorded, desired);
+        assert_ne!(
+            recorded.get("taskShellIdentity.sha256"),
+            previous.get("taskShellIdentity.sha256")
+        );
+        assert_eq!(
+            recorded.get("taskShellIdentity.expires_at"),
+            Some(&json!(1_800_086_400))
+        );
     }
 
     fn synthetic_task_token(expires_at: i64) -> String {

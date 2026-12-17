@@ -136,16 +136,11 @@ impl CodexAppServerClient {
         }
         log_executor_event(
             "codex model action reloads thread configuration",
-            &[
-                ("thread_id", thread_id.to_owned()),
-                (
-                    "previous_configuration_known",
-                    state
-                        .thread_context_configurations
-                        .contains_key(thread_id)
-                        .to_string(),
-                ),
-            ],
+            &mcp_reload::thread_reload_decision_fields(
+                thread_id,
+                state.thread_context_configurations.get(thread_id),
+                configuration,
+            ),
         );
         drop(state);
         let result = self

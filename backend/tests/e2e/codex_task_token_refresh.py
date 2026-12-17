@@ -403,6 +403,7 @@ raise SystemExit(code)
                                 for marker in (
                                     "codex thread admission requires unloading",
                                     "codex model action reloads thread configuration",
+                                    "codex MCP request config compiled",
                                     "codex shared thread request started",
                                     "codex shared thread request finished",
                                 )
@@ -421,7 +422,7 @@ raise SystemExit(code)
                     process.kill()
                     process.wait(timeout=5)
 
-    def test_valid_token_is_reused_until_expiry(self) -> None:
+    def test_valid_token_reuses_thread_without_reloading(self) -> None:
         first = "reuse-first-" + self.marker
         second = "reuse-second-" + self.marker
         token_a = self.task_token(1, ttl_seconds=7200)
@@ -432,6 +433,9 @@ raise SystemExit(code)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
             self.assertEqual(self.observed_credentials(first), (token_a, 200))
+            reloads_before = executor.log.read_text().count(
+                "codex thread admission requires unloading"
+            )
 
             self.configure_turn(
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
@@ -440,8 +444,15 @@ raise SystemExit(code)
             self.wait_done(executor, task_id)
             credential, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
+            self.assertEqual(
+                executor.log.read_text().count(
+                    "codex thread admission requires unloading"
+                ),
+                reloads_before,
+                "A valid task token must reuse the loaded thread",
+            )
 
-        self.assertEqual(credential, token_a)
+        self.assertEqual(credential, token_b)
         self.assertEqual(status, 200)
         self.assertNotEqual(token_a, token_b)
         self.assertEqual(self.backend_status(token_a, TASK_TOKEN_ENDPOINT), 200)
