@@ -556,10 +556,13 @@ raise SystemExit(code)
                 reloads_before,
                 "The compact precondition must preserve the valid previous token",
             )
+            admission_reloads_before = log.count(
+                "codex thread admission requires unloading"
+            )
 
             # Move the original token into the renewal window. A stale recorded
-            # credential then forces an unnecessary reload, while the token
-            # loaded by the recovered compact keeps the thread unchanged.
+            # credential would force an unnecessary reload, while the current
+            # credential loaded by the recovered compact keeps the thread warm.
             renewal_deadline = previous_exp - 60 * 60
             time.sleep(max(0, renewal_deadline - time.time() + 2))
             self.assertGreater(time.time(), renewal_deadline)
@@ -572,10 +575,16 @@ raise SystemExit(code)
             self.wait_done(executor, task_id)
             used, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
+            self.assertEqual(
+                executor.log.read_text().count(
+                    "codex thread admission requires unloading"
+                ),
+                admission_reloads_before,
+                "The restarted process credential must remain recorded",
+            )
 
-        self.assertEqual(used, current)
+        self.assertEqual(used, final)
         self.assertEqual(status, 200)
-        self.assertNotEqual(used, final)
 
 
 if __name__ == "__main__":
