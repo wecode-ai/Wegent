@@ -19,7 +19,7 @@ import './toolbar.css'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import {
   KanbanBoard,
@@ -41,6 +41,21 @@ function classNames(
   ...values: Array<string | false | null | undefined>
 ): string {
   return values.filter(Boolean).join(' ')
+}
+
+function CardColumn({
+  columnKey,
+  groupBy,
+  children,
+}: {
+  columnKey: string
+  groupBy: ProjectBoardGroupBy
+  children: ReactNode
+}) {
+  const value = useMemo(() => ({ columnKey, groupBy }), [columnKey, groupBy])
+  return (
+    <ProjectBoardCardContext.Provider value={value}>{children}</ProjectBoardCardContext.Provider>
+  )
 }
 
 export function ProjectBoardScrollArea({
@@ -322,9 +337,7 @@ export function ProjectBoardBody<TItem>({
       dropFeedback.columnKey === column.key
     // Preserve the card's drag registration when feedback changes.
     return (
-      <ProjectBoardCardContext.Provider
-        value={{ columnKey: column.key, groupBy: state.groupBy }}
-      >
+      <CardColumn columnKey={column.key} groupBy={state.groupBy}>
         <div
           data-testid={highlighted ? 'board-drop-highlight' : undefined}
           className={
@@ -333,7 +346,7 @@ export function ProjectBoardBody<TItem>({
         >
           {renderItem(item, column, state)}
         </div>
-      </ProjectBoardCardContext.Provider>
+      </CardColumn>
     )
   }
   return (

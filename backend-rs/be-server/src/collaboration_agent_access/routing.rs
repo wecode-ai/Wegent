@@ -184,6 +184,23 @@ async fn authorized_team(
     .await
 }
 
+pub(crate) async fn issue_offers(
+    tx: &mut impl MysqlTransaction,
+    team_id: i64,
+    actor: i32,
+) -> MysqlResult<Option<Value>> {
+    let Some((owner, _)) = authorized_team(tx, team_id, actor).await? else {
+        return Ok(None);
+    };
+    if owner == actor {
+        return Ok(Some(serde_json::json!({})));
+    }
+    let resources = recipient_resources(tx, team_id, actor, owner).await?;
+    Ok(Some(
+        serde_json::json!({"offered_device":resources.device,"offered_model":resources.model}),
+    ))
+}
+
 async fn routing(
     tx: &mut impl MysqlTransaction,
     team_id: i64,

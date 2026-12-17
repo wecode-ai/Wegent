@@ -179,6 +179,11 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
         )
         .await?;
         if window.is_empty() {
+            tracing::debug!(
+                device_id = id,
+                protocol = command.dispatch_protocol_version,
+                "Runtime pull found no ready executions"
+            );
             return Ok(json!({"success": true, "task": null}));
         }
         Some(window)
@@ -187,6 +192,7 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
     };
     let runner = session_runner(&mut &app.mysql, command).await?;
     let Some((runner, group)) = runner.as_ref() else {
+        tracing::debug!("Runtime pull has no authorized runner");
         return Ok(json!({"success": true, "task": null}));
     };
     let window = match indexed_route {
@@ -204,13 +210,22 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
     let identities = crate::device_identity::device_identity_ids(runner);
     let mut queued = claim::indexed_rows(app, &window).await?;
     queued.retain(|row| {
-        (!*group
+        let matches = (!*group
             || row.execution().selection()["runner_routing"]["project_device_offer"].is_string())
             && (row.executor_owner_user_id == command.owner_user_id || row.execution().routed())
             && (row.execution_device_id.is_empty()
                 || (row.execution_environment == command.environment
                     && identities.contains(&row.execution_device_id)))
-            && supports_dispatch(command, row)
+            && supports_dispatch(command, row);
+        if !matches {
+            tracing::debug!(
+                execution_id = row.id,
+                device_id = runner.id,
+                protocol = command.dispatch_protocol_version,
+                "Runtime pull target or protocol mismatch"
+            );
+        }
+        matches
     });
     let candidate = claim::select_claimable(
         app,
@@ -229,10 +244,11 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
         .take_while(|id| candidate.as_ref().is_none_or(|row| row.id != *id))
         .collect();
     window.discard(redis, &rejected).await;
-    let selected_id = candidate.as_ref().map(|row| row.id);
-    if let Some(candidate) = candidate
-        && let Some(mut prepared) =
-            claim::prepare_candidate(app, &candidate, runner, command.runtime_device_id).await?
+    let Some(candidate) = candidate else {
+        return Ok(json!({"success": true, "task": null}));
+    };
+    if let Some(mut prepared) =
+        claim::prepare_candidate(app, &candidate, runner, command.runtime_device_id).await?
     {
         let payload = match super::device_pull_payload::compile_request(
             app,
@@ -278,10 +294,14 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
             window.discard(redis, &[candidate.id]).await;
             return Ok(delivery(candidate.id, &prepared.runtime_task_id, payload));
         }
+    } else {
+        tracing::info!(
+            execution_id = candidate.id,
+            device_id = runner.id,
+            "Runtime preparation skipped after offer or model change"
+        );
     }
-    if let Some(id) = selected_id {
-        window.discard(redis, &[id]).await;
-    }
+    window.discard(redis, &[candidate.id]).await;
     Ok(json!({"success": true, "task": null}))
 }
 
