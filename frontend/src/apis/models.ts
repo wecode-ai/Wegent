@@ -36,6 +36,10 @@ export interface EmbeddingConfig {
   // Additional modalities beyond the implicit text default. Omit or use []
   // for text-only models.
   additional_input_modalities?: string[]
+  // Send the declared dimensions to the provider as the request `dimensions`
+  // parameter. Absent means true; false keeps the declaration for vector
+  // checks only, for providers with a fixed output size.
+  send_dimensions?: boolean
   [key: string]: unknown
 }
 
