@@ -165,7 +165,7 @@ export function createDesktopScenario({
     const excerpt = '[data-e2e-anchor-id="remote-share-excerpt"]'
     await click(control, excerpt)
     await wait(control, `${excerpt}[aria-pressed="true"]`)
-    const fileTile = `${selector('task-issue-share-conversation-files')} li:has([title="${generatedFilename}"])`
+    const fileTile = `${selector('task-issue-share-conversation-files')} li:has([data-tooltip-label="${generatedFilename}"])`
     await click(control, `${fileTile} button[data-testid^="task-issue-share-preview-"]`)
     await wait(control, selector('cloud-file-preview-text'), { text: generatedContent })
     await click(control, selector('cloud-file-preview-close'))
@@ -601,7 +601,7 @@ export function createDesktopScenario({
       await wait(control, selector('task-issue-share-conversation-files'), {
         text: generatedFilename,
       })
-      const fileTile = `${gallery} li:has([title="${generatedFilename}"])`
+      const fileTile = `${gallery} li:has([data-tooltip-label="${generatedFilename}"])`
       const fileSelection = `${fileTile} button[aria-pressed]`
       await click(control, `${fileTile} button[data-testid^="task-issue-share-preview-"]`)
       await wait(control, selector('cloud-file-preview-text'), { text: generatedContent })

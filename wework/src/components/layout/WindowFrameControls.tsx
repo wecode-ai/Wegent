@@ -53,7 +53,6 @@ export function WindowFrameControls({ className }: { className?: string }) {
         onClick={handleMinimize}
         className={cn(FRAME_CONTROL_BUTTON_CLASS, WEWORK_NEUTRAL_FRAME_COLORS)}
         aria-label={t('common.window.minimize')}
-        title={t('common.window.minimize')}
       >
         <Minus className="h-4 w-4" />
       </ControlButton>
@@ -64,7 +63,6 @@ export function WindowFrameControls({ className }: { className?: string }) {
         onClick={handleMaximize}
         className={cn(FRAME_CONTROL_BUTTON_CLASS, WEWORK_NEUTRAL_FRAME_COLORS)}
         aria-label={isMaximized ? t('common.window.restore') : t('common.window.maximize')}
-        title={isMaximized ? t('common.window.restore') : t('common.window.maximize')}
       >
         {isMaximized ? <Copy className="h-4 w-4" /> : <Square className="h-4 w-4" />}
       </ControlButton>
@@ -78,7 +76,6 @@ export function WindowFrameControls({ className }: { className?: string }) {
           'hover:bg-[#e81123] hover:text-white active:bg-[#f1707a] active:text-white'
         )}
         aria-label={t('common.window.close')}
-        title={t('common.window.close')}
       >
         <X className="h-4 w-4" />
       </ControlButton>

@@ -16,7 +16,7 @@ function fixture(iso: string, hidden = false, selected = true) {
     const element = document.createElement('time')
     element.dataset.testid = id
     element.dateTime = iso
-    element.title = 'Complete local date and time'
+    element.dataset.tooltipLabel = 'Complete local date and time'
     element.textContent = '10:15 PM'
     return element
   }

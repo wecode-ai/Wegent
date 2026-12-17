@@ -3,6 +3,7 @@ import { ChevronRight, RotateCcw } from 'lucide-react'
 import { useElementWidth } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
+import { Tooltip } from './Tooltip'
 import { FastModeIcon } from './FastModeIcon'
 import styles from './ModelSelector.module.css'
 
@@ -93,8 +94,6 @@ export function ModelSelectorSummary({
               data-testid="model-advanced-fast-mode-toggle"
               aria-pressed={fastModeState.enabled}
               aria-label={t('workbench.speed_fast', '快速')}
-              title={t('workbench.speed_fast', '快速')}
-              showTooltip={false}
               onClick={onToggleFastMode}
               data-enabled={fastModeState.enabled ? 'true' : 'false'}
               className={`${styles.fastModeToggle} flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring`}
@@ -108,8 +107,6 @@ export function ModelSelectorSummary({
               type="button"
               data-testid="model-reset-default-button"
               aria-label={t('workbench.reset_default_model_settings', '重置模型设置')}
-              title={t('workbench.reset_default_model_settings', '重置模型设置')}
-              showTooltip={false}
               onClick={onReset}
               className="ms-auto flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:bg-muted hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
             >
@@ -153,36 +150,37 @@ export function ModelSelectorSummary({
           <span
             className={`flex min-w-0 gap-1 text-base ${persistent ? 'max-w-full items-center font-normal text-text-secondary' : 'w-full items-baseline font-medium text-text-primary'}`}
           >
-            <span
-              ref={observeViewport}
-              data-testid="model-simple-name-viewport"
-              data-marquee={overflows ? 'true' : undefined}
-              title={overflows ? modelName : undefined}
-              style={marqueeStyle}
-              className={`${styles.modelNameViewport} ${persistent ? 'flex-[0_1_auto]' : 'flex-1'}`}
-            >
-              <span key={modelName} className={styles.modelNameTrack}>
-                <span
-                  ref={observeName}
-                  data-testid="model-simple-name"
-                  className={styles.modelNamePrimary}
-                >
-                  {modelName}
-                </span>
-                {overflows && (
-                  <span aria-hidden="true" className={styles.modelNameClone}>
+            <Tooltip label={overflows ? modelName : ''} disabled={!overflows}>
+              <span
+                ref={observeViewport}
+                data-testid="model-simple-name-viewport"
+                data-marquee={overflows ? 'true' : undefined}
+                style={marqueeStyle}
+                className={`${styles.modelNameViewport} ${persistent ? 'flex-[0_1_auto]' : 'flex-1'}`}
+              >
+                <span key={modelName} className={styles.modelNameTrack}>
+                  <span
+                    ref={observeName}
+                    data-testid="model-simple-name"
+                    className={styles.modelNamePrimary}
+                  >
                     {modelName}
                   </span>
+                  {overflows && (
+                    <span aria-hidden="true" className={styles.modelNameClone}>
+                      {modelName}
+                    </span>
+                  )}
+                </span>
+                {overflows && (
+                  <span
+                    key={`${modelName}-fade`}
+                    aria-hidden="true"
+                    className={styles.modelNameFadeStart}
+                  />
                 )}
               </span>
-              {overflows && (
-                <span
-                  key={`${modelName}-fade`}
-                  aria-hidden="true"
-                  className={styles.modelNameFadeStart}
-                />
-              )}
-            </span>
+            </Tooltip>
           </span>
         </span>
         <span

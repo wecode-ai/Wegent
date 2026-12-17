@@ -69,7 +69,12 @@ describe('Issue participation status', () => {
           created_at: '2026-11-03',
         }}
         reference="LOCAL-1"
-        display={{ showAssignee: true, showDate: true, showPriority: false, showTags: false }}
+        display={{
+          showAssignee: true,
+          showDate: true,
+          showPriority: false,
+          showTags: false,
+        }}
         labels={createIssueBoardCardLabels(createCollaborationTranslator('zh-CN'))}
       />
     )
@@ -85,7 +90,7 @@ describe('Issue participation status', () => {
     expect(html).toContain('>张三</span>')
     expect(html).toContain('lucide-user-round')
     expect(html).not.toContain('lucide-hourglass')
-    expect(html).toContain('title="等待张三处理"')
+    expect(html).toContain('data-tooltip-label="等待张三处理"')
     expect(html).not.toContain('AI 处理中')
     expect(
       markup('in_progress', [{ ...question, recipient_name: null, recipient_user_id: null }])

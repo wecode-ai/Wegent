@@ -275,7 +275,8 @@ export function ResourceCatalogPage({
     setDeletingDevice(null)
   }
   const binding =
-    kind === 'devices' && bindingResourceId &&
+    kind === 'devices' &&
+    bindingResourceId &&
     environments.find(resource => resource.id === bindingResourceId)
   const deletingAgent =
     kind === 'agents' && deleteId
@@ -325,9 +326,7 @@ export function ResourceCatalogPage({
   )
   if (kind === 'agents') {
     const createAgent =
-      cloudAccess?.authenticated === false
-        ? () => cloudAccess.requestLogin()
-        : onCreateAgent
+      cloudAccess?.authenticated === false ? () => cloudAccess.requestLogin() : onCreateAgent
     return (
       <>
         <AgentMarket
@@ -642,36 +641,41 @@ export function ResourceCatalogPage({
                         ) : (
                           <Bot aria-hidden="true" />
                         )}
-                        <span title={row.leader}>{row.leader}</span>
+                        <Tooltip label={row.leader ?? ''} onlyWhenTruncated="not-full">
+                          <span>{row.leader}</span>
+                        </Tooltip>
                       </span>
                       <span className="collaboration-resource-row-members">
                         {row.participants.slice(0, 3).map(member => {
                           const label = participantName(member, row.workspaceId)
                           return (
-                            <span
+                            <Tooltip
                               key={`${member.kind}:${member.id}`}
-                              title={label}
-                              aria-label={label}
+                              label={label ?? ''}
+                              onlyWhenTruncated="not-full"
                             >
-                              {member.kind === 'human' ? (
-                                <UserRound aria-hidden="true" />
-                              ) : (
-                                <Bot aria-hidden="true" />
-                              )}
-                            </span>
+                              <span aria-label={label}>
+                                {member.kind === 'human' ? (
+                                  <UserRound aria-hidden="true" />
+                                ) : (
+                                  <Bot aria-hidden="true" />
+                                )}
+                              </span>
+                            </Tooltip>
                           )
                         })}
                         {row.participants.length > 3 ? (
                           <em>+{row.participants.length - 3}</em>
                         ) : null}
                       </span>
-                      <span
-                        className="collaboration-resource-row-ownership"
-                        data-testid={`collaboration-team-owner-${row.id}`}
-                        title={row.ownership}
-                      >
-                        {row.ownership}
-                      </span>
+                      <Tooltip label={row.ownership ?? ''} onlyWhenTruncated="not-full">
+                        <span
+                          className="collaboration-resource-row-ownership"
+                          data-testid={`collaboration-team-owner-${row.id}`}
+                        >
+                          {row.ownership}
+                        </span>
+                      </Tooltip>
                       <span className="collaboration-resource-row-detail">
                         {workspaceUsage(row)}
                       </span>
@@ -742,7 +746,6 @@ export function ResourceCatalogPage({
                         type="button"
                         className="collaboration-resource-settings-button"
                         aria-label={messages.resourceSettings}
-                        title={messages.resourceSettings}
                         data-testid={`collaboration-${kind}-settings-${row.id}`}
                         onClick={() => onManageResource(kind, row.id, row.source)}
                       >
@@ -755,7 +758,6 @@ export function ResourceCatalogPage({
                         type="button"
                         className="collaboration-resource-settings-button collaboration-resource-delete-button"
                         aria-label={messages.deleteTeam}
-                        title={messages.deleteTeam}
                         data-testid={`collaboration-teams-delete-${row.id}`}
                         onClick={() => setDeleteId(row.id)}
                       >

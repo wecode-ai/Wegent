@@ -190,7 +190,7 @@ export function MobileModelSelector({
                       data-testid={`model-option-${getModelOptionId?.(model) ?? model.name}`}
                       data-model-provider-id={modelProviderId(model)}
                       aria-disabled={modelDisabled}
-                      title={disabledMessage}
+                      tooltip={disabledMessage}
                       onClick={() => {
                         if (modelDisabled) {
                           onBlockedModelSelect?.(model, disabledMessage)

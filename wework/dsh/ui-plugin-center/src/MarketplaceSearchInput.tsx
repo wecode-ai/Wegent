@@ -128,7 +128,6 @@ export const MarketplaceSearchInput = forwardRef<
           data-testid={clearTestId}
           className="plugin-market-search-clear"
           aria-label={clearLabel}
-          title={clearLabel}
           onClick={() => clearQuery({ focus: true })}
         >
           <X aria-hidden="true" />
