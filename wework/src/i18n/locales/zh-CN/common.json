@@ -3563,7 +3563,6 @@
     "general_settings_default_workspace_tab_description": "启动并进入主界面时，默认激活所选 Tab。直接打开具体页面时不受影响。",
     "general_settings_default_workspace_tab_task": "任务",
     "general_settings_default_workspace_tab_board": "协作",
-    "general_settings_default_workspace_tab_agent": "智能体",
     "general_settings_fixed_workspace_tabs": "固定标签页",
     "general_settings_fixed_workspace_tabs_description": "每次启动时按顺序打开；通过加号创建的普通标签页不会在重启后恢复。",
     "move_up": "上移",

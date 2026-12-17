@@ -860,7 +860,17 @@ describe('WorkspaceTabStrip', () => {
   })
 
   test('cycles from the position of an active offline agent tab', () => {
-    renderStrip('', undefined, '/app/wegent', true, '/todo')
+    renderStrip(
+      '?workspaceTab=fixed-agent&workspaceTabTitle=Agent',
+      undefined,
+      '/app/wegent',
+      true,
+      '/todo'
+    )
+    expect(screen.getByRole('tab', { name: 'Wegent固定标签页' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
     expect(screen.getByTestId('workspace-tab-select-fixed-agent')).toHaveAttribute(
       'aria-selected',
       'true'

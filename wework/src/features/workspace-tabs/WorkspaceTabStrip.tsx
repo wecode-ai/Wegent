@@ -142,7 +142,11 @@ function WorkspaceTabButton({
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
       ? interactions.pending.length + (interactions.pendingProjectCount ?? 0)
       : null
-  const label = pendingTab ? t('interactions.title', '待你处理') : tab.title
+  const label = pendingTab
+    ? t('interactions.title', '待你处理')
+    : tab.kind === 'agent'
+      ? t('workbench.workspace_tab_agent', 'Wegent')
+      : tab.title
   const title =
     pendingCount !== null
       ? t('interactions.tab_title_with_count', '待你处理（{{count}}）', {
