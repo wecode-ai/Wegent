@@ -182,8 +182,10 @@ pub(crate) async fn direct_execution_with_offer(
 ) -> Result<Value> {
     // A project device offer does not authorize sharing the assigner's
     // personal session, skill identity or unrestricted model token.
-    let scoped_credentials =
-        project_group_execution || offer.device.is_some() || offer.model.is_some();
+    let scoped_credentials = issue_run.is_some()
+        || project_group_execution
+        || offer.device.is_some()
+        || offer.model.is_some();
     let auth = tokens::create_scoped_task_token(
         &state.auth,
         0,

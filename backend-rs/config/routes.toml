@@ -1398,6 +1398,12 @@ methods = ["GET", "POST"]
 path = "/api/v1/personal-issues/:issue_id/agents/:team_id/runs"
 [[routes]]
 methods = ["GET"]
+path = "/api/v1/personal-issues/:issue_id/agents/:team_id/binding"
+[[routes]]
+methods = ["PATCH"]
+path = "/api/v1/personal-issues/:issue_id/agent-bindings"
+[[routes]]
+methods = ["GET"]
 path = "/api/v1/personal-issues/:issue_id/agents/:team_id/runs/:run_id"
 
 [[routes]]

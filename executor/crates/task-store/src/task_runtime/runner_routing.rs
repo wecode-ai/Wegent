@@ -335,6 +335,15 @@ pub fn resolve_pending(
 ) -> Result<(), TaskRuntimeError> {
     use serde_json::json;
     if payload.get("runnerRouting").is_none() {
+        // A policy-free local member gets its device from the queue claim.
+        let member_model = &payload["human_coordination_member"]["model_override"];
+        if payload.get("runnerPolicy").is_none() && member_model.is_object() {
+            payload["runnerPolicy"] = json!({
+                "runtime": payload["runtime"],
+                "execution_policy": {"mode":"fixed","environment_id":device},
+                "model_policy": {"mode":"fixed","model":member_model}
+            });
+        }
         let Some(config) = payload.get("runnerPolicy") else {
             if payload["teamRef"].is_string()
                 && payload["bot"]

@@ -12,6 +12,7 @@ import { DialogSurface } from '../controls/DialogSurface'
 import { ConfirmDialog } from './ConfirmDialog'
 import type {
   IndependentIssue,
+  IssueCreationInput,
   IssueResourceParticipant,
   PersonalIssuesApi,
   TaskIssueShareDraft,
@@ -52,6 +53,8 @@ const action =
   'min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 md:min-h-8'
 
 export type IndependentIssueDialogProps = {
+  bindings?: IssueCreationInput['bindings']
+  clearBindings?(): void
   collaborationApi?: SharedWorkspaceApi
   attachments?: SharedWorkspaceAttachmentsApi
   commentSendKey?: 'enter' | 'cmd_enter'
@@ -84,7 +87,8 @@ export type IndependentIssueDialogProps = {
     projectId: string,
     busy: boolean,
     assignee?: IssueResourceParticipant,
-    fixedRouting?: boolean
+    fixedRouting?: boolean,
+    bindingIssueId?: string
   ): ReactNode
   taskActions?: {
     list?: SharedWorkspaceApi['taskBindings']['list']
@@ -110,6 +114,8 @@ export function IndependentIssueDialog(props: IndependentIssueDialogProps) {
 
 function IndependentIssueDialogContent({
   state,
+  bindings,
+  clearBindings,
   api,
   collaborationApi,
   attachments,
@@ -168,7 +174,8 @@ function IndependentIssueDialogContent({
   const saveUnconfirmed = errorKind === 'unconfirmed'
   const [associating, setAssociating] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [dirty, setDirty] = useState(Boolean(shareDraft?.selectedExcerpt))
+  const [formDirty, setDirty] = useState(Boolean(shareDraft?.selectedExcerpt))
+  const dirty = formDirty || Boolean(bindings?.size)
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
   const [discarding, setDiscarding] = useState<'close' | 'edit' | 'reload' | 'replace' | null>(null)
   const [saved] = useState(() => savedDrafts.get(api))
@@ -182,6 +189,7 @@ function IndependentIssueDialogContent({
   }
   const refreshSavedIssue = state.refreshSavedIssue
   const reloadLatest = () => {
+    clearBindings?.()
     state.reloadLatest()
     setDirty(false)
   }
@@ -517,7 +525,7 @@ function IndependentIssueDialogContent({
                   }
                   const requestId = shareDraft?.requestId ?? attachmentRequestId.current
                   return state.save(
-                    input,
+                    bindings ? { ...input, bindings } : input,
                     !issue && requestId
                       ? async (body, projectId, projectStatus) =>
                           api.createShared(
@@ -823,8 +831,10 @@ function IndependentIssueDialogContent({
             return
           }
           refreshSavedIssue()
-          if (action === 'edit') state.cancelEdit()
-          else {
+          if (action === 'edit') {
+            clearBindings?.()
+            state.cancelEdit()
+          } else {
             onClose()
           }
         }}

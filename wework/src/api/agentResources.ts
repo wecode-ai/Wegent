@@ -176,15 +176,8 @@ export interface ExternalAgentRegistrationResult {
   workerEndpoint?: string
 }
 
-export interface IssueAgentOffer {
-  grant_id: string
-  name: string
-}
-
-export interface IssueAgentOffers {
-  offered_device?: IssueAgentOffer
-  offered_model?: IssueAgentOffer
-}
+export type { IssueAgentOffer, IssueAgentOffers } from '@wegent/collaboration/platform'
+import type { IssueAgentOffers } from '@wegent/collaboration/platform'
 
 export interface AgentRun {
   run_id: string
