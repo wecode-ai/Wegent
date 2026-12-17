@@ -87,12 +87,11 @@ export class BrowserDownloads {
   private database(): DatabaseSync {
     if (this.db) return this.db
     mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-    // Keep default non-blocking busy timeout so synchronous download events fail fast into
+    // Keep default rollback journal and non-blocking busy timeout so synchronous download events fail fast into
     // `unsaved` instead of stalling the Electron main thread; worker writes serialize via writeBrowserStore.
     const db = new DatabaseSync(join(this.directory, DOWNLOAD_HISTORY_FILE))
     try {
-      db.exec(`PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS downloads (
+      db.exec(`CREATE TABLE IF NOT EXISTS downloads (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, nativeLabel TEXT NOT NULL, fileName TEXT NOT NULL,
         path TEXT, status TEXT NOT NULL, receivedBytes INTEGER NOT NULL, totalBytes INTEGER NOT NULL,
         startedAtMs INTEGER NOT NULL, updatedAtMs INTEGER NOT NULL);
