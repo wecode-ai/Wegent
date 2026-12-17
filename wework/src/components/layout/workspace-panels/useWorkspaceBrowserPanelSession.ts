@@ -139,8 +139,18 @@ export function useWorkspaceBrowserPanelSession({
     enabled: active,
     capture: true,
   })
-  useDOMEvent('window', CONVERSATION_FIND_OPENED_EVENT, source.actions.handleConversationFindOpened)
-  useDOMEvent('window', EMBEDDED_BROWSER_FIND_OPENED_EVENT, source.actions.handleBrowserFindOpened)
+  useDOMEvent(
+    'window',
+    CONVERSATION_FIND_OPENED_EVENT,
+    source.actions.handleConversationFindOpened,
+    { enabled: active }
+  )
+  useDOMEvent(
+    'window',
+    EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+    source.actions.handleBrowserFindOpened,
+    { enabled: active }
+  )
   useWindowEvent('keydown', source.actions.handleWindowKeyDown, { enabled: active, capture: true })
   const state = useSyncExternalStore(observation.subscribe, source.getSnapshot, source.getSnapshot)
 
