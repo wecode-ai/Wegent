@@ -938,7 +938,7 @@ export async function resolveRendererLongFrames(log, origin, samples) {
   )
 }
 
-function rendererAssets(origin) {
+function rendererAssets(origin, { mapOnly = false } = {}) {
   const assets = new Map()
   return async source => {
     if (!/^[\w.-]+\.js$/.test(source)) return null
@@ -951,7 +951,7 @@ function rendererAssets(origin) {
     if (!assets.has(source))
       assets.set(
         source,
-        Promise.all([read(''), read('.map')])
+        Promise.all([mapOnly ? undefined : read(''), read('.map')])
           .then(([bundle, map]) => ({ bundle, map: new SourceMap(JSON.parse(map)) }))
           .catch(() => null)
       )
@@ -959,7 +959,7 @@ function rendererAssets(origin) {
   }
 }
 
-export function resolveRendererSingleTaskHotspots(report, bundleMaps) {
+export async function resolveRendererSingleTaskHotspots(report, getMap) {
   const { singleTaskWindowUs: window, traceEvents } = report
   if (!window) return []
   const rendererThreads = new Set(
@@ -990,13 +990,11 @@ export function resolveRendererSingleTaskHotspots(report, bundleMaps) {
     location.calls++
     locations.set(key, location)
   }
-  return [...locations.values()]
-    .sort((a, b) => b.cpuUs - a.cpuUs)
-    .slice(0, 8)
-    .map(location => {
-      const entry = bundleMaps
-        .get(location.bundle)
-        ?.findEntry(location.line - 1, location.column - 1)
+  const hottest = [...locations.values()].sort((a, b) => b.cpuUs - a.cpuUs).slice(0, 8)
+  return Promise.all(
+    hottest.map(async location => {
+      const map = await getMap(location.bundle)
+      const entry = map?.findEntry(location.line - 1, location.column - 1)
       return {
         ...location,
         originalSource: entry?.originalSource || undefined,
@@ -1004,4 +1002,10 @@ export function resolveRendererSingleTaskHotspots(report, bundleMaps) {
         originalColumn: entry?.originalColumn,
       }
     })
+  )
+}
+
+export function resolveSingleTaskTraceSources(trace, origin) {
+  const asset = rendererAssets(origin, { mapOnly: true })
+  return resolveRendererSingleTaskHotspots(trace, async bundle => (await asset(bundle))?.map)
 }
