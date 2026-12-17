@@ -14,8 +14,6 @@ import { TooltipContext } from './tooltipContext'
 
 const SHOW_DELAY_MS = 700
 const WARM_HANDOFF_MS = 300
-const KEYBOARD_FOCUS_WINDOW_MS = 100
-const POINTER_FOCUS_GUARD_MS = 100
 
 export interface TooltipProps {
   label: string
@@ -66,8 +64,7 @@ interface ActiveTooltipState {
 
 let listenersInstalled = false
 let lastTooltipClosedAt = 0
-let lastKeyboardNavigationAt = 0
-let lastPointerDownAt = 0
+let keyboardFocusPending = false
 let nextTooltipSeq = 0
 let pendingTrigger: HTMLElement | null = null
 let pendingTimer: ReturnType<typeof setTimeout> | null = null
@@ -396,8 +393,7 @@ function ensureDelegatedTooltipListeners(): void {
   document.addEventListener(
     'pointerdown',
     () => {
-      lastKeyboardNavigationAt = 0
-      lastPointerDownAt = Date.now()
+      keyboardFocusPending = false
       clearPendingTimer()
       closeActiveTooltip(false)
     },
@@ -405,9 +401,8 @@ function ensureDelegatedTooltipListeners(): void {
   )
 
   document.addEventListener('focusin', event => {
-    if (Date.now() - lastPointerDownAt < POINTER_FOCUS_GUARD_MS) return
-    const elapsed = Date.now() - lastKeyboardNavigationAt
-    if (lastKeyboardNavigationAt === 0 || elapsed < 0 || elapsed > KEYBOARD_FOCUS_WINDOW_MS) return
+    if (!keyboardFocusPending) return
+    keyboardFocusPending = false
     const trigger = closestTooltipTrigger(event.target)
     if (!trigger || trigger !== event.target) return
     clearPendingTimer()
@@ -423,6 +418,7 @@ function ensureDelegatedTooltipListeners(): void {
     'keydown',
     event => {
       if (event.key === 'Escape' && activeTrigger) {
+        keyboardFocusPending = false
         const stillValid =
           activeTrigger.isConnected && activeTrigger.hasAttribute('data-tooltip-trigger')
         closeActiveTooltip(false)
@@ -438,15 +434,14 @@ function ensureDelegatedTooltipListeners(): void {
         event.key === 'Home' ||
         event.key === 'End'
       ) {
-        lastPointerDownAt = 0
-        lastKeyboardNavigationAt = Date.now()
+        keyboardFocusPending = true
       } else if (
         event.key !== 'Shift' &&
         event.key !== 'Control' &&
         event.key !== 'Alt' &&
         event.key !== 'Meta'
       ) {
-        lastKeyboardNavigationAt = 0
+        keyboardFocusPending = false
       }
     },
     true
