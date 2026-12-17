@@ -200,7 +200,7 @@ After a write timeout, add `checkOnly: true` to the original arguments with the 
 
 ## 7. Deployment, backend and storage
 
-Deploy the Rust collaboration handlers with MySQL after rehearsing the Alembic upgrade and downgrade. Web releases use the existing Smart App identity with separate assets and leave personal DSH downloads intact.
+The Rust collaboration handlers use the existing Smart App identity. Web releases, assets, grants, installations, sessions and app data use `wb_*` resources in `loop_items` without a schema migration. Personal DSH downloads keep their own release pointers.
 
 | Server setting | Purpose |
 | --- | --- |
@@ -230,7 +230,7 @@ Routes below use the `/api/v1` prefix. Management validates folders or ZIPs and 
 
 Reuse app identity, object storage, collaboration grants and audit facilities. Store immutable releases unique by app and Web version, grants unique by app and project with revision history, installations indexed by project, state, order and ID, and revisioned configuration snapshots. Keep one default per project and update it transactionally on disablement.
 
-Use unique storage keys by installation, scope, subject, collection and key. Require write privileges for shared writes, owner identity for personal data and resource checks for Issue data. Index references in both directions with uniqueness protection. Use additive Alembic migrations, indexed point reads and bounded batches. Verify statement and examined-row budgets. Publish events after commit.
+Use unique storage keys by installation, scope, subject, collection and key. Require write privileges for shared writes, owner identity for personal data and resource checks for Issue data. Index references in both directions with uniqueness protection. Projects own installation nodes. Installations own application data. Use indexed point reads, bounded batches and versioned updates. Verify statement and examined-row budgets. Publish events after commit.
 
 ## 8. Isolation and failure handling
 
@@ -257,4 +257,4 @@ A team can publish an app using the AI scaffold or code without modifying the ho
 
 Use shared protocol fixtures and existing CI suites. Test a single screen, split view, nested routes, canvas location and apps without Issues. Cover explicit native links, narrow screens, shared URLs, back/forward, account changes, upgrade conflicts, dirty exits and recovery. Exercise private distribution without desktop downloads, guests, revocation, forged cross-project calls, restricted records, connector denial and old clients. Update permission architecture and contracts without changing CP invariants.
 
-Use project switches for fault isolation. Compare native startup, request counts, teardown and query budgets at different sizes. Conduct performance review and migration upgrade and rollback drills. Emergency shutdown stops new leases and renewals, unmounts apps and restores native navigation. Preserve project data and settings. Stop writes and back up new data before database downgrade.
+Use project switches for fault isolation. Compare native startup, request counts, teardown and query budgets at different sizes. Review performance before release. Emergency shutdown stops new leases and renewals, unmounts apps and restores native navigation. Preserve project data and settings.

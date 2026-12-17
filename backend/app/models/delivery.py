@@ -202,6 +202,55 @@ class LoopNode(Base):
     )
 
 
+# Rust owns these resources. Register their discriminators for LoopNode reads.
+class WorkbenchRelease(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_release"}
+
+
+class WorkbenchAsset(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_asset"}
+
+
+class WorkbenchGrant(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_grant"}
+
+
+class WorkbenchPreference(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_preference"}
+
+
+class WorkbenchInstall(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_install"}
+
+
+class WorkbenchArchive(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_archive"}
+
+
+class WorkbenchSession(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_session"}
+
+
+class WorkbenchData(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_data"}
+
+
+class WorkbenchLink(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_link"}
+
+
+class WorkbenchAudit(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_audit"}
+
+
+class WorkbenchOperation(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_operation"}
+
+
+class WorkbenchAction(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_action"}
+
+
 class ProjectMilestone(LoopNode):
     """Project delivery milestone stored as a unified node."""
 
