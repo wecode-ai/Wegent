@@ -278,12 +278,15 @@ function CollaborationPlatformAppContent({
   }
   const openMyWorkItem = (item: WorkspaceMyWorkItem) => {
     const project = state.projects.find(candidate => candidate.id === item.cloud_project_id)
-    if (!project) return
+    if (!project && !(item.invited_only && item.cloud_project_id)) {
+      host.notify?.(messages.loadFailed, 'error')
+      return
+    }
     navigateWithin(host, {
-      collaborationDomain: project.project_store === 'local' ? 'local' : 'cloud',
-      workspaceId: project.workspace_id ?? null,
+      collaborationDomain: project?.project_store === 'local' ? 'local' : 'cloud',
+      workspaceId: project?.workspace_id ?? null,
       workspaceView: 'projects',
-      projectId: project.id,
+      projectId: item.cloud_project_id,
       projectView: 'board',
       issueId: item.id,
     })

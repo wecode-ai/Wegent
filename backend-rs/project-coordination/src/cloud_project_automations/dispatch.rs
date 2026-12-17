@@ -132,6 +132,7 @@ pub(super) async fn resolve(
                         agent: &agent,
                         selection,
                         group: false,
+                        member_model: None,
                         local_runtime: local.get(&agent.id).copied(),
                     },
                 )
@@ -194,18 +195,21 @@ async fn validate_group(
             )
         })?;
         if seen.insert(&agent.id) {
-            roster.push(*agent);
+            roster.push((
+                *agent,
+                crate::cloud_projects::project_member_model(&group, member),
+            ));
         }
     }
     let local = project_team::runtimes(
         &TransactionView::new(tx, &state.mysql),
         project,
-        roster.iter().copied(),
+        roster.iter().map(|(agent, _)| *agent),
     )
     .await?;
     let mut available: Option<HashSet<i64>> = None;
     let mut members = Vec::new();
-    for agent in roster {
+    for (agent, member_model) in roster {
         if let Some(candidates) = routing::authorized_devices(
             tx,
             state,
@@ -215,6 +219,7 @@ async fn validate_group(
                 agent,
                 selection,
                 group: true,
+                member_model,
                 local_runtime: local.get(&agent.id).copied(),
             },
         )

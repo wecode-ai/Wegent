@@ -4038,15 +4038,17 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(portalByTestId('collaboration-project-name-input')).toBeTruthy()
   })
 
-  it.each(['local', 'backend'] as const)(
+  it.each(['local', 'backend', 'invited'] as const)(
     'opens personal-home issues in their %s store without requiring workspace membership',
     async store => {
       const linkedProject = {
         ...project,
-        project_store: store,
+        project_store: store === 'invited' ? ('backend' as const) : store,
         workspace_id: null,
       }
-      const { api } = createApi({ initialProjects: [linkedProject] })
+      const { api } = createApi({
+        initialProjects: store === 'invited' ? [] : [linkedProject],
+      })
       await render(
         <PlatformHarness
           api={api}
@@ -4057,6 +4059,7 @@ describe('CollaborationPlatformApp real component flow', () => {
               onClick={() =>
                 onOpenIssue({
                   ...issue,
+                  invited_only: store === 'invited',
                   project_key: project.project_key,
                   project_name: project.name,
                   has_active_task: false,

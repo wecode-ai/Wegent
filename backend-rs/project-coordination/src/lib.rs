@@ -55,6 +55,11 @@ pub trait DevicePresence: Send + Sync {
 /// The resolved role used when projecting editability of group-owned Teams.
 #[async_trait::async_trait]
 pub trait TeamGroupRoles: Send + Sync {
+    async fn effective_roles(
+        &self,
+        user_id: i64,
+        namespaces: &[String],
+    ) -> brz_mysql::MysqlResult<Vec<(String, String)>>;
     async fn effective_role(
         &self,
         user_id: i64,

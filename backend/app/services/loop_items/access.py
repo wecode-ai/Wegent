@@ -5,8 +5,8 @@
 """Issue-level visibility for projects that isolate unrelated work."""
 
 from fastapi import HTTPException, status
-from sqlalchemy import Integer, cast, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Integer, Select, cast, func, or_, select
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.cloud_project import CloudProject, LoopItemTaskBinding
@@ -130,67 +130,99 @@ def require_active_issue_user(db: Session, user_id: int) -> User:
     return user
 
 
-def explicitly_invited_item_filter(user_id: int) -> ColumnElement[bool]:
-    return or_(
-        LoopItem.assignee_user_id == user_id,
-        LoopItem.id.in_(
-            select(LoopItemCollaborator.loop_item_id).where(
-                LoopItemCollaborator.user_id == user_id
-            )
-        ),
+def explicitly_invited_item_filter(
+    user_id: int, *, native: bool
+) -> ColumnElement[bool]:
+    invitations = select(LoopItemCollaborator.loop_item_id).where(
+        LoopItemCollaborator.user_id == user_id
     )
+    if not native:
+        # Provider snapshots and implicit task bindings are not invitations.
+        return LoopItem.id.in_(
+            invitations.where(LoopItemCollaborator.source == "manual")
+        )
+    return or_(LoopItem.assignee_user_id == user_id, LoopItem.id.in_(invitations))
+
+
+def _active_project(project_id: str | ColumnElement) -> Select:
+    project = aliased(CloudProject)
+    parents = project_parent_relationships()
+    parent = (
+        parents.with_only_columns(parents.selected_columns.workspace_id)
+        .where(ResourceMember.resource_id == cast(project.id, Integer))
+        .correlate(project)
+        .scalar_subquery()
+    )
+    return (
+        select(project)
+        .join(Kind, Kind.id == parent)
+        .where(
+            project.id == project_id,
+            project.status == "active",
+            loop_datetime_is_unset(project.deleted_at),
+            Kind.kind == "CollaborationWorkspace",
+            Kind.is_active.is_(True),
+        )
+    )
+
+
+def invited_project_issue_filter(user_id: int) -> ColumnElement[bool]:
+    """Validate the parent of each candidate rather than grouping all invitations."""
+    active = (
+        _active_project(LoopItem.cloud_project_id)
+        .join(User, User.id == user_id)
+        .where(User.is_active.is_(True))
+        .correlate(LoopItem)
+    )
+    return explicitly_invited_item_filter(user_id, native=False) & active.exists()
 
 
 def require_item_access(
     db: Session, item: LoopItem, user_id: int
 ) -> CloudProjectAccess:
     """Resolve current explicit Issue invitations without granting project access."""
+    return require_issue_access(db, item.cloud_project_id, item.id, user_id)
+
+
+def require_issue_access(
+    db: Session, project_id: str, item_id: str, user_id: int
+) -> CloudProjectAccess:
     access = None
     try:
-        access = require_cloud_project_role(
-            db, item.cloud_project_id, user_id, BaseRole.Viewer
-        )
+        access = require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)
     except HTTPException as cause:
         if cause.status_code != status.HTTP_404_NOT_FOUND:
             raise
-    return item_access_from_project(db, item, user_id, access)
+    return _issue_access(db, project_id, item_id, user_id, access)
 
 
 def item_access_from_project(
     db: Session, item: LoopItem, user_id: int, access: CloudProjectAccess | None
 ) -> CloudProjectAccess:
     """Apply current Issue invitations to this user's checked project access."""
+    return _issue_access(db, item.cloud_project_id, item.id, user_id, access)
+
+
+def _issue_access(
+    db: Session,
+    project_id: str,
+    item_id: str,
+    user_id: int,
+    access: CloudProjectAccess | None,
+) -> CloudProjectAccess:
     if access is not None and has_permission(access.role, BaseRole.Developer):
         return access
-    parents = (
-        project_parent_relationships()
-        .where(ResourceMember.resource_id == cast(item.cloud_project_id, Integer))
-        .subquery()
-    )
-    project = (
-        db.query(CloudProject)
-        .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
-        .join(Kind, Kind.id == parents.c.workspace_id)
-        .filter(
-            CloudProject.id == item.cloud_project_id,
-            CloudProject.status == "active",
-            loop_datetime_is_unset(CloudProject.deleted_at),
-            Kind.kind == "CollaborationWorkspace",
-            Kind.is_active.is_(True),
-            func.coalesce(
-                CloudProject.metadata_json["task_provider"].as_string(), "local"
-            )
-            == "local",
-        )
-        .first()
-    )
+    project = db.scalar(_active_project(project_id))
     if project is not None:
         invited = (
             db.query(LoopItem.id)
             .filter(
-                LoopItem.id == item.id,
+                LoopItem.id == item_id,
                 loop_datetime_is_unset(LoopItem.deleted_at),
-                explicitly_invited_item_filter(user_id),
+                LoopItem.cloud_project_id == project.id,
+                explicitly_invited_item_filter(
+                    user_id, native=project.task_provider == "local"
+                ),
             )
             .first()
         )
@@ -199,7 +231,7 @@ def item_access_from_project(
             return CloudProjectAccess(
                 project=project,
                 role=BaseRole.Developer,
-                sources=({"kind": "issue_invitation", "issue_id": item.id},),
+                sources=({"kind": "issue_invitation", "issue_id": item_id},),
             )
     if access is not None:
         return access
