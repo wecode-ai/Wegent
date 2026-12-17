@@ -190,6 +190,22 @@ pub async fn drain_plugin_writes(grace: Duration) -> bool {
     PLUGIN_WRITE_TRACKER.drain(grace).await
 }
 
+pub(super) struct GuardedFuture<T> {
+    pub(super) future: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>,
+    pub(super) _guard: ActivePluginWriteGuard,
+}
+
+impl<T> std::future::Future for GuardedFuture<T> {
+    type Output = T;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.future.as_mut().poll(cx)
+    }
+}
+
 pub(crate) async fn complete_plugin_write<T, F>(operation: F) -> MysqlResult<T>
 where
     T: Send + 'static,
@@ -209,16 +225,14 @@ where
     // Client cancellation must not drop the transaction before its lease is released.
     // The operation retains its existing acquisition, transaction and release bounds.
     let guard = tracker.enter();
-    tokio::spawn(
-        async move {
-            let _guard = guard;
-            operation.await
+    let guarded = GuardedFuture {
+        future: Box::pin(operation),
+        _guard: guard,
+    };
+    tokio::spawn(guarded.in_current_span()).await.map_err(|_| {
+        brz_mysql::MysqlError::InvalidQuery {
+            reason: "plugin write task failed".into(),
         }
-        .in_current_span(),
-    )
-    .await
-    .map_err(|_| brz_mysql::MysqlError::InvalidQuery {
-        reason: "plugin write task failed".into(),
     })?
 }
 
