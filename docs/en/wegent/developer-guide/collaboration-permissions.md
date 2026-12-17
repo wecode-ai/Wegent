@@ -364,6 +364,8 @@ GitHub/GitLab personal and repository sources use a stricter native boundary: lo
 
 ## Resources and execution
 
+Assignments to Wegent Agents store the project binding ID. Discovery and assignment check the runtime of every Bot, including those in previously authorized Teams. At each Chat pipeline handoff the server verifies the execution, Task ownership and current grants before connecting to the board with the new stage’s credentials. CP01–CP20 remain unchanged.
+
 When late Skill resolution reads a newer Ghost definition, Codex Coordinate retains exclusive resource declarations from both Ghost snapshots while the request includes grants from both.
 
 In a manual cloud Team, a Bot's configured connector Skill contributes a server scoped to its authorized application. Member role configuration suppresses the lead's unshared Skills in the Agent Home, the workspace Skill directory, or the default Codex home used for the request.

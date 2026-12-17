@@ -30,6 +30,8 @@ New local and cloud collaboration projects include only the current user by defa
 
 ## Change an existing Issue's owner
 
+In a cloud project, you can assign an Issue to a Wegent Agent enabled for the project that you have permission to use. Project administrators can also select an authorized workspace Agent in Issue details. Saving the assignment binds the Agent to the project. Chat Shell runs Chat Agents. Agents that include a Dify or Agno Bot are unavailable for collaboration.
+
 After selecting or clearing an owner in Issue details, select **Save assignment** beside the owner. The header does not show a duplicate save action. Saving also submits other pending detail edits. If saving fails, the draft and save action remain available for correction and resubmission.
 
 The `collaboration-local-agent-dispatch` desktop regression checks that the owner state row contains exactly one save action, that it disappears after saving, and that the assigned agent actually starts work.
