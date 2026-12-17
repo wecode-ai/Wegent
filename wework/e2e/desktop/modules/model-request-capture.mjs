@@ -1,6 +1,6 @@
 import { fork } from 'node:child_process'
 import { createServer, request as httpRequest } from 'node:http'
-import { appendFile, mkdir } from 'node:fs/promises'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readRequestBody } from './response-protocol.mjs'
@@ -40,6 +40,20 @@ export async function startModelRequestCapture({ target, resultDir }) {
 
 async function serve(target, resultDir) {
   await mkdir(resultDir, { recursive: true })
+  const capturePath = join(resultDir, 'model-requests.jsonl')
+  const capturedLines = []
+  let persistChain = Promise.resolve()
+  const persistRequest = serialized => {
+    capturedLines.push(serialized)
+    const snapshot = `${capturedLines.join('\n')}\n`
+    const writeSnapshot = async () => {
+      const tempPath = `${capturePath}.tmp-${process.pid}`
+      await writeFile(tempPath, snapshot, 'utf8')
+      await rename(tempPath, capturePath)
+    }
+    persistChain = persistChain.then(writeSnapshot, writeSnapshot)
+    return persistChain
+  }
   const server = createServer((request, response) => {
     void forward(request, response).catch(error => {
       console.error(error)
@@ -51,9 +65,10 @@ async function serve(target, resultDir) {
     let payload
     if (request.method === 'POST') {
       const body = await readRequestBody(request)
+      const serialized = JSON.stringify(body)
       // Never persist authentication headers; only synthetic E2E model payloads are evidence.
-      await appendFile(join(resultDir, 'model-requests.jsonl'), JSON.stringify(body) + '\n')
-      payload = Buffer.from(JSON.stringify(body))
+      await persistRequest(serialized)
+      payload = Buffer.from(serialized)
     }
     const headers = { ...request.headers }
     delete headers.host

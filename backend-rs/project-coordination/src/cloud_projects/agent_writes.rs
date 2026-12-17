@@ -20,7 +20,8 @@ use crate::{
     },
     http_compat::FastApiError,
     loop_item_executions::{
-        TransactionView, revoke_unauthorized_project_work, runner_eligibility::ChatAgentRow,
+        PendingCancellations, TransactionView, revoke_unauthorized_project_work,
+        runner_eligibility::ChatAgentRow,
     },
     loop_node_storage::{LoopNodeSchema, json_literal},
 };
@@ -77,6 +78,29 @@ struct Scope<'a> {
     workspace_id: Option<i64>,
 }
 
+enum WriteError {
+    Response(FastApiError),
+    Deadlock(brz_mysql::MysqlError),
+}
+
+impl From<FastApiError> for WriteError {
+    fn from(error: FastApiError) -> Self {
+        Self::Response(error)
+    }
+}
+
+fn write_mysql_error(error: brz_mysql::MysqlError) -> WriteError {
+    if error.database_code() == Some(1213) {
+        WriteError::Deadlock(error)
+    } else {
+        WriteError::Response(internal_error(error))
+    }
+}
+
+fn write_transaction_error() -> WriteError {
+    WriteError::Response(FastApiError::internal())
+}
+
 async fn write(
     state: &Arc<ProjectState>,
     mysql: &RequestMysql<'_>,
@@ -85,9 +109,72 @@ async fn write(
     principal: TransactionSessionUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
+    const MAX_DEADLOCK_ATTEMPTS: usize = 3;
     let project_id = parse_project_id(project_id)?;
     let create = agent_id.is_none();
-    let (user, id, pending) = transaction_outcome::run(
+    let mut attempt = 0;
+    let (user, id, pending) = loop {
+        attempt += 1;
+        match write_once(state, mysql, project_id, agent_id, &principal, body.clone()).await {
+            Ok(outcome) => break outcome,
+            Err(WriteError::Deadlock(error)) if attempt < MAX_DEADLOCK_ATTEMPTS => {
+                tracing::warn!(
+                    project_id,
+                    create,
+                    attempt,
+                    %error,
+                    "Restarting project chat Agent write after MySQL deadlock"
+                );
+            }
+            Err(WriteError::Deadlock(error)) => return Err(internal_error(error)),
+            Err(WriteError::Response(error)) => return Err(error),
+        }
+    };
+    if let Some(pending) = pending {
+        pending.publish(state).await.map_err(internal_error)?;
+    }
+    let owned = Arc::clone(state);
+    let (body, lease) = transaction_outcome::run_until_response(
+        &state.mysql,
+        move |tx| {
+            Box::pin(async move {
+                let row = persistence::refresh(tx, &id)
+                    .await
+                    .map_err(internal_error)?;
+                let query = TransactionView::new(tx, &owned.mysql);
+                let scope = Scope {
+                    state: &owned,
+                    user: &user,
+                    project_id,
+                    workspace_id: None,
+                };
+                let view = view::render(&query, &scope, &row, create).await?;
+                Ok(Completion::Rollback(
+                    serde_json::to_vec(&view).map_err(|_| FastApiError::internal())?,
+                ))
+            })
+        },
+        FastApiError::internal,
+    )
+    .await;
+    let status = if create {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(Response::owned_bytes(status, lease.hold(body?)).content_type("application/json"))
+}
+
+async fn write_once(
+    state: &Arc<ProjectState>,
+    mysql: &RequestMysql<'_>,
+    project_id: i64,
+    agent_id: Option<&str>,
+    principal: &TransactionSessionUser,
+    body: Value,
+) -> Result<(UserRow, String, Option<PendingCancellations>), WriteError> {
+    let create = agent_id.is_none();
+    transaction_outcome::run(
         mysql,
         async |tx| {
             let user = session_user_in_transaction(tx, &principal.user_name)
@@ -99,10 +186,10 @@ async fn write(
             let access = repository
                 .require_cloud_project_role(project_id, user.id)
                 .await
-                .map_err(internal_error)?
+                .map_err(write_mysql_error)?
                 .ok_or_else(cloud_project_not_found)?;
             if !has_permission(&access.role, "Maintainer") {
-                return Err(FastApiError::forbidden("Insufficient permission"));
+                return Err(FastApiError::forbidden("Insufficient permission").into());
             }
             let (mut agent, editor) = match agent_id {
                 None => (
@@ -138,7 +225,7 @@ async fn write(
                         || meta["visibility"] == "private"
                         || (!create && meta["wegent_team_id"] != initial["wegent_team_id"]))
             {
-                return Err(unprocessable("Invalid project Agent authorization scope"));
+                return Err(unprocessable("Invalid project Agent authorization scope").into());
             }
             if team_backed && input.status.as_deref() != Some("archived") {
                 team::authorize(&query, &scope, user.id, &meta, &input, None).await?;
@@ -150,11 +237,12 @@ async fn write(
                             (team_id, project_id.to_string(), user.id),
                         )
                         .await
-                        .map_err(internal_error)?;
+                        .map_err(write_mysql_error)?;
                     if restricted.is_some() {
                         return Err(FastApiError::forbidden(
                             "Project invitation requires owner approval",
-                        ));
+                        )
+                        .into());
                     }
                 }
                 agent.device_id = None;
@@ -177,7 +265,7 @@ async fn write(
             let pending = if create {
                 persistence::insert(tx, &agent, user.id)
                     .await
-                    .map_err(internal_error)?;
+                    .map_err(write_mysql_error)?;
                 if !team_backed {
                     persistence::share(tx, &scope, &agent).await?;
                 }
@@ -204,7 +292,7 @@ async fn write(
                 }
                 persistence::update(tx, &mut agent, previous, &initial, user.id)
                     .await
-                    .map_err(internal_error)?;
+                    .map_err(write_mysql_error)?;
                 let current = ChatAgentRow {
                     id: agent.id.clone(),
                     cloud_project_id: agent.cloud_project_id.clone(),
@@ -225,47 +313,14 @@ async fn write(
                         None,
                     )
                     .await
-                    .map_err(internal_error)?,
+                    .map_err(write_mysql_error)?,
                 )
             };
             Ok(Completion::Commit((user, agent.id, pending)))
         },
-        FastApiError::internal,
+        write_transaction_error,
     )
-    .await?;
-    if let Some(pending) = pending {
-        pending.publish(state).await.map_err(internal_error)?;
-    }
-    let owned = Arc::clone(state);
-    let (body, lease) = transaction_outcome::run_until_response(
-        &state.mysql,
-        move |tx| {
-            Box::pin(async move {
-                let row = persistence::refresh(tx, &id)
-                    .await
-                    .map_err(internal_error)?;
-                let query = TransactionView::new(tx, &owned.mysql);
-                let scope = Scope {
-                    state: &owned,
-                    user: &user,
-                    project_id,
-                    workspace_id: None,
-                };
-                let view = view::render(&query, &scope, &row, create).await?;
-                Ok(Completion::Rollback(
-                    serde_json::to_vec(&view).map_err(|_| FastApiError::internal())?,
-                ))
-            })
-        },
-        FastApiError::internal,
-    )
-    .await;
-    let status = if create {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    Ok(Response::owned_bytes(status, lease.hold(body?)).content_type("application/json"))
+    .await
 }
 
 #[cfg(test)]
