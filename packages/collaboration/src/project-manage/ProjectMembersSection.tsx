@@ -25,6 +25,7 @@ import type {
   ProjectManageUser,
 } from './types'
 import type { useProjectMembers } from './useProjectMembers'
+import { Tooltip } from '../controls/Tooltip'
 
 const grid = 'collaboration-project-member-grid'
 const roles = ['Maintainer', 'Developer', 'Viewer'] as const
@@ -163,47 +164,49 @@ export function ProjectMembersSection<
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {project.membership_mode !== undefined && (
-              <div className="min-w-0" title={modeHint}>
-                <div className="sr-only">
-                  <label
-                    htmlFor="cloud-project-membership-mode"
-                    className="text-sm font-medium text-text-primary"
+              <Tooltip label={modeHint ?? ''} onlyWhenTruncated="not-full">
+                <div className="min-w-0">
+                  <div className="sr-only">
+                    <label
+                      htmlFor="cloud-project-membership-mode"
+                      className="text-sm font-medium text-text-primary"
+                    >
+                      {host.translate('todo.project_membership_mode', '项目成员模式')}
+                    </label>
+                    <p
+                      className="mt-1 text-xs leading-relaxed text-text-muted"
+                      id="cloud-project-membership-hint"
+                      data-testid="cloud-project-membership-hint"
+                    >
+                      {modeHint}
+                    </p>
+                  </div>
+                  <SelectRoot
+                    value={normalizeSelectValue(project.membership_mode)}
+                    disabled={membershipModeBusy || !canManage}
+                    onValueChange={selectedValue => {
+                      if (selectedValue !== null)
+                        return onMembershipModeChange(selectedValue as 'inherit' | 'restricted')
+                    }}
                   >
-                    {host.translate('todo.project_membership_mode', '项目成员模式')}
-                  </label>
-                  <p
-                    className="mt-1 text-xs leading-relaxed text-text-muted"
-                    id="cloud-project-membership-hint"
-                    data-testid="cloud-project-membership-hint"
-                  >
-                    {modeHint}
-                  </p>
+                    <SelectTrigger
+                      density="compact"
+                      id="cloud-project-membership-mode"
+                      data-testid="cloud-project-membership-mode"
+                      aria-describedby="cloud-project-membership-hint"
+                      className="w-full shrink-0 border-transparent bg-transparent disabled:opacity-60 md:w-auto keyboard:focus-visible:ring-offset-2"
+                    />
+                    <SelectContent>
+                      <SelectItem value="inherit">
+                        {host.translate('todo.project_membership_inherit', '继承分组成员')}
+                      </SelectItem>
+                      <SelectItem value="restricted">
+                        {host.translate('todo.project_membership_restricted_short', '仅邀请成员')}
+                      </SelectItem>
+                    </SelectContent>
+                  </SelectRoot>
                 </div>
-                <SelectRoot
-                  value={normalizeSelectValue(project.membership_mode)}
-                  disabled={membershipModeBusy || !canManage}
-                  onValueChange={selectedValue => {
-                    if (selectedValue !== null)
-                      return onMembershipModeChange(selectedValue as 'inherit' | 'restricted')
-                  }}
-                >
-                  <SelectTrigger
-                    density="compact"
-                    id="cloud-project-membership-mode"
-                    data-testid="cloud-project-membership-mode"
-                    aria-describedby="cloud-project-membership-hint"
-                    className="w-full shrink-0 border-transparent bg-transparent disabled:opacity-60 md:w-auto keyboard:focus-visible:ring-offset-2"
-                  />
-                  <SelectContent>
-                    <SelectItem value="inherit">
-                      {host.translate('todo.project_membership_inherit', '继承分组成员')}
-                    </SelectItem>
-                    <SelectItem value="restricted">
-                      {host.translate('todo.project_membership_restricted_short', '仅邀请成员')}
-                    </SelectItem>
-                  </SelectContent>
-                </SelectRoot>
-              </div>
+              </Tooltip>
             )}
 
             {canManage && (
@@ -392,12 +395,11 @@ export function ProjectMembersSection<
                         {member.user_name}
                       </span>
                       {member.email && (
-                        <span
-                          className="mt-0.5 block truncate text-xs text-text-muted"
-                          title={member.email}
-                        >
-                          {member.email}
-                        </span>
+                        <Tooltip label={member.email ?? ''} onlyWhenTruncated="not-full">
+                          <span className="mt-0.5 block truncate text-xs text-text-muted">
+                            {member.email}
+                          </span>
+                        </Tooltip>
                       )}
                     </div>
                   </div>
@@ -431,7 +433,6 @@ export function ProjectMembersSection<
                       <p
                         className="break-words text-xs text-text-muted"
                         data-testid={`cloud-project-member-source-${member.user_id}`}
-                        title={inheritedSource(member, project, host)}
                       >
                         {inheritedSource(member, project, host)}
                         {' · '}

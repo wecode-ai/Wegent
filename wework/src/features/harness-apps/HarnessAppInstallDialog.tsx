@@ -13,6 +13,7 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertTriangle, Archive, CheckCircle2, ChevronDown, Loader2, X } from 'lucide-react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface HarnessAppInstallDialogProps {
   busy: boolean
@@ -112,9 +113,9 @@ export function HarnessAppInstallDialog({
                     <p className="mt-1 text-sm leading-5 text-text-secondary">
                       {manifest.description}
                     </p>
-                    <p className="mt-2 truncate text-xs text-text-muted" title={packageName}>
-                      {packageName}
-                    </p>
+                    <Tooltip label={packageName ?? ''} onlyWhenTruncated="not-full">
+                      <p className="mt-2 truncate text-xs text-text-muted">{packageName}</p>
+                    </Tooltip>
                   </div>
                 </div>
               </div>

@@ -63,6 +63,8 @@ pub fn embedding_config_dump(raw: &Json) -> Valid<Json> {
         encoding_format: Option<String>,
         #[serde(default, deserialize_with = "brz_json::adapters::optional_strings")]
         additional_input_modalities: Option<Vec<String>>,
+        #[serde(default, deserialize_with = "brz_json::adapters::optional_boolean")]
+        send_dimensions: Option<bool>,
     }
     let declared: Declared =
         serde_json::from_value(Json::Object(source.clone())).map_err(|_| Invalid)?;
@@ -79,10 +81,13 @@ pub fn embedding_config_dump(raw: &Json) -> Valid<Json> {
             serde_json::to_value(value).map_err(|_| Invalid)?,
         );
     }
+    if let Some(value) = declared.send_dimensions {
+        output.insert("send_dimensions".into(), Json::Bool(value));
+    }
     for (key, value) in source {
         if matches!(
             key.as_str(),
-            "dimensions" | "encoding_format" | "additional_input_modalities"
+            "dimensions" | "encoding_format" | "additional_input_modalities" | "send_dimensions"
         ) || value.is_null()
         {
             continue;

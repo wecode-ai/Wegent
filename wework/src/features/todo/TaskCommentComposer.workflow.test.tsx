@@ -227,7 +227,7 @@ describe('Issue comment staged workflow', () => {
 
       refresh(nextOptions, nextShortcuts)
       expect(picker()).toHaveTextContent('重新选择负责人')
-      expect(picker()).toHaveAttribute('title', '重新选择负责人')
+      expect(picker()).toHaveAttribute('data-tooltip-label', '重新选择负责人')
       expect(picker()).toHaveAccessibleName(/重新选择负责人/)
       expect(submit()).toBeDisabled()
       fireEvent.submit(screen.getByTestId('task-comment-form'))

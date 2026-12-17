@@ -145,7 +145,6 @@ export function ProjectWorkbenchSettings({
                 variant="ghost"
                 size="icon"
                 aria-label={labels.refresh}
-                title={labels.refresh}
                 data-testid="workbench-refresh"
                 disabled={pending}
                 onClick={() => void refresh()}

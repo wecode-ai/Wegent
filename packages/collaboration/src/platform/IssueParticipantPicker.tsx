@@ -299,9 +299,6 @@ function IssueParticipantDirectory({
                   name: label,
                 }
               )}
-              title={t(responsible ? 'taskIssueShare.assignee' : 'taskIssueShare.assignPerson', {
-                name: label,
-              })}
               data-testid={`issue-participant-assignee-${person.key}`}
               onClick={() => onAssign(responsible ? null : person)}
               className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md px-1 text-text-muted hover:bg-muted aria-pressed:text-text-primary md:min-h-8 md:min-w-8"
@@ -441,7 +438,9 @@ function IssueParticipantDirectory({
               onClick={() => onChange([...selected, ...results.selectResults()])}
               className="min-h-11 rounded-md px-2 text-sm text-text-secondary hover:bg-muted md:min-h-8"
             >
-              {t('taskIssueShare.selectParticipants', { count: results.remaining })}
+              {t('taskIssueShare.selectParticipants', {
+                count: results.remaining,
+              })}
             </ControlButton>
           )}
           {!hasError && !busy && (

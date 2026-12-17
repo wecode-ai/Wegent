@@ -92,8 +92,9 @@ async fn run_package_command(
 }
 
 pub(super) struct PackageProcess {
-    pub(super) child: tokio::process::Child,
+    // Tree cleanup needs the root before its kill_on_drop runs.
     pub(super) tree: Option<wegent_subprocess::ProcessTreeGuard>,
+    pub(super) child: tokio::process::Child,
 }
 
 pub(super) struct InteractiveProcess {
@@ -270,10 +271,7 @@ async fn run_plugin_command_inner(
     invocation: &diagnostics::Invocation,
 ) -> Result<Value, AppIpcError> {
     let command = prepare_package_command(plugin_root, args, options, requires_python, selected)?;
-    let PackageProcess {
-        mut child,
-        mut tree,
-    } = spawn_package_command(
+    let mut process = spawn_package_command(
         command,
         options.configuration
             || options
@@ -281,6 +279,8 @@ async fn run_plugin_command_inner(
                 .is_some_and(|value| value["purpose"] == "managed_recovery"),
     )
     .await?;
+    let child = &mut process.child;
+    let tree = &mut process.tree;
     let mut stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let collect = async {
@@ -309,7 +309,12 @@ async fn run_plugin_command_inner(
                     invocation.emit(event);
                 }
             }),
-            child.wait()
+            async {
+                match tree {
+                    Some(tree) => tree.wait_child(child).await,
+                    None => child.wait().await,
+                }
+            }
         )?;
         Ok::<_, std::io::Error>(std::process::Output {
             stdout,
@@ -319,7 +324,7 @@ async fn run_plugin_command_inner(
     };
     let output = tokio::time::timeout(Duration::from_secs(options.timeout_seconds), collect).await;
     if options.configuration && !matches!(&output, Ok(Ok(_))) {
-        if let Some(tree) = &mut tree {
+        if let Some(tree) = tree {
             tree.terminate();
         }
         let _ = child.kill().await;
@@ -349,7 +354,7 @@ async fn run_plugin_command_inner(
             )
         })?;
         if result["status"] == "configured" {
-            if let Some(tree) = &mut tree {
+            if let Some(tree) = tree {
                 tree.disarm().map_err(|_| {
                     AppIpcError::new(
                         "plugin_configuration_failed",

@@ -4,6 +4,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationTranslate } from '../i18n'
 import { AvatarMark } from './IssueEditorControls'
 import { formatIssueFullTimestamp } from './issueTimestamp'
+import { Tooltip } from '../controls/Tooltip'
 
 export function IssueDetailDescriptionSection({
   t,
@@ -44,13 +45,14 @@ export function IssueDetailDescriptionSection({
             <AvatarMark name={displayCreator} size="xs" />
             <span className="desktop-issue-description-author">{displayCreator}</span>
             {descriptionTimestamp ? (
-              <time
-                className="desktop-issue-description-time"
-                dateTime={descriptionTimestamp.at}
-                title={formatIssueFullTimestamp(descriptionTimestamp.at)}
+              <Tooltip
+                label={formatIssueFullTimestamp(descriptionTimestamp.at) ?? ''}
+                onlyWhenTruncated="not-full"
               >
-                {descriptionTimestamp.label}
-              </time>
+                <time className="desktop-issue-description-time" dateTime={descriptionTimestamp.at}>
+                  {descriptionTimestamp.label}
+                </time>
+              </Tooltip>
             ) : null}
           </div>
         ) : (
@@ -63,7 +65,6 @@ export function IssueDetailDescriptionSection({
               type="button"
               data-testid="issue-description-edit"
               aria-label={t('todo.edit_description', '编辑描述')}
-              title={t('todo.edit_description', '编辑描述')}
               onClick={onBeginEdit}
             >
               <Pencil aria-hidden="true" size={14} />
@@ -88,7 +89,6 @@ export function IssueDetailDescriptionSection({
                 type="button"
                 data-testid="issue-description-add-attachment"
                 aria-label={t('todo.add_attachment', '添加附件')}
-                title={t('todo.add_attachment', '添加附件')}
                 onClick={() => descriptionFiles.current?.click()}
                 disabled={attachmentBusy}
               >
@@ -102,7 +102,6 @@ export function IssueDetailDescriptionSection({
               type="button"
               data-testid="issue-hierarchy-add-child"
               aria-label={t('todo.create_child_issue', '创建子 Issue')}
-              title={t('todo.create_child_issue', '创建子 Issue')}
               className="desktop-issue-section-labeled-action"
               onClick={onAddChild}
             >

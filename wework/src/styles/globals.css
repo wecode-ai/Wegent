@@ -1531,34 +1531,6 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   transform: translateY(-1px);
 }
 
-button.plugin-installed-strip-item::after {
-  position: absolute;
-  top: calc(100% + 6px);
-  bottom: auto;
-  left: 50%;
-  z-index: 20;
-  min-width: max-content;
-  border-radius: 6px;
-  background: rgb(var(--color-popover));
-  padding: 4px 7px;
-  font-size: var(--text-2xs);
-  line-height: 1.2;
-  color: rgb(var(--color-text-primary));
-  content: attr(data-tooltip);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(-50%) translateY(-2px);
-  transition:
-    opacity 0.12s,
-    transform 0.12s;
-}
-
-button.plugin-installed-strip-item:hover::after,
-button.plugin-installed-strip-item:focus-visible::after {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
 .plugin-market-card-logo,
 .plugin-installed-strip-logo {
   display: grid;

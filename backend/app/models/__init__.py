@@ -11,7 +11,6 @@ Models with relationships should be imported after their related models.
 The legacy SharedTask, SharedTeam, and TaskMember models have been removed.
 Use ResourceMember for all resource sharing functionality.
 """
-from app.models import project_workbench
 from app.models.api_key import APIKey
 from app.models.cloud_project import (
     CloudProject,
@@ -133,7 +132,6 @@ __all__ = [
     "KnowledgeArtifactRecord",
     "Project",
     "ProjectChatMessage",
-    "project_workbench",
     "Plugin",
     "PluginRelease",
     "PluginUpstream",

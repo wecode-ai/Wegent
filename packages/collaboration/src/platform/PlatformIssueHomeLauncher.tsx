@@ -221,7 +221,7 @@ export function IssueHomeLauncher({
             type="button"
             data-testid={`collaboration-issue-guide-${index + 1}`}
             key={guide.title}
-            title={guide.hint}
+            tooltip={guide.hint}
             disabled={pending}
             onClick={() => {
               const current = composerRef.current?.getValue() ?? content

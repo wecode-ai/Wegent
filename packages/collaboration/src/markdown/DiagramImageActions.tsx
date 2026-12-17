@@ -85,7 +85,6 @@ export function DiagramImageActions({
         type="button"
         data-testid="diagram-copy-image-button"
         aria-label={copyLabel}
-        title={copyLabel}
         disabled={!getArtifact || copyState === 'busy'}
         onClick={() => void runAction(setCopyState, copyDiagramPng)}
         className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7"
@@ -97,7 +96,6 @@ export function DiagramImageActions({
         type="button"
         data-testid="diagram-save-image-button"
         aria-label={saveLabel}
-        title={saveLabel}
         disabled={!getArtifact || saveState === 'busy'}
         onClick={() => void runAction(setSaveState, blob => saveDiagramPng(blob, filename))}
         className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7"
@@ -111,7 +109,6 @@ export function DiagramImageActions({
           type="button"
           data-testid={fullscreen ? 'diagram-exit-fullscreen-button' : 'diagram-fullscreen-button'}
           aria-label={fullscreenLabel}
-          title={fullscreenLabel}
           onClick={onToggleFullscreen}
           className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary md:h-7 md:w-7"
         >

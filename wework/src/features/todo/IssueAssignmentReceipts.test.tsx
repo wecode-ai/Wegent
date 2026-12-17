@@ -80,7 +80,7 @@ describe('Issue reception receipts', () => {
     )
     const { rerender } = render(view(1))
     await act(async () => {})
-    const icon = screen.getByTitle(/^助理已接收/)
+    const icon = document.querySelector<HTMLElement>('[data-tooltip-label^="助理已接收"]')!
     fireEvent.pointerEnter(icon, { pointerType: 'mouse' })
     await act(async () => vi.advanceTimersByTimeAsync(600))
 
@@ -91,18 +91,18 @@ describe('Issue reception receipts', () => {
       })
     )
     rerender(view(2))
-    expect(screen.getByTitle(/^助理已接收/)).toBe(icon)
+    expect(document.querySelector('[data-tooltip-label^="助理已接收"]')).toBe(icon)
     await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(screen.getByRole('tooltip')).toHaveTextContent('助理已接收')
     await act(async () => resolveRefresh(rows))
-    expect(screen.getByTitle(/^助理已接收/)).toBe(icon)
+    expect(document.querySelector('[data-tooltip-label^="助理已接收"]')).toBe(icon)
     expect(screen.getByRole('tooltip')).toHaveTextContent('助理已接收')
 
     rerender(view(3, 9))
-    expect(screen.queryByTitle(/^助理已接收/)).not.toBeInTheDocument()
+    expect(document.querySelector('[data-tooltip-label^="助理已接收"]')).not.toBeInTheDocument()
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     rerender(view(4, 7, 'another-issue'))
-    expect(screen.queryByTitle(/^助理已接收/)).not.toBeInTheDocument()
+    expect(document.querySelector('[data-tooltip-label^="助理已接收"]')).not.toBeInTheDocument()
   })
 
   it('identifies an assignment independently of history ordering and display names', () => {
@@ -146,7 +146,7 @@ describe('Issue reception receipts', () => {
     }
     const { rerender } = render(<IssueAssignmentReceipts {...props} version={1} />)
     await act(async () => {})
-    const icon = screen.getByText('助理已接收').closest('[title]')!
+    const icon = screen.getByText('助理已接收').closest('[data-tooltip-label]')!
     fireEvent.pointerEnter(icon, { pointerType: 'mouse' })
     await act(async () => vi.advanceTimersByTimeAsync(380))
     let finishOldRefresh!: (rows: IssueAssignmentReceipt[]) => void
@@ -157,7 +157,7 @@ describe('Issue reception receipts', () => {
         })
     )
     rerender(<IssueAssignmentReceipts {...props} version={2} />)
-    expect(screen.getByText('助理已接收').closest('[title]')).toBe(icon)
+    expect(screen.getByText('助理已接收').closest('[data-tooltip-label]')).toBe(icon)
     await act(async () => vi.advanceTimersByTimeAsync(320))
     expect(screen.getByRole('tooltip')).toHaveTextContent('助理已接收')
     let finishNewAssignment!: (rows: IssueAssignmentReceipt[]) => void
@@ -197,12 +197,12 @@ describe('Issue reception receipts', () => {
       { ...receipt, stand_in_received_at: '2026-11-07T19:09:38Z' },
     ])
     await act(async () => {})
-    expect(screen.getByTitle(/助理已接收/)).toBeInTheDocument()
+    expect(document.querySelector('[data-tooltip-label*="助理已接收"]')).toBeInTheDocument()
     api.getIssueAssignmentReceipts.mockReturnValueOnce(new Promise(() => {}))
     rerender(
       <IssueAssignmentReceipts api={api as never} {...scope} version={2} currentUserId={8} />
     )
-    expect(screen.queryByTitle(/助理已接收/)).not.toBeInTheDocument()
+    expect(document.querySelector('[data-tooltip-label*="助理已接收"]')).not.toBeInTheDocument()
   })
 
   it('does not acknowledge a detail kept mounted in an inactive workspace tab', async () => {

@@ -37,7 +37,6 @@ export function IssueWebLinkButton({
       type="button"
       data-testid="issue-copy-web-link"
       aria-label={label}
-      title={label}
       disabled={copying}
       className="flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition hover:bg-muted hover:text-text-primary disabled:opacity-50"
       onMouseLeave={() => setResult(null)}

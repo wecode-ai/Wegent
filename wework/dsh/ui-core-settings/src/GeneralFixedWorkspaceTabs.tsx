@@ -102,7 +102,6 @@ export function GeneralFixedWorkspaceTabs({
                   )}
                   onClick={() => void onSave(fixedWorkspaceTabs, tab.id)}
                   className="flex h-11 w-11 items-center justify-center rounded hover:bg-muted md:h-6 md:w-6"
-                  title={t('workbench.general_settings_startup_workspace_tab', '设为启动标签页')}
                 >
                   <Pin
                     className={

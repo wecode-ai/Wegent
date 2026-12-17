@@ -556,7 +556,6 @@ function ToolbarButton({
       type="button"
       data-testid={testId}
       aria-label={label}
-      title={label}
       aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
@@ -726,7 +725,6 @@ function FileDiffSection({
           aria-expanded={!collapsed}
           aria-controls={getDiffSectionDomId(index)}
           aria-label={`${actionLabel}: ${section.path}`}
-          title={actionLabel}
           onClick={onToggle}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/35"
         >
@@ -742,7 +740,7 @@ function FileDiffSection({
           variant="unstyled"
           type="button"
           data-testid="file-changes-review-open-source-button"
-          title={section.path}
+          aria-label={section.path}
           onClick={event => {
             if (event.detail > 0) {
               const selection = window.getSelection()
