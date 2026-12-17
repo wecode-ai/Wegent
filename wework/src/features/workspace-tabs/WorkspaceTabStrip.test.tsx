@@ -60,7 +60,7 @@ vi.mock('@/api/local/harnessApps', () => ({
 const labels = {
   task: '任务',
   board: '协作',
-  agent: '智能体',
+  agent: 'Wegent',
   auxiliary: '工作区',
   auxiliaryRoutes: {
     '/pending-interactions': '待你处理',
@@ -259,14 +259,14 @@ describe('WorkspaceTabStrip', () => {
       within(tablist)
         .getAllByRole('tab')
         .map(tab => tab.textContent)
-    ).toEqual([expect.stringContaining('任务'), expect.stringContaining('智能体')])
+    ).toEqual([expect.stringContaining('任务'), expect.stringContaining('Wegent')])
     expect(screen.queryByRole('tab', { name: '协作' })).not.toBeInTheDocument()
 
     await user.click(screen.getByTestId('workspace-tab-add'))
     expect(screen.getByTestId('workspace-tab-add-menu')).toBeInTheDocument()
     expect(screen.queryByTestId('workspace-tab-add-board')).not.toBeInTheDocument()
     expect(screen.getByTestId('workspace-tab-add-task')).toBeInTheDocument()
-    expect(screen.getByTestId('workspace-tab-add-agent')).toBeInTheDocument()
+    expect(screen.getByTestId('workspace-tab-add-agent')).toHaveTextContent('Wegent')
     expect(screen.getByTestId('workspace-tab-add-smart-app')).toBeInTheDocument()
   })
 
@@ -876,11 +876,11 @@ describe('WorkspaceTabStrip', () => {
     const user = userEvent.setup()
     renderStrip()
 
-    await user.click(screen.getByRole('tab', { name: '智能体' }))
+    await user.click(screen.getByRole('tab', { name: 'Wegent' }))
 
     expect(screen.getByTestId('cloud-connection-dialog')).toBeVisible()
     expect(screen.getByRole('tab', { name: '任务' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('tab', { name: '智能体' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: 'Wegent' })).toHaveAttribute('aria-selected', 'false')
   })
 
   test('reorders tabs during dragover without reading drag payload data', async () => {
@@ -903,7 +903,7 @@ describe('WorkspaceTabStrip', () => {
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
       expect.stringContaining('协作'),
       expect.stringContaining('任务'),
-      expect.stringContaining('智能体'),
+      expect.stringContaining('Wegent'),
       expect.stringContaining('协作'),
     ])
   })

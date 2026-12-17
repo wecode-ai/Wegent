@@ -1131,7 +1131,7 @@
     "local_project_spaces": "Local projects",
     "issue_task_prepare_failed": "Unable to prepare the local task. Try again.",
     "work_items": "Workspaces",
-    "workspace_tab_agent": "Agent",
+    "workspace_tab_agent": "Wegent",
     "workspace_tab_auxiliary": "Workspace",
     "manage_project_workbenches": "Manage workbenches",
     "workbench_choose_member": "Choose a project member",
@@ -7581,7 +7581,6 @@
     "cached": "This question was pending when last connected. Syncing its latest state; reconnect the device to respond.",
     "entity_unavailable": "This entity cannot be displayed here. Open its original location."
   },
-  "beta": "Beta",
   "localProjectMigration": {
     "busy": "Project discussions are still updating. Retry when the current work finishes.",
     "title": "Move project to cloud",
