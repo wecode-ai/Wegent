@@ -268,7 +268,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 云端连接     | Wegent 登录、连接与设备，以及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、背景                                                                            | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |
-| 个人 → 模型         | Codex 订阅 → 管理账号 → 登录；自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |
+| 个人 → 模型         | Codex 订阅 → 管理账号 → 登录；Codex 认证同步 → 目标设备 → 强制同步；自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |
 | 个人 → 代理         | 本地与云端模型网络代理                                                                | `/settings/personal/proxy`              |
 | 个人 → 快捷键       | 查看、修改快捷键；仅桌面                                                              | `/settings/personal/keyboard-shortcuts` |
 | 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |
