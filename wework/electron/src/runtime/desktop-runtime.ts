@@ -1,4 +1,6 @@
 import { assertExecutorWorkbenchCompatibility } from './workbench-executor-schema.js'
+import { ensureStartupRuntimeWorkStorageMigrated } from './runtime-work-storage-upgrade.js'
+import type { WorkbenchMigrationLockAdapter } from './workbench-migration-lock.js'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { HostPipeServer } from '../host/host-pipe.js'
@@ -57,6 +59,12 @@ export interface DesktopRuntimeOptions {
   onExecutorRestarted?: () => void
   createCoreDsh?: (options: DshRuntimeOptions) => CoreDshHandle
   createExecutor?: (options: ManagedExecutorRuntimeOptions) => ManagedExecutorHandle
+  migrateRuntimeWorkStorage?: (
+    executor: string,
+    executorHome: string,
+    signal?: AbortSignal
+  ) => Promise<void>
+  acquireRuntimeWorkMigrationLock?: WorkbenchMigrationLockAdapter
   onStartupStep?: (
     step: string,
     status: 'started' | 'completed' | 'failed',
@@ -121,6 +129,8 @@ export interface DesktopRuntimeDiagnostics {
 export class DesktopRuntime {
   private executor: ManagedExecutorHandle | null = null
   private executorUnavailable = false
+  private startupMigrationAbort: AbortController | null = null
+  private startupMigrationDone: Promise<unknown> | null = null
   private coreDsh: CoreDshHandle | null = null
   private desktopDeviceId: Promise<string> | null = null
   private coreDshPlugins: CoreDshPluginManager | null = null
@@ -386,11 +396,14 @@ export class DesktopRuntime {
     this.lifecycleGeneration += 1
     this.localModelSync = Promise.resolve()
     this.started = false
+    this.startupMigrationAbort?.abort()
+    const migrationDone = this.startupMigrationDone
     const coreDsh = this.coreDsh
     this.coreDsh = null
     this.coreDshPlugins = null
     this.executorUnavailable = this.executor !== null
-    const [, , executorResult] = await Promise.allSettled([
+    const [, , , executorResult] = await Promise.allSettled([
+      migrationDone,
       this.workbench.stop(),
       coreDsh?.stop(),
       this.stopExecutor(this.executor),
@@ -429,17 +442,33 @@ export class DesktopRuntime {
     }
     const executorPath = this.options.environment.WEWORK_EXECUTOR_PATH?.trim()
     if (!executorPath) return null
-    await assertExecutorWorkbenchCompatibility(this.options.environment)
-    if (this.lifecycleGeneration !== generation) return null
-    const deviceId = await this.resolveDesktopDeviceId()
-    if (this.lifecycleGeneration !== generation) return null
-    const deviceName = await resolveDesktopDeviceName({
-      environment: this.options.environment,
+    const migrationAbort = new AbortController()
+    this.startupMigrationAbort = migrationAbort
+    const compatibilityAndMigration = (async () => {
+      await assertExecutorWorkbenchCompatibility(this.options.environment)
+      if (this.lifecycleGeneration !== generation || migrationAbort.signal.aborted) return
+      await ensureStartupRuntimeWorkStorageMigrated({
+        executorPath,
+        environment: this.options.environment,
+        signal: migrationAbort.signal,
+        migrate: this.options.migrateRuntimeWorkStorage,
+        acquireLock: this.options.acquireRuntimeWorkMigrationLock,
+        onMigrationAttempt: phase => this.startupStep('executor-storage-migration', phase),
+      })
+    })()
+    const trackedMigration = compatibilityAndMigration.finally(() => {
+      if (this.startupMigrationAbort === migrationAbort) this.startupMigrationAbort = null
+      if (this.startupMigrationDone === trackedMigration) this.startupMigrationDone = null
     })
-    const environment = await managedMcpExecutorEnvironment(
-      this.options.environment,
-      this.options.managedMcpNode
-    )
+    this.startupMigrationDone = trackedMigration
+    const [deviceId, deviceName, environment] = await Promise.all([
+      this.resolveDesktopDeviceId(),
+      resolveDesktopDeviceName({
+        environment: this.options.environment,
+      }),
+      managedMcpExecutorEnvironment(this.options.environment, this.options.managedMcpNode),
+      trackedMigration,
+    ])
     if (this.lifecycleGeneration !== generation) return null
     let executor: ManagedExecutorHandle | null = null
     const executorOptions: ManagedExecutorRuntimeOptions = {

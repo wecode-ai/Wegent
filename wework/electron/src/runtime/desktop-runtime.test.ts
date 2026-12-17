@@ -528,6 +528,109 @@ describe('DesktopRuntime lifecycle generation', () => {
     await runtime.stop()
   })
 
+  test('migrates unmigrated legacy runtime-work index before starting executor, isolates failures, and aborts on stop', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-desktop-runtime-sqlite-'))
+    const home = join(root, 'home')
+    const events: string[] = []
+    const lockRelease = vi.fn().mockResolvedValue(undefined)
+    const acquireRuntimeWorkMigrationLock = vi.fn().mockResolvedValue({
+      assertHeld: () => {},
+      release: lockRelease,
+    })
+    try {
+      await mkdir(join(home, 'runtime-work'), { recursive: true })
+      await writeFile(join(home, 'runtime-work', 'index.json'), '{"tasks":{},"workspaces":{}}')
+
+      const migrateRuntimeWorkStorage = vi.fn(async (executor: string, executorHome: string) => {
+        events.push(`migrate:${executor}:${executorHome}`)
+      })
+      const createExecutor = vi.fn(() => {
+        events.push('create-executor')
+        return new FakeExecutor()
+      })
+      const runtime = createRuntime(
+        {
+          ...EXTERNAL_DSH,
+          WEWORK_DESKTOP_DATA_SCHEMA: '3',
+          WEGENT_EXECUTOR_HOME: home,
+          WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+        },
+        { createExecutor, migrateRuntimeWorkStorage, acquireRuntimeWorkMigrationLock }
+      )
+      await runtime.start()
+      expect(events).toEqual([
+        `migrate:${join(root, 'wegent-executor')}:${home}`,
+        'create-executor',
+      ])
+      expect(runtime.state().ready).toBe(true)
+      await runtime.stop()
+
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const failingMigrate = vi
+          .fn()
+          .mockRejectedValue(new Error('Runtime work storage upgrade is incomplete'))
+        const fallbackRuntime = createRuntime(
+          {
+            ...EXTERNAL_DSH,
+            WEWORK_DESKTOP_DATA_SCHEMA: '3',
+            WEGENT_EXECUTOR_HOME: home,
+            WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+          },
+          {
+            createExecutor,
+            migrateRuntimeWorkStorage: failingMigrate,
+            acquireRuntimeWorkMigrationLock,
+          }
+        )
+        await fallbackRuntime.start()
+        expect(failingMigrate).toHaveBeenCalledOnce()
+        expect(fallbackRuntime.state().ready).toBe(true)
+        expect(createExecutor).toHaveBeenCalledTimes(2)
+        await fallbackRuntime.stop()
+      } finally {
+        warn.mockRestore()
+      }
+
+      const migrationEntered = deferred<void>()
+      const releaseMigration = deferred<void>()
+      let observedAborted = false
+      const abortableRuntime = createRuntime(
+        {
+          ...EXTERNAL_DSH,
+          WEWORK_DESKTOP_DATA_SCHEMA: '3',
+          WEGENT_EXECUTOR_HOME: home,
+          WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+        },
+        {
+          createExecutor,
+          acquireRuntimeWorkMigrationLock,
+          migrateRuntimeWorkStorage: async (_executor, _executorHome, signal) => {
+            migrationEntered.resolve()
+            signal?.addEventListener('abort', () => {
+              observedAborted = true
+            })
+            await releaseMigration.promise
+          },
+        }
+      )
+      const starting = abortableRuntime.start()
+      await migrationEntered.promise
+      let stopResolved = false
+      const stopping = abortableRuntime.stop().then(() => {
+        stopResolved = true
+      })
+      await flush()
+      expect(observedAborted).toBe(true)
+      expect(stopResolved).toBe(false)
+      releaseMigration.resolve()
+      await Promise.all([starting, stopping])
+      expect(stopResolved).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('a restart continuation cannot publish a runtime after shutdown', async () => {
     const runtime = createRuntime(EXTERNAL_DSH)
     await runtime.start()
