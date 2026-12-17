@@ -15,6 +15,7 @@ const EXTENSION_NAME = 'E2E Smoke Extension'
 const IFRAME_DRAFT_PATH = '/embedded-browser-iframe-draft'
 const IFRAME_CHILD_PATH = '/embedded-browser-iframe-child'
 const MEDIA_CAPTURE_PATH = '/embedded-browser-media-capture'
+const MEDIA_IFRAME_PATH = '/embedded-browser-media-iframe'
 const BFCACHE_A_PATH = '/embedded-browser-bfcache-a'
 const BFCACHE_B_PATH = '/embedded-browser-bfcache-b'
 
@@ -56,6 +57,15 @@ export function handleBrowserBoundaryHttp(request, response, url) {
 </html>`)
     return true
   }
+  if (url.pathname === MEDIA_IFRAME_PATH) {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end(`<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Media Iframe</title></head>
+  <body>iframe-media</body>
+</html>`)
+    return true
+  }
   if (url.pathname === MEDIA_CAPTURE_PATH) {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     response.end(`<!doctype html>
@@ -65,7 +75,7 @@ export function handleBrowserBoundaryHttp(request, response, url) {
     <h1>Media Capture Fixture</h1>
     <button id="start-camera" type="button">Start camera</button>
     <output id="camera-status">idle</output>
-    <iframe id="media-frame" srcdoc="<!doctype html><html><body>iframe-media</body></html>" width="120" height="40"></iframe>
+    <iframe id="media-frame" src="${MEDIA_IFRAME_PATH}" allow="camera" width="120" height="40"></iframe>
     <script>
       const status = document.getElementById('camera-status')
       const setStatus = next => {
@@ -78,7 +88,8 @@ export function handleBrowserBoundaryHttp(request, response, url) {
           const track = stream.getVideoTracks()[0]
           const clonedStreamTrack = stream.clone().getVideoTracks()[0]
           const protoClonedTrack = MediaStreamTrack.prototype.clone.call(track)
-          const frameWin = document.getElementById('media-frame').contentWindow
+          const frame = document.getElementById('media-frame')
+          const frameWin = frame.contentWindow
           const iframeStream = await frameWin.navigator.mediaDevices.getUserMedia({ video: true })
           const iframeTrack = iframeStream.getVideoTracks()[0]
           const tracked = [track, clonedStreamTrack, protoClonedTrack, iframeTrack]

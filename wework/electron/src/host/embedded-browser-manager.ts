@@ -1373,11 +1373,15 @@ export class EmbeddedBrowserManager {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false
+      let sawStart = false
+      let sawCommit = false
       const cleanup = () => {
         clearTimeout(timer)
+        contents.removeListener('did-start-navigation', onStart)
         contents.removeListener('did-navigate', onCommit)
         contents.removeListener('did-navigate-in-page', onInPageCommit)
         contents.removeListener('did-finish-load', onFinish)
+        contents.removeListener('did-stop-loading', onStopLoading)
         contents.removeListener('did-fail-load', onFail)
         contents.removeListener('did-fail-provisional-load', onFail)
         contents.removeListener('destroyed', onDestroyed)
@@ -1390,18 +1394,41 @@ export class EmbeddedBrowserManager {
         if (error) reject(error)
         else resolve()
       }
+      const onStart = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+        if (!isMainFrame || isInPlace) return
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser history navigation was superseded'))
+          return
+        }
+        sawStart = true
+      }
       const onCommit = () => {
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser history navigation was superseded'))
+          return
+        }
+        sawCommit = true
+        // BFCache restores commit without a subsequent did-finish-load when main frame is already idle.
+        if (!contents.isLoadingMainFrame()) finish()
+      }
+      const onInPageCommit = (_event: unknown, _url: string, isMainFrame: boolean) => {
+        if (!isMainFrame) return
         if (entry.activeNavigationToken !== token) {
           finish(new Error('Embedded browser history navigation was superseded'))
           return
         }
         finish()
       }
-      const onInPageCommit = (_event: unknown, _url: string, isMainFrame: boolean) => {
-        if (!isMainFrame) return
-        onCommit()
-      }
       const onFinish = () => {
+        if (!sawCommit && !sawStart) return
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser history navigation was superseded'))
+          return
+        }
+        finish()
+      }
+      const onStopLoading = () => {
+        if (!sawCommit) return
         if (entry.activeNavigationToken !== token) {
           finish(new Error('Embedded browser history navigation was superseded'))
           return
@@ -1412,14 +1439,18 @@ export class EmbeddedBrowserManager {
         _event: unknown,
         code: number,
         message: string,
-        _url: string,
+        failedUrl: string,
         isMainFrame: boolean
       ) => {
         if (!isMainFrame) return
         if (code === NAVIGATION_ABORTED_ERROR_CODE) {
+          // Starting goBack()/goForward() while a previous page is still loading aborts the prior load
+          // with ERR_ABORTED before our history navigation starts or for the old URL.
+          if (!sawStart || (targetUrl && failedUrl && failedUrl !== targetUrl)) return
           finish(new Error('Embedded browser history navigation was superseded or aborted'))
           return
         }
+        if (!sawStart && targetUrl && failedUrl && failedUrl !== targetUrl) return
         finish(new Error(message || `History navigation failed with error code ${code}`))
       }
       const onDestroyed = () => finish(new Error('Browser closed during history navigation'))
@@ -1436,9 +1467,11 @@ export class EmbeddedBrowserManager {
         finish(new Error('Timed out waiting for embedded browser history navigation'))
       }, timeoutMs)
 
+      contents.on('did-start-navigation', onStart)
       contents.on('did-navigate', onCommit)
       contents.on('did-navigate-in-page', onInPageCommit)
       contents.on('did-finish-load', onFinish)
+      contents.on('did-stop-loading', onStopLoading)
       contents.on('did-fail-load', onFail)
       contents.on('did-fail-provisional-load', onFail)
       contents.on('destroyed', onDestroyed)

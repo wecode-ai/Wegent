@@ -1004,16 +1004,24 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     })
     expect(page.navigationHistory.goBack).not.toHaveBeenCalled()
 
-    // 2. Back target is an allowed origin: must wait for async did-navigate commit before resolving.
+    // 2. Back target is an allowed origin: must ignore prior-page ERR_ABORTED and wait for async commit + finish.
     entries[0] = { url: 'https://allowed.example.test/previous' }
     let committed = false
     page.navigationHistory.goBack.mockImplementation(() => {
+      // Simulate Chromium aborting an in-flight previous load before starting the history navigation.
+      page.emit('did-fail-load', {}, -3, 'ERR_ABORTED', entries[1]!.url, true)
+      page.isLoadingMainFrame.mockReturnValue(true)
       setTimeout(() => {
+        page.emit('did-start-navigation', {}, entries[0]!.url, false, true)
         activeIndex = 0
         page.commitUrl(entries[0]!.url)
-        committed = true
         page.emit('did-navigate', {}, entries[0]!.url, 200, 'OK')
-      }, 25)
+        setTimeout(() => {
+          page.isLoadingMainFrame.mockReturnValue(false)
+          committed = true
+          page.emit('did-finish-load')
+        }, 15)
+      }, 15)
     })
     const allowedBack = await postBridge({ action: 'back', label: 'nav-guard' })
     expect(allowedBack).toEqual({
