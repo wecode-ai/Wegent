@@ -2,13 +2,16 @@ import type { DatabaseSync } from 'node:sqlite'
 import { runBrowserStorageTask, writeBrowserStore } from './browser-storage-task.js'
 
 type Library = 'bookmarks' | 'downloads'
-type Cursor = { time: number; id: string; rowid?: number }
+export type LibraryCursor = { time: number; id: string; rowid?: number }
 const indexes = new WeakMap<DatabaseSync, Map<Library, Promise<void>>>()
+
+export const LIBRARY_SHORT_GRAMS_SUFFIX = '_short_grams'
 
 export function bookmarkShortTermFields(title: string, url: string, folder: string): string[] {
   return [title, url, folder]
 }
 
+/** Extract Unicode code-point 1- and 2-grams for O(log n + limit) short-keyword lookup. */
 export function extractShortTerms(fields: readonly string[]): Set<string> {
   const terms = new Set<string>()
   for (const field of fields) {
@@ -26,60 +29,76 @@ export function syncLibraryShortTerms(
   db: DatabaseSync,
   table: Library,
   itemRowid: number,
-  sortTime: number,
+  _sortTime: number,
   fields: readonly string[]
 ): void {
-  const shortTable = table + '_short_terms'
+  const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
   if (!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(shortTable)) return
   db.prepare(`DELETE FROM ${shortTable} WHERE item_rowid=?`).run(itemRowid)
-  const insert = db.prepare(
-    `INSERT OR IGNORE INTO ${shortTable}(term,sort_time,item_rowid) VALUES(?,?,?)`
-  )
+  const insert = db.prepare(`INSERT OR IGNORE INTO ${shortTable}(term,item_rowid) VALUES(?,?)`)
   for (const term of extractShortTerms(fields)) {
-    insert.run(term, sortTime, itemRowid)
+    insert.run(term, itemRowid)
   }
 }
 
 export function clearLibrarySearchIndexes(db: DatabaseSync, table: Library): void {
-  const index = table + '_search'
-  const shortTable = table + '_short_terms'
-  db.exec(`DROP TRIGGER IF EXISTS ${index}_insert;
-    DROP TRIGGER IF EXISTS ${index}_delete;
-    DROP TRIGGER IF EXISTS ${index}_update;
-    DROP TABLE IF EXISTS ${index};
+  const fts = table + '_search'
+  const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
+  const legacyShort = table + '_short_terms'
+  const legacyTerms = table + '_search_terms'
+  const legacySuffixes = table + '_suffixes'
+  db.exec(`DROP TRIGGER IF EXISTS ${fts}_insert;
+    DROP TRIGGER IF EXISTS ${fts}_delete;
+    DROP TRIGGER IF EXISTS ${fts}_update;
+    DROP TABLE IF EXISTS ${fts};
     DROP TRIGGER IF EXISTS ${shortTable}_delete;
-    DROP TABLE IF EXISTS ${shortTable};`)
+    DROP TABLE IF EXISTS ${shortTable};
+    DROP TRIGGER IF EXISTS ${legacyShort}_delete;
+    DROP TABLE IF EXISTS ${legacyShort};
+    DROP TRIGGER IF EXISTS ${legacyTerms}_delete;
+    DROP TABLE IF EXISTS ${legacyTerms};
+    DROP TRIGGER IF EXISTS ${legacySuffixes}_delete;
+    DROP TABLE IF EXISTS ${legacySuffixes};`)
   indexes.get(db)?.delete(table)
 }
 
 export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): void {
   const fields = table === 'bookmarks' ? ['title', 'url', 'folder'] : ['fileName']
-  const date = table === 'bookmarks' ? 'updated' : 'startedAtMs'
-  const index = table + '_search'
-  const shortTable = table + '_short_terms'
+  const fts = table + '_search'
+  const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
+  const legacyShort = table + '_short_terms'
+  const legacyTerms = table + '_search_terms'
+  const legacySuffixes = table + '_suffixes'
   const columns = fields.join(',')
   const old = fields.map(field => 'old.' + field).join(',')
   const fresh = fields.map(field => 'new.' + field).join(',')
   const check = db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?')
-  if (!check.get(index)) {
-    const insert = `INSERT INTO ${index}(rowid,${columns}) VALUES(new.rowid,${fresh});`
-    const remove = `INSERT INTO ${index}(${index},rowid,${columns}) VALUES('delete',old.rowid,${old});`
-    db.exec(`CREATE VIRTUAL TABLE ${index} USING fts5(${columns},content='${table}',tokenize='trigram');
-      CREATE TRIGGER ${index}_insert AFTER INSERT ON ${table} BEGIN ${insert} END;
-      CREATE TRIGGER ${index}_delete AFTER DELETE ON ${table} BEGIN ${remove} END;
-      CREATE TRIGGER ${index}_update AFTER UPDATE OF ${columns} ON ${table} BEGIN ${remove} ${insert} END;
-      INSERT INTO ${index}(${index}) VALUES('rebuild');`)
+  if (check.get(legacyShort) || check.get(legacyTerms) || check.get(legacySuffixes)) {
+    db.exec(`DROP TRIGGER IF EXISTS ${legacyShort}_delete;
+      DROP TABLE IF EXISTS ${legacyShort};
+      DROP TRIGGER IF EXISTS ${legacyTerms}_delete;
+      DROP TABLE IF EXISTS ${legacyTerms};
+      DROP TRIGGER IF EXISTS ${legacySuffixes}_delete;
+      DROP TABLE IF EXISTS ${legacySuffixes};`)
+  }
+  if (!check.get(fts)) {
+    const insert = `INSERT INTO ${fts}(rowid,${columns}) VALUES(new.rowid,${fresh});`
+    const remove = `INSERT INTO ${fts}(${fts},rowid,${columns}) VALUES('delete',old.rowid,${old});`
+    db.exec(`CREATE VIRTUAL TABLE ${fts} USING fts5(${columns},content='${table}',tokenize='trigram');
+      CREATE TRIGGER ${fts}_insert AFTER INSERT ON ${table} BEGIN ${insert} END;
+      CREATE TRIGGER ${fts}_delete AFTER DELETE ON ${table} BEGIN ${remove} END;
+      CREATE TRIGGER ${fts}_update AFTER UPDATE OF ${columns} ON ${table} BEGIN ${remove} ${insert} END;
+      INSERT INTO ${fts}(${fts}) VALUES('rebuild');`)
   }
   if (!check.get(shortTable)) {
     db.exec(`CREATE TABLE ${shortTable}(
       term TEXT NOT NULL,
-      sort_time INTEGER NOT NULL,
       item_rowid INTEGER NOT NULL,
-      PRIMARY KEY(term,sort_time DESC,item_rowid DESC)) WITHOUT ROWID;`)
+      PRIMARY KEY(term,item_rowid DESC)) WITHOUT ROWID;`)
     const insertShort = db.prepare(
-      `INSERT OR IGNORE INTO ${shortTable}(term,sort_time,item_rowid) VALUES(?,?,?)`
+      `INSERT OR IGNORE INTO ${shortTable}(term,item_rowid) VALUES(?,?)`
     )
-    const rows = db.prepare(`SELECT rowid,${date},${columns} FROM ${table}`).iterate()
+    const rows = db.prepare(`SELECT rowid,${columns} FROM ${table}`).iterate()
     for (const row of rows) {
       const values =
         table === 'bookmarks'
@@ -90,9 +109,8 @@ export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): voi
             )
           : [String(row.fileName ?? '')]
       const itemRowid = Number(row.rowid)
-      const sortTime = Number(row[date])
       for (const term of extractShortTerms(values)) {
-        insertShort.run(term, sortTime, itemRowid)
+        insertShort.run(term, itemRowid)
       }
     }
     // Create the reverse lookup index and delete trigger after bulk loading for faster builds and tighter pages.
@@ -103,7 +121,7 @@ export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): voi
 
 function hasSearchIndexes(db: DatabaseSync, table: Library) {
   const check = db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?')
-  return Boolean(check.get(table + '_search') && check.get(table + '_short_terms'))
+  return Boolean(check.get(table + '_search') && check.get(table + LIBRARY_SHORT_GRAMS_SUFFIX))
 }
 
 function ensureIndex(db: DatabaseSync, table: Library) {
@@ -131,14 +149,26 @@ function ensureIndex(db: DatabaseSync, table: Library) {
   return build
 }
 
-/** Return only one keyset page using FTS5 trigrams (3+ chars) or the short-term B-tree index (1-2 chars). */
+function requireCursorRowid(before: LibraryCursor): number {
+  if (typeof before.rowid !== 'number' || !Number.isSafeInteger(before.rowid)) {
+    throw new Error('Indexed search pagination requires cursor rowid.')
+  }
+  return before.rowid
+}
+
+/**
+ * Return one keyset page without temp B-tree sorting:
+ * - empty query: primary time-desc keyset index
+ * - 1-2 code points: WITHOUT ROWID short-gram index ordered by item_rowid DESC
+ * - 3+ code points: FTS5 trigram native descending rowid index (INDEX 192:M3<)
+ */
 export async function libraryRows<T extends { id: string }>(
   db: DatabaseSync,
   table: Library,
   columns: string,
   text: string,
   limit: number,
-  before?: Cursor
+  before?: LibraryCursor
 ): Promise<T[]> {
   const date = table === 'bookmarks' ? 'updated' : 'startedAtMs'
   const query = text.trim().toLocaleLowerCase()
@@ -158,63 +188,47 @@ export async function libraryRows<T extends { id: string }>(
   while (!hasSearchIndexes(db, table)) {
     await ensureIndex(db, table)
   }
+  const qualified = columns
+    .split(',')
+    .map(col => `t.${col.trim()}`)
+    .join(',')
   if ([...query].length < 3) {
-    const shortTable = table + '_short_terms'
-    const qualified = columns
-      .split(',')
-      .map(col => `t.${col.trim()}`)
-      .join(',')
+    const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
     if (!before) {
       return db
         .prepare(
           `SELECT ${qualified} FROM ${shortTable} s JOIN ${table} t ON t.rowid=s.item_rowid
           WHERE s.term=?
-          ORDER BY s.sort_time DESC,s.item_rowid DESC LIMIT ?`
+          ORDER BY s.item_rowid DESC LIMIT ?`
         )
         .all(query, limit) as unknown as T[]
     }
-    const cursorRowid =
-      typeof before.rowid === 'number' && Number.isSafeInteger(before.rowid)
-        ? before.rowid
-        : (() => {
-            const row = db.prepare(`SELECT rowid FROM ${table} WHERE id=?`).get(before.id) as
-              | { rowid: number }
-              | undefined
-            return row ? Number(row.rowid) : undefined
-          })()
-    if (cursorRowid !== undefined) {
-      return db
-        .prepare(
-          `SELECT ${qualified} FROM ${shortTable} s JOIN ${table} t ON t.rowid=s.item_rowid
-          WHERE s.term=? AND (s.sort_time,s.item_rowid)<(?,?)
-          ORDER BY s.sort_time DESC,s.item_rowid DESC LIMIT ?`
-        )
-        .all(query, before.time, cursorRowid, limit) as unknown as T[]
-    }
+    const cursorRowid = requireCursorRowid(before)
     return db
       .prepare(
         `SELECT ${qualified} FROM ${shortTable} s JOIN ${table} t ON t.rowid=s.item_rowid
-        WHERE s.term=? AND s.sort_time<?
-        ORDER BY s.sort_time DESC,s.item_rowid DESC LIMIT ?`
+        WHERE s.term=? AND s.item_rowid<?
+        ORDER BY s.item_rowid DESC LIMIT ?`
       )
-      .all(query, before.time, limit) as unknown as T[]
+      .all(query, cursorRowid, limit) as unknown as T[]
   }
-  const index = table + '_search'
+  const fts = table + '_search'
   const match = '"' + query.replaceAll('"', '""') + '"'
   if (!before) {
     return db
       .prepare(
-        `SELECT ${columns} FROM ${table}
-        WHERE rowid IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)
-        ORDER BY ${date} DESC,id DESC LIMIT ?`
+        `SELECT ${qualified} FROM ${fts} s JOIN ${table} t ON t.rowid=s.rowid
+        WHERE ${fts} MATCH ?
+        ORDER BY s.rowid DESC LIMIT ?`
       )
       .all(match, limit) as unknown as T[]
   }
+  const cursorRowid = requireCursorRowid(before)
   return db
     .prepare(
-      `SELECT ${columns} FROM ${table} WHERE (${date},id)<(?,?)
-      AND rowid IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)
-      ORDER BY ${date} DESC,id DESC LIMIT ?`
+      `SELECT ${qualified} FROM ${fts} s JOIN ${table} t ON t.rowid=s.rowid
+      WHERE ${fts} MATCH ? AND s.rowid<?
+      ORDER BY s.rowid DESC LIMIT ?`
     )
-    .all(before.time, before.id, match, limit) as unknown as T[]
+    .all(match, cursorRowid, limit) as unknown as T[]
 }

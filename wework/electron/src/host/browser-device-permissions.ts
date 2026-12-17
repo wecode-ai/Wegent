@@ -40,15 +40,15 @@ export function installDevicePermissions(
     const origin = siteOrigin(details.requestingUrl || url)
     if (!origin || origin !== siteOrigin(url)) return callback(false)
     const keys = deviceKeys(permission, 'mediaTypes' in details ? details.mediaTypes : undefined)
+    // Fail closed on unmodeled Electron capabilities so they never open OS dialogs or bypass site blocks.
+    if (!keys.length) return callback(false)
     const request = async () => {
       const decisions = keys.map(key => profile.rule(origin, key))
       if (decisions.includes('block')) return false
-      if (decisions.length && decisions.every(value => value === 'allow')) return true
+      if (decisions.every(value => value === 'allow')) return true
       const version = profile.version
       const copy = await readNativeDialogCopy(language())
-      const capability = keys.length
-        ? keys.map(key => copy['browser_perm_' + key]).join(' / ')
-        : permission
+      const capability = keys.map(key => copy['browser_perm_' + key]).join(' / ')
       if (page.isDestroyed() || page.getURL() !== url || version !== profile.version) return false
       const result = await dialog.showMessageBox({
         type: 'question',

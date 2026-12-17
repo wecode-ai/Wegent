@@ -56,8 +56,14 @@ export async function openBrowserWindow(from: WebContents, url: string) {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      // Match embedded browser guests so the session frame preload runs inside same-origin iframes
+      // for live device revocation. Node remains disabled under sandbox + contextIsolation.
+      nodeIntegrationInSubFrames: true,
+      nodeIntegrationInWorker: false,
       webSecurity: true,
+      allowRunningInsecureContent: false,
       webviewTag: false,
+      plugins: false,
     },
   })
   windows.add(window)

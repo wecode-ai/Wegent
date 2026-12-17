@@ -289,13 +289,19 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           } else if (action === 'reopen-tab') {
             panelActions.navigateRightWorkspace(() => panelActions.reopenClosedBrowserTab())
           } else if (action === 'select-tab-last') {
-            const target = paneLayout.effectiveRightPanelTabs.at(-1)
+            const visibleTabs = paneLayout.effectiveRightPanelTabs.filter(
+              paneLayout.isRightPanelTabAvailable
+            )
+            const target = visibleTabs.at(-1)
             if (target) {
               panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
             }
           } else if (action.startsWith('select-tab-')) {
+            const visibleTabs = paneLayout.effectiveRightPanelTabs.filter(
+              paneLayout.isRightPanelTabAvailable
+            )
             const index = Number.parseInt(action.slice('select-tab-'.length), 10) - 1
-            const target = index >= 0 ? paneLayout.effectiveRightPanelTabs[index] : undefined
+            const target = index >= 0 ? visibleTabs[index] : undefined
             if (target) {
               panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
             }

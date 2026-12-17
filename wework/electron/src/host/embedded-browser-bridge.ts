@@ -759,9 +759,19 @@ export class EmbeddedBrowserBridge {
         const viewport = await this.browser.requestViewportResize(label, size, signal)
         return { ok: true, kind: 'browser.viewport', mode: size ? 'fixed' : 'panel', ...viewport }
       }
-      case 'close':
+      case 'close': {
+        if (!riskApproved && request.options?.requireApproval === true) {
+          const page = this.browser.approvalPage(label)
+          const pending = browserApprovalRequired('close', 'Close this browser tab?', {
+            ...(request.tabId ? { tabId: request.tabId } : {}),
+            label,
+          })
+          if (page) attachPendingApprovalTarget(pending, { kind: 'page', page })
+          return pending
+        }
         await this.browser.requestClose(label)
         return { ok: true }
+      }
       case 'closeTab': {
         if (!request.tabId) return staleTab()
         const page = this.browser.approvalPage(label)
@@ -769,7 +779,9 @@ export class EmbeddedBrowserBridge {
         const record = this.browser.tabs.byGuest(page.contentsId)
         if (
           !riskApproved &&
-          (!record?.sessionId || record.sessionId !== request.browserSessionId)
+          (request.options?.requireApproval === true ||
+            !record?.sessionId ||
+            record.sessionId !== request.browserSessionId)
         ) {
           const pending = browserApprovalRequired('close', 'Close this browser tab?', {
             tabId: request.tabId,
@@ -790,9 +802,7 @@ export class EmbeddedBrowserBridge {
             error: { code: 'history_boundary', message: 'No history entry in that direction.' },
           }
         }
-        if (back) this.browser.goBack(label, 'agent')
-        else this.browser.goForward(label, 'agent')
-        await this.browser.waitForNavigation(label, request.timeoutMs, signal)
+        await this.browser.navigateHistoryAndWait(label, request.action, request.timeoutMs, signal)
         return { ok: true, action: request.action }
       }
       case 'evaluate':
@@ -1099,7 +1109,7 @@ export class EmbeddedBrowserBridge {
     label: string,
     request: BrowserBridgeRequest,
     signal?: AbortSignal
-  ): Promise<{ ok: true }> {
+  ): Promise<{ ok: boolean; error?: unknown }> {
     const url = requiredString(request.url, 'url')
     const timeoutMs = request.timeoutMs ?? OPEN_TIMEOUT_MS
     const openDeadline = performance.now() + timeoutMs
@@ -1196,6 +1206,9 @@ export class EmbeddedBrowserBridge {
         label: resolvedLabel,
         guestId: waitNavigationGuestId ?? this.browser.guestIdentity?.(resolvedLabel) ?? null,
       })
+    }
+    if (request.action !== 'newTab' && request.canRead && !request.canRead(resolvedLabel)) {
+      return siteDenied('The page redirected to a restricted site.')
     }
     return { ok: true }
   }
@@ -2262,6 +2275,7 @@ function isObservableAction(action: string): boolean {
     'callWebTool',
     'open',
     'newTab',
+    'close',
     'closeTab',
     'back',
     'forward',
@@ -2299,6 +2313,7 @@ function isMutatingAction(action: string): boolean {
     'callWebTool',
     'open',
     'newTab',
+    'close',
     'closeTab',
     'back',
     'forward',

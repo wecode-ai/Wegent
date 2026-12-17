@@ -99,84 +99,297 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
     args: [stateEvent, revokeEvent],
     func: (stateChannel: string, revokeChannel: string) => {
       const devices = navigator.mediaDevices
-      if (!devices?.getUserMedia) return
+      const mediaDevicesProto =
+        typeof MediaDevices === 'function' ? MediaDevices.prototype : undefined
+      const navigatorProto = typeof Navigator === 'function' ? Navigator.prototype : undefined
+      const mediaStreamProto = typeof MediaStream === 'function' ? MediaStream.prototype : undefined
+      const trackProto =
+        typeof MediaStreamTrack === 'function' ? MediaStreamTrack.prototype : undefined
+      const nativeGetUserMedia = mediaDevicesProto?.getUserMedia ?? devices?.getUserMedia
+      if (typeof nativeGetUserMedia !== 'function') return
+
       // Snapshot native primitives at document_start before page scripts can tamper with prototypes.
+      const nativeApply = Reflect.apply
       const NativeCustomEvent = CustomEvent
       const NativeDOMException = DOMException
+      const NativeSet = Set
+      const nativeSetAdd = Set.prototype.add
+      const nativeSetHas = Set.prototype.has
+      const nativeSetDelete = Set.prototype.delete
+      const nativeSetForEach = Set.prototype.forEach
+      const nativeIsPrototypeOf = Object.prototype.isPrototypeOf
+      const nativePromiseThen = Promise.prototype.then
+      const nativeDetailGetter =
+        typeof CustomEvent === 'function'
+          ? Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail')?.get
+          : undefined
       const dispatch = window.dispatchEvent.bind(window)
-      const nativeStop = MediaStreamTrack.prototype.stop
-      const nativeClone = MediaStreamTrack.prototype.clone
-      const nativeAddListener = EventTarget.prototype.addEventListener
-      const tracks = new Set<MediaStreamTrack>()
+      const nativeStop = trackProto?.stop
+      const nativeTrackClone = trackProto?.clone
+      const nativeStreamClone = mediaStreamProto?.clone
+      const nativeStreamGetTracks = mediaStreamProto?.getTracks
+      const nativeTrackKindGetter = trackProto
+        ? Object.getOwnPropertyDescriptor(trackProto, 'kind')?.get
+        : undefined
+      const nativeTrackStateGetter = trackProto
+        ? Object.getOwnPropertyDescriptor(trackProto, 'readyState')?.get
+        : undefined
+      const nativeAddListener =
+        typeof EventTarget === 'function' ? EventTarget.prototype.addEventListener : undefined
+
+      const trackKind = (track: MediaStreamTrack): string =>
+        nativeTrackKindGetter ? nativeApply(nativeTrackKindGetter, track, []) : track.kind
+      const trackState = (track: MediaStreamTrack): string =>
+        nativeTrackStateGetter ? nativeApply(nativeTrackStateGetter, track, []) : track.readyState
+      const streamTracksOf = (stream: MediaStream): MediaStreamTrack[] =>
+        typeof nativeStreamGetTracks === 'function'
+          ? nativeApply(nativeStreamGetTracks, stream, [])
+          : stream.getTracks()
+      const stopTrack = (track: MediaStreamTrack): void => {
+        if (typeof nativeStop === 'function') nativeApply(nativeStop, track, [])
+        else track.stop()
+      }
+
+      const tracks = new NativeSet<MediaStreamTrack>()
+      // Track all live clones separately so cross-frame clone calls (even after Object.setPrototypeOf)
+      // cannot survive explicit device revocation while keeping the active-capture indicator accurate.
+      const revokableClones = new NativeSet<MediaStreamTrack>()
       let cameraRevokeSeq = 0
       let microphoneRevokeSeq = 0
       let lastCamera = false
       let lastMicrophone = false
+
       const notify = () => {
         let camera = false,
           microphone = false
-        for (const track of tracks) {
-          if (track.readyState === 'ended') tracks.delete(track)
-          else if (track.kind === 'video') camera = true
-          else if (track.kind === 'audio') microphone = true
-        }
+        nativeApply(nativeSetForEach, tracks, [
+          (track: MediaStreamTrack) => {
+            if (trackState(track) === 'ended') nativeApply(nativeSetDelete, tracks, [track])
+            else if (trackKind(track) === 'video') camera = true
+            else if (trackKind(track) === 'audio') microphone = true
+          },
+        ])
+        nativeApply(nativeSetForEach, revokableClones, [
+          (track: MediaStreamTrack) => {
+            if (trackState(track) === 'ended')
+              nativeApply(nativeSetDelete, revokableClones, [track])
+          },
+        ])
         if (camera === lastCamera && microphone === lastMicrophone) return
         lastCamera = camera
         lastMicrophone = microphone
         dispatch(new NativeCustomEvent(stateChannel, { detail: { camera, microphone } }))
       }
+
       const monitor = (track: MediaStreamTrack) => {
-        if (tracks.has(track)) return
-        tracks.add(track)
-        track.stop = () => {
-          nativeStop.call(track)
-          notify()
+        if (nativeApply(nativeSetHas, tracks, [track])) return
+        nativeApply(nativeSetAdd, tracks, [track])
+        if (typeof nativeAddListener === 'function') {
+          nativeApply(nativeAddListener, track, ['ended', notify, { once: true }])
         }
-        track.clone = () => {
-          const cloned = nativeClone.call(track)
-          monitor(cloned)
-          notify()
-          return cloned
-        }
-        nativeAddListener.call(track, 'ended', notify, { once: true })
       }
-      const acquire = devices.getUserMedia.bind(devices)
-      devices.getUserMedia = async constraints => {
-        const camSeq = cameraRevokeSeq
-        const micSeq = microphoneRevokeSeq
-        const stream = await acquire(constraints)
-        const streamTracks = stream.getTracks()
+
+      const rememberRevokableClone = (track: MediaStreamTrack) => {
+        if (nativeApply(nativeSetHas, revokableClones, [track])) return
+        nativeApply(nativeSetAdd, revokableClones, [track])
+        if (typeof nativeAddListener === 'function') {
+          nativeApply(nativeAddListener, track, [
+            'ended',
+            () => {
+              nativeApply(nativeSetDelete, revokableClones, [track])
+            },
+            { once: true },
+          ])
+        }
+      }
+
+      const registerStream = (
+        stream: MediaStream,
+        camSeq: number,
+        micSeq: number
+      ): { revokedAny: boolean; keptAny: boolean } => {
+        const streamTracks = streamTracksOf(stream)
         let revokedAny = false
         let keptAny = false
-        for (const track of streamTracks) {
+        for (let i = 0; i < streamTracks.length; i++) {
+          const track = streamTracks[i]!
+          const kind = trackKind(track)
           const revoked =
-            (track.kind === 'video' && cameraRevokeSeq !== camSeq) ||
-            (track.kind === 'audio' && microphoneRevokeSeq !== micSeq)
+            (kind === 'video' && cameraRevokeSeq !== camSeq) ||
+            (kind === 'audio' && microphoneRevokeSeq !== micSeq)
           if (revoked) {
             revokedAny = true
-            nativeStop.call(track)
+            stopTrack(track)
           } else {
             keptAny = true
             monitor(track)
           }
         }
         notify()
-        if (revokedAny && !keptAny) {
-          throw new NativeDOMException('Permission denied', 'NotAllowedError')
-        }
-        return stream
+        return { revokedAny, keptAny }
       }
-      window.addEventListener(revokeChannel, event => {
-        const kind = (event as CustomEvent).detail
+
+      if (trackProto && typeof nativeStop === 'function') {
+        trackProto.stop = function (this: MediaStreamTrack) {
+          nativeApply(nativeStop, this, [])
+          nativeApply(nativeSetDelete, revokableClones, [this])
+          if (nativeApply(nativeSetDelete, tracks, [this])) notify()
+        }
+      }
+
+      if (trackProto && typeof nativeTrackClone === 'function') {
+        trackProto.clone = function (this: MediaStreamTrack) {
+          const cloned = nativeApply(nativeTrackClone, this, [])
+          const foreignTrack = !nativeApply(nativeIsPrototypeOf, trackProto, [this])
+          if (nativeApply(nativeSetHas, tracks, [this]) || foreignTrack) {
+            monitor(cloned)
+            notify()
+          } else {
+            rememberRevokableClone(cloned)
+          }
+          return cloned
+        }
+      }
+
+      if (mediaStreamProto) {
+        // Lock `then` on MediaStream.prototype so page scripts cannot turn streams into thenables
+        // to hijack Promise resolution before registerStream() observes the acquired tracks.
+        try {
+          Object.defineProperty(mediaStreamProto, 'then', {
+            value: undefined,
+            writable: false,
+            configurable: false,
+          })
+        } catch {
+          // Ignore if already locked by the runtime.
+        }
+      }
+
+      if (mediaStreamProto && typeof nativeStreamClone === 'function') {
+        mediaStreamProto.clone = function (this: MediaStream) {
+          const foreignStream = !nativeApply(nativeIsPrototypeOf, mediaStreamProto, [this])
+          let tracksCamera = false
+          let tracksMicrophone = false
+          const sourceTracks = streamTracksOf(this)
+          for (let i = 0; i < sourceTracks.length; i++) {
+            const sourceTrack = sourceTracks[i]!
+            const foreignSource =
+              foreignStream ||
+              (trackProto ? !nativeApply(nativeIsPrototypeOf, trackProto, [sourceTrack]) : false)
+            if (!foreignSource && !nativeApply(nativeSetHas, tracks, [sourceTrack])) continue
+            const kind = trackKind(sourceTrack)
+            if (kind === 'video') tracksCamera = true
+            else if (kind === 'audio') tracksMicrophone = true
+          }
+          const cloned = nativeApply(nativeStreamClone, this, [])
+          const clonedTracks = streamTracksOf(cloned)
+          for (let i = 0; i < clonedTracks.length; i++) {
+            const clonedTrack = clonedTracks[i]!
+            const kind = trackKind(clonedTrack)
+            if ((kind === 'video' && tracksCamera) || (kind === 'audio' && tracksMicrophone)) {
+              monitor(clonedTrack)
+            } else {
+              rememberRevokableClone(clonedTrack)
+            }
+          }
+          if (tracksCamera || tracksMicrophone) notify()
+          return cloned
+        }
+      }
+
+      const wrappedGetUserMedia = function (
+        this: MediaDevices,
+        constraints?: MediaStreamConstraints
+      ): Promise<MediaStream> {
+        const camSeq = cameraRevokeSeq
+        const micSeq = microphoneRevokeSeq
+        const target = this ?? devices
+        // Use captured Promise.prototype.then via Reflect.apply instead of async/await or .call().
+        const pending = nativeApply(nativeGetUserMedia, target, [constraints])
+        return nativeApply(nativePromiseThen, pending, [
+          (stream: MediaStream) => {
+            const { revokedAny, keptAny } = registerStream(stream, camSeq, micSeq)
+            if (revokedAny && !keptAny) {
+              throw new NativeDOMException('Permission denied', 'NotAllowedError')
+            }
+            return stream
+          },
+        ]) as Promise<MediaStream>
+      }
+
+      if (mediaDevicesProto && typeof mediaDevicesProto.getUserMedia === 'function') {
+        mediaDevicesProto.getUserMedia = wrappedGetUserMedia
+      } else if (devices) {
+        devices.getUserMedia = wrappedGetUserMedia
+      }
+
+      type LegacyGetUserMedia = (
+        constraints: MediaStreamConstraints,
+        onSuccess: (stream: MediaStream) => void,
+        onError?: (error: unknown) => void
+      ) => void
+      const hookLegacyGetUserMedia = (
+        host: Record<string, unknown>,
+        key: 'getUserMedia' | 'webkitGetUserMedia'
+      ) => {
+        const nativeLegacy = host[key]
+        if (typeof nativeLegacy !== 'function') return
+        host[key] = function (
+          this: unknown,
+          constraints: MediaStreamConstraints,
+          onSuccess: (stream: MediaStream) => void,
+          onError?: (error: unknown) => void
+        ) {
+          const camSeq = cameraRevokeSeq
+          const micSeq = microphoneRevokeSeq
+          return nativeApply(nativeLegacy as LegacyGetUserMedia, this, [
+            constraints,
+            (stream: MediaStream) => {
+              const { revokedAny, keptAny } = registerStream(stream, camSeq, micSeq)
+              if (revokedAny && !keptAny) {
+                onError?.(new NativeDOMException('Permission denied', 'NotAllowedError'))
+                return
+              }
+              onSuccess(stream)
+            },
+            onError,
+          ])
+        }
+      }
+      if (navigatorProto) {
+        hookLegacyGetUserMedia(navigatorProto as unknown as Record<string, unknown>, 'getUserMedia')
+        hookLegacyGetUserMedia(
+          navigatorProto as unknown as Record<string, unknown>,
+          'webkitGetUserMedia'
+        )
+      } else {
+        hookLegacyGetUserMedia(navigator as unknown as Record<string, unknown>, 'getUserMedia')
+        hookLegacyGetUserMedia(
+          navigator as unknown as Record<string, unknown>,
+          'webkitGetUserMedia'
+        )
+      }
+
+      const onRevoke = (event: Event) => {
+        const kind = nativeDetailGetter
+          ? nativeApply(nativeDetailGetter, event, [])
+          : (event as CustomEvent).detail
         if (kind === 'camera') cameraRevokeSeq++
         else if (kind === 'microphone') microphoneRevokeSeq++
-        for (const track of tracks) {
-          if (kind === (track.kind === 'video' ? 'camera' : 'microphone')) {
-            nativeStop.call(track)
+        const revokeIfMatching = (track: MediaStreamTrack) => {
+          if (kind === (trackKind(track) === 'video' ? 'camera' : 'microphone')) {
+            stopTrack(track)
           }
         }
+        nativeApply(nativeSetForEach, tracks, [revokeIfMatching])
+        nativeApply(nativeSetForEach, revokableClones, [revokeIfMatching])
         notify()
-      })
+      }
+      if (typeof nativeAddListener === 'function') {
+        nativeApply(nativeAddListener, window, [revokeChannel, onRevoke])
+      } else {
+        window.addEventListener(revokeChannel, onRevoke)
+      }
     },
   })
 }

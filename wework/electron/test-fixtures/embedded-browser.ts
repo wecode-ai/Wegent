@@ -5,6 +5,7 @@ const electronMocks = vi.hoisted(() => ({
   authCookiesGet: vi.fn(),
   authCookiesSet: vi.fn(),
   appGetLocale: vi.fn(() => 'zh-CN'),
+  browserWindowOptions: [] as Array<Record<string, unknown>>,
   createBackgroundWebContents: vi.fn(),
   browserSession: {
     cookies: { set: (...args: unknown[]) => electronMocks.authCookiesSet(...args) },
@@ -17,6 +18,7 @@ const electronMocks = vi.hoisted(() => ({
   },
   menuPopup: vi.fn(),
   showItemInFolder: vi.fn(),
+  showMessageBox: vi.fn(async () => ({ response: 0 })),
   menuBuildFromTemplate: vi.fn((items: unknown[]) => ({
     items,
     popup: electronMocks.menuPopup,
@@ -27,14 +29,34 @@ vi.mock('electron', () => ({
   app: {
     getLocale: electronMocks.appGetLocale,
   },
-  BrowserWindow: {
-    getAllWindows: vi.fn(() => []),
+  BrowserWindow: class {
+    static getAllWindows = vi.fn(() => [])
+    readonly webContents = Object.assign(new EventEmitter(), {
+      id: 9001,
+      isDestroyed: vi.fn(() => false),
+      setWindowOpenHandler: vi.fn(),
+      loadURL: vi.fn(async () => undefined),
+      getURL: vi.fn(() => 'https://example.test/'),
+      send: vi.fn(),
+    })
+    constructor(options?: Record<string, unknown>) {
+      if (options) electronMocks.browserWindowOptions.push(options)
+    }
+    once = vi.fn()
+    setTitle = vi.fn()
+    isDestroyed = vi.fn(() => false)
+    isVisible = vi.fn(() => false)
+    show = vi.fn()
+    destroy = vi.fn()
   },
   WebContentsView: class {
     readonly webContents = electronMocks.createBackgroundWebContents()
   },
   Menu: {
     buildFromTemplate: electronMocks.menuBuildFromTemplate,
+  },
+  dialog: {
+    showMessageBox: electronMocks.showMessageBox,
   },
   session: {
     defaultSession: {

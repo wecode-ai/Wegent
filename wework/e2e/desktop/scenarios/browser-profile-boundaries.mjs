@@ -65,6 +65,7 @@ export function handleBrowserBoundaryHttp(request, response, url) {
     <h1>Media Capture Fixture</h1>
     <button id="start-camera" type="button">Start camera</button>
     <output id="camera-status">idle</output>
+    <iframe id="media-frame" srcdoc="<!doctype html><html><body>iframe-media</body></html>" width="120" height="40"></iframe>
     <script>
       const status = document.getElementById('camera-status')
       const setStatus = next => {
@@ -75,13 +76,19 @@ export function handleBrowserBoundaryHttp(request, response, url) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ video: true })
           const track = stream.getVideoTracks()[0]
-          if (!track) {
+          const clonedStreamTrack = stream.clone().getVideoTracks()[0]
+          const protoClonedTrack = MediaStreamTrack.prototype.clone.call(track)
+          const frameWin = document.getElementById('media-frame').contentWindow
+          const iframeStream = await frameWin.navigator.mediaDevices.getUserMedia({ video: true })
+          const iframeTrack = iframeStream.getVideoTracks()[0]
+          const tracked = [track, clonedStreamTrack, protoClonedTrack, iframeTrack]
+          if (tracked.some(item => !item)) {
             setStatus('empty')
             return
           }
-          setStatus(track.readyState)
+          setStatus(tracked.every(item => item.readyState === 'live') ? 'live' : 'partial')
           const timer = setInterval(() => {
-            if (track.readyState === 'ended') {
+            if (tracked.every(item => item.readyState === 'ended')) {
               clearInterval(timer)
               setStatus('ended')
             }

@@ -5,92 +5,255 @@ import type {
 } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 
 const FIELD_SEP = '\u0000'
-const RECORD_SEP = '\u0001'
 const BROWSER_MENTION_LIMIT = 50
-const MAX_DELTA_HOPS = 32
 
 type BrowserStatesMap = RightWorkspacePanelProps['browserStates']
 type BrowserTabKey = keyof BrowserStatesMap
 
-interface BrowserStateDeltaNode {
-  prev: WeakRef<BrowserStatesMap>
-  keys: readonly string[]
-  prevNode?: BrowserStateDeltaNode
+interface BrowserStateTimeline {
+  version: number
+  subscribers: Set<WeakRef<Map<string, number>>>
 }
 
-const browserStateDeltas = new WeakMap<BrowserStatesMap, BrowserStateDeltaNode>()
+const stateTimelines = new WeakMap<BrowserStatesMap, BrowserStateTimeline>()
+const stateVersions = new WeakMap<BrowserStatesMap, number>()
 
-/** Record changed tab keys between consecutive immutable browserStates snapshots for O(Δ) index sync. */
+function ensureTimeline(states: BrowserStatesMap): {
+  timeline: BrowserStateTimeline
+  version: number
+} {
+  let timeline = stateTimelines.get(states)
+  let version = stateVersions.get(states)
+  if (!timeline || version === undefined) {
+    timeline = { version: 0, subscribers: new Set() }
+    version = 0
+    stateTimelines.set(states, timeline)
+    stateVersions.set(states, version)
+  }
+  return { timeline, version }
+}
+
+/** Record changed tab keys between consecutive immutable browserStates snapshots for unbounded O(Δ) index sync. */
 export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
   prev: BrowserStatesMap,
   next: T,
   keys: readonly string[]
 ): T {
-  if (prev !== next && keys.length > 0) {
-    const node: BrowserStateDeltaNode = {
-      prev: new WeakRef(prev),
-      keys,
-      prevNode: browserStateDeltas.get(prev),
+  if (prev === next || keys.length === 0) return next
+  const prevTimeline = stateTimelines.get(prev)
+  const prevVersion = stateVersions.get(prev)
+  let timeline: BrowserStateTimeline
+  if (prevTimeline && prevVersion === prevTimeline.version) {
+    timeline = prevTimeline
+    timeline.version += 1
+  } else {
+    timeline = { version: 1, subscribers: new Set() }
+    if (!prevTimeline) {
+      stateTimelines.set(prev, timeline)
+      stateVersions.set(prev, 0)
     }
-    // Sever chain beyond MAX_DELTA_HOPS so node metadata stays bounded while WeakRef lets old snapshots GC.
-    let cursor: BrowserStateDeltaNode | undefined = node
-    for (let depth = 1; depth < MAX_DELTA_HOPS && cursor.prevNode; depth++) {
-      cursor = cursor.prevNode
+  }
+  stateTimelines.set(next, timeline)
+  stateVersions.set(next, timeline.version)
+  for (const subscriberRef of timeline.subscribers) {
+    const pending = subscriberRef.deref()
+    if (!pending) {
+      timeline.subscribers.delete(subscriberRef)
+      continue
     }
-    if (cursor.prevNode) cursor.prevNode = undefined
-    browserStateDeltas.set(next, node)
+    for (const key of keys) pending.set(key, timeline.version)
   }
   return next
 }
 
-function collectChangedKeys(
-  prev: BrowserStatesMap | undefined,
-  next: BrowserStatesMap
-): Set<string> | null {
-  if (!prev) return null
-  if (prev === next) return new Set()
-  const changed = new Set<string>()
-  let node = browserStateDeltas.get(next)
-  let hops = 0
-  while (node && hops < MAX_DELTA_HOPS) {
-    for (const key of node.keys) changed.add(key)
-    if (node.prev.deref() === prev) return changed
-    node = node.prevNode
-    hops++
-  }
-  return null
-}
+const MAX_INDEXED_TERM_CHARS = 512
+const INDEXED_TERM_EDGE_CHARS = 256
 
 function sanitizeSegment(value: string): string {
-  return value.replaceAll(FIELD_SEP, ' ').replaceAll(RECORD_SEP, ' ')
+  return value.replaceAll(FIELD_SEP, ' ')
 }
 
-function extractGrams(search: string): Set<string> {
-  const grams = new Set<string>()
-  const chars = [...search]
-  for (let i = 0; i < chars.length; i++) {
-    const uni = chars[i]
-    grams.add(uni)
-    if (i + 1 < chars.length) grams.add(uni + chars[i + 1])
+function normalizeIndexedTerm(value: string): string {
+  const clean = sanitizeSegment(value)
+  if (/^data:/i.test(clean)) {
+    const comma = clean.indexOf(',')
+    return comma >= 0 ? clean.slice(0, Math.min(comma + 1, 64)) : clean.slice(0, 64)
   }
-  return grams
+  if (clean.length <= MAX_INDEXED_TERM_CHARS) return clean
+  return clean.slice(0, INDEXED_TERM_EDGE_CHARS) + FIELD_SEP + clean.slice(-INDEXED_TERM_EDGE_CHARS)
+}
+
+function suffixOffsets(text: string): number[] {
+  const offsets: number[] = []
+  for (let offset = 0; offset < text.length; ) {
+    const code = text.codePointAt(offset)!
+    if (code !== 0) offsets.push(offset)
+    offset += code > 0xffff ? 2 : 1
+  }
+  return offsets
+}
+
+function compareSuffixes(textA: string, offA: number, textB: string, offB: number): number {
+  let i = offA
+  let j = offB
+  const lenA = textA.length
+  const lenB = textB.length
+  while (i < lenA && j < lenB) {
+    const ca = textA.charCodeAt(i)
+    const cb = textB.charCodeAt(j)
+    if (ca !== cb) return ca < cb ? -1 : 1
+    i++
+    j++
+  }
+  const remA = lenA - i
+  const remB = lenB - j
+  return remA < remB ? -1 : remA > remB ? 1 : 0
+}
+
+function suffixStartsWith(text: string, offset: number, needle: string): boolean {
+  if (text.length - offset < needle.length) return false
+  for (let i = 0; i < needle.length; i++) {
+    if (text.charCodeAt(offset + i) !== needle.charCodeAt(i)) return false
+  }
+  return true
+}
+
+interface SuffixNode<K extends string> {
+  key: K
+  text: string
+  offset: number
+  height: number
+  left: SuffixNode<K> | null
+  right: SuffixNode<K> | null
+}
+
+function suffixHeight<K extends string>(node: SuffixNode<K> | null): number {
+  return node ? node.height : 0
+}
+
+function updateSuffixHeight<K extends string>(node: SuffixNode<K>): void {
+  const left = suffixHeight(node.left)
+  const right = suffixHeight(node.right)
+  node.height = (left > right ? left : right) + 1
+}
+
+function rotateSuffixRight<K extends string>(y: SuffixNode<K>): SuffixNode<K> {
+  const x = y.left!
+  y.left = x.right
+  updateSuffixHeight(y)
+  x.right = y
+  updateSuffixHeight(x)
+  return x
+}
+
+function rotateSuffixLeft<K extends string>(x: SuffixNode<K>): SuffixNode<K> {
+  const y = x.right!
+  x.right = y.left
+  updateSuffixHeight(x)
+  y.left = x
+  updateSuffixHeight(y)
+  return y
+}
+
+function rebalanceSuffix<K extends string>(node: SuffixNode<K>): SuffixNode<K> {
+  const balance = suffixHeight(node.left) - suffixHeight(node.right)
+  if (balance > 1) {
+    if (suffixHeight(node.left!.left) < suffixHeight(node.left!.right)) {
+      node.left = rotateSuffixLeft(node.left!)
+    }
+    return rotateSuffixRight(node)
+  }
+  if (balance < -1) {
+    if (suffixHeight(node.right!.right) < suffixHeight(node.right!.left)) {
+      node.right = rotateSuffixRight(node.right!)
+    }
+    return rotateSuffixLeft(node)
+  }
+  updateSuffixHeight(node)
+  return node
+}
+
+function compareSuffixEntries<K extends string>(
+  textA: string,
+  offA: number,
+  keyA: K,
+  textB: string,
+  offB: number,
+  keyB: K
+): number {
+  const cmp = compareSuffixes(textA, offA, textB, offB)
+  if (cmp !== 0) return cmp
+  if (keyA !== keyB) return keyA < keyB ? -1 : 1
+  return offA - offB
+}
+
+function insertSuffixNode<K extends string>(
+  node: SuffixNode<K> | null,
+  key: K,
+  text: string,
+  offset: number
+): SuffixNode<K> {
+  if (!node) return { key, text, offset, height: 1, left: null, right: null }
+  const cmp = compareSuffixEntries(text, offset, key, node.text, node.offset, node.key)
+  if (cmp === 0) return node
+  if (cmp < 0) node.left = insertSuffixNode(node.left, key, text, offset)
+  else node.right = insertSuffixNode(node.right, key, text, offset)
+  return rebalanceSuffix(node)
+}
+
+function detachMinSuffix<K extends string>(
+  node: SuffixNode<K>
+): { min: SuffixNode<K>; rest: SuffixNode<K> | null } {
+  if (!node.left) return { min: node, rest: node.right }
+  const { min, rest } = detachMinSuffix(node.left)
+  node.left = rest
+  return { min, rest: rebalanceSuffix(node) }
+}
+
+function deleteSuffixNode<K extends string>(
+  node: SuffixNode<K> | null,
+  key: K,
+  text: string,
+  offset: number
+): SuffixNode<K> | null {
+  if (!node) return null
+  const cmp = compareSuffixEntries(text, offset, key, node.text, node.offset, node.key)
+  if (cmp < 0) {
+    node.left = deleteSuffixNode(node.left, key, text, offset)
+    return rebalanceSuffix(node)
+  }
+  if (cmp > 0) {
+    node.right = deleteSuffixNode(node.right, key, text, offset)
+    return rebalanceSuffix(node)
+  }
+  if (!node.left) return node.right
+  if (!node.right) return node.left
+  const { min, rest } = detachMinSuffix(node.right)
+  min.left = node.left
+  min.right = rest
+  return rebalanceSuffix(min)
 }
 
 interface IndexedEntry<T> {
   signature: string
   item: T
   search: string
-  grams: Set<string>
+  offsets: number[]
 }
 
-/** Incrementally maintained inverted gram index: updates only changed keys in O(Δ). */
+/** Incrementally maintained AVL suffix index supporting O(log N + k) substring search for any query length. */
 export class IncrementalTabIndex<K extends string, T> {
   private readonly records = new Map<K, IndexedEntry<T>>()
-  private readonly byGram = new Map<string, Set<K>>()
+  private root: SuffixNode<K> | null = null
   private updates = 0
+  private lastVisitedNodes = 0
 
   get updateCount(): number {
     return this.updates
+  }
+
+  get lastSearchVisitedNodes(): number {
+    return this.lastVisitedNodes
   }
 
   get size(): number {
@@ -100,19 +263,14 @@ export class IncrementalTabIndex<K extends string, T> {
   upsert(key: K, signature: string, build: () => { item: T; terms: string[] }): boolean {
     const existing = this.records.get(key)
     if (existing && existing.signature === signature) return false
-    if (existing) this.detachGrams(key, existing.grams)
+    if (existing) this.detachSuffixes(key, existing.search, existing.offsets)
     const { item, terms } = build()
-    const search = terms.join(FIELD_SEP).toLocaleLowerCase()
-    const grams = extractGrams(search)
-    for (const gram of grams) {
-      let bucket = this.byGram.get(gram)
-      if (!bucket) {
-        bucket = new Set()
-        this.byGram.set(gram, bucket)
-      }
-      bucket.add(key)
+    const search = terms.map(normalizeIndexedTerm).join(FIELD_SEP).toLocaleLowerCase()
+    const offsets = suffixOffsets(search)
+    for (const offset of offsets) {
+      this.root = insertSuffixNode(this.root, key, search, offset)
     }
-    this.records.set(key, { signature, item, search, grams })
+    this.records.set(key, { signature, item, search, offsets })
     this.updates++
     return true
   }
@@ -120,37 +278,26 @@ export class IncrementalTabIndex<K extends string, T> {
   remove(key: K): boolean {
     const existing = this.records.get(key)
     if (!existing) return false
-    this.detachGrams(key, existing.grams)
+    this.detachSuffixes(key, existing.search, existing.offsets)
     this.records.delete(key)
     this.updates++
     return true
-  }
-
-  clear(): void {
-    this.records.clear()
-    this.byGram.clear()
   }
 
   getItem(key: K): T | undefined {
     return this.records.get(key)?.item
   }
 
-  keys(): IterableIterator<K> {
-    return this.records.keys()
-  }
-
-  private detachGrams(key: K, grams: Set<string>): void {
-    for (const gram of grams) {
-      const bucket = this.byGram.get(gram)
-      if (!bucket) continue
-      bucket.delete(key)
-      if (bucket.size === 0) this.byGram.delete(gram)
+  private detachSuffixes(key: K, search: string, offsets: number[]): void {
+    for (const offset of offsets) {
+      this.root = deleteSuffixNode(this.root, key, search, offset)
     }
   }
 
   search(query: string, limit = Infinity, accept?: (key: K) => boolean): T[] {
     const needle = query.trim().toLocaleLowerCase()
     const hits: T[] = []
+    this.lastVisitedNodes = 0
     if (!needle) {
       for (const [key, entry] of this.records) {
         if (accept && !accept(key)) continue
@@ -159,49 +306,38 @@ export class IncrementalTabIndex<K extends string, T> {
       }
       return hits
     }
-    const chars = [...needle]
-    if (chars.length <= 2) {
-      const bucket = this.byGram.get(needle)
-      if (!bucket) return []
-      for (const key of bucket) {
-        if (accept && !accept(key)) continue
-        const entry = this.records.get(key)
-        if (entry) {
-          hits.push(entry.item)
-          if (hits.length >= limit) break
-        }
+    const stack: SuffixNode<K>[] = []
+    let cursor = this.root
+    while (cursor) {
+      this.lastVisitedNodes++
+      if (compareSuffixes(cursor.text, cursor.offset, needle, 0) >= 0) {
+        stack.push(cursor)
+        cursor = cursor.left
+      } else {
+        cursor = cursor.right
       }
-      return hits
     }
-    const buckets: Set<K>[] = []
-    const seenGrams = new Set<string>()
-    for (let i = 0; i + 1 < chars.length; i++) {
-      const gram = chars[i] + chars[i + 1]
-      if (seenGrams.has(gram)) continue
-      seenGrams.add(gram)
-      const bucket = this.byGram.get(gram)
-      if (!bucket) return []
-      buckets.push(bucket)
-    }
-    if (!buckets.length) return []
-    buckets.sort((left, right) => left.size - right.size)
-    const smallest = buckets[0]
-    outer: for (const key of smallest) {
-      if (accept && !accept(key)) continue
-      for (let i = 1; i < buckets.length; i++) {
-        if (!buckets[i].has(key)) continue outer
+    const seen = new Set<K>()
+    while (stack.length > 0 && hits.length < limit) {
+      const node = stack.pop()!
+      this.lastVisitedNodes++
+      if (!suffixStartsWith(node.text, node.offset, needle)) break
+      if (!seen.has(node.key) && (!accept || accept(node.key))) {
+        seen.add(node.key)
+        const entry = this.records.get(node.key)
+        if (entry) hits.push(entry.item)
       }
-      const entry = this.records.get(key)
-      if (entry && entry.search.includes(needle)) {
-        hits.push(entry.item)
-        if (hits.length >= limit) break
+      let next = node.right
+      while (next) {
+        stack.push(next)
+        next = next.left
       }
     }
     return hits
   }
 }
 
-/** Build an inverted gram index lazily on first query for sublinear tab lookup. */
+/** Build an ordered AVL suffix index lazily on first query for O(log N + k) tab lookup. */
 export function tabSearch<T>(load: () => Array<{ item: T; terms: string[] }>, limit = Infinity) {
   let index: IncrementalTabIndex<string, T> | undefined
   const ensureIndex = () => {
@@ -270,8 +406,71 @@ function buildMentionEntry(
   }
 }
 
+class TimelineSyncedIndex {
+  private timeline: BrowserStateTimeline | undefined
+  private lastVersion = -1
+  private pendingKeys = new Map<string, number>()
+  private subscriberRef: WeakRef<Map<string, number>> | undefined
+  private fullSyncs = 0
+
+  get fullSyncCount(): number {
+    return this.fullSyncs
+  }
+
+  sync(
+    states: BrowserStatesMap,
+    forceFull: boolean,
+    onKey: (key: string, tab: RightWorkspaceBrowserState | undefined) => void,
+    knownKeys: () => IterableIterator<string>
+  ): void {
+    const { timeline, version } = ensureTimeline(states)
+    if (!forceFull && timeline === this.timeline) {
+      if (version === this.lastVersion) return
+      if (version > this.lastVersion) {
+        const dirty = [...this.pendingKeys.entries()]
+        for (const [key, changedAt] of dirty) {
+          if (changedAt <= version) this.pendingKeys.delete(key)
+          onKey(key, states[key as BrowserTabKey])
+        }
+        this.lastVersion = version
+        return
+      }
+    }
+    this.fullSyncs++
+    this.detachTimeline()
+    if (version === timeline.version) {
+      this.attachTimeline(timeline)
+    }
+    for (const key of Object.keys(states)) {
+      onKey(key, states[key as BrowserTabKey])
+    }
+    for (const key of [...knownKeys()]) {
+      if (!(key in states)) onKey(key, undefined)
+    }
+    this.lastVersion = version
+  }
+
+  private detachTimeline(): void {
+    if (this.timeline && this.subscriberRef) {
+      this.timeline.subscribers.delete(this.subscriberRef)
+    }
+    this.timeline = undefined
+    this.subscriberRef = undefined
+    this.pendingKeys = new Map()
+  }
+
+  private attachTimeline(timeline: BrowserStateTimeline): void {
+    this.timeline = timeline
+    this.pendingKeys = new Map()
+    this.subscriberRef = new WeakRef(this.pendingKeys)
+    timeline.subscribers.add(this.subscriberRef)
+  }
+}
+
 export interface BrowserMentionIndex {
   readonly updateCount: number
+  readonly fullSyncCount: number
+  readonly lastSearchVisitedNodes: number
   search(
     states: BrowserStatesMap,
     category: string,
@@ -279,122 +478,75 @@ export interface BrowserMentionIndex {
   ): ComposerExternalMentionCandidate[]
 }
 
-/** Create a persistent incremental browser-mention index that only updates changed tabs in O(Δ). */
+/** Create a persistent incremental browser-mention index with unbounded O(Δ) sync and O(log N + k) search. */
 export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): BrowserMentionIndex {
   const index = new IncrementalTabIndex<string, ComposerExternalMentionCandidate>()
+  const tracker = new TimelineSyncedIndex()
   const lastRefs = new Map<string, RightWorkspaceBrowserState | undefined>()
-  let lastStates: BrowserStatesMap | undefined
   let lastCategory: string | undefined
 
-  const syncKey = (key: string, tab: RightWorkspaceBrowserState | undefined, category: string) => {
+  const syncKey = (
+    key: string,
+    tab: RightWorkspaceBrowserState | undefined,
+    category: string,
+    categoryChanged: boolean
+  ) => {
+    if (!categoryChanged && lastRefs.get(key) === tab) return
     const entry = buildMentionEntry(tab, category)
-    if (!entry) {
-      index.remove(key)
-    } else {
-      index.upsert(key, entry.signature, entry.build)
-    }
+    if (!entry) index.remove(key)
+    else index.upsert(key, entry.signature, entry.build)
     if (tab === undefined) lastRefs.delete(key)
     else lastRefs.set(key, tab)
-  }
-
-  const sync = (states: BrowserStatesMap, category: string) => {
-    if (states === lastStates && category === lastCategory) return
-    const categoryChanged = category !== lastCategory
-    const deltaKeys = categoryChanged ? null : collectChangedKeys(lastStates, states)
-    if (deltaKeys) {
-      for (const key of deltaKeys) {
-        const tab = states[key as BrowserTabKey]
-        if (lastRefs.get(key) === tab) continue
-        syncKey(key, tab, category)
-      }
-    } else {
-      for (const key of Object.keys(states)) {
-        const tab = states[key as BrowserTabKey]
-        if (!categoryChanged && lastRefs.get(key) === tab) continue
-        syncKey(key, tab, category)
-      }
-      for (const key of [...lastRefs.keys()]) {
-        if (!(key in states)) syncKey(key, undefined, category)
-      }
-    }
-    lastStates = states
-    lastCategory = category
   }
 
   return {
     get updateCount() {
       return index.updateCount
     },
+    get fullSyncCount() {
+      return tracker.fullSyncCount
+    },
+    get lastSearchVisitedNodes() {
+      return index.lastSearchVisitedNodes
+    },
     search(states: BrowserStatesMap, category: string, query: string) {
-      sync(states, category)
+      const categoryChanged = lastCategory !== undefined && category !== lastCategory
+      tracker.sync(
+        states,
+        categoryChanged,
+        (key, tab) => syncKey(key, tab, category, categoryChanged),
+        () => lastRefs.keys()
+      )
+      lastCategory = category
       return index.search(query, limit)
     },
   }
 }
 
-export function browserMentionTabsKey(states: BrowserStatesMap): string {
-  const records: string[] = []
-  for (const tab of Object.values(states)) {
-    const entry = buildMentionEntry(tab, '')
-    if (entry) records.push(entry.signature)
-  }
-  return records.join(RECORD_SEP)
-}
-
-export function browserTabMentionsFromKey(serialized: string, category: string) {
-  return tabSearch<ComposerExternalMentionCandidate>(() => {
-    if (!serialized) return []
-    const items: Array<{ item: ComposerExternalMentionCandidate; terms: string[] }> = []
-    for (const record of serialized.split(RECORD_SEP)) {
-      const [id, documentId, title, host] = record.split(FIELD_SEP)
-      if (!id || !documentId || !title || !host) continue
-      const href =
-        'wework-browser://tab?tabId=' +
-        encodeURIComponent(id) +
-        '&documentId=' +
-        encodeURIComponent(documentId).replace('%40', '@')
-      items.push({
-        terms: [title, category, host, 'browser'],
-        item: {
-          type: 'browser',
-          id,
-          title,
-          metaLabel: category + ' · ' + host,
-          reference: '[@' + title + '](' + href + ')',
-          testId: 'browser-mention-' + id,
-        },
-      })
-    }
-    return items
-  }, BROWSER_MENTION_LIMIT)
-}
-
-export function browserTabMentions(states: BrowserStatesMap, category: string) {
-  return browserTabMentionsFromKey(browserMentionTabsKey(states), category)
-}
-
 export interface BrowserSwitchTabIndex<T extends string> {
   readonly updateCount: number
+  readonly fullSyncCount: number
+  readonly lastSearchVisitedNodes: number
   search(
-    openTabs: readonly T[],
     activeView: string,
     states: BrowserStatesMap,
     query: string
   ): Array<{ id: T; title: string; url: string }>
 }
 
-/** Create a persistent incremental switch-tab index that excludes activeView at query time in O(1). */
+/** Create a persistent incremental switch-tab index with unbounded O(Δ) sync and O(log N + k) search. */
 export function createBrowserSwitchTabIndex<T extends string>(
   isBrowserTab: (tab: T) => tab is T & BrowserTabKey,
   limit = 4
 ): BrowserSwitchTabIndex<T> {
   const index = new IncrementalTabIndex<T, { id: T; title: string; url: string }>()
+  const tracker = new TimelineSyncedIndex()
   const lastRefs = new Map<T, RightWorkspaceBrowserState | undefined>()
-  let lastStates: BrowserStatesMap | undefined
-  let lastOpenTabs: readonly T[] | undefined
-  let openTabSet = new Set<T>()
 
-  const syncKey = (key: T, state: RightWorkspaceBrowserState | undefined) => {
+  const syncKey = (rawKey: string, state: RightWorkspaceBrowserState | undefined) => {
+    const key = rawKey as T
+    if (!isBrowserTab(key)) return
+    if (lastRefs.get(key) === state) return
     if (!state?.url || state.developmentPreview || state.activity === 'handoff') {
       index.remove(key)
     } else {
@@ -410,85 +562,19 @@ export function createBrowserSwitchTabIndex<T extends string>(
     else lastRefs.set(key, state)
   }
 
-  const sync = (openTabs: readonly T[], states: BrowserStatesMap) => {
-    if (openTabs !== lastOpenTabs) {
-      openTabSet = new Set(openTabs.filter(isBrowserTab))
-      lastOpenTabs = openTabs
-    }
-    if (states === lastStates) return
-    const deltaKeys = collectChangedKeys(lastStates, states)
-    if (deltaKeys) {
-      for (const rawKey of deltaKeys) {
-        const key = rawKey as T
-        if (!isBrowserTab(key)) continue
-        const state = states[key]
-        if (lastRefs.get(key) === state) continue
-        syncKey(key, state)
-      }
-    } else {
-      for (const rawKey of Object.keys(states)) {
-        const key = rawKey as T
-        if (!isBrowserTab(key)) continue
-        const state = states[key]
-        if (lastRefs.get(key) === state) continue
-        syncKey(key, state)
-      }
-      for (const key of [...lastRefs.keys()]) {
-        if (!(key in states)) syncKey(key, undefined)
-      }
-    }
-    lastStates = states
-  }
-
   return {
     get updateCount() {
       return index.updateCount
     },
-    search(openTabs: readonly T[], activeView: string, states: BrowserStatesMap, query: string) {
-      sync(openTabs, states)
-      if (!query.trim()) {
-        const hits: Array<{ id: T; title: string; url: string }> = []
-        for (const tab of openTabs) {
-          if (tab === activeView || !openTabSet.has(tab)) continue
-          const item = index.getItem(tab)
-          if (item) {
-            hits.push(item)
-            if (hits.length >= limit) break
-          }
-        }
-        return hits
-      }
-      return index.search(query, limit, key => key !== activeView && openTabSet.has(key))
+    get fullSyncCount() {
+      return tracker.fullSyncCount
+    },
+    get lastSearchVisitedNodes() {
+      return index.lastSearchVisitedNodes
+    },
+    search(activeView: string, states: BrowserStatesMap, query: string) {
+      tracker.sync(states, false, syncKey, () => lastRefs.keys())
+      return index.search(query, limit, key => key !== activeView)
     },
   }
-}
-
-export function browserSwitchTabsKey<T extends string>(
-  openTabs: readonly T[],
-  activeView: T,
-  states: BrowserStatesMap,
-  isBrowserTab: (tab: T) => tab is T & BrowserTabKey
-): string {
-  const records: string[] = []
-  for (const tab of openTabs) {
-    if (tab === activeView || !isBrowserTab(tab)) continue
-    const state = states[tab]
-    if (!state?.url || state.developmentPreview || state.activity === 'handoff') continue
-    const title = sanitizeSegment(state.customTitle || state.title || state.url)
-    records.push([sanitizeSegment(tab), title, sanitizeSegment(state.url)].join(FIELD_SEP))
-  }
-  return records.join(RECORD_SEP)
-}
-
-export function browserSwitchTabSearch<T extends string>(serialized: string, limit = 4) {
-  return tabSearch<{ id: T; title: string; url: string }>(() => {
-    if (!serialized) return []
-    const items: Array<{ item: { id: T; title: string; url: string }; terms: string[] }> = []
-    for (const record of serialized.split(RECORD_SEP)) {
-      const [id, title, url] = record.split(FIELD_SEP)
-      if (!id || !url) continue
-      items.push({ terms: [title, url], item: { id: id as T, title, url } })
-    }
-    return items
-  }, limit)
 }

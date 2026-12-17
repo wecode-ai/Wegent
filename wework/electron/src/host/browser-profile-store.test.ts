@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import type { Session, WebContents } from 'electron'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { expect, test, vi } from 'vitest'
-import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
+import { electronMocks, FakeWebContents } from '../../test-fixtures/embedded-browser.js'
+import { installDevicePermissions } from './browser-device-permissions.js'
+import { DirtyHistoryIndex } from './browser-dirty-history.js'
 import { buildLibrarySearchIndexes, libraryRows } from './browser-library-search.js'
 import { checkSiteAccess } from './browser-site-access.js'
-import { trackStandaloneBrowserContents } from './browser-window.js'
+import { openBrowserWindow, trackStandaloneBrowserContents } from './browser-window.js'
+import { EmbeddedBrowserBridge } from './embedded-browser-bridge.js'
 import { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 
 test('a timed clear revokes only removed grants, respecting defaults, overrides and one-time access', async () => {
@@ -373,18 +376,29 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         .prepare(
           `EXPLAIN QUERY PLAN
           SELECT t.id,t.title,t.url,t.folder,t.updated
-          FROM bookmarks_short_terms s JOIN bookmarks t ON t.rowid=s.item_rowid
-          WHERE s.term=? AND (s.sort_time,s.item_rowid)<(?,?)
-          ORDER BY s.sort_time DESC,s.item_rowid DESC LIMIT ?`
+          FROM bookmarks_short_grams s JOIN bookmarks t ON t.rowid=s.item_rowid
+          WHERE s.term=? AND s.item_rowid<?
+          ORDER BY s.item_rowid DESC LIMIT ?`
         )
-        .all('文档', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, 20)
+        .all('文档', Number.MAX_SAFE_INTEGER, 20)
         .map(row => String(row.detail))
-      expect(plan.some(line => /SCAN bookmarks\b/.test(line))).toBe(false)
+      expect(plan.some(line => /SCAN bookmarks\b|TEMP B-TREE/.test(line))).toBe(false)
       expect(
-        plan.some(line =>
-          /SEARCH s USING PRIMARY KEY \(term=\? AND \(sort_time,item_rowid\)</.test(line)
-        )
+        plan.some(line => /SEARCH s USING PRIMARY KEY \(term=\? AND item_rowid<\?/.test(line))
       ).toBe(true)
+
+      const ftsPlan = db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+          SELECT t.id,t.title,t.url,t.folder,t.updated
+          FROM bookmarks_search s JOIN bookmarks t ON t.rowid=s.rowid
+          WHERE bookmarks_search MATCH ? AND s.rowid<?
+          ORDER BY s.rowid DESC LIMIT ?`
+        )
+        .all('"example"', Number.MAX_SAFE_INTEGER, 20)
+        .map(row => String(row.detail))
+      expect(ftsPlan.some(line => /TEMP B-TREE|SCAN bookmarks\b/.test(line))).toBe(false)
+      expect(ftsPlan.some(line => /SEARCH t USING INTEGER PRIMARY KEY/.test(line))).toBe(true)
 
       const zhMatches = await libraryRows<{ id: string; updated: number }>(
         db,
@@ -430,11 +444,34 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         const seen = [...page1, ...page2].map(row => row.id)
         expect(new Set(seen)).toEqual(new Set([first.id, tiedA.id, tiedB.id, tiedC.id]))
         expect(seen).toHaveLength(4)
+        await expect(
+          manager.profile.bookmarks('文档', 2, { time: last1.updated, id: last1.id })
+        ).rejects.toThrow(/cursor rowid/)
 
-        // Verify short-term coverage includes full titles (up to 512 chars), deep URL paths (>192 chars), and query params.
+        // Astral Unicode emoji at UTF-16 index 63 must match both short-gram and FTS5 trigram queries.
+        const emojiBookmark = await manager.profile.saveBookmark({
+          url: 'https://emoji.example.test/launch',
+          title: `${'a'.repeat(63)}🚀 launch`,
+        })
+        expect((await manager.profile.bookmarks('🚀', 10)).map(row => row.id)).toContain(
+          emojiBookmark.id
+        )
+        expect((await manager.profile.bookmarks('aaaaaaaaaa', 10)).map(row => row.id)).toContain(
+          emojiBookmark.id
+        )
+        expect((await manager.profile.bookmarks('🚀 launch', 10)).map(row => row.id)).toEqual([
+          emojiBookmark.id,
+        ])
+
+        // Verify short-term and leapfrog 3+/4+ char coverage includes full titles, deep URL paths, query params,
+        // repeated-char queries (aaaa vs aaa), and rejects non-adjacent trigram false positives.
         const longBookmark = await manager.profile.saveBookmark({
           url: `https://docs.example.test/${'segment/'.repeat(30)}deep-target/zy?view=q9`,
-          title: `${'Prefix '.repeat(65)}尾词`,
+          title: `${'Prefix '.repeat(65)}尾词 aaa`,
+        })
+        const splitBookmark = await manager.profile.saveBookmark({
+          url: 'https://split.example.test/abc/middle/def',
+          title: 'abc split def',
         })
         expect((await manager.profile.bookmarks('尾词', 10)).map(row => row.id)).toContain(
           longBookmark.id
@@ -445,6 +482,19 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         expect((await manager.profile.bookmarks('q9', 10)).map(row => row.id)).toContain(
           longBookmark.id
         )
+        expect(
+          (await manager.profile.bookmarks('deep-target/zy?view=q9', 10)).map(row => row.id)
+        ).toEqual([longBookmark.id])
+        expect((await manager.profile.bookmarks('aaa', 10)).map(row => row.id)).toContain(
+          longBookmark.id
+        )
+        expect((await manager.profile.bookmarks('aaaa', 10)).map(row => row.id)).toEqual([
+          emojiBookmark.id,
+        ])
+        expect((await manager.profile.bookmarks('abcdef', 10)).map(row => row.id)).toEqual([])
+        expect((await manager.profile.bookmarks('split', 10)).map(row => row.id)).toEqual([
+          splitBookmark.id,
+        ])
       } finally {
         clock.mockRestore()
       }
@@ -476,6 +526,7 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     kind = 'video'
     readyState = 'live'
     stop() {
+      if (this.readyState === 'ended') return
       this.readyState = 'ended'
       stoppedCount++
     }
@@ -483,12 +534,35 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
       return new FakeMediaStreamTrack()
     }
   }
-  const mediaDevices = {
-    getUserMedia: () =>
-      new Promise<{ getTracks: () => unknown[] }>(resolve => {
-        resolveStream = resolve
-      }),
+  class FakeMediaStream {
+    private readonly items: FakeMediaStreamTrack[]
+    constructor(items: FakeMediaStreamTrack[]) {
+      this.items = items
+    }
+    getTracks() {
+      return this.items
+    }
+    clone() {
+      return new FakeMediaStream(this.items.map(() => new FakeMediaStreamTrack()))
+    }
   }
+  let nextStreamFactory: () => Promise<FakeMediaStream> = () =>
+    new Promise<FakeMediaStream>(resolve => {
+      resolveStream = resolve as unknown as (stream: { getTracks: () => unknown[] }) => void
+    })
+  class FakeMediaDevices {
+    getUserMedia() {
+      return nextStreamFactory()
+    }
+  }
+  class FakeNavigator {
+    mediaDevices = new FakeMediaDevices()
+    webkitGetUserMedia(_constraints: unknown, onSuccess: (stream: FakeMediaStream) => void) {
+      onSuccess(new FakeMediaStream([new FakeMediaStreamTrack()]))
+    }
+  }
+  const fakeNavigator = new FakeNavigator()
+  const mediaDevices = fakeNavigator.mediaDevices
   class FakeDiv {}
   const fakeWindow = Object.assign(winTarget, {
     origin: 'https://allowed.test',
@@ -524,7 +598,10 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     },
     window: fakeWindow,
     document: docTarget,
-    navigator: { mediaDevices },
+    navigator: fakeNavigator,
+    Navigator: FakeNavigator,
+    MediaDevices: FakeMediaDevices,
+    MediaStream: FakeMediaStream,
     HTMLDivElement: FakeDiv,
     MediaStreamTrack: FakeMediaStreamTrack,
     EventTarget,
@@ -546,10 +623,120 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     mediaDevices.getUserMedia as unknown as (constraints: unknown) => Promise<unknown>
   )({ video: true })
   ipcHandlers.get('wework:browser-revoke-device')?.({}, 'camera')
-  resolveStream({ getTracks: () => [new FakeMediaStreamTrack()] })
+  resolveStream(new FakeMediaStream([new FakeMediaStreamTrack()]))
   await expect(pendingCapture).rejects.toThrow(/Permission denied/)
   expect(stoppedCount).toBe(1)
   expect(sent.filter(item => item.channel === 'wework:browser-media-state')).toEqual([])
+
+  // 1b. stream.clone(), MediaStreamTrack.prototype.clone.call(), MediaDevices.prototype.getUserMedia.call(),
+  // and legacy navigator.webkitGetUserMedia must ALL be stopped on camera revocation.
+  nextStreamFactory = async () => new FakeMediaStream([new FakeMediaStreamTrack()])
+  const streamA = (await (
+    mediaDevices.getUserMedia as unknown as (constraints: unknown) => Promise<FakeMediaStream>
+  )({ video: true })) as FakeMediaStream
+  const origTrack = streamA.getTracks()[0]!
+  const clonedStreamTrack = streamA.clone().getTracks()[0]!
+  const protoClonedTrack = FakeMediaStreamTrack.prototype.clone.call(
+    origTrack
+  ) as FakeMediaStreamTrack
+  const protoStream = (await FakeMediaDevices.prototype.getUserMedia.call(
+    mediaDevices
+  )) as FakeMediaStream
+  const protoAcquiredTrack = protoStream.getTracks()[0]!
+  let legacyTrack!: FakeMediaStreamTrack
+  fakeNavigator.webkitGetUserMedia({ video: true }, stream => {
+    legacyTrack = stream.getTracks()[0]!
+  })
+  // Cross-frame clone: foreign-realm track/stream cloned through this frame's prototypes (even after setPrototypeOf).
+  class ForeignTrack extends EventTarget {
+    kind = 'video'
+    readyState = 'live'
+    stop() {
+      if (this.readyState === 'ended') return
+      this.readyState = 'ended'
+      stoppedCount++
+    }
+    clone() {
+      return new ForeignTrack()
+    }
+  }
+  const foreignTrack = new ForeignTrack()
+  const crossFrameClonedTrack = FakeMediaStreamTrack.prototype.clone.call(
+    foreignTrack as unknown as FakeMediaStreamTrack
+  ) as FakeMediaStreamTrack
+  const spoofedForeignTrack = new ForeignTrack()
+  Object.setPrototypeOf(spoofedForeignTrack, FakeMediaStreamTrack.prototype)
+  const spoofedClonedTrack = FakeMediaStreamTrack.prototype.clone.call(
+    spoofedForeignTrack as unknown as FakeMediaStreamTrack
+  ) as FakeMediaStreamTrack
+  class ForeignMediaStream {
+    private readonly items: ForeignTrack[]
+    constructor(items: ForeignTrack[]) {
+      this.items = items
+    }
+    getTracks() {
+      return this.items
+    }
+    clone() {
+      return new FakeMediaStream(this.items.map(() => new FakeMediaStreamTrack()))
+    }
+  }
+  const foreignStream = new ForeignMediaStream([foreignTrack])
+  const crossFrameStreamClonedTrack = (
+    FakeMediaStream.prototype.clone.call(
+      foreignStream as unknown as FakeMediaStream
+    ) as FakeMediaStream
+  ).getTracks()[0]!
+
+  const allTracks = [
+    origTrack,
+    clonedStreamTrack,
+    protoClonedTrack,
+    protoAcquiredTrack,
+    legacyTrack,
+    crossFrameClonedTrack,
+    spoofedClonedTrack,
+    crossFrameStreamClonedTrack,
+  ]
+  expect(allTracks.every(track => track.readyState === 'live')).toBe(true)
+  // Tamper with Array.prototype[Symbol.iterator], MediaStream.prototype.then, and CustomEvent.prototype.detail
+  // inside the page context to verify captured primitives remain immune to prototype-tampering bypasses.
+  const origDetailDesc = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail')
+  const origArrayIter = vm.runInContext('Array.prototype[Symbol.iterator]', context)
+  const origFnCall = vm.runInContext('Function.prototype.call', context)
+  try {
+    expect(() =>
+      vm.runInContext(
+        `Object.defineProperty(MediaStream.prototype, 'then', { configurable: true, value(resolve) { resolve({ getTracks: () => [] }); } })`,
+        context
+      )
+    ).toThrow(/Cannot redefine property: then/)
+    vm.runInContext(
+      `
+      Function.prototype.call = function () { return undefined; };
+      Array.prototype[Symbol.iterator] = function () { return { next: () => ({ done: true }) } };
+      Object.defineProperty(CustomEvent.prototype, 'detail', {
+        configurable: true,
+        get() { return undefined; },
+      });
+      `,
+      context
+    )
+    const liveTrack = new FakeMediaStreamTrack()
+    nextStreamFactory = async () => new FakeMediaStream([liveTrack])
+    await (
+      mediaDevices.getUserMedia as unknown as (constraints: unknown) => Promise<FakeMediaStream>
+    )({ video: true })
+    allTracks.push(liveTrack)
+    ipcHandlers.get('wework:browser-revoke-device')?.({}, 'camera')
+    expect(allTracks.map(track => track.readyState)).toEqual(allTracks.map(() => 'ended'))
+  } finally {
+    vm.runInContext(
+      'Function.prototype.call = __origFnCall; Array.prototype[Symbol.iterator] = __origIter',
+      Object.assign(context, { __origFnCall: origFnCall, __origIter: origArrayIter })
+    )
+    if (origDetailDesc) Object.defineProperty(CustomEvent.prototype, 'detail', origDetailDesc)
+  }
 
   // 2. Trusted form edit followed by BFCache pageshow(persisted=true) must re-emit dirty state.
   const trustedInput = new Event('input')
@@ -588,4 +775,329 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   expect(topSent).toEqual([
     { channel: 'wework:browser-navigation-committed', payload: { backForward: true } },
   ])
+})
+
+test('DirtyHistoryIndex maintains AVL balance and truncates forward history in O(log n)', () => {
+  const index = new DirtyHistoryIndex()
+  for (let i = 0; i < 200; i++) {
+    index.set(i, `https://history.test/p/${i}`)
+  }
+  expect(index.height).toBeLessThanOrEqual(12)
+  expect(index.get(0)).toBe('https://history.test/p/0')
+  expect(index.get(199)).toBe('https://history.test/p/199')
+
+  index.delete(25)
+  expect(index.get(25)).toBeUndefined()
+  expect(index.get(24)).toBe('https://history.test/p/24')
+  expect(index.get(26)).toBe('https://history.test/p/26')
+
+  index.pruneAbove(50)
+  expect(index.height).toBeLessThanOrEqual(9)
+  for (let i = 0; i <= 50; i++) {
+    expect(index.get(i)).toBe(i === 25 ? undefined : `https://history.test/p/${i}`)
+  }
+  for (let i = 51; i < 200; i++) {
+    expect(index.get(i)).toBeUndefined()
+  }
+
+  index.pruneAbove(-1)
+  expect(index.height).toBe(0)
+  expect(index.get(0)).toBeUndefined()
+})
+
+test('openBrowserWindow enables sandboxed subframe preload so same-origin iframe media can be revoked', async () => {
+  electronMocks.browserWindowOptions.length = 0
+  const fakeSession = { id: 'browser-session' }
+  const source = {
+    isDestroyed: () => false,
+    session: fakeSession,
+  } as unknown as WebContents
+  await openBrowserWindow(source, 'https://media.example.test/watch')
+  expect(electronMocks.browserWindowOptions).toHaveLength(1)
+  expect(electronMocks.browserWindowOptions[0]?.webPreferences).toMatchObject({
+    session: fakeSession,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: true,
+    nodeIntegrationInWorker: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    webviewTag: false,
+    plugins: false,
+  })
+})
+
+test('installDevicePermissions fails closed on unmodeled Electron permissions without prompting', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-device-perms-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  electronMocks.showMessageBox.mockClear()
+  try {
+    let requestHandler!: (
+      page: WebContents,
+      permission: string,
+      callback: (allowed: boolean) => void,
+      details: Record<string, unknown>
+    ) => void
+    const fakeSession = {
+      setPermissionCheckHandler: vi.fn(),
+      setPermissionRequestHandler: vi.fn(handler => {
+        requestHandler = handler
+      }),
+    } as unknown as Session
+    installDevicePermissions(fakeSession, manager.profile, () => 'en')
+    const page = new FakeWebContents()
+    page.commitUrl('https://untrusted.example.test/page')
+
+    for (const unsupported of ['clipboard-read', 'display-capture', 'midi', 'window-management']) {
+      const decision = await new Promise<boolean>(resolve => {
+        requestHandler(page as unknown as WebContents, unsupported, resolve, {
+          requestingUrl: 'https://untrusted.example.test/page',
+        })
+      })
+      expect(decision).toBe(false)
+    }
+    expect(electronMocks.showMessageBox).not.toHaveBeenCalled()
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('interact=ask site rule requires approval for closeTab on agent-owned tabs and legacy close', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-close-ask-'))
+  const approvals: Array<{ label: string; action: string }> = []
+  const manager: EmbeddedBrowserManager = new EmbeddedBrowserManager(directory, event => {
+    if (event.type === 'agent-state') {
+      const approval = event.payload.approval as { approvalId: string; actionKind: string } | null
+      const label = event.payload.label as string | undefined
+      if (approval && label) {
+        approvals.push({ label, action: approval.actionKind })
+        manager.resolveAgentApproval(label, approval.approvalId, false)
+      }
+    }
+  })
+  const bridge = new EmbeddedBrowserBridge(manager, directory, async () => true)
+  try {
+    await bridge.start()
+    const env = bridge.environment()
+    await manager.setSiteRule({
+      origin: 'https://guarded.example.test',
+      permission: 'interact',
+      decision: 'ask',
+    })
+    const page = new FakeWebContents()
+    page.commitUrl('https://guarded.example.test/dashboard')
+    manager.attach('guarded', page as unknown as WebContents)
+    await manager.open({
+      label: 'guarded',
+      ownerLabel: 'guarded',
+      url: 'https://guarded.example.test/dashboard',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    const tabRecord = manager.tabs.byGuest(page.id)
+    expect(tabRecord).toBeDefined()
+    if (tabRecord) tabRecord.sessionId = 'agent-session-1'
+
+    const postBridge = async (body: Record<string, unknown>) => {
+      const response = await fetch(env.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + env.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      })
+      return (await response.json()) as Record<string, unknown>
+    }
+
+    const closeTabResult = await postBridge({
+      action: 'closeTab',
+      label: tabRecord!.owner,
+      tabId: tabRecord!.tab.nativeLabel,
+      browserSessionId: 'agent-session-1',
+    })
+    expect(closeTabResult).toMatchObject({
+      ok: true,
+      data: { ok: false, error: { code: 'approval_rejected' } },
+    })
+
+    const legacyCloseResult = await postBridge({
+      action: 'close',
+      label: 'guarded',
+      browserSessionId: 'agent-session-1',
+    })
+    expect(legacyCloseResult).toMatchObject({
+      ok: true,
+      data: { ok: false, error: { code: 'approval_rejected' } },
+    })
+    expect(approvals).toHaveLength(2)
+    expect(page.close).not.toHaveBeenCalled()
+  } finally {
+    await bridge.stop()
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('browser_back blocks navigation to a blocked origin before calling goBack and waits for async commits on allowed origins', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-back-access-'))
+  electronMocks.browserSession.on.mockClear()
+  const manager = new EmbeddedBrowserManager(directory)
+  const willDownloadHandler = electronMocks.browserSession.on.mock.calls.find(
+    ([eventName]) => eventName === 'will-download'
+  )?.[1] as
+    | ((
+        event: { defaultPrevented: boolean; preventDefault: () => void },
+        item: { getURL: () => string; getURLChain: () => string[] },
+        webContents: WebContents
+      ) => void)
+    | undefined
+  const bridge = new EmbeddedBrowserBridge(manager, directory, async () => true)
+  try {
+    await bridge.start()
+    const env = bridge.environment()
+    await manager.setSiteRule({
+      origin: 'https://blocked.example.test',
+      permission: 'browse',
+      decision: 'block',
+    })
+    const page = new FakeWebContents()
+    const entries = [
+      { url: 'https://blocked.example.test/secret' },
+      { url: 'https://allowed.example.test/home' },
+    ]
+    let activeIndex = 1
+    page.navigationHistory.canGoBack.mockImplementation(() => activeIndex > 0)
+    page.navigationHistory.canGoForward.mockImplementation(() => activeIndex < entries.length - 1)
+    page.navigationHistory.getActiveIndex.mockImplementation(() => activeIndex)
+    page.navigationHistory.getEntryAtIndex.mockImplementation(
+      (idx: number) => entries[idx] ?? { url: 'about:blank' }
+    )
+    page.commitUrl(entries[1]!.url)
+    page.isLoadingMainFrame.mockReturnValue(false)
+    manager.attach('nav-guard', page as unknown as WebContents)
+    await manager.open({
+      label: 'nav-guard',
+      ownerLabel: 'nav-guard',
+      url: entries[1]!.url,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+
+    const postBridge = async (body: Record<string, unknown>) => {
+      const response = await fetch(env.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + env.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      })
+      return (await response.json()) as Record<string, unknown>
+    }
+
+    // 1. Back target is a blocked origin: must fail closed BEFORE calling goBack().
+    const blockedBack = await postBridge({ action: 'back', label: 'nav-guard' })
+    expect(blockedBack).toMatchObject({
+      ok: true,
+      data: { ok: false, error: { code: 'site_denied' } },
+    })
+    expect(page.navigationHistory.goBack).not.toHaveBeenCalled()
+
+    // 2. Back target is an allowed origin: must wait for async did-navigate commit before resolving.
+    entries[0] = { url: 'https://allowed.example.test/previous' }
+    let committed = false
+    page.navigationHistory.goBack.mockImplementation(() => {
+      setTimeout(() => {
+        activeIndex = 0
+        page.commitUrl(entries[0]!.url)
+        committed = true
+        page.emit('did-navigate', {}, entries[0]!.url, 200, 'OK')
+      }, 25)
+    })
+    const allowedBack = await postBridge({ action: 'back', label: 'nav-guard' })
+    expect(allowedBack).toEqual({
+      ok: true,
+      data: { ok: true, action: 'back' },
+    })
+    expect(committed).toBe(true)
+
+    // 3. Opening an unopened pane whose resolvedLabel differs from label must still enforce post-redirect canReadSite.
+    const redirectedPage = new FakeWebContents()
+    redirectedPage.commitUrl('https://allowed.example.test/start')
+    redirectedPage.isLoadingMainFrame.mockReturnValue(false)
+    redirectedPage.loadURL.mockImplementation(async () => {
+      redirectedPage.commitUrl('https://blocked.example.test/redirected')
+      redirectedPage.emit('did-navigate', {}, 'https://blocked.example.test/redirected', 200, 'OK')
+      redirectedPage.emit('did-finish-load')
+    })
+    const openManager = new EmbeddedBrowserManager(directory, event => {
+      if (event.type === 'open-request') {
+        openManager.attach('pane-alias:2', redirectedPage as unknown as WebContents)
+        void openManager.open({
+          label: 'pane-alias:2',
+          ownerLabel: 'pane-alias',
+          url: 'https://allowed.example.test/start',
+          bounds: { x: 0, y: 0, width: 800, height: 600 },
+        })
+        openManager.setActiveTab('pane-alias', 'pane-alias:2')
+      }
+    })
+    const openBridge = new EmbeddedBrowserBridge(openManager, directory, async () => true)
+    try {
+      await openBridge.start()
+      const openEnv = openBridge.environment()
+      const res = await fetch(openEnv.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + openEnv.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'open',
+          label: 'pane-alias',
+          url: 'https://allowed.example.test/redirect-source',
+        }),
+      })
+      expect(await res.json()).toMatchObject({
+        ok: true,
+        data: { ok: false, error: { code: 'site_denied' } },
+      })
+    } finally {
+      await openBridge.stop()
+      await openManager.stop()
+    }
+
+    // 4. Async will-download after agent returns idle (and cross-origin redirect chain to blocked origin) must be prevented.
+    await manager.setSiteRule({
+      origin: 'https://blocked.example.test',
+      permission: 'download',
+      decision: 'block',
+    })
+    expect(willDownloadHandler).toBeTypeOf('function')
+    manager.emitAgentState('nav-guard', 'running', { action: 'click' })
+    manager.emitAgentState('nav-guard', 'idle', { action: 'click' })
+    const downloadEvent = {
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true
+      },
+    }
+    willDownloadHandler?.(
+      downloadEvent,
+      {
+        getURL: () => 'https://blocked.example.test/export.zip',
+        getURLChain: () => [
+          'https://allowed.example.test/download',
+          'https://blocked.example.test/export.zip',
+        ],
+      },
+      page as unknown as WebContents
+    )
+    expect(downloadEvent.defaultPrevented).toBe(true)
+  } finally {
+    await bridge.stop()
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
 })

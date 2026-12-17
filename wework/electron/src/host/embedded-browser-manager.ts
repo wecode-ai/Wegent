@@ -16,6 +16,7 @@ import {
 } from '../shared/workbench-shortcut-keys.js'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DirtyHistoryIndex } from './browser-dirty-history.js'
 import {
   BrowserHistoryStore,
   type BrowserHistoryEntry,
@@ -116,83 +117,15 @@ export interface BrowserPageState {
   } | null
 }
 
-/** O(1) lookup and O(Δ log k) tail pruning for dirty navigation history indices. */
-class DirtyHistoryIndex {
-  private readonly entries = new Map<number, string>()
-  private readonly inHeap = new Set<number>()
-  private readonly maxHeap: number[] = []
-
-  get(index: number): string | undefined {
-    return this.entries.get(index)
-  }
-
-  set(index: number, url: string): void {
-    if (!this.inHeap.has(index)) {
-      this.inHeap.add(index)
-      this.maxHeap.push(index)
-      let child = this.maxHeap.length - 1
-      while (child > 0) {
-        const parent = (child - 1) >> 1
-        if (this.maxHeap[parent] >= this.maxHeap[child]) break
-        ;[this.maxHeap[parent], this.maxHeap[child]] = [this.maxHeap[child], this.maxHeap[parent]]
-        child = parent
-      }
-    }
-    this.entries.set(index, url)
-  }
-
-  delete(index: number): void {
-    this.entries.delete(index)
-  }
-
-  pruneAbove(maxIndex: number): void {
-    while (this.maxHeap.length > 0 && this.maxHeap[0] > maxIndex) {
-      const top = this.popMax()
-      this.inHeap.delete(top)
-      this.entries.delete(top)
-    }
-  }
-
-  clear(): void {
-    this.entries.clear()
-    this.inHeap.clear()
-    this.maxHeap.length = 0
-  }
-
-  private popMax(): number {
-    const top = this.maxHeap[0]
-    const last = this.maxHeap.pop()!
-    if (this.maxHeap.length > 0) {
-      this.maxHeap[0] = last
-      let parent = 0
-      while (true) {
-        const left = (parent << 1) + 1
-        const right = left + 1
-        let largest = parent
-        if (left < this.maxHeap.length && this.maxHeap[left] > this.maxHeap[largest]) {
-          largest = left
-        }
-        if (right < this.maxHeap.length && this.maxHeap[right] > this.maxHeap[largest]) {
-          largest = right
-        }
-        if (largest === parent) break
-        ;[this.maxHeap[parent], this.maxHeap[largest]] = [
-          this.maxHeap[largest],
-          this.maxHeap[parent],
-        ]
-        parent = largest
-      }
-    }
-    return top
-  }
-}
-
 interface BrowserEntry extends BrowserTab {
   annotating?: boolean
   dirty?: boolean
   dirtyHistory?: DirtyHistoryIndex
+  dirtyHistoryOffset?: number
+  firstHistoryUrl?: string
   pendingRestoredHistory?: { index: number; url: string }
   lastHistoryIndex?: number
+  lastAgentActivityAtMs?: number
   suspended?: boolean
   label: string
   nativeLabel: string
@@ -421,21 +354,39 @@ export class EmbeddedBrowserManager {
       reviewRequired => this.emit('extensions-changed', { reviewRequired })
     )
     browserSession.on('will-download', (event, item, webContents) => {
-      const entry = this.tabs.byGuest(webContents.id)?.tab
+      const entry = this.tabs.byGuest(webContents.id)?.tab as BrowserEntry | undefined
       if (!this.downloads.acceptResponse(entry?.nativeLabel, item)) {
         event.preventDefault()
         return
       }
-      if (entry && this.agentActive.has(entry.label)) {
+      const agentAttributed =
+        entry &&
+        (this.agentActive.has(entry.label) ||
+          (entry.lastAgentActivityAtMs !== undefined &&
+            Date.now() - entry.lastAgentActivityAtMs <= 10_000))
+      if (agentAttributed) {
         try {
-          const origin = siteAccessOrigin(webContents.getURL())
-          const rule = this.profile.rule(origin ?? '*', 'download')
-          if (
-            rule === 'block' ||
-            (rule === 'ask' && !this.downloads.isExpected(entry.nativeLabel, item))
-          ) {
-            event.preventDefault()
-            return
+          const candidates = [webContents.getURL(), ...item.getURLChain(), item.getURL()]
+          const origins = new Set<string>()
+          for (const candidate of candidates) {
+            if (!candidate || /^blob:|^data:/i.test(candidate)) continue
+            const origin = siteAccessOrigin(candidate)
+            if (!origin) {
+              event.preventDefault()
+              return
+            }
+            origins.add(origin)
+          }
+          if (!origins.size) origins.add('*')
+          for (const origin of origins) {
+            const rule = this.profile.rule(origin, 'download')
+            if (
+              rule === 'block' ||
+              (rule === 'ask' && !this.downloads.isExpected(entry.nativeLabel, item))
+            ) {
+              event.preventDefault()
+              return
+            }
           }
         } catch {
           event.preventDefault()
@@ -735,6 +686,12 @@ export class EmbeddedBrowserManager {
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
+      if (
+        !this.agentActive.has(entry.label) &&
+        (input.type === 'keyDown' || input.type === 'mouseDown')
+      ) {
+        entry.lastAgentActivityAtMs = undefined
+      }
       if (input.type === 'keyDown' && input.key === 'Enter')
         this.markInteraction(entry.label, 'user')
       // Keep ordinary typing and Option-only text input in the guest.
@@ -879,13 +836,30 @@ export class EmbeddedBrowserManager {
       const history = contents.navigationHistory
       const activeIndex = history.getActiveIndex()
       const previousIndex = entry.lastHistoryIndex
+      const firstUrl = history.getEntryAtIndex(0)?.url
+      // Chromium caps session history at 50 entries and evicts index 0 FIFO while keeping activeIndex at 49.
+      // Advance a monotonic logical offset on FIFO head-eviction so older dirty entries stay aligned in O(log n).
+      if (
+        !inPage &&
+        previousIndex !== undefined &&
+        activeIndex === previousIndex &&
+        activeIndex > 0 &&
+        !history.canGoForward() &&
+        entry.firstHistoryUrl !== undefined &&
+        firstUrl !== undefined &&
+        firstUrl !== entry.firstHistoryUrl
+      ) {
+        entry.dirtyHistoryOffset = (entry.dirtyHistoryOffset ?? 0) + 1
+      }
+      entry.firstHistoryUrl = firstUrl
+      const logicalIndex = activeIndex >= 0 ? (entry.dirtyHistoryOffset ?? 0) + activeIndex : -1
       entry.lastHistoryIndex = activeIndex
-      if (!history.canGoForward()) entry.dirtyHistory?.pruneAbove(activeIndex)
+      if (!history.canGoForward() && logicalIndex >= 0) entry.dirtyHistory?.pruneAbove(logicalIndex)
       if (inPage) {
-        if (entry.dirty && activeIndex >= 0 && url) {
-          ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(activeIndex, url)
-        } else if (!entry.dirty) {
-          entry.dirtyHistory?.delete(activeIndex)
+        if (entry.dirty && logicalIndex >= 0 && url) {
+          ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(logicalIndex, url)
+        } else if (!entry.dirty && logicalIndex >= 0) {
+          entry.dirtyHistory?.delete(logicalIndex)
         }
         return
       }
@@ -893,20 +867,21 @@ export class EmbeddedBrowserManager {
       entry.pendingRestoredHistory = undefined
       if (previousIndex !== undefined && activeIndex === previousIndex) {
         entry.dirty = false
-        entry.dirtyHistory?.delete(activeIndex)
+        if (logicalIndex >= 0) entry.dirtyHistory?.delete(logicalIndex)
         return
       }
       if (
         pending &&
-        pending.index === activeIndex &&
+        pending.index === logicalIndex &&
         pending.url === url &&
-        entry.dirtyHistory?.get(activeIndex) === url
+        logicalIndex >= 0 &&
+        entry.dirtyHistory?.get(logicalIndex) === url
       ) {
         entry.dirty = true
       } else {
         entry.dirty = false
-        if (entry.dirtyHistory?.get(activeIndex) !== url) {
-          entry.dirtyHistory?.delete(activeIndex)
+        if (logicalIndex >= 0 && entry.dirtyHistory?.get(logicalIndex) !== url) {
+          entry.dirtyHistory?.delete(logicalIndex)
         }
       }
     }
@@ -1097,9 +1072,10 @@ export class EmbeddedBrowserManager {
     const activeIndex = entry.contents.navigationHistory.getActiveIndex()
     const url = entry.contents.getURL()
     if (activeIndex >= 0 && url) {
-      ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(activeIndex, url)
+      const logicalIndex = (entry.dirtyHistoryOffset ?? 0) + activeIndex
+      ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(logicalIndex, url)
       if (activeIndex !== entry.lastHistoryIndex) {
-        entry.pendingRestoredHistory = { index: activeIndex, url }
+        entry.pendingRestoredHistory = { index: logicalIndex, url }
       }
     }
   }
@@ -1111,20 +1087,21 @@ export class EmbeddedBrowserManager {
     const activeIndex = entry.contents.navigationHistory.getActiveIndex()
     const url = entry.contents.getURL()
     if (activeIndex < 0 || !url) return
+    const logicalIndex = (entry.dirtyHistoryOffset ?? 0) + activeIndex
     if (backForward) {
-      if (entry.dirtyHistory?.get(activeIndex) === url) {
+      if (entry.dirtyHistory?.get(logicalIndex) === url) {
         entry.dirty = true
         if (activeIndex !== entry.lastHistoryIndex) {
-          entry.pendingRestoredHistory = { index: activeIndex, url }
+          entry.pendingRestoredHistory = { index: logicalIndex, url }
         }
       }
       return
     }
-    if (entry.pendingRestoredHistory?.index === activeIndex) {
+    if (entry.pendingRestoredHistory?.index === logicalIndex) {
       entry.pendingRestoredHistory = undefined
     }
     if (!entry.dirty || activeIndex !== entry.lastHistoryIndex) {
-      entry.dirtyHistory?.delete(activeIndex)
+      entry.dirtyHistory?.delete(logicalIndex)
     }
   }
 
@@ -1210,6 +1187,7 @@ export class EmbeddedBrowserManager {
     if (!entry) return
     entry.nextActor = actor
     entry.nextActorUntil = performance.now() + 1500
+    entry.lastAgentActivityAtMs = actor === 'agent' ? Date.now() : undefined
   }
 
   reload(label: string, ignoreCache = false): void {
@@ -1359,6 +1337,116 @@ export class EmbeddedBrowserManager {
     if (expectedGuestId !== undefined && entry.contents.id !== expectedGuestId) return
     if (expectedToken !== undefined && entry.activeNavigationToken !== expectedToken) return
     entry.contents.stop()
+  }
+
+  historyTargetUrl(label: string, direction: 'back' | 'forward'): string | null {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return null
+    const history = entry.contents.navigationHistory
+    const canMove = direction === 'back' ? history.canGoBack() : history.canGoForward()
+    if (!canMove) return null
+    const activeIndex = history.getActiveIndex()
+    const targetIndex = activeIndex + (direction === 'back' ? -1 : 1)
+    if (targetIndex < 0) return null
+    const target = history.getEntryAtIndex(targetIndex)
+    return typeof target?.url === 'string' && target.url ? target.url : null
+  }
+
+  async navigateHistoryAndWait(
+    label: string,
+    direction: 'back' | 'forward',
+    timeoutMs = 10_000,
+    signal?: AbortSignal
+  ): Promise<void> {
+    if (signal?.aborted) throw new Error('Browser operation cancelled')
+    const entry = this.required(label)
+    const contents = entry.contents
+    if (contents.isDestroyed()) throw new Error('Browser closed during history navigation')
+    const history = contents.navigationHistory
+    const canMove = direction === 'back' ? history.canGoBack() : history.canGoForward()
+    if (!canMove) throw new Error('No history entry in that direction.')
+    const targetUrl = this.historyTargetUrl(label, direction)
+    const token = ++entry.activeNavigationToken
+    entry.managedNavigationOwner = { token, sawStart: false }
+    entry.requestedUrlOwner = undefined
+    if (targetUrl) entry.requestedUrl = targetUrl
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        contents.removeListener('did-navigate', onCommit)
+        contents.removeListener('did-navigate-in-page', onInPageCommit)
+        contents.removeListener('did-finish-load', onFinish)
+        contents.removeListener('did-fail-load', onFail)
+        contents.removeListener('did-fail-provisional-load', onFail)
+        contents.removeListener('destroyed', onDestroyed)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const finish = (error?: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (error) reject(error)
+        else resolve()
+      }
+      const onCommit = () => {
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser history navigation was superseded'))
+          return
+        }
+        finish()
+      }
+      const onInPageCommit = (_event: unknown, _url: string, isMainFrame: boolean) => {
+        if (!isMainFrame) return
+        onCommit()
+      }
+      const onFinish = () => {
+        if (entry.activeNavigationToken !== token) {
+          finish(new Error('Embedded browser history navigation was superseded'))
+          return
+        }
+        finish()
+      }
+      const onFail = (
+        _event: unknown,
+        code: number,
+        message: string,
+        _url: string,
+        isMainFrame: boolean
+      ) => {
+        if (!isMainFrame) return
+        if (code === NAVIGATION_ABORTED_ERROR_CODE) {
+          finish(new Error('Embedded browser history navigation was superseded or aborted'))
+          return
+        }
+        finish(new Error(message || `History navigation failed with error code ${code}`))
+      }
+      const onDestroyed = () => finish(new Error('Browser closed during history navigation'))
+      const onAbort = () => {
+        if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+          contents.stop()
+        }
+        finish(new Error('Browser operation cancelled'))
+      }
+      const timer = setTimeout(() => {
+        if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+          contents.stop()
+        }
+        finish(new Error('Timed out waiting for embedded browser history navigation'))
+      }, timeoutMs)
+
+      contents.on('did-navigate', onCommit)
+      contents.on('did-navigate-in-page', onInPageCommit)
+      contents.on('did-finish-load', onFinish)
+      contents.on('did-fail-load', onFail)
+      contents.on('did-fail-provisional-load', onFail)
+      contents.on('destroyed', onDestroyed)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.markInteraction(label, 'agent')
+      if (direction === 'back') history.goBack()
+      else history.goForward()
+    })
   }
 
   goBack(label: string, actor: BrowserHistoryActor = 'user'): void {
@@ -2218,11 +2306,16 @@ export class EmbeddedBrowserManager {
     const awaitingApproval =
       approval &&
       (status === 'idle' || status === 'running' || detail.errorCode === 'approval_required')
+    const agentEntry = this.entries.get(normalizedLabel)
     if (status === 'running') {
       this.agentActive.add(normalizedLabel)
+      if (agentEntry) agentEntry.lastAgentActivityAtMs = Date.now()
       this.clearAgentCursorHide(normalizedLabel)
     } else {
-      this.agentActive.delete(normalizedLabel)
+      const wasActive = this.agentActive.delete(normalizedLabel)
+      if (wasActive && status === 'idle' && agentEntry) {
+        agentEntry.lastAgentActivityAtMs = Date.now()
+      }
       if (status === 'idle') this.scheduleAgentCursorHide(normalizedLabel)
       else this.hideAgentCursor(normalizedLabel)
     }

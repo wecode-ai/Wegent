@@ -1,7 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { expect, test, vi } from 'vitest'
+import {
+  createBrowserSwitchTabIndex,
+  recordBrowserStatesDelta,
+} from '@/features/browser-tabs/browserMentions'
 import { browserAddressAction, hasInvalidBrowserPort, normalizeBrowserUrl } from '@/lib/browser-url'
 import {
   searchEmbeddedBrowserHistory,
@@ -180,3 +184,73 @@ test.each([
     expect(hasInvalidBrowserPort(address)).toBe(invalidPort)
   }
 )
+
+test('reflects renamed and closed tabs in address bar suggestions on the same render frame', async () => {
+  type TabKey = `browser:${number}`
+  const initialStates = {
+    'browser:1': { title: 'Current Tab', url: 'https://current.test/' },
+    'browser:2': { title: 'Alpha Docs', url: 'https://docs.test/alpha' },
+  }
+  const selectTab = vi.fn()
+  let setStatesExternal!: (next: Record<string, { title: string; url: string }>) => void
+  function Harness() {
+    const [address, setAddress] = useState('')
+    const [states, setStates] =
+      useState<Record<string, { title: string; url: string }>>(initialStates)
+    setStatesExternal = setStates
+    const [index] = useState(() =>
+      createBrowserSwitchTabIndex<TabKey>(
+        (tab: string): tab is TabKey => tab.startsWith('browser:'),
+        4
+      )
+    )
+    const suggestTabs = useMemo(
+      () => (query: string) =>
+        index
+          .search('browser:1', states as never, query)
+          .map(item => ({ ...item, select: () => selectTab(item.id) })),
+      [index, states]
+    )
+    return (
+      <BrowserAddressBar
+        active
+        historyAvailable={false}
+        address={address}
+        inputRef={null}
+        suggestTabs={suggestTabs}
+        onChange={setAddress}
+        onNavigate={vi.fn()}
+        onFocus={() => {}}
+        onBlur={() => {}}
+      />
+    )
+  }
+  render(<Harness />)
+  const input = screen.getByTestId('workspace-browser-url-input')
+  await userEvent.click(input)
+  fireEvent.input(input, { target: { value: 'docs.test' } })
+  expect(screen.getByTestId('workspace-browser-switch-option')).toHaveTextContent('Alpha Docs')
+
+  let renamedStates = initialStates as Record<string, { title: string; url: string }>
+  act(() => {
+    renamedStates = recordBrowserStatesDelta(
+      initialStates as never,
+      {
+        ...initialStates,
+        'browser:2': { title: 'Renamed Docs', url: 'https://docs.test/alpha' },
+      } as never,
+      ['browser:2']
+    ) as never
+    setStatesExternal(renamedStates)
+  })
+  expect(screen.getByTestId('workspace-browser-switch-option')).toHaveTextContent('Renamed Docs')
+
+  act(() => {
+    const closed = { ...renamedStates }
+    delete closed['browser:2']
+    setStatesExternal(
+      recordBrowserStatesDelta(renamedStates as never, closed as never, ['browser:2']) as never
+    )
+  })
+  expect(screen.queryByTestId('workspace-browser-switch-option')).toBeNull()
+})

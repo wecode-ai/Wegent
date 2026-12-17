@@ -1,7 +1,4 @@
-import {
-  createBrowserSwitchTabIndex,
-  type BrowserSwitchTabIndex,
-} from '@/features/browser-tabs/browserMentions'
+import { createBrowserSwitchTabIndex } from '@/features/browser-tabs/browserMentions'
 import { useBrowserTabMenu } from './BrowserTabMenu'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { McpAppPanelSlot } from '@/features/mcp-apps/McpAppPanelSlot'
@@ -273,14 +270,16 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     [backgroundTerminals]
   )
 
-  const switchTabIndexRef = useRef<BrowserSwitchTabIndex<RightWorkspacePanelTab> | null>(null)
-  const suggestTabs = useStableEvent((query: string) => {
-    const index = (switchTabIndexRef.current ??=
-      createBrowserSwitchTabIndex<RightWorkspacePanelTab>(isRightWorkspaceBrowserTab, 4))
-    return index
-      .search(openTabs, activeView, browserStates, query)
-      .map(item => ({ ...item, select: () => selectTab(item.id) }))
-  })
+  const [switchTabIndex] = useState(() =>
+    createBrowserSwitchTabIndex<RightWorkspacePanelTab>(isRightWorkspaceBrowserTab, 4)
+  )
+  const onSelectSuggestedTab = useStableEvent((tab: RightWorkspacePanelTab) => selectTab(tab))
+  const suggestTabs = useMemo(() => {
+    return (query: string) =>
+      switchTabIndex
+        .search(activeView, browserStates, query)
+        .map(item => ({ ...item, select: () => onSelectSuggestedTab(item.id) }))
+  }, [activeView, browserStates, onSelectSuggestedTab, switchTabIndex])
   const getNewTabOptions = (): WorkspaceAddMenuItem[] => [
     ...workspaceActions,
     ...[...availableExtensionTabs]

@@ -2183,6 +2183,12 @@ function installApplicationMenu(): void {
       })
     },
     refreshWindow: window => {
+      // Only run workbench DOM focus detection inside trusted Wework workbench windows;
+      // standalone browser windows and extension popups reload natively without script injection.
+      if (!dshWindowLabels.has(window.webContents.id)) {
+        if (!window.isDestroyed()) window.webContents.reload()
+        return
+      }
       // Electron's <webview> guest WebContents.isFocused() stays true even after focus returns
       // to the host page (e.g. clicking conversation text or composer), so check the host DOM's
       // document.activeElement to distinguish browser focus from workbench focus accurately.

@@ -111,7 +111,9 @@ export async function checkSiteAccess(
   const page = browser.approvalPage(label)
   const destination = ['newTab', 'open', 'navigate'].includes(request.action)
     ? request.url
-    : page?.url
+    : request.action === 'back' || request.action === 'forward'
+      ? (browser.historyTargetUrl(label, request.action) ?? undefined)
+      : page?.url
   const origin = request.action === 'history' ? '*' : siteAccessOrigin(destination ?? '')
   const permission = operation(request)
   if (!origin && isRestrictedSchemeUrl(destination ?? '')) return { failure: siteDenied() }
@@ -175,12 +177,6 @@ export async function checkSiteAccess(
         ? subtitleOptions(request.options?.format, request.options?.language)
         : null
   if (plan && !plan.ok) return { failure: plan }
-  const forceApproval =
-    interaction === 'ask' ||
-    permissionDecision === 'ask' ||
-    sensitive.has(permission) ||
-    (request.options?.expect === 'dialog' && request.options.accept === true) ||
-    fileActions.has(request.action)
   const requireSitePrompt =
     (interaction === 'ask' && request.action !== 'click') ||
     browseDecision === 'ask' ||
@@ -188,6 +184,11 @@ export async function checkSiteAccess(
     (sensitive.has(permission) && permissionDecision !== 'allow') ||
     request.action === 'callWebTool' ||
     (fileActions.has(request.action) && permissionDecision !== 'allow')
+  const forceApproval =
+    interaction === 'ask' ||
+    (permissionDecision === 'ask' && ['upload', 'interact'].includes(permission)) ||
+    (request.options?.expect === 'dialog' && request.options.accept === true) ||
+    (!requireSitePrompt && (sensitive.has(permission) || fileActions.has(request.action)))
   if (requireSitePrompt) {
     const target = {
       permission,
