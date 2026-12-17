@@ -10,9 +10,19 @@ import {
   type BrowserSessionModel,
   type BrowserSessionOptions,
 } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
+import { createWorkspaceBrowserSession } from '@/components/layout/workspace-panels/workspaceBrowserSession'
 import { useConversationFind } from './useConversationFind'
 
 vi.mock('@/lib/platform', () => ({ getPlatform: () => 'mac' }))
+vi.mock('@/lib/runtime-environment', () => ({
+  isElectronRuntime: () => true,
+  isDesktopRuntime: () => true,
+  getDesktopWindowLabel: () => 'main',
+}))
+vi.mock('@/api/dsh/desktopHost', () => ({
+  invokeDesktopHost: vi.fn(() => new Promise(() => {})),
+  subscribeDesktopHostEvents: vi.fn(() => () => {}),
+}))
 const props = { conversationKey: 'a', messages: [], loading: false }
 function inputIn(tag = 'div') {
   const parent = document.createElement(tag)
@@ -187,6 +197,7 @@ test('Cmd+F follows focus between conversation and open browser panel without cl
     hideToolbar: false,
     label: 'workspace-browser-collaboration-1',
     browserTabId: 'workspace-browser-collaboration-1',
+    openRequest: { id: 1, url: 'https://example.com', source: 'user' },
     codeCommentCount: 0,
     codeCommentContexts: [],
     geometry: null,
@@ -245,7 +256,9 @@ test('Cmd+F follows focus between conversation and open browser panel without cl
   )
   window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
   try {
-    // 1. Newly opened browser page owns Cmd+F immediately.
+    // 1. A focused browser panel owns Cmd+F.
+    browserInput.focus()
+    fireEvent.pointerDown(browserInput)
     act(() => {
       fireEvent.keyDown(window, { key: 'f', metaKey: true })
     })
@@ -255,6 +268,7 @@ test('Cmd+F follows focus between conversation and open browser panel without cl
 
     // 2. Clicking a non-focusable message on the conversation page yields Cmd+F back to conversation
     //    search and dismisses the browser find bar while the browser stays open.
+    browserInput.blur()
     act(() => {
       fireEvent.pointerDown(conversationMessage)
       fireEvent.keyDown(conversationMessage, { key: 'f', metaKey: true })
@@ -316,6 +330,141 @@ test('Cmd+F follows focus between conversation and open browser panel without cl
   })
   expect(result.current.open).toBe(false)
   expect(browserInput).toHaveFocus()
+})
+
+test('background navigation and panel reactivation do not steal Cmd+F from the conversation', async () => {
+  const browserPanel = document.createElement('div')
+  browserPanel.dataset.keyboardFixture = ''
+  const browserHost = document.createElement('div')
+  const browserInput = document.createElement('input')
+  browserPanel.append(browserHost, browserInput)
+  document.body.append(browserPanel)
+  const conversationInput = document.createElement('input')
+  conversationInput.dataset.keyboardFixture = ''
+  document.body.append(conversationInput)
+
+  const options: BrowserSessionOptions = {
+    active: true,
+    expanded: false,
+    hideToolbar: false,
+    label: 'browser-focus-regression',
+    browserTabId: 'browser:focus-regression',
+    openRequest: null,
+    codeCommentCount: 0,
+    codeCommentContexts: [],
+    geometry: null,
+    t: ((key: string) => key) as BrowserSessionOptions['t'],
+  }
+  const session = createWorkspaceBrowserSession(options, {
+    panel: browserPanel,
+    host: browserHost,
+    addressInput: null,
+  })
+  const { result } = renderHook(() =>
+    useConversationFind({ conversationKey: 'focus-regression', messages: [], loading: false }, true)
+  )
+  let unsubscribe = session.observe(options).subscribe(() => {})
+  const flush = () =>
+    act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  document.addEventListener('pointerdown', session.actions.handleDocumentPointerOrFocus, {
+    capture: true,
+  })
+  document.addEventListener('focusin', session.actions.handleDocumentPointerOrFocus, {
+    capture: true,
+  })
+  window.addEventListener('keydown', session.actions.handleWindowKeyDown, { capture: true })
+  window.addEventListener(
+    CONVERSATION_FIND_OPENED_EVENT,
+    session.actions.handleConversationFindOpened
+  )
+  window.addEventListener(
+    EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+    session.actions.handleBrowserFindOpened
+  )
+  try {
+    await flush()
+    conversationInput.focus()
+    fireEvent.pointerDown(conversationInput)
+
+    // The first page URL arrives while the conversation remains focused.
+    session.set('currentUrl', 'https://example.com')
+    await flush()
+    expect(conversationInput).toHaveFocus()
+    fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
+    expect(session.getSnapshot().findOpen).toBe(false)
+    expect(result.current.open).toBe(true)
+
+    // Collapsing and reopening the right panel preserves conversation ownership.
+    fireEvent.keyDown(conversationInput, { key: 'Escape' })
+    conversationInput.focus()
+    const hideUnsubscribe = session.observe({ ...options, active: false }).subscribe(() => {})
+    unsubscribe()
+    unsubscribe = hideUnsubscribe
+    await flush()
+    const showUnsubscribe = session.observe({ ...options, active: true }).subscribe(() => {})
+    unsubscribe()
+    unsubscribe = showUnsubscribe
+    await flush()
+    expect(conversationInput).toHaveFocus()
+    fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
+    expect(session.getSnapshot().findOpen).toBe(false)
+    expect(result.current.open).toBe(true)
+
+    // A non-agent open request arriving asynchronously does not claim find while
+    // the conversation input still holds focus.
+    fireEvent.keyDown(conversationInput, { key: 'Escape' })
+    conversationInput.focus()
+    const requestUnsubscribe = session
+      .observe({
+        ...options,
+        openRequest: {
+          id: 'async-user-request',
+          url: 'https://example.com/next',
+          baseLabel: 'browser-focus-regression',
+          source: 'user',
+          disposition: 'current-tab',
+          label: 'browser-focus-regression',
+          targetLabel: 'browser-focus-regression',
+        },
+      })
+      .subscribe(() => {})
+    unsubscribe()
+    unsubscribe = requestUnsubscribe
+    await flush()
+    expect(conversationInput).toHaveFocus()
+    fireEvent.keyDown(conversationInput, { key: 'f', metaKey: true })
+    expect(session.getSnapshot().findOpen).toBe(false)
+    expect(result.current.open).toBe(true)
+
+    fireEvent.keyDown(conversationInput, { key: 'Escape' })
+    // Focusing the browser surface gives Cmd+F back to browser find.
+    fireEvent.pointerDown(browserInput)
+    browserInput.focus()
+    fireEvent.keyDown(browserInput, { key: 'f', metaKey: true })
+    expect(session.getSnapshot().findOpen).toBe(true)
+    expect(result.current.open).toBe(false)
+  } finally {
+    unsubscribe()
+    await flush()
+    document.removeEventListener('pointerdown', session.actions.handleDocumentPointerOrFocus, {
+      capture: true,
+    })
+    document.removeEventListener('focusin', session.actions.handleDocumentPointerOrFocus, {
+      capture: true,
+    })
+    window.removeEventListener('keydown', session.actions.handleWindowKeyDown, { capture: true })
+    window.removeEventListener(
+      CONVERSATION_FIND_OPENED_EVENT,
+      session.actions.handleConversationFindOpened
+    )
+    window.removeEventListener(
+      EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+      session.actions.handleBrowserFindOpened
+    )
+  }
 })
 
 test('hidden conversation dismisses find when browser find opens while panel is expanded', () => {

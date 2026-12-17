@@ -445,9 +445,6 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     }
     if (model.runtime.handledOpenRequestId === model.options.openRequest.id) return
     model.runtime.handledOpenRequestId = model.options.openRequest.id
-    if (model.options.openRequest.source !== 'agent') {
-      model.runtime.findFocusOwned = true
-    }
     // Only agent (bridge) opens defer the initial navigation to the bridge and
     // therefore create the host with about:blank. User, popup, and restore
     // requests bind the target URL directly during host creation.

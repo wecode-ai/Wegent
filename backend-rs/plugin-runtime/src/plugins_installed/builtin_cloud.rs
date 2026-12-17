@@ -170,7 +170,13 @@ async fn owned_binding(
 /// Account admission and cancellation are owned by the existing Socket.IO workers.
 #[tracing::instrument(name = "plugins.builtin_history.refresh", skip_all, fields(user_id))]
 pub async fn refresh_builtin_history(state: &PluginState, user_id: i64) -> MysqlResult<bool> {
-    history_cache::refresh(&state.mysql, state.redis.as_ref(), user_id).await
+    let tracker = std::sync::Arc::clone(&state.write_tracker);
+    let mysql = state.mysql.clone();
+    let redis = state.redis.clone();
+    super::write_coordination::complete_plugin_write(&tracker, async move {
+        history_cache::refresh(&mysql, redis.as_ref(), user_id).await
+    })
+    .await
 }
 
 /// A deferred device retains its exact owned record identity across the cold scan.

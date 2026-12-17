@@ -257,8 +257,9 @@ export function createWorkspaceBrowserSession(
     }
     if (activeChanged) {
       model.runtime.pageStateRequestGeneration += 1
-      model.runtime.findFocusOwned =
-        Boolean(options.active) && options.openRequest?.source !== 'agent'
+      // Visibility changes do not move focus; only real focus/pointer
+      // interaction or full-width expansion hands Cmd/Ctrl+F to the browser.
+      model.runtime.findFocusOwned = false
       if (options.active && model.runtime.nativeLabel)
         model.actions.reconcileDownloadSnapshot(model.runtime.nativeLabel)
       if (!options.active) {
@@ -266,14 +267,6 @@ export function createWorkspaceBrowserSession(
         model.set('originalViewHeld', false)
         model.set('occlusionSnapshot', null)
       }
-    }
-    if (
-      options.active &&
-      !before?.currentUrl &&
-      Boolean(state.currentUrl) &&
-      options.openRequest?.source !== 'agent'
-    ) {
-      model.runtime.findFocusOwned = true
     }
     model.actions.consumeOpenRequest()
     model.actions.consumeAnnotationCommand()
