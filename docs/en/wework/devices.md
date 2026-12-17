@@ -11,6 +11,8 @@ If the device list fails to load, it shows the error and a **Retry** action. A f
 
 ## Individual device-card operations
 
+In **Cloud work → Devices**, toggle **Show projects from this device on this computer** on another computer, cloud device or remote device. Projects from all accessible devices are shown by default. Turn the switch off to hide that device’s projects in the sidebar and cloud project list. Turn it back on to restore them. This preference is local to this computer and cloud account. It does not delete projects, stop tasks or change remote access.
+
 Open **left sidebar → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
 
 When signed out, the page shows **Local mode**. The **After connecting** row lists the available cloud features and provides the **Connect cloud** action. After sign-in, the **Connected to cloud** row shows the domain, account, and device count.
