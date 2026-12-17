@@ -85,12 +85,12 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       model.runtime.deviceFitScale = 1
       model.set('deviceVisualRect', current => (current === null ? current : null))
       if (!isCurrent()) return false
-      if (!deviceState.isEnabled) {
-        await setEmbeddedBrowserDeviceMetrics(null, model.options.label)
-        if (!isCurrent()) return false
-      }
       if (bounds) {
         await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
+        if (!isCurrent()) return false
+      }
+      if (!deviceState.isEnabled) {
+        await setEmbeddedBrowserDeviceMetrics(null, model.options.label)
         if (!isCurrent()) return false
       }
     }
