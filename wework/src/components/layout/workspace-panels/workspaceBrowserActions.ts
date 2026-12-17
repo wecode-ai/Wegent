@@ -9,6 +9,11 @@ import {
 import { isImeComposingEvent } from '@/lib/ime'
 import { getPlatform } from '@/lib/platform'
 import {
+  TOGGLE_SIDE_PANEL_COMMAND,
+  getActiveKeybinding,
+  keybindingFromKeyboardEvent,
+} from '@/lib/keybindings'
+import {
   formatBrowserAgentActionLabel,
   formatBrowserAgentApprovalReason,
 } from '@/lib/browser-agent-approval'
@@ -312,6 +317,9 @@ export function createBrowserActions(model: BrowserSessionModel) {
     if (ownPane && ownPane.getAttribute('data-active-workbench-pane') !== 'true') return
     const workbench = target?.closest('[data-active-workbench-pane]')
     if (workbench && workbench.getAttribute('data-active-workbench-pane') !== 'true') return
+    const configuredPanelShortcut = getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND)
+    if (configuredPanelShortcut && keybindingFromKeyboardEvent(event) === configuredPanelShortcut)
+      return
     const platform = getPlatform()
     const primary =
       platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey

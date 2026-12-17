@@ -642,9 +642,12 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
     await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
 
-    // Verify guest Cmd/Ctrl+F forwarding, focus-aware switching with conversation find,
-    // and hiding the browser panel clearing its find bar so two find bars never coexist.
-    const findKey = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+    // Verify guest find and match-navigation forwarding, focus-aware switching with
+    // conversation find, and hiding/reopening the browser without stale find ownership.
+    const isMac = process.platform === 'darwin'
+    const findKey = isMac ? 'Meta+F' : 'Control+F'
+    const nextMatchKey = isMac ? 'Meta+G' : 'Control+G'
+    const previousMatchKey = isMac ? 'Meta+Shift+G' : 'Control+Shift+G'
     const browserFindBar = '[data-testid="workspace-browser-find-bar"]'
     const browserFindInput = '[data-testid="workspace-browser-find-input"]'
     const browserFindCount = '[data-testid="workspace-browser-find-count"]'
@@ -653,13 +656,32 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
 
     await control.command('pressWindowKey', 'body', { key: findKey, value: label })
     await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
     assert.equal(
       Number(await control.command('getElementCount', conversationFindBar)),
       0,
       'Opening browser find from the guest webview must not open conversation find'
     )
-    await control.command('fill', browserFindInput, { value: 'Hover target' })
-    await control.command('waitFor', browserFindCount, { text: '1', timeoutMs })
+    await control.command('fill', browserFindInput, { value: 'agent' })
+    await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    const initialFindCount = (await control.command('getText', browserFindCount)).trim()
+    assert.match(initialFindCount, /^1 \/ \d+ (?:results|个结果)$/)
+    const totalFindMatches = Number(initialFindCount.match(/^1 \/ (\d+)/)?.[1] ?? 0)
+    assert.ok(
+      totalFindMatches >= 2,
+      'Expected multiple browser matches for navigation, got ' + initialFindCount
+    )
+
+    await control.command('pressWindowKey', 'body', { key: nextMatchKey, value: label })
+    await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
+    await control.command('pressWindowKey', 'body', { key: previousMatchKey, value: label })
+    await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    if (!isMac) {
+      await control.command('pressWindowKey', 'body', { key: 'F3', value: label })
+      await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
+      await control.command('pressWindowKey', 'body', { key: 'Shift+F3', value: label })
+      await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    }
 
     await control.command('click', ACTIVE_COMPOSER_SELECTOR)
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
@@ -686,19 +708,29 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     )
 
     await control.command('nativePress', browserFindInput, { key: sidePanelKey })
-    await control.command('waitFor', `${shell}[aria-hidden="true"]`, { timeoutMs })
+    await control.command('waitFor', shell + '[aria-hidden="true"]', { timeoutMs })
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
     await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
-    await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
+    await control.command('waitFor', shell + '[aria-hidden="false"]', { timeoutMs })
     await control.command('waitFor', host, { visible: true, timeoutMs })
-    await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+    await control.command('waitFor', shell + '[data-panel-settled="true"]', { timeoutMs })
     assert.equal(
       Number(await control.command('getElementCount', browserFindBar)),
       0,
       'Reopening a hidden browser tab must not restore a stale find bar alongside conversation find'
     )
     assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 1)
+
+    await control.command('nativePress', conversationFindInput, { key: 'Escape' })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'A reopened retained browser must not claim Cmd/Ctrl+F from the conversation'
+    )
     await control.command('nativePress', conversationFindInput, { key: 'Escape' })
     await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
   } finally {

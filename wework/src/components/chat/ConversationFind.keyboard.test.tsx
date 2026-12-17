@@ -11,6 +11,7 @@ import {
   type BrowserSessionOptions,
 } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 import { createWorkspaceBrowserSession } from '@/components/layout/workspace-panels/workspaceBrowserSession'
+import { TOGGLE_SIDE_PANEL_COMMAND, setActiveKeybindings } from '@/lib/keybindings'
 import { useConversationFind } from './useConversationFind'
 
 vi.mock('@/lib/platform', () => ({ getPlatform: () => 'mac' }))
@@ -678,5 +679,93 @@ test('inactive split-pane browser does not hijack Cmd+F or Escape from the activ
     expect(browserState.findOpen).toBe(true)
   } finally {
     window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  }
+})
+
+test('Cmd+F routes to the focused conversation surface and dismisses the other', () => {
+  const main = inputIn()
+  main.parent.setAttribute('data-conversation-find-surface', '')
+  const side = inputIn()
+  side.parent.setAttribute('data-conversation-find-surface', '')
+  const mainSurface = { current: main.parent as HTMLElement | null }
+  const sideSurface = { current: side.parent as HTMLElement | null }
+  const mainHook = renderHook(() =>
+    useConversationFind(
+      {
+        conversationKey: 'main-surface',
+        messages: [],
+        loading: false,
+        findSurfaceRef: mainSurface,
+      },
+      true
+    )
+  )
+  const sideHook = renderHook(() =>
+    useConversationFind(
+      {
+        conversationKey: 'side-surface',
+        messages: [],
+        loading: false,
+        findSurfaceRef: sideSurface,
+      },
+      true
+    )
+  )
+
+  side.input.focus()
+  fireEvent.keyDown(side.input, { key: 'f', metaKey: true })
+  expect(sideHook.result.current.open).toBe(true)
+  expect(mainHook.result.current.open).toBe(false)
+
+  main.input.focus()
+  fireEvent.keyDown(main.input, { key: 'f', metaKey: true })
+  expect(mainHook.result.current.open).toBe(true)
+  expect(sideHook.result.current.open).toBe(false)
+})
+
+test('configured toggleSidePanel shortcut takes precedence over browser find', () => {
+  setActiveKeybindings([{ command: TOGGLE_SIDE_PANEL_COMMAND, key: 'Command+F' }])
+  const panel = document.createElement('div')
+  panel.dataset.keyboardFixture = ''
+  const input = document.createElement('input')
+  panel.append(input)
+  document.body.append(panel)
+  const openFindBar = vi.fn()
+  const model = {
+    observed: true,
+    options: {
+      active: true,
+      expanded: false,
+      label: 'browser-shortcut',
+      browserTabId: 'browser-shortcut',
+      openRequest: null,
+      codeCommentCount: 0,
+      codeCommentContexts: [],
+      geometry: null,
+      t: (key: string) => key,
+    },
+    state: { findOpen: false, annotationMode: false },
+    runtime: { findFocusOwned: true },
+    dom: { panel, host: null, addressInput: null },
+    canUsePageFind: true,
+    embeddedBrowserAvailable: true,
+    internalExtensionPage: false,
+    actions: { openFindBar, stepFind: vi.fn(), closeFindBar: vi.fn() },
+  } as unknown as BrowserSessionModel
+  const browserActions = createBrowserActions(model)
+  window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  try {
+    const event = new KeyboardEvent('keydown', {
+      key: 'f',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(input, event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(openFindBar).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+    setActiveKeybindings([])
   }
 })

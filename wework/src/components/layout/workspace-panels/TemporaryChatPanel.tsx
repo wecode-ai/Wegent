@@ -138,18 +138,6 @@ import type {
 } from '@/types/api'
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
 
-function EmptyConversationFind({
-  active,
-  conversationKey,
-}: {
-  active: boolean
-  conversationKey?: string
-}) {
-  const source = useMemo(() => ({ messages: [], conversationKey }), [conversationKey])
-  const find = useConversationFind(source, active)
-  return <ConversationFindBar find={find} />
-}
-
 interface ConversationSessionConfirmation {
   sessionKey: string | null
   modelKey: string
@@ -1216,6 +1204,25 @@ export function TemporaryChatPanel({
     searchRuntimeTranscript: searchRuntimeTranscriptForPane,
     loadRuntimeTranscript: loadRuntimeTranscriptForPane,
   })
+  const conversationSurfaceRef = useRef<HTMLDivElement>(null)
+  const conversationFind = useConversationFind(
+    {
+      conversationKey: address?.taskId ?? instanceId,
+      messages: presentation.messages,
+      loading: historyLoading || historyLoadingMoreBefore,
+      loadingMoreBefore: historyLoadingMoreBefore,
+      loadedTranscriptRanges,
+      hasMoreBefore: !historySource && Boolean(historyBeforeCursor),
+      onLoadMoreBefore: historySource ? undefined : loadMoreHistory,
+      searchMessages: conversationSearch.searchPage?.messages,
+      transcriptError: messages.length ? historyError : null,
+      onSearchTranscript: conversationSearch.onSearchTranscript,
+      onEnsureSearchMatch: conversationSearch.onEnsureSearchMatch,
+      onReleaseSearchPage: conversationSearch.onReleaseSearchPage,
+      findSurfaceRef: conversationSurfaceRef,
+    },
+    findActive && !showStarter
+  )
   const showComposer =
     active &&
     scopedHistory.available &&
@@ -1448,7 +1455,7 @@ export function TemporaryChatPanel({
       <ScrollableMessageArea
         trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
-        searchActive={findActive && !showStarter}
+        findController={conversationFind}
         onSearchTranscript={conversationSearch.onSearchTranscript}
         onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
         searchPage={conversationSearch.searchPage}
@@ -1560,13 +1567,10 @@ export function TemporaryChatPanel({
   )
   return (
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
-      {layout}
-      {messageCount === 0 ? (
-        <EmptyConversationFind
-          active={findActive && !showStarter}
-          conversationKey={address?.taskId ?? instanceId}
-        />
-      ) : null}
+      <div ref={conversationSurfaceRef} data-conversation-find-surface className="contents">
+        {layout}
+        {messageCount === 0 ? <ConversationFindBar find={conversationFind} /> : null}
+      </div>
     </ImageEditProvider>
   )
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
 import {
   createTranscriptSearchResource,
   createMatchHydrationResource,
@@ -129,11 +129,13 @@ export function useConversationFind(
       match: RuntimeTranscriptSearchMatch,
       signal: AbortSignal
     ) => Promise<void>
+    findSurfaceRef?: RefObject<HTMLElement | null>
   },
   active: boolean
 ) {
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
+  const ownerId = useId()
   const liveSnapshot = useConversationSnapshot(open && active ? props.transcript : undefined)
   const messages = liveSnapshot?.messages ?? props.messages
   const input = useMemo(
@@ -436,6 +438,15 @@ export function useConversationFind(
     },
     { enabled: open }
   )
+  useDOMEvent(
+    'window',
+    CONVERSATION_FIND_OPENED_EVENT,
+    event => {
+      const detail = (event as CustomEvent<{ owner?: string }>).detail
+      if (open && detail?.owner && detail.owner !== ownerId) dismiss(false)
+    },
+    { enabled: open }
+  )
   const step = useCallback(
     (direction: 1 | -1) => {
       if (matches.length)
@@ -458,6 +469,21 @@ export function useConversationFind(
     'keydown',
     event => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return
+      const platform = getPlatform()
+      const primary =
+        platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      const openShortcut =
+        primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f'
+      const stepShortcut =
+        open &&
+        ((primary && !event.altKey && event.key.toLowerCase() === 'g') ||
+          (platform !== 'mac' &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            event.key === 'F3'))
+      const closeShortcut = open && event.key === 'Escape'
+      if (!openShortcut && !stepShortcut && !closeShortcut) return
       const target = event.target instanceof HTMLElement ? event.target : null
       if (
         target?.closest(
@@ -465,10 +491,20 @@ export function useConversationFind(
         )
       )
         return
-      const platform = getPlatform()
-      const primary =
-        platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      const findBarTarget = target?.closest('[data-testid="conversation-find-bar"]')
+      if (findBarTarget && !open) return
+      const surface = props.findSurfaceRef?.current
+      if (surface && !findBarTarget) {
+        const targetSurface = target?.closest<HTMLElement>('[data-conversation-find-surface]')
+        const activeElement = document.activeElement
+        const activeSurface =
+          activeElement instanceof HTMLElement
+            ? activeElement.closest<HTMLElement>('[data-conversation-find-surface]')
+            : null
+        const eventSurface = targetSurface ?? activeSurface
+        if (eventSurface && eventSurface !== surface) return
+      }
+      if (openShortcut) {
         event.preventDefault()
         event.stopPropagation()
         if (!open)
@@ -480,20 +516,14 @@ export function useConversationFind(
         if (selection && !/[\r\n]/.test(selection)) changeQuery(selection)
         setOpen(true)
         setFocusRequest(current => current + 1)
-        window.dispatchEvent(new CustomEvent(CONVERSATION_FIND_OPENED_EVENT))
-      } else if (
-        open &&
-        ((primary && !event.altKey && event.key.toLowerCase() === 'g') ||
-          (platform !== 'mac' &&
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.altKey &&
-            event.key === 'F3'))
-      ) {
+        window.dispatchEvent(
+          new CustomEvent(CONVERSATION_FIND_OPENED_EVENT, { detail: { owner: ownerId } })
+        )
+      } else if (stepShortcut) {
         event.preventDefault()
         event.stopPropagation()
         submit(event.shiftKey ? -1 : 1)
-      } else if (open && event.key === 'Escape') {
+      } else if (closeShortcut) {
         event.preventDefault()
         event.stopPropagation()
         close()
@@ -561,6 +591,8 @@ export function useConversationFind(
     },
   }
 }
+
+export type ConversationFindController = ReturnType<typeof useConversationFind>
 
 // Diagnostic timing never participates in the memoized search result.
 function measureSearch<T>(

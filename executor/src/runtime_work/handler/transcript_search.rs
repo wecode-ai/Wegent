@@ -930,4 +930,94 @@ mod tests {
         assert_eq!(outcome["matches"][0]["regionId"], "ack");
         assert_eq!(outcome["matches"][0]["occurrence"], 0);
     }
+
+    #[test]
+    fn outcome_only_search_keeps_acknowledgement_after_directive_only_assistant_text() {
+        let messages = vec![json!({
+            "id": "assistant-directive",
+            "turnId": "turn-directive",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {"id": "directive", "type": "assistant_text", "content": "::archive-thread{}\n"},
+                {
+                    "id": "ack",
+                    "type": "block",
+                    "block": {"id": "ack", "type": "text", "content": "Ack needle"}
+                }
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 1, "{outcome}");
+        assert_eq!(outcome["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            outcome["matches"][0]["range"],
+            json!({"start": 4, "end": 10})
+        );
+    }
+
+    #[test]
+    fn outcome_only_search_preserves_text_block_directives_but_strips_assistant_text_directives() {
+        let block_messages = vec![json!({
+            "id": "assistant-block",
+            "turnId": "turn-block",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {
+                    "id": "ack",
+                    "type": "block",
+                    "block": {
+                        "id": "ack",
+                        "type": "text",
+                        "content": "::archive-thread{}\nAck needle"
+                    }
+                }
+            ]
+        })];
+
+        let archive = search_cached_transcript_with_mode(&block_messages, "archive", 250, true);
+        assert_eq!(archive["totalMatches"], 1, "{archive}");
+        assert_eq!(archive["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            archive["matches"][0]["range"],
+            json!({"start": 2, "end": 9})
+        );
+
+        let needle = search_cached_transcript_with_mode(&block_messages, "needle", 250, true);
+        assert_eq!(needle["totalMatches"], 1, "{needle}");
+        assert_eq!(needle["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            needle["matches"][0]["range"],
+            json!({"start": 23, "end": 29})
+        );
+
+        let assistant_messages = vec![json!({
+            "id": "assistant-text",
+            "turnId": "turn-text",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {
+                    "id": "reply",
+                    "type": "assistant_text",
+                    "content": "::archive-thread{}\nAck needle"
+                }
+            ]
+        })];
+
+        assert_eq!(
+            search_cached_transcript_with_mode(&assistant_messages, "archive", 250, true)
+                ["totalMatches"],
+            0
+        );
+        let reply = search_cached_transcript_with_mode(&assistant_messages, "needle", 250, true);
+        assert_eq!(reply["totalMatches"], 1, "{reply}");
+        assert_eq!(reply["matches"][0]["regionId"], "reply");
+        assert_eq!(reply["matches"][0]["range"], json!({"start": 4, "end": 10}));
+    }
 }

@@ -48,6 +48,7 @@ import {
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
 } from '@wegent/chat-core/runtime-conversation-turns'
+import { getPlatform } from '@/lib/platform'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { registerProjectSpaceChatDraftTests } from './projectSpaceChatDraftTests'
@@ -59,6 +60,8 @@ import {
 } from '@/features/workbench/workspaceLaunchRequest'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
 import { useExperienceDraftInput } from '../../../../dsh/ui-collaboration-exp/src/useExperienceDraftInput'
+import { ConversationFindBar } from '@/components/chat/ConversationFindBar'
+import type { ConversationFindController } from '@/components/chat/useConversationFind'
 
 const attachment: Attachment = {
   id: -1,
@@ -221,6 +224,7 @@ vi.mock('@/features/notifications/useRuntimeInteractionInputHost', () => ({
 vi.mock('@/components/chat/ScrollableMessageArea', () => ({
   ScrollableMessageArea: ({
     messages,
+    findController,
     onRetryFailedMessage,
     onSwitchModelForFailedMessage,
     onOpenWorkspaceFile,
@@ -267,6 +271,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
     hideRequestUserInputBlocks?: boolean
     isWaitingForAssistant?: boolean
     contentFooter?: React.ReactNode
+    findController?: ConversationFindController
   }) => (
     <div
       data-testid="mock-message-list"
@@ -277,6 +282,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
       {messages.map(message => (
         <span key={message.id}>{message.content}</span>
       ))}
+      {findController ? <ConversationFindBar find={findController} /> : null}
       {contentFooter}
       {mocks.renderToolBlocks &&
         messages.map(message => (
@@ -1881,6 +1887,75 @@ describe('TemporaryChatPanel', () => {
     await act(async () => finishInitial({ messages: [], turns: [] }))
     expect(await screen.findByText('Meeting minutes arrived')).toBeInTheDocument()
     expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves an open find query when initial history finishes loading', async () => {
+    let finishInitial!: (value: {
+      messages: WorkbenchMessage[]
+      turns: RuntimeConversationTurn[]
+      beforeCursor: string | null
+    }) => void
+    mocks.loadRuntimeTranscriptForPane.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishInitial = resolve
+        })
+    )
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="find-empty-loading"
+        sendEphemeral={false}
+        active
+        searchActive
+      />
+    )
+    await waitFor(() => expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledTimes(1))
+
+    const primary = getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }
+    fireEvent.keyDown(window, { key: 'f', ...primary })
+    const findInput = await screen.findByTestId('conversation-find-input')
+    fireEvent.change(findInput, { target: { value: 'needle' } })
+    expect(findInput).toHaveValue('needle')
+
+    mocks.conversationMessages = [
+      {
+        id: 'loaded-assistant',
+        role: 'assistant',
+        content: 'Loaded needle',
+        status: 'done',
+        createdAt: '',
+      },
+    ]
+    mocks.conversationTurns = [
+      {
+        id: 'loaded-turn',
+        status: 'done',
+        items: [
+          {
+            id: 'loaded-assistant',
+            type: 'assistant_text',
+            content: 'Loaded needle',
+            createdAt: '',
+          },
+        ],
+      },
+    ]
+    await act(async () => {
+      finishInitial({
+        messages: mocks.conversationMessages,
+        turns: mocks.conversationTurns,
+        beforeCursor: null,
+      })
+    })
+
+    expect(await screen.findByText('Loaded needle')).toBeInTheDocument()
+    expect(await screen.findByTestId('conversation-find-input')).toHaveValue('needle')
+    await waitFor(() => {
+      expect(screen.getByTestId('conversation-find-count')).toHaveTextContent('1 / 1')
+    })
   })
 
   it('loads earlier pages, keeps messages on failure and retries the same cursor', async () => {

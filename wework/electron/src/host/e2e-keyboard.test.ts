@@ -149,6 +149,21 @@ describe('isolated native keyboard verification', () => {
     expect(listeners.get('destroyed')?.size ?? 0).toBe(0)
   })
 
+  test('sends native find navigation shortcuts including F3', async () => {
+    const { view, contents, focusWindow } = fixture()
+    await sendE2EKey(contents, 'Meta+Shift+G', focusWindow, environment)
+    await sendE2EKey(contents, 'F3', focusWindow, environment)
+    await sendE2EKey(contents, 'Shift+F3', focusWindow, environment)
+    expect(view.sendInputEvent.mock.calls).toEqual([
+      [{ type: 'keyDown', keyCode: 'G', modifiers: ['meta', 'shift'] }],
+      [{ type: 'keyUp', keyCode: 'G', modifiers: ['meta', 'shift'] }],
+      [{ type: 'keyDown', keyCode: 'F3', modifiers: [] }],
+      [{ type: 'keyUp', keyCode: 'F3', modifiers: [] }],
+      [{ type: 'keyDown', keyCode: 'F3', modifiers: ['shift'] }],
+      [{ type: 'keyUp', keyCode: 'F3', modifiers: ['shift'] }],
+    ])
+  })
+
   test('sends real shifted Tab events to the selected view', async () => {
     const { view, contents, focusWindow } = fixture()
     expect(await sendE2EKey(contents, 'Shift+Tab', focusWindow, environment)).toEqual({

@@ -36,8 +36,11 @@ export function DesktopEmptyTaskLauncher({
   showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
   const { t } = useTranslation('common')
-  const find = useConversationFind(EMPTY_CONVERSATION, searchActive)
   const launcherRef = useRef<HTMLElement>(null)
+  const find = useConversationFind(
+    { ...EMPTY_CONVERSATION, findSurfaceRef: launcherRef },
+    searchActive
+  )
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
   const focusComposer = useCallback(() => {
@@ -93,6 +96,7 @@ export function DesktopEmptyTaskLauncher({
   return (
     <section
       ref={attachLauncher}
+      data-conversation-find-surface
       data-testid="desktop-empty-composer-frame"
       className={
         compact

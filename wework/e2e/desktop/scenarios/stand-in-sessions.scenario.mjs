@@ -1308,7 +1308,12 @@ export function createDesktopScenario({
       await control.command('nativePress', editor, { key: findShortcut })
       await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('fill', findInput, { value: SEGMENT_SEARCH_TERM })
-      await control.command('waitFor', settledFindCount, { text: '1', timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', settledFindCount, { text: '1 / 1', timeoutMs: uiTimeoutMs })
+      assert.match(
+        (await control.command('getText', settledFindCount)).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'Assistant historical search must find exactly one match'
+      )
       assert.equal(
         Number(await control.command('getElementCount', '[data-testid="conversation-find-retry"]')),
         0,

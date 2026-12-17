@@ -51,6 +51,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 创建项目并选择协作者 | 协作 → 个人分组或业务分组 → … → 新建项目 → 项目协作者 → 添加协作者 | 可选人员或智能体。见[项目与工作区](./projects.md#workspace-resource-controls) |
 | 新建任务 / 新对话               | 左侧栏 → 新建任务                                                                          | [快速开始](./getting-started.md)                                                                                                                                                                                                                                |
 | 搜索历史任务                    | 左侧栏上方 → 放大镜                                                                        | 左侧栏展开后查找搜索图标                                                                                                                                                                                                                                        |
+| 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标；浏览器内按 `⌘G` / `Shift+⌘G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
 | 编辑最近发送的消息 | 会话 → 悬停最后一条可编辑的普通用户消息 → 铅笔 → 修改后点向上箭头发送 | 按 Esc 取消，见[消息操作](./workbench.md#message-actions)。 |
 | 修正已发送的引导 | 会话 → 回复结束后悬停最后一条引导 → 修改后继续 → 向上箭头发送修正 | [消息操作](./workbench.md#message-actions) |
 | 按编号打开 Issue | 协作 → 我的工作 → 查找事项，或协作标题旁的放大镜 | 输入编号后回车。也可按 ⌘K / Ctrl+K。见[按编号打开 Issue](./projects.md#open-issue-by-reference) |

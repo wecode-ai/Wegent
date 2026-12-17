@@ -555,7 +555,16 @@ export class EmbeddedBrowserManager {
     }
     contents.on('before-input-event', (event, input) => {
       // Keep ordinary typing and Option-only text input in the guest.
-      if (input.type === 'keyDown' && !input.isComposing && (input.meta || input.control)) {
+      const isMac = process.platform === 'darwin'
+      const isF3 =
+        !isMac &&
+        input.type === 'keyDown' &&
+        !input.isComposing &&
+        (input.key === 'F3' || input.code === 'F3') &&
+        !input.meta &&
+        !input.control &&
+        !input.alt
+      if (input.type === 'keyDown' && !input.isComposing && (input.meta || input.control || isF3)) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
           code: input.code,
@@ -564,35 +573,15 @@ export class EmbeddedBrowserManager {
           altKey: input.alt,
           shiftKey: input.shift,
         })
-        const findOpen =
-          entry.pageFindEnabled &&
-          entry.visible &&
-          contents.isFocused() &&
-          key === (process.platform === 'darwin' ? 'Command+F' : 'Control+F')
-        if (findOpen) {
-          event.preventDefault()
-          if (!input.isAutoRepeat) {
-            this.emit('find-request', {
-              label: entry.label,
-              nativeLabel: entry.nativeLabel,
-              action: 'open',
-            })
-            contents.hostWebContents?.focus()
-          }
-          return
-        }
         if (entry.rightWorkspacePanel) {
           const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
           const configuredShortcut = windowLabel
             ? this.rightPanelShortcuts.get(windowLabel)
             : undefined
           // Keyboard events inside a webview do not bubble to the workspace's key handler.
-          const toggle =
-            key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
-            key === configuredShortcut
+          const toggle = key === rightWorkspaceBrowserToggleKey(isMac) || key === configuredShortcut
           const close =
-            (process.platform === 'darwin' && key === 'Command+W') ||
-            (process.platform === 'win32' && key === 'Control+W')
+            (isMac && key === 'Command+W') || (process.platform === 'win32' && key === 'Control+W')
           if ((toggle || close) && contents.isFocused()) {
             event.preventDefault()
             if (!input.isAutoRepeat) {
@@ -601,6 +590,37 @@ export class EmbeddedBrowserManager {
                 nativeLabel: entry.nativeLabel,
               })
               contents.hostWebContents?.focus()
+            }
+            return
+          }
+        }
+        if (entry.pageFindEnabled && entry.visible && contents.isFocused()) {
+          const primary = isMac ? input.meta && !input.control : input.control && !input.meta
+          let findAction: 'open' | 'next' | 'previous' | null = null
+          if (primary && !input.alt) {
+            if (!input.shift && key === (isMac ? 'Command+F' : 'Control+F')) findAction = 'open'
+            else if (!input.shift && key === (isMac ? 'Command+G' : 'Control+G'))
+              findAction = 'next'
+            else if (input.shift && key === (isMac ? 'Shift+Command+G' : 'Control+Shift+G'))
+              findAction = 'previous'
+          } else if (
+            !isMac &&
+            !input.meta &&
+            !input.control &&
+            !input.alt &&
+            (key === 'F3' || key === 'Shift+F3')
+          ) {
+            findAction = key === 'Shift+F3' ? 'previous' : 'next'
+          }
+          if (findAction) {
+            event.preventDefault()
+            if (!input.isAutoRepeat) {
+              this.emit('find-request', {
+                label: entry.label,
+                nativeLabel: entry.nativeLabel,
+                action: findAction,
+              })
+              if (findAction === 'open') contents.hostWebContents?.focus()
             }
             return
           }

@@ -3,7 +3,7 @@ import {
   ScrollableMessageArea as SharedScrollableMessageArea,
   type ScrollableMessageAreaProps,
 } from '@wegent/collaboration/conversation'
-import { useDeferredValue, useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState, type RefObject } from 'react'
 import type {
   RuntimeTranscriptSearchMatch,
   RuntimeTranscriptSearchResponse,
@@ -17,7 +17,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
 import { ConversationFindBar } from './ConversationFindBar'
-import { useConversationFind } from './useConversationFind'
+import { useConversationFind, type ConversationFindController } from './useConversationFind'
 import {
   useDesktopConversationPresentation,
   type DesktopConversationPresentationProp,
@@ -51,6 +51,13 @@ type SearchableMessageAreaProps = Omit<
   onReleaseSearchPage?: () => void
   onRetryTranscript?: () => void
   searchActive?: boolean
+  findController?: ConversationFindController
+  findSurfaceRef?: RefObject<HTMLElement | null>
+}
+
+type SearchableMessageAreaBaseProps = Omit<SearchableMessageAreaProps, 'findController'>
+type ScrollableMessageAreaContentProps = SearchableMessageAreaBaseProps & {
+  find: ConversationFindController
 }
 
 // Subscribe below the tool providers and search controls when only the transcript needs deltas.
@@ -62,25 +69,17 @@ function TranscriptMessages({
   return <SharedScrollableMessageArea {...props} {...snapshot} />
 }
 
-export function ScrollableMessageArea({
+function ScrollableMessageAreaWithFind({
   transcript,
-  mcpApp,
-  imageTarget,
-  trackAssistantMessageCopy,
-  virtualize,
   transcriptError,
   onSearchTranscript,
   onEnsureSearchMatch,
   searchPage,
-  onLoadSearchContext,
   onReleaseSearchPage,
-  onRetryTranscript,
   searchActive = false,
+  findSurfaceRef,
   ...props
-}: SearchableMessageAreaProps) {
-  const { t } = useTranslation('chat')
-  const { t: commonT } = useTranslation('common')
-  const [browsing, setBrowsing] = useState<{ query: string; selection: object } | null>(null)
+}: SearchableMessageAreaBaseProps) {
   const find = useConversationFind(
     {
       ...props,
@@ -90,9 +89,47 @@ export function ScrollableMessageArea({
       onSearchTranscript,
       onEnsureSearchMatch,
       onReleaseSearchPage,
+      findSurfaceRef,
     },
     searchActive
   )
+  return (
+    <ScrollableMessageAreaContent
+      {...props}
+      transcript={transcript}
+      transcriptError={transcriptError}
+      onSearchTranscript={onSearchTranscript}
+      onEnsureSearchMatch={onEnsureSearchMatch}
+      searchPage={searchPage}
+      onReleaseSearchPage={onReleaseSearchPage}
+      searchActive={searchActive}
+      findSurfaceRef={findSurfaceRef}
+      find={find}
+    />
+  )
+}
+
+function ScrollableMessageAreaContent({
+  transcript,
+  mcpApp,
+  imageTarget,
+  trackAssistantMessageCopy,
+  virtualize,
+  transcriptError,
+  searchPage,
+  onLoadSearchContext,
+  onRetryTranscript,
+  find,
+  ...props
+}: ScrollableMessageAreaContentProps) {
+  delete props.searchActive
+  delete props.findSurfaceRef
+  delete props.onSearchTranscript
+  delete props.onEnsureSearchMatch
+  delete props.onReleaseSearchPage
+  const { t } = useTranslation('chat')
+  const { t: commonT } = useTranslation('common')
+  const [browsing, setBrowsing] = useState<{ query: string; selection: object } | null>(null)
   const searchTarget = useDeferredValue(find.searchTarget)
   const visibleSearchPage = find.open && searchTarget?.source === 'page' ? searchPage : null
   const browsingContext =
@@ -210,4 +247,9 @@ export function ScrollableMessageArea({
       <ConversationFindBar find={find} />
     </DesktopToolServices>
   )
+}
+
+export function ScrollableMessageArea({ findController, ...props }: SearchableMessageAreaProps) {
+  if (findController) return <ScrollableMessageAreaContent {...props} find={findController} />
+  return <ScrollableMessageAreaWithFind {...props} />
 }

@@ -356,7 +356,7 @@ fn segment_search_regions(
 }
 
 enum OutcomeItem<'a> {
-    Text { id: &'a str, content: &'a str },
+    Text { id: &'a str, source: MappedSource },
     Block,
 }
 
@@ -390,9 +390,11 @@ fn projected_outcome_segment_search_regions(
                 continue;
             };
             let content = item["content"].as_str().unwrap_or_default();
-            if !content.trim().is_empty() {
+            let mut source = MappedSource::new(id, content);
+            remove_codex_ui_directives(&mut source);
+            if !source.text().trim().is_empty() {
                 has_reply = true;
-                outcome_items.push(OutcomeItem::Text { id, content });
+                outcome_items.push(OutcomeItem::Text { id, source });
             }
             continue;
         }
@@ -413,24 +415,35 @@ fn projected_outcome_segment_search_regions(
         let content = block["content"].as_str().unwrap_or_default();
         if !content.trim().is_empty() {
             has_reply = true;
-            outcome_items.push(OutcomeItem::Text { id, content });
+            outcome_items.push(OutcomeItem::Text {
+                id,
+                source: MappedSource::new(id, content),
+            });
         }
     }
+    let outcome_len = outcome_items.len();
     let mut regions = Vec::new();
-    for (index, item) in outcome_items.iter().enumerate() {
-        let OutcomeItem::Text { id, content } = item else {
+    for (index, item) in outcome_items.into_iter().enumerate() {
+        let OutcomeItem::Text { id, mut source } = item else {
             continue;
         };
-        let (item_status, item_error) = if index + 1 < outcome_items.len() {
+        let (item_status, item_error) = if index + 1 < outcome_len {
             ("done", None)
         } else {
             (status, error)
         };
-        let stripped = strip_codex_ui_directives(content);
-        let visible = visible_assistant_content(&stripped, item_status, item_error);
-        if !visible.trim().is_empty() {
-            regions.push(assistant_mapped_source(id, content, true).markdown_region(id));
+        // Both outcome kinds render as assistant prose: drop plugin workspace
+        // markers and annotations, but only assistant_text items remove Codex
+        // UI directives before outcome selection (matching the client).
+        if is_hidden_assistant_content(source.text(), item_status, item_error) {
+            continue;
         }
+        remove_plugin_workspace_results(&mut source);
+        if source.text().trim().is_empty() {
+            continue;
+        }
+        remove_assistant_annotations(&mut source);
+        regions.push(source.markdown_region(id));
     }
     regions
 }
@@ -602,19 +615,14 @@ fn strip_plugin_workspace_results(content: &str) -> String {
     source.text().to_owned()
 }
 
-// Match assistantMessagePresentation.ts after runtime transcript normalization.
-pub(super) fn visible_assistant_content(
-    content: &str,
-    status: &str,
-    error: Option<&str>,
-) -> String {
+fn is_hidden_assistant_content(content: &str, status: &str, error: Option<&str>) -> bool {
     if status.eq_ignore_ascii_case("cancelled")
         && matches!(
             content.trim().to_ascii_lowercase().as_str(),
             "interrupted" | "cancelled" | "canceled" | "aborted"
         )
     {
-        return String::new();
+        return true;
     }
     if status.eq_ignore_ascii_case("failed") {
         if let Some(error) = error.filter(|error| !error.is_empty()) {
@@ -628,9 +636,21 @@ pub(super) fn visible_assistant_content(
             });
             let trimmed = content.trim();
             if !trimmed.is_empty() && (trimmed == error.trim() || pattern.is_match(trimmed)) {
-                return String::new();
+                return true;
             }
         }
+    }
+    false
+}
+
+// Match assistantMessagePresentation.ts after runtime transcript normalization.
+pub(super) fn visible_assistant_content(
+    content: &str,
+    status: &str,
+    error: Option<&str>,
+) -> String {
+    if is_hidden_assistant_content(content, status, error) {
+        return String::new();
     }
     strip_plugin_workspace_results(content)
 }
