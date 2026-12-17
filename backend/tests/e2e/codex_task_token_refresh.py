@@ -403,13 +403,15 @@ raise SystemExit(code)
         token_a = self.task_token(1, ttl_seconds=7200)
         token_b = self.task_token(2, ttl_seconds=7200)
         with self.executor() as executor:
-            self.configure_turn(first, USER_ENDPOINT, "FIRST_DONE_" + self.marker)
+            self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, token_a)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
             self.assertEqual(self.observed_credentials(first), (token_a, 200))
 
-            self.configure_turn(second, USER_ENDPOINT, "SECOND_DONE_" + self.marker)
+            self.configure_turn(
+                second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
+            )
             self.send_turn(executor, task_id, address, second, token_b, 2)
             self.wait_done(executor, task_id)
             credential, status = self.observed_credentials(second)
@@ -418,8 +420,8 @@ raise SystemExit(code)
         self.assertEqual(credential, token_a)
         self.assertEqual(status, 200)
         self.assertNotEqual(token_a, token_b)
-        self.assertEqual(self.backend_status(token_a, USER_ENDPOINT), 200)
-        self.assertEqual(self.backend_status(token_b, USER_ENDPOINT), 200)
+        self.assertEqual(self.backend_status(token_a, TASK_TOKEN_ENDPOINT), 200)
+        self.assertEqual(self.backend_status(token_b, TASK_TOKEN_ENDPOINT), 200)
 
     def test_expired_token_is_rejected_and_followup_uses_new_token(self) -> None:
         first = "expiry-first-" + self.marker
@@ -427,18 +429,20 @@ raise SystemExit(code)
         expired = self.task_token(1, ttl_seconds=90)
         fresh = self.task_token(2, ttl_seconds=3600)
         with self.executor() as executor:
-            self.configure_turn(first, USER_ENDPOINT, "FIRST_DONE_" + self.marker)
+            self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, expired)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
             self.assertEqual(self.observed_credentials(first), (expired, 200))
             wait_for(
                 "old task token rejection",
-                lambda: self.backend_status(expired, USER_ENDPOINT) == 401,
+                lambda: self.backend_status(expired, TASK_TOKEN_ENDPOINT) == 401,
                 120,
             )
 
-            self.configure_turn(second, USER_ENDPOINT, "SECOND_DONE_" + self.marker)
+            self.configure_turn(
+                second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
+            )
             self.send_turn(executor, task_id, address, second, fresh, 2)
             self.wait_done(executor, task_id)
             self.assertEqual(self.observed_credentials(second), (fresh, 200))
@@ -481,7 +485,7 @@ raise SystemExit(code)
         current = self.task_token(2, ttl_seconds=7200)
         final = self.task_token(3, ttl_seconds=7200)
         with self.executor(cloud_failure_proxy=True) as executor:
-            self.configure_turn(first, USER_ENDPOINT, "FIRST_DONE_" + self.marker)
+            self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, previous)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
@@ -525,8 +529,10 @@ raise SystemExit(code)
             time.sleep(max(0, renewal_deadline - time.time() + 2))
             self.assertGreater(time.time(), renewal_deadline)
             self.assertLess(time.time(), previous_exp)
-            self.assertEqual(self.backend_status(previous, USER_ENDPOINT), 200)
-            self.configure_turn(second, USER_ENDPOINT, "SECOND_DONE_" + self.marker)
+            self.assertEqual(self.backend_status(previous, TASK_TOKEN_ENDPOINT), 200)
+            self.configure_turn(
+                second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
+            )
             self.send_turn(executor, task_id, address, second, final, 3)
             self.wait_done(executor, task_id)
             used, status = self.observed_credentials(second)
