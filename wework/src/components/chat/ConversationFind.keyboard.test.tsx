@@ -437,3 +437,97 @@ test('agent browser opens do not hijack Cmd+F and sibling browser find or menu E
     )
   }
 })
+
+test('inactive split-pane browser does not hijack Cmd+F or Escape from the active split pane', () => {
+  const root = document.createElement('div')
+  root.dataset.keyboardFixture = ''
+  const inactivePane = document.createElement('div')
+  inactivePane.setAttribute('data-active-workbench-pane', 'false')
+  const inactiveBrowserPanel = document.createElement('div')
+  inactivePane.append(inactiveBrowserPanel)
+  const activePane = document.createElement('div')
+  activePane.setAttribute('data-active-workbench-pane', 'true')
+  const activePaneComposer = document.createElement('textarea')
+  activePane.append(activePaneComposer)
+  root.append(inactivePane, activePane)
+  document.body.append(root)
+
+  const options: BrowserSessionOptions = {
+    active: true,
+    expanded: true,
+    hideToolbar: false,
+    label: 'browser-inactive-pane',
+    browserTabId: 'browser-inactive-pane',
+    openRequest: null,
+    codeCommentCount: 0,
+    codeCommentContexts: [],
+    geometry: null,
+    t: ((key: string) => key) as BrowserSessionOptions['t'],
+  }
+  const initial = createBrowserSessionInitial(options)
+  initial.runtime.findFocusOwned = true
+  let browserState = {
+    ...initial.state,
+    currentUrl: 'https://example.com',
+    pageUrl: 'https://example.com',
+  }
+  const model = {
+    get state() {
+      return browserState
+    },
+    options,
+    runtime: initial.runtime,
+    dom: { panel: inactiveBrowserPanel, host: null, addressInput: null },
+    observed: true,
+    electronRuntime: true,
+    embeddedBrowserAvailable: true,
+    get activePageUrl() {
+      return browserState.pageUrl ?? browserState.currentUrl
+    },
+    internalExtensionPage: false,
+    embeddedBrowserOccluded: false,
+    pendingCommentContextCount: 0,
+    hasQueuedTweaks: false,
+    originalViewEnabled: false,
+    get canUsePageFind() {
+      return Boolean(browserState.pageUrl ?? browserState.currentUrl)
+    },
+    set(key: keyof typeof browserState, update: unknown) {
+      const value =
+        typeof update === 'function'
+          ? (update as (current: unknown) => unknown)(browserState[key])
+          : update
+      browserState = { ...browserState, [key]: value }
+    },
+    dispatchOcclusion: vi.fn(),
+  } as unknown as BrowserSessionModel
+  const browserActions = createBrowserActions(model)
+  ;(model as unknown as { actions: typeof browserActions }).actions = browserActions
+
+  window.addEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  try {
+    activePaneComposer.focus()
+    const findEvent = new KeyboardEvent('keydown', {
+      key: 'f',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(activePaneComposer, findEvent)
+    expect(findEvent.defaultPrevented).toBe(false)
+    expect(browserState.findOpen).toBe(false)
+
+    // Even if the inactive pane still had a find bar open, Escape in the active pane must not be hijacked.
+    browserState = { ...browserState, findOpen: true }
+    const escapeEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(activePaneComposer, escapeEvent)
+    expect(escapeEvent.defaultPrevented).toBe(false)
+    expect(browserState.findOpen).toBe(true)
+  } finally {
+    window.removeEventListener('keydown', browserActions.handleWindowKeyDown, { capture: true })
+  }
+})

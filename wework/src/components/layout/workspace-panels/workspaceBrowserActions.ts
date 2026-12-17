@@ -308,6 +308,8 @@ export function createBrowserActions(model: BrowserSessionModel) {
       )
     )
       return
+    const ownPane = model.dom.panel?.closest('[data-active-workbench-pane]')
+    if (ownPane && ownPane.getAttribute('data-active-workbench-pane') !== 'true') return
     const workbench = target?.closest('[data-active-workbench-pane]')
     if (workbench && workbench.getAttribute('data-active-workbench-pane') !== 'true') return
     const platform = getPlatform()

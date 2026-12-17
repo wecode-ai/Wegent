@@ -138,10 +138,15 @@ import type {
 } from '@/types/api'
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
 
-const EMPTY_SEARCH_CONVERSATION = { messages: [] }
-
-function EmptyConversationFind({ active }: { active: boolean }) {
-  const find = useConversationFind(EMPTY_SEARCH_CONVERSATION, active)
+function EmptyConversationFind({
+  active,
+  conversationKey,
+}: {
+  active: boolean
+  conversationKey?: string
+}) {
+  const source = useMemo(() => ({ messages: [], conversationKey }), [conversationKey])
+  const find = useConversationFind(source, active)
   return <ConversationFindBar find={find} />
 }
 
@@ -1556,7 +1561,12 @@ export function TemporaryChatPanel({
   return (
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
       {layout}
-      {messageCount === 0 ? <EmptyConversationFind active={findActive} /> : null}
+      {messageCount === 0 ? (
+        <EmptyConversationFind
+          active={findActive && !showStarter}
+          conversationKey={address?.taskId ?? instanceId}
+        />
+      ) : null}
     </ImageEditProvider>
   )
 }

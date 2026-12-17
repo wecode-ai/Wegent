@@ -400,12 +400,13 @@ async fn cancelling_plugin_write_response_keeps_transaction_and_unlock_owned() {
 
 #[tokio::test]
 async fn drain_plugin_writes_waits_for_cancelled_write_to_release_lease() {
+    static TEST_TRACKER: PluginWriteTracker = PluginWriteTracker::new();
     let redis = std::sync::Arc::new(LeaseRedis::default());
     let operation_redis = redis.clone();
     let (entered, entered_rx) = tokio::sync::oneshot::channel();
     let (finish, finish_rx) = tokio::sync::oneshot::channel();
     let response = tokio::spawn(async move {
-        complete_plugin_write(async move {
+        complete_plugin_write_on(&TEST_TRACKER, async move {
             let lease = PluginWriteLease::acquire(Some(operation_redis.as_ref()), 24).await?;
             entered.send(()).unwrap();
             finish_rx.await.unwrap();
@@ -418,7 +419,7 @@ async fn drain_plugin_writes_waits_for_cancelled_write_to_release_lease() {
     response.abort();
     assert!(response.await.unwrap_err().is_cancelled());
 
-    let drain = tokio::spawn(drain_plugin_writes(Duration::from_secs(2)));
+    let drain = tokio::spawn(TEST_TRACKER.drain(Duration::from_secs(2)));
     tokio::task::yield_now().await;
     assert!(
         !drain.is_finished(),

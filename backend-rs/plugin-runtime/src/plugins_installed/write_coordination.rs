@@ -130,22 +130,56 @@ pub(crate) fn business_revision(document: &serde_json::Value) -> MysqlResult<i64
     }
 }
 
-static ACTIVE_PLUGIN_WRITES: AtomicUsize = AtomicUsize::new(0);
-static PLUGIN_WRITES_DRAINED: Notify = Notify::const_new();
+pub(super) struct PluginWriteTracker {
+    active: AtomicUsize,
+    drained: Notify,
+}
 
-pub(super) struct ActivePluginWriteGuard;
+impl PluginWriteTracker {
+    const fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            drained: Notify::const_new(),
+        }
+    }
+
+    pub(super) fn enter(&'static self) -> ActivePluginWriteGuard {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        ActivePluginWriteGuard { tracker: self }
+    }
+
+    pub(super) async fn drain(&self, grace: Duration) -> bool {
+        let deadline = Instant::now() + grace;
+        loop {
+            let notified = self.drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.active.load(Ordering::Acquire) == 0 {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.active.load(Ordering::Acquire) == 0;
+            }
+        }
+    }
+}
+
+static PLUGIN_WRITE_TRACKER: PluginWriteTracker = PluginWriteTracker::new();
+
+pub(super) struct ActivePluginWriteGuard {
+    tracker: &'static PluginWriteTracker,
+}
 
 impl ActivePluginWriteGuard {
     pub(super) fn enter() -> Self {
-        ACTIVE_PLUGIN_WRITES.fetch_add(1, Ordering::AcqRel);
-        Self
+        PLUGIN_WRITE_TRACKER.enter()
     }
 }
 
 impl Drop for ActivePluginWriteGuard {
     fn drop(&mut self) {
-        if ACTIVE_PLUGIN_WRITES.fetch_sub(1, Ordering::AcqRel) == 1 {
-            PLUGIN_WRITES_DRAINED.notify_waiters();
+        if self.tracker.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.tracker.drained.notify_waiters();
         }
     }
 }
@@ -153,18 +187,7 @@ impl Drop for ActivePluginWriteGuard {
 /// Waits for cancellation-protected plugin write tasks to finish releasing
 /// their Redis write leases before process exit.
 pub async fn drain_plugin_writes(grace: Duration) -> bool {
-    let deadline = Instant::now() + grace;
-    loop {
-        let notified = PLUGIN_WRITES_DRAINED.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if ACTIVE_PLUGIN_WRITES.load(Ordering::Acquire) == 0 {
-            return true;
-        }
-        if tokio::time::timeout_at(deadline, notified).await.is_err() {
-            return ACTIVE_PLUGIN_WRITES.load(Ordering::Acquire) == 0;
-        }
-    }
+    PLUGIN_WRITE_TRACKER.drain(grace).await
 }
 
 pub(crate) async fn complete_plugin_write<T, F>(operation: F) -> MysqlResult<T>
@@ -172,9 +195,20 @@ where
     T: Send + 'static,
     F: std::future::Future<Output = MysqlResult<T>> + Send + 'static,
 {
+    complete_plugin_write_on(&PLUGIN_WRITE_TRACKER, operation).await
+}
+
+async fn complete_plugin_write_on<T, F>(
+    tracker: &'static PluginWriteTracker,
+    operation: F,
+) -> MysqlResult<T>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = MysqlResult<T>> + Send + 'static,
+{
     // Client cancellation must not drop the transaction before its lease is released.
     // The operation retains its existing acquisition, transaction and release bounds.
-    let guard = ActivePluginWriteGuard::enter();
+    let guard = tracker.enter();
     tokio::spawn(
         async move {
             let _guard = guard;
