@@ -127,3 +127,58 @@ async fn background_cloud_config_failure_cannot_restart_a_preparing_turn() {
         CodexAuthMode::LocalSubscription
     );
 }
+
+#[tokio::test]
+async fn model_action_recovery_cannot_stop_another_threads_native_goal() {
+    let mut client = CodexAppServerClient::new("codex-cloud-config-native-goal-test");
+    client.state = super::state_registry::SharedCodexState::new(CodexAppServerSharedState {
+        auth_mode: CodexAuthMode::LocalSubscription,
+        ..CodexAppServerSharedState::default()
+    });
+    let mut child = super::tests::spawn_idle_app_server_child();
+    let notifications = CodexNotificationHub::new();
+    let process_id = child.id();
+    client.state.lock().await.process = Some(CodexAppServerProcess {
+        stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+        child,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: notifications.clone(),
+        reader_task: tokio::spawn(async {}),
+    });
+    client.mark_thread_active("requesting").await;
+    notifications.update_native_activity(|activity| {
+        activity.observe(&json!({"method":"thread/status/changed","params":{
+            "threadId":"other","status":{"type":"idle"}
+        }}));
+        activity.observe(&json!({"method":"thread/goal/updated","params":{
+            "threadId":"other","goal":{"status":"active"}
+        }}))
+    });
+    assert_eq!(
+        client
+            .state
+            .lock()
+            .await
+            .active_threads_snapshot()
+            .get("other"),
+        Some(&1)
+    );
+
+    let degraded = client
+        .degrade_auth_after_cloud_config_failure(
+            "thread/resume",
+            "failed to load configuration: timed out refreshing cloud config bundle",
+            Some("requesting"),
+            Some(&CodexLaunchConfig::default()),
+            true,
+        )
+        .await
+        .expect("recovery decision should not fail");
+
+    assert!(!degraded);
+    let state = client.state.lock().await;
+    assert_eq!(state.auth_mode, CodexAuthMode::LocalSubscription);
+    assert_eq!(state.process.as_ref().unwrap().child.id(), process_id);
+    drop(state);
+    client.restart().await;
+}

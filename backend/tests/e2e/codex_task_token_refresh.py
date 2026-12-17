@@ -395,7 +395,21 @@ raise SystemExit(code)
                     re.sub(
                         r"\b(?:wg-[a-zA-Z0-9_-]+|eyJ[a-zA-Z0-9_.-]+)\b",
                         "[credential]",
-                        log_path.read_text()[-12000:],
+                        "\n".join(
+                            line
+                            for line in log_path.read_text().splitlines()
+                            if any(
+                                marker in line
+                                for marker in (
+                                    "codex thread admission requires unloading",
+                                    "codex model action reloads thread configuration",
+                                    "codex shared thread request started",
+                                    "codex shared thread request finished",
+                                )
+                            )
+                        )
+                        + "\n--- executor log tail ---\n"
+                        + log_path.read_text()[-12000:],
                     )
                 )
                 raise

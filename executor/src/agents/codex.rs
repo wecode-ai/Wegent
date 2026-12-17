@@ -745,10 +745,17 @@ impl CodexAppServerClient {
                 Some(process) => process.pending.lock().await.len(),
                 None => 0,
             };
-            let can_degrade = match state.active_threads.len() {
-                0 => true,
-                1 => thread_id.is_some_and(|id| state.active_threads.get(id) == Some(&1)),
-                _ => false,
+            let active_threads = state.active_threads_snapshot();
+            let can_degrade = if active_threads.is_empty() {
+                true
+            } else {
+                // A model action may restart its own thread, but native Goal work
+                // is reported outside raw active_threads and must still block the
+                // shared process restart.
+                may_restart_active_thread
+                    && thread_id.is_some_and(|expected| {
+                        active_threads.keys().all(|active| active == expected)
+                    })
             };
             if !can_degrade {
                 return Ok(false);
