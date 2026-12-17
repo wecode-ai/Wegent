@@ -780,7 +780,7 @@ describe('AssistantHome', () => {
       <AssistantComposer
         active
         settings={scopedSettings}
-        stoppedRoleIds={['@primary']}
+        stoppedRoles={new Map([['@primary', 'Start assistant']])}
         onCreated={onCreated}
       />
     )

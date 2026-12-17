@@ -104,17 +104,17 @@ export function IssueBoardCard<T extends IssueBoardCardTask>({
   const openItem = canOpenItem ? onOpen : undefined
   const activateCard = previewAvailable ? () => setPreviewOpen(true) : openItem
   const isUnread = unread ?? Boolean(item.is_unread)
+  const markPreviewRead = previewAvailable && isUnread ? onMarkRead : undefined
   const subscribePreview = useCallback(
     (listener: () => void) =>
       preview.subscribe(listener, {
         itemId: item.id,
         available: previewAvailable,
         pinned: previewPinned,
-        unread: isUnread,
         onPinnedChange: onPreviewPinnedChange,
-        onMarkRead,
+        onMarkRead: markPreviewRead,
       }),
-    [preview, item.id, previewAvailable, previewPinned, isUnread, onPreviewPinnedChange, onMarkRead]
+    [preview, item.id, previewAvailable, previewPinned, onPreviewPinnedChange, markPreviewRead]
   )
   const observedPreviewOpen = useSyncExternalStore(
     subscribePreview,

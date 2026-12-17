@@ -55,6 +55,7 @@ export interface RunnerModel extends RunnerModelIdentity {
   default_reasoning_effort?: string | null
   supported_reasoning_efforts?: string[] | null
   supported_permission_modes?: string[]
+  supported_command_approvals?: string[]
 }
 
 export interface RunnerEnvironment {

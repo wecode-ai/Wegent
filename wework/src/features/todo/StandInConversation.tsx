@@ -82,6 +82,7 @@ export function StandInConversation({
   scope,
   definition,
   roleStopped,
+  stoppedActions,
   readOnly: deviceReadOnly = false,
 }: {
   api: StandInExecutorApi
@@ -108,6 +109,7 @@ export function StandInConversation({
   definition?: PersonalAssistantDefinition
   readOnly?: boolean
   roleStopped?: boolean
+  stoppedActions?: ReactNode
 }) {
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
@@ -395,11 +397,6 @@ export function StandInConversation({
                 services={services ?? workbench?.services}
               />
             )}
-            {roleStopped && (
-              <p role="status" className="px-4 py-3 text-sm text-text-secondary">
-                {t('standIn.errors.stand_in_role_stopped')}
-              </p>
-            )}
             {contentFooter}
           </>
         }
@@ -563,6 +560,14 @@ export function StandInConversation({
     <>
       {failureNotice}
       <div className="flex min-h-0 min-w-0 flex-1">{conversation}</div>
+      {roleStopped && !deviceReadOnly && (
+        <div
+          data-testid="stand-in-stopped-actions"
+          className="shrink-0 px-4 py-3 text-sm text-text-secondary"
+        >
+          {stoppedActions ?? <span role="status">{t('standIn.instance.stopped')}</span>}
+        </div>
+      )}
       {delegationPopover && (
         <StandInDelegationPopover
           {...delegationPopover}

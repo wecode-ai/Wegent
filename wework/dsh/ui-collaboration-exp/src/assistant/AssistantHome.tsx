@@ -31,7 +31,7 @@ import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export function AssistantHome({
   active,
-  stoppedRoleIds,
+  stoppedRoles,
   panel,
   onPanelChange,
   projects = [],
@@ -660,7 +660,7 @@ export function AssistantHome({
               <AssistantComposer
                 active={active}
                 settings={source.settings}
-                stoppedRoleIds={stoppedRoleIds}
+                stoppedRoles={stoppedRoles}
                 onCreated={openCreatedConversation}
               />
             )}
