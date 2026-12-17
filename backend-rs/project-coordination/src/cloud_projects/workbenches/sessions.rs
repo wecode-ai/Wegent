@@ -53,8 +53,7 @@ async fn launch_workbench(
         Some(_) if !panel_allowed(&launch.manifest.0, &launch.config.0) => return Err(denied()),
         Some(_) => {
             let id = field(&body, "issueId", 64)?;
-            operations::require_issue(state, &user, m.project, id, false).await?;
-            Some(id)
+            Some(operations::require_issue(state, &user, m.project, id, false).await?)
         }
         None => None,
     };
@@ -81,7 +80,7 @@ async fn launch_workbench(
          (resource_type,description,created_at,updated_at,id,storage_prefix,parent_id,user_id,version,metadata,due_at,path,name)
          VALUES ('wb_session','',NOW(),NOW(),?,CONCAT('wb:t:',?),?,?,?,JSON_OBJECT('grant',CAST(? AS SIGNED)),
                  FROM_UNIXTIME(?),CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(due_at),12,'0')),?)",
-        (id.as_str(),ticket.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id)
+        (id.as_str(),ticket.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id.as_deref())
     ).await.map_err(db)?;
     let mut response = json!({
         "sessionId":id,"expiresAt":expires.to_rfc3339(),

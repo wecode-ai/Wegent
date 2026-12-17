@@ -202,6 +202,8 @@ After a write timeout, add `checkOnly: true` to the original arguments with the 
 
 The Rust collaboration handlers use the existing Smart App identity. Web releases, assets, grants, installations, sessions and app data use `wb_*` resources in `loop_items` without a schema migration. Personal DSH downloads keep their own release pointers.
 
+The cutover leaves deployed tables intact and does not import existing workbench records. Check the current database revision before deployment. If it is `e740c65d931b`, pause the normal upgrade and follow an approved recovery procedure for that revision.
+
 | Server setting | Purpose |
 | --- | --- |
 | `WEGENT_WORKBENCH_ASSET_ORIGIN` | Use an isolated site with wildcard DNS and TLS, e.g. `https://{instance}.apps.example.net`. Each session gets a separate subdomain. Proxy only the workbench asset route, preserve Host, and exclude primary site cookies. Local testing uses `http://{instance}.localhost:port` |

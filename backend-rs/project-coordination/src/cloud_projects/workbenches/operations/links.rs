@@ -92,7 +92,7 @@ pub(super) async fn dispatch(
         return list_issues(state, user, project, installation, &resource, p).await;
     }
     let issue = issue_id(p)?;
-    require_issue(
+    let canonical_id = require_issue(
         state,
         user,
         project,
@@ -100,6 +100,7 @@ pub(super) async fn dispatch(
         method != "resources.listByIssue",
     )
     .await?;
+    let issue = canonical_id.as_str();
     if method == "resources.listByIssue" {
         if let Some(link_id) = p.get("linkId") {
             let link = link_id

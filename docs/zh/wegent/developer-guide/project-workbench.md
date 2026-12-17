@@ -219,6 +219,8 @@ const current = await app.actions.status({ id: receipt.id })
 
 服务端使用 Rust 项目协作模块和 MySQL。项目 Web 版本关联现有 Smart App ID。发布文件、授权、安装、会话与应用数据都使用 `loop_items` 中的 `wb_*` 资源，无需新增表或迁移。用户个人 DSH 版本的下载指针保持不变。
 
+本次切换不导入旧工作台记录，保留已部署的表。部署前请确认数据库记录的当前版本。如果版本为 `e740c65d931b`，请暂停常规升级，先按经确认的恢复方案处理该版本记录。
+
 | 服务端配置 | 用途 |
 | --- | --- |
 | `WEGENT_WORKBENCH_ASSET_ORIGIN` | 使用独立站点的通配符域名与 HTTPS 证书，如 `https://{instance}.apps.example.net`。每个会话生成独立子域。反向代理只开放工作台静态资源路径，保留 Host，不转发主站 Cookie。隔离测试使用 `http://{instance}.localhost:端口` |

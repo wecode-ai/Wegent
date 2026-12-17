@@ -58,7 +58,7 @@ pub(super) async fn require_issue(
     project_id: i64,
     issue_id: &str,
     write: bool,
-) -> Result<(), FastApiError> {
+) -> Result<String, FastApiError> {
     let item = LoopItemRepository::new(&state.mysql)
         .get_task_item_entity(issue_id)
         .await
@@ -71,7 +71,7 @@ pub(super) async fn require_issue(
     if write && !access.can_assign() {
         return Err(unavailable());
     }
-    Ok(())
+    Ok(item.id)
 }
 
 #[allow(clippy::too_many_arguments)]

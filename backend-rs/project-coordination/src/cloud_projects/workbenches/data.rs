@@ -26,7 +26,7 @@ pub(super) async fn dispatch(
         "user" => format!("user:{}", m.user),
         "issue" => {
             let issue = field(p, "issueId", 64)?;
-            operations::require_issue(state, user, m.project, issue, write).await?;
+            let issue = operations::require_issue(state, user, m.project, issue, write).await?;
             format!("issue:{issue}")
         }
         _ => return Err(denied()),
