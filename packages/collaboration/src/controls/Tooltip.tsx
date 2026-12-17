@@ -365,19 +365,30 @@ function ensureDelegatedTooltipListeners(): void {
   document.addEventListener('pointerover', event => {
     if (event.pointerType === 'touch') return
     const trigger = closestTooltipTrigger(event.target)
-    if (trigger && (trigger === activeTrigger || trigger === pendingTrigger)) return
+    if (!trigger) return
+    if (trigger === activeTrigger || trigger === pendingTrigger) return
     if (activeTrigger && activeTrigger !== trigger) closeActiveTooltip(true)
     clearPendingTimer()
-    if (!trigger) return
     scheduleOpenFor(trigger)
   })
 
   document.addEventListener('pointerout', event => {
+    const target = event.target
     const related = event.relatedTarget
-    if (pendingTrigger && !(related instanceof Node && pendingTrigger.contains(related))) {
+    if (
+      pendingTrigger &&
+      target instanceof Node &&
+      pendingTrigger.contains(target) &&
+      !(related instanceof Node && pendingTrigger.contains(related))
+    ) {
       clearPendingTimer()
     }
-    if (activeTrigger && !(related instanceof Node && activeTrigger.contains(related))) {
+    if (
+      activeTrigger &&
+      target instanceof Node &&
+      activeTrigger.contains(target) &&
+      !(related instanceof Node && activeTrigger.contains(related))
+    ) {
       closeActiveTooltip(true)
     }
   })

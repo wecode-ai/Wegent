@@ -136,4 +136,55 @@ describe('Tooltip and Button conditional tooltip rules', () => {
     // Closed tooltips must not pollute parent textContent.
     expect(fullEl.parentElement?.textContent).toBe('~/projects/wegent完整标题')
   })
+
+  it('ignores unrelated pointerout/pointerover on non-tooltip elements while pending or open', async () => {
+    vi.useFakeTimers()
+    const host = render(
+      <div>
+        <Tooltip label="README file.md" testId="assistant-markdown-link-tooltip">
+          <button type="button" data-testid="link">
+            README file.md
+          </button>
+        </Tooltip>
+        <div data-testid="unrelated-a">A</div>
+        <div data-testid="unrelated-b">B</div>
+      </div>
+    )
+    const link = host.querySelector<HTMLElement>('[data-testid="link"]')!
+    const unrelatedA = host.querySelector<HTMLElement>('[data-testid="unrelated-a"]')!
+    const unrelatedB = host.querySelector<HTMLElement>('[data-testid="unrelated-b"]')!
+
+    act(() => {
+      link.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      unrelatedA.dispatchEvent(
+        new PointerEvent('pointerout', {
+          bubbles: true,
+          pointerType: 'mouse',
+          relatedTarget: unrelatedB,
+        })
+      )
+      unrelatedB.dispatchEvent(
+        new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(750)
+    })
+    expect(
+      document.body.querySelector('[data-testid="assistant-markdown-link-tooltip"]')
+    ).not.toBeNull()
+
+    act(() => {
+      link.dispatchEvent(
+        new PointerEvent('pointerout', {
+          bubbles: true,
+          pointerType: 'mouse',
+          relatedTarget: unrelatedB,
+        })
+      )
+    })
+    expect(
+      document.body.querySelector('[data-testid="assistant-markdown-link-tooltip"]')
+    ).toBeNull()
+  })
 })
