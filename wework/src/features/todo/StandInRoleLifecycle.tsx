@@ -10,6 +10,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { createWorkbenchDeviceResolver, isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
+import { dequal } from 'dequal'
 import { useRef, useState } from 'react'
 
 type Props = {
@@ -31,9 +32,8 @@ async function runLifecycle(props: Props, stopping: boolean) {
   const operations = activeOperations.get(services) ?? new Map<string, Promise<void>>()
   activeOperations.set(services, operations)
   const previous = operations.get(key)
-  const operation = previous
-    ? previous.then(() => changeLifecycle(props, stopping))
-    : changeLifecycle(props, stopping)
+  const run = () => changeLifecycle(props, stopping)
+  const operation = previous ? previous.then(run, run) : run()
   operations.set(key, operation)
   try {
     await operation
@@ -54,7 +54,7 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     !account ||
     !current ||
     current.stopped !== definition.stopped ||
-    current.startPending !== definition.startPending
+    (current.startPending !== definition.startPending && !(stopping && definition.startPending))
   ) {
     if (account) publishAccount(account)
     throw Object.assign(new Error('Assistant changed'), { code: 'version_conflict' })
@@ -77,6 +77,31 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     )
     account = next
     publishAccount(next)
+  }
+
+  // A lost response may mean the write already committed. Only replay the
+  // receipt against the exact intent revision that authorized the device RPC.
+  const saveReceipt = async (change: Parameters<typeof save>[0]) => {
+    const revision = account!.revision
+    try {
+      await save(change)
+    } catch (cause) {
+      reportStandInError('save_assistant_receipts', cause)
+      const latest = await cloud.get()
+      if (!latest) throw cause
+      if (latest.revision === revision) return save(change)
+      publishAccount(latest)
+      const role = latest.definitions.find(row => row.roleId === roleId)
+      if (
+        !role ||
+        Boolean(role.stopped) !== stopping ||
+        role.startPending ||
+        Boolean(role.stopPending) !== Boolean(change.stopPending) ||
+        !dequal(role.activationPendingDeviceIds ?? [], change.activationPendingDeviceIds ?? []) ||
+        (stopping && !dequal(role.stoppedDeviceIds ?? [], change.stoppedDeviceIds))
+      )
+        throw cause
+    }
   }
 
   const resolver = createWorkbenchDeviceResolver(props.devices)
@@ -143,16 +168,11 @@ async function changeLifecycle(props: Props, stopping: boolean) {
         })
       )
     }
-    try {
-      await save({
-        stopPending: incomplete,
-        stoppedDeviceIds: [...confirmed],
-        activationPendingDeviceIds: [...activationPending],
-      })
-    } catch (cause) {
-      // The persisted stop intent survives a concurrent settings edit.
-      reportStandInError('save_assistant_receipts', cause)
-    }
+    await saveReceipt({
+      stopPending: incomplete,
+      stoppedDeviceIds: [...confirmed],
+      activationPendingDeviceIds: [...activationPending],
+    })
     return
   }
 
@@ -174,7 +194,7 @@ async function changeLifecycle(props: Props, stopping: boolean) {
   })
   if (!(await send(configured, false))) throw startFailure()
   activationPending.delete(configured)
-  await save({ startPending: false, activationPendingDeviceIds: [...activationPending] })
+  await saveReceipt({ startPending: false, activationPendingDeviceIds: [...activationPending] })
 }
 
 export function StandInRoleLifecycle(props: Props) {

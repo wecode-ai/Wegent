@@ -84,3 +84,70 @@ it.each([false, true])(
     ])
   }
 )
+
+it('honors a stop confirmed in another view after a failed start and recovers a lost receipt write', async () => {
+  const initial = makeAccount('current', '0')
+  let account: PersonalAssistantAccount = {
+    ...initial,
+    definitions: [{ ...initial.definitions[0], stopped: true, stoppedDeviceIds: ['current'] }],
+  }
+  let rejectStart!: (cause: Error) => void
+  const starting = new Promise<never>((_, reject) => {
+    rejectStart = reject
+  })
+  let receiptFailed = false
+  const services = {
+    personalAssistantAccountApi: {
+      get: async () => account,
+      updateDefinitions: async (revision: string, [change]: PersonalAssistantDefinitionInput[]) => {
+        if (revision !== account.revision) throw new Error('Unexpected stale revision')
+        if (change.stopPending === false && !change.startPending && !receiptFailed) {
+          receiptFailed = true
+          throw new Error('Receipt write interrupted')
+        }
+        account = {
+          ...account,
+          revision: String(Number(revision) + 1),
+          definitions: [{ ...account.definitions[0], ...change }],
+        }
+        return account
+      },
+    },
+    standInApi: {
+      assistantLifecycle: async (
+        _user: number,
+        _device: string,
+        roleId: string,
+        operation: string
+      ) => (operation === 'startAssistant' ? starting : { roleId, stopped: true }),
+    },
+  } as unknown as WorkbenchServices
+  const surface = () => (
+    <StandInRoleLifecycle
+      definition={account.definitions[0]}
+      userId={1}
+      localDeviceId="current"
+      devices={[]}
+      services={services}
+      publishAccount={() => {}}
+    />
+  )
+  const chat = render(surface())
+  fireEvent.click(screen.getByTestId('stand-in-role-start'))
+  await waitFor(() => expect(account.definitions[0].startPending).toBe(true))
+  chat.unmount()
+  render(surface())
+  fireEvent.click(screen.getByTestId('stand-in-role-stop'))
+  fireEvent.click(screen.getByTestId('stand-in-role-stop-confirm'))
+  rejectStart(new Error('Start failed'))
+  await waitFor(() =>
+    expect(account.definitions[0]).toMatchObject({
+      stopped: true,
+      startPending: false,
+      stopPending: false,
+      stoppedDeviceIds: ['current'],
+    })
+  )
+  expect(receiptFailed).toBe(true)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
