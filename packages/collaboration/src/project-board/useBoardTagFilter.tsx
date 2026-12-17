@@ -128,7 +128,6 @@ function BoardTagFilter({
           type="button"
           data-testid="cloud-board-tag-filter-clear"
           aria-label={t('todo.board_clear_tag_filter')}
-          title={t('todo.board_clear_tag_filter')}
           onClick={() => {
             onChange([])
             triggerRef.current?.focus()

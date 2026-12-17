@@ -2,6 +2,7 @@ import { AlertCircle, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeWorkLoadState } from '@/types/workbench'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function RuntimeWorkLoadStatus({
   load,
@@ -31,9 +32,9 @@ export function RuntimeWorkLoadStatus({
       ) : (
         <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
       )}
-      <span className="min-w-0 flex-1" title={load.error ?? undefined}>
-        {label}
-      </span>
+      <Tooltip label={load.error ?? ''} onlyWhenTruncated="not-full">
+        <span className="min-w-0 flex-1">{label}</span>
+      </Tooltip>
       {failed && onRetry && (
         <Button
           variant="ghost"

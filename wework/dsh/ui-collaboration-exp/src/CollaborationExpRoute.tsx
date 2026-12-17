@@ -60,7 +60,6 @@ export function CollaborationExpRoute({
             variant="unstyled"
             className={`ml-3 ${DESKTOP_TOP_BAR_BUTTON_CLASS}`}
             aria-label={t('workbench.settings')}
-            title={t('workbench.settings')}
             data-testid="collaboration-host-settings"
             onClick={() => navigateTo('/settings')}
           >

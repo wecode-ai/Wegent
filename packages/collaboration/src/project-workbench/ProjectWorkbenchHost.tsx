@@ -201,7 +201,7 @@ export function ProjectWorkbenchHost(props: ProjectWorkbenchHostProps) {
           data-testid="workbench-read-retry"
           variant="ghost"
           size="sm"
-          title={labels.readFailed}
+          tooltip={labels.readFailed}
           onClick={() => void registry.refresh()}
         >
           {labels.retry}

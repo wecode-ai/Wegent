@@ -17,6 +17,7 @@ import { ProjectList } from './ProjectList'
 import { TaskFilters, type TaskFilterValue, type TaskListMode } from './TaskFilters'
 import { useTaskDescription } from './taskPresentation'
 import './TasksExperience.css'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 interface Props {
   scrollOwner: string
@@ -220,14 +221,16 @@ function TaskRow({
         </ControlButton>
         <span className="experience-task-row-signals">
           {row.conversations.state === 'ready' && row.conversations.items.length > 0 && (
-            <span title={t('private.title')} className="experience-task-row-conversations">
-              <MessageSquare size={13} aria-hidden="true" />
-              {row.conversations.items.length}
-            </span>
+            <Tooltip label={t('private.title') ?? ''} onlyWhenTruncated="not-full">
+              <span className="experience-task-row-conversations">
+                <MessageSquare size={13} aria-hidden="true" />
+                {row.conversations.items.length}
+              </span>
+            </Tooltip>
           )}
-          <time dateTime={row.updatedAt} title={row.updatedAt}>
-            {formatRelativeSidebarTime(row.updatedAt, nowMs)}
-          </time>
+          <Tooltip label={row.updatedAt ?? ''} onlyWhenTruncated="not-full">
+            <time dateTime={row.updatedAt}>{formatRelativeSidebarTime(row.updatedAt, nowMs)}</time>
+          </Tooltip>
         </span>
       </div>
     </article>

@@ -706,14 +706,15 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
               if (!enabled) return null
 
               return (
-                <span
-                  className="collaboration-project-sidebar-badge flex shrink-0 text-text-secondary"
-                  title={t('standIn.project_enabled')}
-                  aria-label={t('standIn.project_enabled')}
-                  data-testid={`stand-in-project-${project.id}`}
-                >
-                  <StandInIcon enabled className="h-4 w-4" />
-                </span>
+                <Tooltip label={t('standIn.project_enabled') ?? ''} onlyWhenTruncated="not-full">
+                  <span
+                    className="collaboration-project-sidebar-badge flex shrink-0 text-text-secondary"
+                    aria-label={t('standIn.project_enabled')}
+                    data-testid={`stand-in-project-${project.id}`}
+                  >
+                    <StandInIcon enabled className="h-4 w-4" />
+                  </span>
+                </Tooltip>
               )
             },
             currentUser: {

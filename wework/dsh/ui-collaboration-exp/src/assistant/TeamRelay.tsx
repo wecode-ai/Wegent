@@ -3,6 +3,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowRight } from 'lucide-react'
 import type { ExperienceTeamRelayNode } from '../model'
 import './TeamRelay.css'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export interface TeamRelayProps {
   nodes: readonly ExperienceTeamRelayNode[]
@@ -87,7 +88,7 @@ export function TeamRelay({
           data-testid={manageTestId ?? `${testId}-manage`}
           aria-expanded={expanded}
           disabled={!managementAvailable}
-          title={!managementAvailable ? t('teamRelay.managementUnavailable') : undefined}
+          tooltip={!managementAvailable ? t('teamRelay.managementUnavailable') : undefined}
           onClick={() => onManage()}
           className="assistant-text-button text-xs"
         >
@@ -110,7 +111,6 @@ export function TeamRelay({
                   data-running-count={ready ? node.counts.running : undefined}
                   data-completed-count={ready ? node.counts.completed : undefined}
                   aria-label={t('teamRelay.memberLabel', { name, state: statusDetail })}
-                  title={`${name} · ${statusDetail}`}
                   disabled={!managementAvailable}
                   onClick={() => onManage(node.id ?? undefined)}
                   className="experience-team-relay-node assistant-presence"
@@ -127,7 +127,9 @@ export function TeamRelay({
                   </span>
                   <span className="assistant-presence-copy">
                     <strong className="text-xs">{name}</strong>
-                    <small title={statusDetail}>{statusDetail}</small>
+                    <Tooltip label={statusDetail ?? ''} onlyWhenTruncated="not-full">
+                      <small>{statusDetail}</small>
+                    </Tooltip>
                   </span>
                   <ArrowRight size={14} className="assistant-presence-arrow" aria-hidden="true" />
                 </ControlButton>

@@ -29,6 +29,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Check, Loader2, MessageSquareText, Play, ShieldCheck, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export interface TaskSupervisorConfig {
   mode: RuntimeSupervisorMode
@@ -159,22 +160,23 @@ export function TaskSupervisorStatusButton({
           onClick={onClick}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 text-left text-sm text-text-primary hover:bg-hover"
         >
-          <span
-            data-testid="task-supervisor-status-icon"
-            aria-label={statusLabel}
-            title={statusLabel}
-            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary"
-          >
-            {supervisor.status === 'error' ? (
-              <AlertCircle className="h-[18px] w-[18px] text-warning wework:text-amber-600" />
-            ) : supervisor.status === 'checking' ? (
-              <Loader2 className="h-[18px] w-[18px] animate-spin" />
-            ) : latestCheckFoundNoCorrection ? (
-              <Check className="h-[18px] w-[18px] text-success wework:text-green-500" />
-            ) : (
-              <ShieldCheck className="h-[18px] w-[18px]" />
-            )}
-          </span>
+          <Tooltip label={statusLabel ?? ''} onlyWhenTruncated="not-full">
+            <span
+              data-testid="task-supervisor-status-icon"
+              aria-label={statusLabel}
+              className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary"
+            >
+              {supervisor.status === 'error' ? (
+                <AlertCircle className="h-[18px] w-[18px] text-warning wework:text-amber-600" />
+              ) : supervisor.status === 'checking' ? (
+                <Loader2 className="h-[18px] w-[18px] animate-spin" />
+              ) : latestCheckFoundNoCorrection ? (
+                <Check className="h-[18px] w-[18px] text-success wework:text-green-500" />
+              ) : (
+                <ShieldCheck className="h-[18px] w-[18px]" />
+              )}
+            </span>
+          </Tooltip>
           <span className="min-w-0 flex-1 truncate">{t('workbench.supervisor_title')}</span>
           <span
             data-testid="task-supervisor-status-next-check"
@@ -196,7 +198,6 @@ export function TaskSupervisorStatusButton({
             disabled={runningNow || supervisor.status === 'checking'}
             onClick={() => void runNow()}
             aria-label={t('workbench.supervisor_run_now')}
-            title={t('workbench.supervisor_run_now')}
             className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:text-text-muted"
           >
             {runningNow ? (

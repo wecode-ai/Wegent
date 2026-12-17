@@ -140,7 +140,6 @@ export function BrowserDeviceToolbar({
         type="button"
         data-testid="workspace-browser-device-rotate-button"
         aria-label={t('workbench.browser_device_rotate')}
-        title={t('workbench.browser_device_rotate')}
         onClick={event => {
           onRotate()
           event.currentTarget.blur()
@@ -167,7 +166,6 @@ export function BrowserDeviceToolbar({
         type="button"
         data-testid="workspace-browser-device-close-button"
         aria-label={t('workbench.browser_device_toolbar_close')}
-        title={t('workbench.browser_device_toolbar_close')}
         onClick={event => {
           onClose()
           event.currentTarget.blur()

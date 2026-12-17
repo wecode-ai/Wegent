@@ -8,6 +8,7 @@ import { isImeComposingEvent } from '@wegent/chat-core/ime'
 import { AgentPageHeader } from '../agent-form/AgentManagementPage'
 import styles from '../agent-form/AgentManagementPage.module.css'
 import type { CollaborationTranslate } from '../i18n'
+import { Tooltip } from '../controls/Tooltip'
 
 export function AgentInvitationPage({
   agentName,
@@ -79,9 +80,9 @@ export function AgentInvitationPage({
             <p className="text-sm text-text-secondary">
               {pickProject ? t('todo.target_agent', '智能体') : t('todo.project_name', '项目名称')}
             </p>
-            <h1 className="truncate text-lg font-semibold" title={agentName ?? projectName}>
-              {agentName ?? projectName}
-            </h1>
+            <Tooltip label={agentName ?? projectName ?? ''} onlyWhenTruncated="not-full">
+              <h1 className="truncate text-lg font-semibold">{agentName ?? projectName}</h1>
+            </Tooltip>
           </div>
         </div>
         {children}

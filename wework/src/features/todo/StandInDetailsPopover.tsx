@@ -21,6 +21,7 @@ import {
 import { useRef, useState, type ReactNode } from 'react'
 import { AnchorPopover } from './AnchorPopover'
 import type { activeStandInBranchRows } from './standInDelegatedBranches'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const activityStatusIcons = {
   pending: Clock,
@@ -214,7 +215,6 @@ export function StandInDetailsPopover({
                 type="button"
                 data-testid="stand-in-guide-open"
                 aria-label={t('standIn.onboarding.guide')}
-                title={t('standIn.onboarding.guide')}
                 onClick={onGuide}
                 className="flex h-11 w-11 shrink-0 items-center justify-center self-start rounded-md text-text-muted hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-8 md:w-8"
               >
@@ -231,7 +231,7 @@ export function StandInDetailsPopover({
                   variant="unstyled"
                   type="button"
                   data-testid="stand-in-status-open"
-                  title={t('standIn.workspace.status_details')}
+                  tooltip={t('standIn.workspace.status_details')}
                   onClick={onStatus}
                   className={rowClass + ' bg-muted/50 py-2'}
                 >
@@ -282,9 +282,9 @@ export function StandInDetailsPopover({
                 const content = (
                   <>
                     <Bot aria-hidden="true" className="size-4 shrink-0 text-text-muted" />
-                    <span className="min-w-0 flex-1 truncate" title={branch.title}>
-                      {branch.title}
-                    </span>
+                    <Tooltip label={branch.title ?? ''} onlyWhenTruncated="not-full">
+                      <span className="min-w-0 flex-1 truncate">{branch.title}</span>
+                    </Tooltip>
                     <span className="max-w-[45%] text-right text-xs text-text-secondary">
                       {t(`standIn.delegation.${branch.status}`)}
                     </span>
@@ -364,13 +364,15 @@ export function StandInDetailsPopover({
                   }}
                   className={rowClass}
                 >
-                  <span className="shrink-0" title={statusLabel}>
-                    <StatusIcon
-                      aria-hidden="true"
-                      className={`h-4 w-4 ${status === 'failed' ? 'text-error' : 'text-text-muted'}`}
-                    />
-                    <span className="sr-only">{statusLabel}</span>
-                  </span>
+                  <Tooltip label={statusLabel ?? ''} onlyWhenTruncated="not-full">
+                    <span className="shrink-0">
+                      <StatusIcon
+                        aria-hidden="true"
+                        className={`h-4 w-4 ${status === 'failed' ? 'text-error' : 'text-text-muted'}`}
+                      />
+                      <span className="sr-only">{statusLabel}</span>
+                    </span>
+                  </Tooltip>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate leading-5">{item.task.title}</span>
                     <span className="flex flex-wrap items-baseline gap-x-2 text-xs leading-4 text-text-secondary">

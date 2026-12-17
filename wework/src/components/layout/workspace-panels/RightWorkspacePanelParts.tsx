@@ -528,7 +528,7 @@ function LauncherAddressBar({ onOpen }: { onOpen: (url?: string) => void }) {
         type="button"
         data-testid="right-workspace-browser-option"
         aria-label={t('workbench.browser')}
-        title={t('workbench.browser')}
+        tooltip={t('workbench.browser')}
         onClick={() => onOpen()}
         className="shrink-0 rounded-lg bg-surface px-1.5 py-0.5 text-xs text-text-muted hover:bg-muted hover:text-text-primary"
       >
