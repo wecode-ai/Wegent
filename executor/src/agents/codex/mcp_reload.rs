@@ -7,13 +7,69 @@ const TASK_TOKEN_RENEWAL_SKEW_SECONDS: i64 = 60 * 60;
 const TASK_TOKEN_VOLATILE_CLAIMS: &[&str] = &["exp", "iat", "nbf", "jti", "subtask_id"];
 
 pub(super) fn mcp_thread_configuration(params: &Value) -> Map<String, Value> {
-    params["config"]
+    let mut configuration = params["config"]
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(key, _)| *key == "mcp_servers" || key.starts_with("mcp_servers."))
         .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
+        .collect::<Map<_, _>>();
+    for (key, value) in &mut configuration {
+        let server_name = key
+            .strip_prefix("mcp_servers.")
+            .and_then(|path| path.split('.').next());
+        if server_name.is_some_and(is_managed_wework_mcp) {
+            if key
+                .rsplit('.')
+                .next()
+                .is_some_and(is_managed_mcp_context_header)
+            {
+                value.take();
+            } else {
+                remove_managed_mcp_context_headers(value);
+            }
+        }
+    }
+    configuration.retain(|_, value| !value.is_null());
+    if let Some(servers) = configuration
+        .get_mut("mcp_servers")
+        .and_then(Value::as_object_mut)
+    {
+        for (name, server) in servers {
+            if is_managed_wework_mcp(name) {
+                remove_managed_mcp_context_headers(server);
+            }
+        }
+    }
+    configuration
+}
+
+fn is_managed_wework_mcp(name: &str) -> bool {
+    matches!(
+        name,
+        "wework_control" | "wework_notifications" | "wework_space" | "wework_stand_in"
+    )
+}
+
+fn is_managed_mcp_context_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("X-Wework-Mcp-Context")
+}
+
+fn remove_managed_mcp_context_headers(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|key, _| !is_managed_mcp_context_header(key));
+            for nested in object.values_mut() {
+                remove_managed_mcp_context_headers(nested);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                remove_managed_mcp_context_headers(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Admission identity covers tool authority, runtime Shell identity, inference profiles and native policy.
@@ -747,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn resumes_reload_changed_removed_or_unknown_mcp_configuration() {
+    fn managed_mcp_context_refresh_does_not_unload_but_real_config_changes_do() {
         let params = json!({"threadId":"thread-1", "config": {
             "mcp_servers.wework_space.url":"http://localhost/mcp",
             "mcp_servers.wework_space.http_headers.X-Wework-Mcp-Context":"context-1"
@@ -766,6 +822,13 @@ mod tests {
                 json!({"threadId":"thread-1", "config": {
                     "mcp_servers.wework_space.url":"http://localhost/mcp",
                     "mcp_servers.wework_space.http_headers.X-Wework-Mcp-Context":"context-2"
+                }}),
+                Some(&loaded),
+                None,
+            ),
+            (
+                json!({"threadId":"thread-1", "config": {
+                    "mcp_servers.test.http_headers.context":"context-2"
                 }}),
                 Some(&loaded),
                 Some("thread-1"),
