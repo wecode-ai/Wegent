@@ -4049,6 +4049,33 @@ class TestSandboxManager:
         list_executions.assert_not_called()
         dispatcher.assert_not_called()
 
+    async def test_sandbox_gc_stops_before_next_task_after_losing_its_lease(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        manager = sandbox_manager_with_mock_redis
+        scheduler_clock = mocker.Mock()
+        scheduler_clock.monotonic.side_effect = [0, 0, 61]
+        mocker.patch("executor_manager.services.sandbox.manager.time", scheduler_clock)
+        lock = mocker.patch(
+            "executor_manager.services.sandbox.manager.get_distributed_lock"
+        ).return_value
+        lock.acquire_owned.return_value = "collector-owner"
+        lock.renew_owned.return_value = False
+        mocker.patch.object(
+            manager._repository,
+            "get_expired_sandbox_ids",
+            return_value=["12345", "67890"],
+        )
+        terminate = mocker.patch.object(manager, "_terminate_expired_sandbox")
+
+        await manager._collect_expired_sandboxes()
+
+        terminate.assert_awaited_once_with("12345")
+        lock.renew_owned.assert_called_once_with(
+            "sandbox_gc", "collector-owner", expire_seconds=300
+        )
+        lock.release_owned.assert_called_once_with("sandbox_gc", "collector-owner")
+
     async def test_collect_expired_sandboxes_terminates_old(
         self,
         sandbox_manager_with_mock_redis,
