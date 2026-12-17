@@ -2884,7 +2884,7 @@ impl RuntimeWorkRpcHandler {
                     "runtime work provider turn read failed before interrupt",
                     &[("thread_id", thread_id.to_owned()), ("error", error)],
                 );
-                return CodexInterruptOutcome::ReadUnavailable;
+                return CodexInterruptOutcome::ReadFailed;
             }
         };
         let Some(turn_id) = thread.active_turn_id.as_ref().cloned() else {
@@ -2892,8 +2892,10 @@ impl RuntimeWorkRpcHandler {
                 CodexInterruptOutcome::Stopped
             } else if thread.is_active_for_stop() {
                 CodexInterruptOutcome::StillActive
+            } else if thread.is_status_omitted_inactive() {
+                CodexInterruptOutcome::StatusOmittedInactive
             } else {
-                CodexInterruptOutcome::ReadUnavailable
+                CodexInterruptOutcome::ReadFailed
             };
         };
         if let Err(error) = self
@@ -4133,7 +4135,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.remove_queued_turn(local_task_id).await?
         };
-        if removed_queued && (!require_stopped || !has_active_execution) {
+        if removed_queued && !require_stopped {
             return Ok(self.cancel_task_response(local_task_id, link, None));
         }
         if !had_active_local_execution {
@@ -4195,10 +4197,9 @@ impl RuntimeWorkRpcHandler {
         let (local_stopped, provider_outcome) = tokio::join!(local_stop, provider_stop);
         let provider_pending = match provider_outcome {
             super::archives::CodexInterruptOutcome::Stopped => false,
-            super::archives::CodexInterruptOutcome::StillActive => true,
-            super::archives::CodexInterruptOutcome::ReadUnavailable => {
-                !require_stopped || has_active_execution
-            }
+            super::archives::CodexInterruptOutcome::StatusOmittedInactive => has_active_execution,
+            super::archives::CodexInterruptOutcome::StillActive
+            | super::archives::CodexInterruptOutcome::ReadFailed => true,
         };
         let cleanup_pending = !local_stopped || provider_pending;
         if is_codex

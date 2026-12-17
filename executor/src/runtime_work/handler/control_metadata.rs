@@ -49,6 +49,13 @@ impl CodexControlSnapshot {
             || self.has_owned_control
     }
 
+    pub(super) fn is_status_omitted_inactive(&self) -> bool {
+        self.runtime_status == "missing"
+            && self.active_turn_id.is_none()
+            && self.latest_turn_status != "inProgress"
+            && !self.is_active_for_stop()
+    }
+
     pub(super) fn inactive_subagent_status(&self) -> Option<&'static str> {
         if !self.is_inactive_for_owner_resolution() {
             return None;

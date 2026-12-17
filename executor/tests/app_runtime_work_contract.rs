@@ -780,7 +780,9 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
     let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-interrupt-fail");
     let log_path = root.path().join("calls.jsonl");
     let fail_interrupt_marker = root.path().join("fail-interrupt");
+    let fail_read_marker = root.path().join("fail-interrupt.read-fail");
     fs::write(&fail_interrupt_marker, "1").unwrap();
+    fs::write(&fail_read_marker, "1").unwrap();
     let fake_codex = write_fake_codex_active_interrupt_failure(&log_path, &fail_interrupt_marker);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -799,6 +801,26 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
         .expect("rename should materialize the local task");
     assert_eq!(renamed["accepted"], true);
 
+    // A provider read error (other than missing_rollout) must refuse archival
+    // even when the local task has running=false.
+    let read_rejected = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.archive",
+            "payload": {
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }
+        }))
+        .await
+        .expect("archive should return a structured timeout refusal on Codex read failure");
+    assert_eq!(read_rejected["success"], false);
+    assert_eq!(read_rejected["accepted"], false);
+    assert_eq!(read_rejected["code"], "runtime_task_stop_timeout");
+    assert!(!read_json_lines(&log_path)
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+
+    fs::remove_file(&fail_read_marker).unwrap();
     let rejected = handler
         .handle_runtime_rpc(json!({
             "method": "runtime.tasks.archive",
@@ -1677,7 +1699,9 @@ while IFS= read -r line; do
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"thread-1","cwd":"/tmp/project","name":"Active thread","preview":"active thread","path":"/tmp/codex/thread-1.jsonl","createdAt":1780000000,"updatedAt":1780000060,"status":"idle","turns":[]}}],"nextCursor":null,"backwardsCursor":null}}}}'
       ;;
     *'"method":"thread/turns/list"'*)
-      if [ -f "$INTERRUPTED_MARKER" ]; then
+      if [ -f "$FAIL_MARKER.read-fail" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"simulated turns read failure"}}}}'
+      elif [ -f "$INTERRUPTED_MARKER" ]; then
         printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"turn-active","status":"interrupted","completedAt":1780000070,"items":[]}}]}}}}'
       else
         printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"turn-active","status":"inProgress","items":[]}}]}}}}'

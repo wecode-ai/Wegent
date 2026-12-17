@@ -401,6 +401,10 @@ impl QueuedTurns {
         Some((position - self.front) as usize)
     }
 
+    pub(super) fn contains_task(&self, task: &str) -> bool {
+        self.tasks.contains_key(task)
+    }
+
     pub(super) fn first_private(&self, task: &str) -> Option<bool> {
         self.tasks.get(task)?.visibility.front().copied()
     }
@@ -418,6 +422,8 @@ pub(super) struct RuntimeTurnScheduler {
     connection_owner_cache: Option<super::runtime_owner::ConnectionOwnerCache>,
     bound_sessions: HashMap<String, String>,
     occupied_sessions: HashSet<String>,
+    occupied_session_owners: HashMap<String, String>,
+    platform_turns_by_session: HashMap<String, std::collections::BTreeSet<platform_turns::Key>>,
     pub(super) platform_turns: platform_turns::DeliveryBindings,
 }
 
@@ -441,6 +447,8 @@ impl RuntimeTurnScheduler {
             platform_turns: Default::default(),
             bound_sessions: Default::default(),
             occupied_sessions: Default::default(),
+            occupied_session_owners: Default::default(),
+            platform_turns_by_session: Default::default(),
         }
     }
 
@@ -531,7 +539,74 @@ impl RuntimeTurnScheduler {
         self.active_task_ids.remove(task);
         if let Some(session) = self.bound_sessions.remove(task) {
             self.occupied_sessions.remove(&session);
+            if self
+                .occupied_session_owners
+                .get(&session)
+                .is_some_and(|owner| owner == task)
+            {
+                self.occupied_session_owners.remove(&session);
+            }
         }
+    }
+
+    pub(super) fn release_session_and_bound(&mut self, session: &str) {
+        self.release_session(session);
+        if let Some(bound_task) = self.occupied_session_owners.remove(session) {
+            self.active_task_ids.remove(&bound_task);
+            self.bound_sessions.remove(&bound_task);
+            self.occupied_sessions.remove(session);
+        }
+    }
+
+    pub(super) fn insert_platform_turn(
+        &mut self,
+        key: platform_turns::Key,
+        binding: Arc<platform_turns::Delivery>,
+    ) {
+        if let Some(previous) = self.platform_turns.insert(key.clone(), binding.clone()) {
+            if let Some(old_session) = previous.local_session.as_deref() {
+                self.unindex_platform_turn_session(old_session, &key);
+            }
+        }
+        if let Some(session) = binding.local_session.as_deref() {
+            self.platform_turns_by_session
+                .entry(session.to_owned())
+                .or_default()
+                .insert(key);
+        }
+    }
+
+    pub(super) fn remove_platform_turn(
+        &mut self,
+        key: &platform_turns::Key,
+    ) -> Option<Arc<platform_turns::Delivery>> {
+        let removed = self.platform_turns.remove(key)?;
+        if let Some(session) = removed.local_session.as_deref() {
+            self.unindex_platform_turn_session(session, key);
+        }
+        Some(removed)
+    }
+
+    fn unindex_platform_turn_session(&mut self, session: &str, key: &platform_turns::Key) {
+        if let Some(keys) = self.platform_turns_by_session.get_mut(session) {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.platform_turns_by_session.remove(session);
+            }
+        }
+    }
+
+    pub(super) fn queued_platform_keys_for_session(
+        &self,
+        session: &str,
+    ) -> Vec<platform_turns::Key> {
+        let Some(keys) = self.platform_turns_by_session.get(session) else {
+            return Vec::new();
+        };
+        keys.iter()
+            .filter(|key| self.queued_turns.contains_task(&key.0))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn reservation_owner(&self, task: &str) -> Option<ReservationOwner> {
@@ -698,6 +773,8 @@ impl RuntimeTurnScheduler {
         );
         if let Some(session) = self.local_session(&turn).cloned() {
             self.occupied_sessions.insert(session.clone());
+            self.occupied_session_owners
+                .insert(session.clone(), turn.local_task_id.clone());
             self.bound_sessions
                 .insert(turn.local_task_id.clone(), session);
         }

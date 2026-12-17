@@ -11,7 +11,7 @@ use wegent_execution_contracts::{
 
 const CANCEL_NEXT: &str = "*";
 
-type Key = (String, String);
+pub(super) type Key = (String, String);
 
 pub(super) struct Delivery {
     pub(super) job: Arc<dyn PlatformTurn>,
@@ -296,15 +296,12 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn delivery_for_turn(&self, turn: &SpawnTurnRequest) -> Option<Arc<Delivery>> {
         let attempt = turn.platform_command.as_ref()?;
-        Some(
-            self.turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .platform_turns
-                .get(&(turn.local_task_id.clone(), attempt.clone()))
-                .cloned()
-                .expect("admitted platform delivery"),
-        )
+        self.turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .platform_turns
+            .get(&(turn.local_task_id.clone(), attempt.clone()))
+            .cloned()
     }
 
     pub(super) fn prepare_delivery_shell(
@@ -538,8 +535,7 @@ impl RuntimeWorkRpcHandler {
             .is_some_and(|delivery| delivery.generation.load(Ordering::Acquire) == generation)
         {
             let delivery = scheduler
-                .platform_turns
-                .remove(&key)
+                .remove_platform_turn(&key)
                 .expect("registered delivery");
             delivery.done.send_replace(true);
         }
@@ -1006,5 +1002,166 @@ mod tests {
         assert_eq!(receipts[0], receipts[1]);
         assert_eq!(result.status, TaskStatus::Completed);
         assert_eq!(job.starts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn archive_blocks_already_dequeued_platform_turn_bound_to_local_session() {
+        crate::test_env::run_with_executor_home(async {
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
+            let mut link = RuntimeTaskLink::new_pending(
+                "local-session".into(),
+                "/tmp/project".into(),
+                "Local session".into(),
+            );
+            link.runtime = "claude_code".into();
+            handler.upsert_local_task(link);
+
+            let request: ExecutionRequest = serde_json::from_value(json!({
+                "task_id": "21",
+                "subtask_id": "1",
+                "device_id": "device",
+                "user_id": 7,
+                "bot": [{"shell_type": "ClaudeCode"}]
+            }))
+            .unwrap();
+            let job = Arc::new(CountedTurn {
+                request: request.clone(),
+                ..Default::default()
+            });
+            let key = ("platform-task".to_owned(), "cmd-1".to_owned());
+            let mut turn = submission(&key.0, &key.1, request);
+            turn.platform_command = Some(key.1.clone());
+            let binding = Arc::new(Delivery {
+                job: job.clone(),
+                shell: job.clone(),
+                generation: AtomicU64::new(0),
+                stop_requested: AtomicBool::new(false),
+                done: tokio::sync::watch::channel(false).0,
+                local_session: Some("local-session".to_owned()),
+            });
+            let dequeued = {
+                let mut scheduler = handler.turn_scheduler.lock().unwrap();
+                scheduler.insert_platform_turn(key.clone(), binding);
+                scheduler.enqueue_forced(turn)
+            };
+
+            let archived = handler
+                .archive_task(json!({
+                    "taskId": "local-session",
+                    "workspacePath": "/tmp/project"
+                }))
+                .await
+                .unwrap();
+            assert_eq!(archived["accepted"], true);
+            assert!(handler
+                .prepare_authorized_launch(dequeued.clone(), None, None)
+                .is_none());
+            assert_eq!(job.starts.load(Ordering::Relaxed), 0);
+
+            let unarchived = handler
+                .unarchive_task(json!({
+                    "taskId": "local-session",
+                    "workspacePath": "/tmp/project"
+                }))
+                .await
+                .unwrap();
+            assert_eq!(unarchived["accepted"], true);
+            assert!(handler
+                .prepare_authorized_launch(dequeued, None, None)
+                .is_none());
+            assert_eq!(job.starts.load(Ordering::Relaxed), 0);
+        });
+    }
+
+    #[test]
+    fn remove_all_queued_turns_delivers_all_platform_cancellations_after_first_failure() {
+        crate::test_env::run_with_executor_home(async {
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
+            let request1: ExecutionRequest = serde_json::from_value(json!({
+                "task_id": "31",
+                "subtask_id": "1",
+                "device_id": "device",
+                "user_id": 7,
+                "bot": [{"shell_type": "ClaudeCode"}]
+            }))
+            .unwrap();
+            let request2: ExecutionRequest = serde_json::from_value(json!({
+                "task_id": "32",
+                "subtask_id": "2",
+                "device_id": "device",
+                "user_id": 7,
+                "bot": [{"shell_type": "ClaudeCode"}]
+            }))
+            .unwrap();
+            let failing_job = Arc::new(CountedTurn {
+                request: request1.clone(),
+                failed_ack: AtomicBool::new(true),
+                ..Default::default()
+            });
+            failing_job.lose_ack.notify_one();
+            let succeeding_job = Arc::new(CountedTurn {
+                request: request2.clone(),
+                ..Default::default()
+            });
+
+            let key1 = ("platform-1".to_owned(), "cmd-1".to_owned());
+            let key2 = ("platform-2".to_owned(), "cmd-2".to_owned());
+            let mut turn1 = submission(&key1.0, &key1.1, request1);
+            turn1.platform_command = Some(key1.1.clone());
+            let mut turn2 = submission(&key2.0, &key2.1, request2);
+            turn2.platform_command = Some(key2.1.clone());
+            {
+                let mut journal = handler.command_journal.lock().unwrap();
+                for turn in [&turn1, &turn2] {
+                    let cmd = command_journal::RuntimeCommand::from_turn(
+                        turn,
+                        command_journal::CommandState::Queued,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    journal.insert(cmd.key(), cmd);
+                }
+            }
+            {
+                let mut scheduler = handler.turn_scheduler.lock().unwrap();
+                scheduler.insert_platform_turn(
+                    key1.clone(),
+                    Arc::new(Delivery {
+                        job: failing_job.clone(),
+                        shell: failing_job.clone(),
+                        generation: AtomicU64::new(0),
+                        stop_requested: AtomicBool::new(false),
+                        done: tokio::sync::watch::channel(false).0,
+                        local_session: Some("local-session".to_owned()),
+                    }),
+                );
+                scheduler.insert_platform_turn(
+                    key2.clone(),
+                    Arc::new(Delivery {
+                        job: succeeding_job.clone(),
+                        shell: succeeding_job.clone(),
+                        generation: AtomicU64::new(0),
+                        stop_requested: AtomicBool::new(false),
+                        done: tokio::sync::watch::channel(false).0,
+                        local_session: Some("local-session".to_owned()),
+                    }),
+                );
+                scheduler.enqueue_queued(turn1);
+                scheduler.enqueue_queued(turn2);
+            }
+
+            let result = handler.remove_all_queued_turns("local-session").await;
+            assert!(
+                result.is_err(),
+                "first cancellation delivery error must still be surfaced"
+            );
+            assert_eq!(failing_job.queued_cancellations.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                succeeding_job.queued_cancellations.load(Ordering::Relaxed),
+                1,
+                "later queued platform cancellations must still be delivered after an earlier error"
+            );
+            assert_eq!(succeeding_job.delivered.lock().unwrap().len(), 1);
+        });
     }
 }

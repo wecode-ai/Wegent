@@ -748,6 +748,7 @@ struct PreparingTurn {
     client_user_message_id: Option<String>,
     owner_request: Option<Value>,
     quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
+    reservation_owner: Option<ReservationOwner>,
     issue_grant_owner: Option<ReservationOwner>,
     cancellation_requested: bool,
 }

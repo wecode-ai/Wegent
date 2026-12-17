@@ -48,9 +48,11 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
   uiTimeoutMs,
   modelResponseTimeoutMs,
   streams,
+  getActivePromptRequestCount,
   unexpectedFollowups
 ) {
-  // Leave /settings/archived-conversations so returning after RPC archival mounts a fresh list.
+  // Leave /settings/archived-conversations so the sidebar is visible and returning
+  // to /settings/archived-conversations mounts a fresh list.
   await control.command('navigate', 'body', { value: '/' })
   await control.command('waitFor', testId('new-chat-button'), { visible: true })
   const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
@@ -62,6 +64,8 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
     runtime_config: { codex: { use_user_config: true, configured: true } },
   }
   const taskId = `archive-active-queued-${randomUUID()}`
+  const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
+  const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
   try {
     const created = await requestExecutor(
       control,
@@ -96,6 +100,11 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       'The active task model request did not start before archiving',
       modelResponseTimeoutMs
     )
+    assert.equal(
+      getActivePromptRequestCount(),
+      1,
+      'Expected exactly one model request for the active task before archiving'
+    )
 
     for (const [index, prompt] of [
       [1, QUEUED_ARCHIVE_FOLLOWUP_1],
@@ -126,13 +135,52 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       assert.equal(queued.status, 'queued', JSON.stringify(queued))
     }
 
-    const archived = await requestExecutor(
-      control,
-      archiveMethod,
-      { deviceId, taskId, workspacePath },
+    // Wait for the active task row to appear in the desktop sidebar.
+    await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
+
+    // 1. Simulate stop failure on the first desktop archive attempt: the task must
+    // remain visible in the sidebar, stay unarchived, and surface an archive error.
+    await control.command('failNextLocalExecutorRequest', 'body', {
+      value: JSON.stringify({
+        method: archiveMethod,
+        message: 'runtime task execution did not stop within timeout',
+      }),
+    })
+    await control.command('hover', taskRow(taskId))
+    await control.command('clickWhenEnabled', archiveRowButton)
+    await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', toastSelector, {
+      visible: false,
+      stableMs: 300,
+      timeoutMs: uiTimeoutMs,
+    })
+    await waitForCondition(
+      async () =>
+        Boolean(
+          JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))?.workbench?.error
+        ),
+      'Failed desktop archive did not surface a workbench error',
       uiTimeoutMs
     )
-    assert.equal(archived.accepted, true, JSON.stringify(archived))
+    assert.equal(
+      Number(await control.command('getElementCount', taskRow(taskId), { visible: true })),
+      1,
+      'Failed archive removed the active task row from the sidebar'
+    )
+    const stillActive = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+    assert.equal(stillActive.success, true, JSON.stringify(stillActive))
+    assert.equal(
+      getActivePromptRequestCount(),
+      1,
+      'Failed archive caused the active task to send an extra model request'
+    )
+
+    // 2. Retry archiving from the desktop sidebar: the real executor stops the active
+    // turn, drains both queued follow-ups, hides the sidebar row, and persists archive.
+    await control.command('hover', taskRow(taskId))
+    await control.command('clickWhenEnabled', archiveRowButton)
+    await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', taskRow(taskId), { visible: false, timeoutMs: uiTimeoutMs })
 
     // Complete or close the held response stream and confirm neither the active turn
     // nor the drained queued follow-ups restart or overwrite the archived status.
@@ -161,6 +209,11 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       activeIds.includes(taskId),
       false,
       `Archived task ${taskId} reappeared in active runtime.tasks.list`
+    )
+    assert.equal(
+      getActivePromptRequestCount(),
+      1,
+      `Archived active task restarted after archival (requestCount=${getActivePromptRequestCount()})`
     )
     assert.deepEqual(
       unexpectedFollowups,
@@ -237,6 +290,7 @@ export function createDesktopScenario({
   modelResponseTimeoutMs = uiTimeoutMs,
 }) {
   let interceptActiveArchive = false
+  let activePromptRequestCount = 0
   const streams = new Map()
   const unexpectedFollowups = []
 
@@ -266,7 +320,8 @@ export function createDesktopScenario({
         }
       }
       if (!text.includes(ACTIVE_QUEUED_ARCHIVE_PROMPT)) return false
-      const id = `active-queued-archive-${streams.size + 1}`
+      activePromptRequestCount += 1
+      const id = `active-queued-archive-${activePromptRequestCount}`
       response.writeHead(200, {
         'cache-control': 'no-cache',
         connection: 'keep-alive',
@@ -343,6 +398,7 @@ export function createDesktopScenario({
           uiTimeoutMs,
           modelResponseTimeoutMs,
           streams,
+          () => activePromptRequestCount,
           unexpectedFollowups
         )
       } finally {

@@ -314,6 +314,7 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             client_user_message_id: None,
             owner_request: None,
             quota_recheck: None,
+            reservation_owner: None,
             issue_grant_owner: None,
             cancellation_requested: true
         })
@@ -670,6 +671,162 @@ async fn archive_blocks_already_dequeued_turn_from_launching_even_after_unarchiv
         .prepare_authorized_launch(dequeued, None, None)
         .is_none());
     assert!(!handler.is_active_local_task("task-1"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn archive_cancellation_clears_worktree_preparation_for_subsequent_archive() {
+    let root =
+        temp_runtime_work_index_path("archive-clears-worktree-prep").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+
+    let mut req = ExecutionRequest {
+        task_id: "task-1".to_owned(),
+        subtask_id: "sub-prep".to_owned(),
+        ..Default::default()
+    };
+    req.extra.insert(
+        "deferred_worktree_source_path".to_owned(),
+        json!("/tmp/project"),
+    );
+    let dequeued = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_forced(SpawnTurnRequest::new(
+            "task-1".to_owned(),
+            "claude_code".to_owned(),
+            req,
+        ));
+    handler.reserve_turn_preparation(&dequeued);
+    assert!(handler
+        .preparing_turns
+        .lock()
+        .unwrap()
+        .contains_key("task-1"));
+
+    // Mark archived and run the stale dequeued turn through prepare_authorized_launch.
+    handler.store.update_task("task-1", |link| {
+        link.status = "archived".to_owned();
+        link.running = false;
+    });
+    assert!(handler
+        .prepare_authorized_launch(dequeued, None, None)
+        .is_none());
+    assert!(
+        !handler
+            .preparing_turns
+            .lock()
+            .unwrap()
+            .contains_key("task-1"),
+        "cancelling an unlaunched archived turn must clear its worktree preparation record"
+    );
+
+    // Unarchive and archive again: must not hang on stale preparing_turns.
+    let unarchived = handler
+        .unarchive_task(json!({
+            "taskId": "task-1",
+            "workspacePath": "/tmp/project"
+        }))
+        .await
+        .expect("unarchive should succeed");
+    assert_eq!(unarchived["accepted"], true);
+    let archived = handler
+        .archive_task(json!({
+            "taskId": "task-1",
+            "workspacePath": "/tmp/project"
+        }))
+        .await
+        .expect("subsequent archive must not time out on stale worktree preparation");
+    assert_eq!(archived["accepted"], true);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn archive_still_checks_codex_after_draining_queued_turns() {
+    let root =
+        temp_runtime_work_index_path("archive-queued-then-codex-stop").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    native_history_test_support::install_native_history(
+        &mut handler,
+        &root,
+        vec![json!({"id": "turn-active", "status": "inProgress", "items": []})],
+        None,
+    );
+    fs::write(
+        root.join("thread_read.json"),
+        json!({"thread": {"id": "thread-1", "cwd": "/tmp/project", "status": {"type": "active"}}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("turn_interrupt.error-once.json"),
+        json!({"code": -32000, "message": "simulated interrupt failure"}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("thread_archive.json"), "{}").unwrap();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-codex".to_owned(),
+        "/tmp/project".to_owned(),
+        "Codex Task".to_owned(),
+    );
+    link.runtime = "codex".to_owned();
+    link.thread_id = Some("thread-1".to_owned());
+    link.running = false;
+    link.status = "done".to_owned();
+    handler.upsert_local_task(link);
+
+    // Enqueue a queued turn while local running=false but Codex still has an active turn.
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_queued(SpawnTurnRequest::new(
+            "task-codex".to_owned(),
+            "codex".to_owned(),
+            ExecutionRequest {
+                task_id: "task-codex".to_owned(),
+                subtask_id: "sub-queued".to_owned(),
+                ..Default::default()
+            },
+        ));
+
+    let rejected = handler
+        .archive_task_with_stop_timeout(
+            json!({
+                "taskId": "task-codex",
+                "workspacePath": "/tmp/project"
+            }),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("archive should return structured timeout refusal");
+    assert_eq!(rejected["accepted"], false);
+    assert_eq!(rejected["code"], "runtime_task_stop_timeout");
+    assert!(
+        handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .is_empty(),
+        "queued turns must still be drained before checking Codex stop"
+    );
+    assert_ne!(
+        handler.store.get_task("task-codex").unwrap().status,
+        "archived"
+    );
     let _ = fs::remove_dir_all(root);
 }
 

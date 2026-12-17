@@ -23,8 +23,9 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CodexInterruptOutcome {
     Stopped,
+    StatusOmittedInactive,
     StillActive,
-    ReadUnavailable,
+    ReadFailed,
 }
 
 struct ArchiveLaunchFence {
@@ -221,7 +222,7 @@ impl RuntimeWorkRpcHandler {
             self.turn_scheduler
                 .lock()
                 .expect("turn scheduler poisoned")
-                .release_session(&link.local_task_id);
+                .release_session_and_bound(&link.local_task_id);
         }
         link = self.task_link_from_payload(&payload, false).await?;
         let archive_thread_id = is_codex_runtime(&link.runtime)
