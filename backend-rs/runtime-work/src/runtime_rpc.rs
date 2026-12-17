@@ -178,26 +178,29 @@ pub(crate) async fn resolve_route(
             submitted_device_id,
         )));
     };
-    online_route(app, user_id, identity).await
+    online_route(app, user_id, identity)
+        .await
+        .map_err(|error| *error)
 }
 
 pub(crate) async fn online_route(
     app: &RuntimeRequestServices<'_>,
     user_id: i64,
     identity: crate::device_identity::RuntimeRouteIdentity,
-) -> Result<Route, CallFailure> {
+) -> Result<Route, Box<CallFailure>> {
     let online =
         read_online_state::<Value>(app.transport.redis, user_id, &identity.runtime_device_id)
             .await
             .map_err(|_| CallFailure::Internal)?;
-    // `if not isinstance(online_info, dict)` renders the offline route.
+    let device = &identity.logical_device_id;
+    let unavailable = |code: &str, reason: &str| {
+        let message = format!("Device '{device}' {reason}");
+        Box::new(CallFailure::Rpc(rpc_route_error(
+            code, message, true, device,
+        )))
+    };
     let Some(Value::Object(online)) = online else {
-        return Err(CallFailure::Rpc(rpc_route_error(
-            "device_offline",
-            format!("Device '{}' is offline", identity.logical_device_id),
-            true,
-            &identity.logical_device_id,
-        )));
+        return Err(unavailable("device_offline", "is offline"));
     };
     let Some(socket_id) = online
         .get("socket_id")
@@ -205,26 +208,16 @@ pub(crate) async fn online_route(
         .map(str::trim)
         .filter(|socket_id| !socket_id.is_empty())
     else {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(unavailable(
             "runtime_route_missing",
-            format!(
-                "Device '{}' has no current Runtime socket",
-                identity.logical_device_id
-            ),
-            true,
-            &identity.logical_device_id,
-        )));
+            "has no current Runtime socket",
+        ));
     };
     if !runtime_instance_matches(&identity.runtime_instance_id, &online) {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(unavailable(
             "runtime_route_missing",
-            format!(
-                "Device '{}' reported a stale Runtime route",
-                identity.logical_device_id
-            ),
-            true,
-            &identity.logical_device_id,
-        )));
+            "reported a stale Runtime route",
+        ));
     }
     Ok(Route {
         logical_device_id: identity.logical_device_id,
