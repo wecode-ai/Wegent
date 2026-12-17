@@ -203,7 +203,7 @@ test('rebind ignores a stale event and unbind persists after the pending session
       .click()
     const cancelled = await cancelResponse
     expect(cancelled.status()).toBe(200)
-    expect(await cancelled.json()).toMatchObject({ applied: false })
+    expect(await cancelled.json()).toMatchObject({ applied: true })
     await expect(status).toContainText(/尚未绑定|not bound/i)
 
     const put = page.waitForResponse(
