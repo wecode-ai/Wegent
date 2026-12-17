@@ -1,10 +1,14 @@
 //! Read the collection boundary and live cases in one database snapshot.
 use super::*;
 use std::collections::BTreeMap;
+#[path = "stand_in_ghost_feedback.rs"]
+mod feedback;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GhostSampling {
+    #[serde(skip)]
+    pub feedback: Value,
     sampled_at: String,
     pool_digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -20,6 +24,7 @@ impl GhostSampling {
                 .expect("serializing JSON values into a digest cannot fail");
         }
         Self {
+            feedback: Value::Null,
             sampled_at,
             pool_digest: format!("{:x}", hash.finalize()),
             pool_token: None,
@@ -136,6 +141,7 @@ impl LocalTaskStore {
                 }
                 return Ok(None);
             }
+            let mut history = feedback::History::read(&tx, &owner, &data, &previous.status)?;
             let cutoff = data["sampling"]["sampledAt"]
                 .as_str()
                 .unwrap_or(&previous.evaluated_at);
@@ -154,6 +160,7 @@ impl LocalTaskStore {
                 .filter_map(|row| Some((row["id"].as_str()?, row["version"].as_i64()?)))
                 .collect();
             for case in &mut cases {
+                history.include(case);
                 let id = case["id"].as_str().unwrap_or_default();
                 case["replayed"] = json!(
                     case["replayed"] == true
@@ -166,6 +173,7 @@ impl LocalTaskStore {
                     .zip(cutoff)
                     .is_some_and(|(created, cutoff)| created <= cutoff));
             }
+            sampling.feedback = history.summary();
         }
         Ok(Some((cases, sampling)))
     }
@@ -299,6 +307,55 @@ mod tests {
             .0
             .iter()
             .any(|case| case["id"] == memory["id"]));
+    }
+
+    #[test]
+    fn new_pool_uses_prior_regressions_without_replaying_duplicate_incidents() {
+        let (_root, store, settings, mut evidence) = super::super::tests::training_fixture();
+        let version = settings["version"].as_i64().unwrap();
+        let pool = || {
+            store
+                .ghost_training_pool(7, "mac", None, version)
+                .unwrap()
+                .unwrap()
+        };
+        for (index, scene) in ["third", "fourth"].into_iter().enumerate() {
+            let (_, sampling) = pool();
+            let judgments = [
+                json!({"caseId":evidence[0]["id"],"verdict":"baseline_better","regressedAxes":["intent"],"reason":"private"}),
+                json!({"caseId":evidence[1]["id"],"verdict":"duplicate"}),
+            ];
+            store
+                .record_ghost_evaluation_no_change(
+                    7,
+                    "mac",
+                    None,
+                    version,
+                    &evidence,
+                    None,
+                    &judgments[index..=index],
+                    &sampling,
+                )
+                .unwrap();
+            let memory = store.save_verified_training_memory(7,"mac",json!({
+                "content":scene,"scope":{"kind":"personal"},"evidence":{"taskId":scene,"messageId":scene,
+                "trainingCase":{"roleId":"@primary","group":scene,"scene":scene,"expected":"Ask","kind":"demonstration"}}})).unwrap();
+            evidence
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":memory["id"],"version":memory["version"]}));
+        }
+        let (cases, sampling) = pool();
+        assert_eq!(
+            sampling.feedback,
+            json!({"regressions":1,"regressedAxes":["intent"]})
+        );
+        assert!(cases
+            .iter()
+            .any(|case| case["id"] == evidence[1]["id"] && case["quarantined"] == true));
+        let report = store.ghost_learning_report(7, "mac", None).unwrap();
+        assert_eq!(report["history"][1]["blockedBy"], "baseline_better");
+        assert!(report["history"][1]["reason"].is_null());
     }
 
     #[test]
