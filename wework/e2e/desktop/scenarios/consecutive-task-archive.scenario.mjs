@@ -158,6 +158,7 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       'Failed desktop archive did not surface a workbench error',
       uiTimeoutMs
     )
+    await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
     assert.equal(
       Number(await control.command('getElementCount', taskRow(taskId), { visible: true })),
       1,
@@ -171,11 +172,25 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       'Failed archive caused the active task to send an extra model request'
     )
 
-    // 2. Retry archiving from the desktop sidebar: the real executor stops the active
-    // turn, drains both queued follow-ups, hides the sidebar row, and persists archive.
+    // 2. Retry archiving from the desktop sidebar and wait for the real executor
+    // archive RPC response (not merely the optimistic sidebar hide during the undo window).
+    const retryArchiveId = 'capture-active-archive-retry'
+    await gates.arm({
+      id: retryArchiveId,
+      kind: 'response',
+      hold: false,
+      name: archiveMethod,
+      where: [{ path: 'params.taskId', equals: taskId }],
+    })
     await control.command('hover', taskRow(taskId))
     await control.command('clickWhenEnabled', archiveRowButton)
     await control.command('waitFor', toastSelector, { visible: true, timeoutMs: uiTimeoutMs })
+    const retryArchiveCapture = await gates.wait(retryArchiveId, undefined, uiTimeoutMs)
+    assert.equal(
+      retryArchiveCapture?.value?.result?.accepted,
+      true,
+      `Retry archive RPC was not accepted: ${JSON.stringify(retryArchiveCapture?.value)}`
+    )
     await control.command('waitFor', taskRow(taskId), { visible: false, timeoutMs: uiTimeoutMs })
 
     // Complete or close the held response stream and confirm neither the active turn
