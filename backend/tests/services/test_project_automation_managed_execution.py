@@ -481,10 +481,31 @@ async def test_cancelled_queued_task_cannot_be_dispatched_by_worker(
         dispatcher,
     )
 
-    cancelled = await project_automation_managed_execution_service.cancel(
-        task_id=task.id,
+    from app.services.cloud_projects.archive import cancel_project_work
+
+    run = ProjectAutomationRun(
+        id="run-1",
+        cloud_project_id="project-1",
+        title="Queued managed run",
+        status="queued",
+        backend_task_id=task.id,
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(run)
+    test_db.flush()
+    cancel_project_work(test_db, "project-1")
+    test_db.commit()
+    test_db.refresh(run)
+    assert run.status == "cancel_requested"
+    assert not project_automation_managed_execution_service._claim_pending_execution(
+        handle=ManagedTeamExecutionHandle(task_id=task.id, subtask_id=assistant.id),
         user_id=test_user.id,
     )
+
+    from app.tasks import project_automation_tasks
+
+    monkeypatch.setattr(project_automation_tasks, "SessionLocal", session)
+    cancelled = await project_automation_tasks._cancel_managed_runs()
     dispatched = await project_automation_managed_execution_service.execute(
         handle=ManagedTeamExecutionHandle(
             task_id=task.id,
@@ -499,7 +520,7 @@ async def test_cancelled_queued_task_cannot_be_dispatched_by_worker(
     test_db.expire_all()
     persisted_task = test_db.get(TaskResource, task.id)
     persisted_assistant = test_db.get(Subtask, assistant.id)
-    assert cancelled is True
+    assert cancelled == 1
     assert dispatched is False
     assert persisted_task.json["status"]["status"] == "CANCELLED"
     assert persisted_task.json["status"]["progress"] == 100

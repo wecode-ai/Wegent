@@ -8,6 +8,8 @@ import logging
 
 from app.core.celery_app import celery_app
 from app.db.session import SessionLocal
+from app.models.delivery import ProjectAutomationRun
+from app.services.project_automation_domain import utcnow
 from app.services.project_automations import project_automation_service
 from app.services.project_event_polling_service import (
     check_due_project_event_subscriptions_sync,
@@ -23,13 +25,53 @@ logger = logging.getLogger(__name__)
 def check_due_project_automations_sync() -> int:
     db = SessionLocal()
     try:
-        return asyncio.run(project_automation_service.check_due(db))
+        dispatched = asyncio.run(project_automation_service.check_due(db))
     except Exception:
         db.rollback()
         logger.exception("Project automation scheduler failed")
         return 0
     finally:
         db.close()
+    try:
+        asyncio.run(_cancel_managed_runs())
+    except Exception:
+        logger.exception("Managed automation cancellation sweep failed")
+    return dispatched
+
+
+async def _cancel_managed_runs() -> int:
+    """Retry durable archive requests without holding locks during dispatch."""
+    from app.services.project_automation_managed_execution import (
+        project_automation_managed_execution_service,
+    )
+
+    run = ProjectAutomationRun
+    with SessionLocal() as db:
+        batch = (
+            db.query(run.id, run.backend_task_id, run.created_by_user_id)
+            .filter(run.status == "cancel_requested", run.backend_task_id > 0)
+            .order_by(run.updated_at, run.id)
+            .limit(32)
+            .with_for_update(skip_locked=True)
+            .all()
+        )
+        if not batch:
+            return 0
+        # Rotate unacknowledged requests behind the rest of the queue.
+        db.query(run).filter(run.id.in_([row.id for row in batch])).update(
+            {"updated_at": utcnow()}, synchronize_session=False
+        )
+        db.commit()
+    cancelled = 0
+    for _, task_id, owner_id in batch:
+        try:
+            if await project_automation_managed_execution_service.cancel(
+                task_id=task_id, user_id=owner_id
+            ):
+                cancelled += 1
+        except Exception:
+            logger.exception("Managed cancellation failed task=%s", task_id)
+    return cancelled
 
 
 @celery_app.task(

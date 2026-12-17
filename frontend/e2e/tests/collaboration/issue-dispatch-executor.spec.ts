@@ -187,6 +187,55 @@ test.describe('Collaboration group Executor coordination', () => {
     })
   }
 
+  test('a maintainer can archive a project while an agent is still working', async ({
+    page,
+    request,
+  }) => {
+    if (!model) throw new Error('Issue Dispatch mock model was not provisioned')
+    const suffix = crypto.randomUUID()
+    const fixture = await createProjectFixture(page, suffix, 'Archive during execution')
+    const agent = await createProjectAgent(page, `Archive agent ${suffix}`)
+    const match = `task_id: ${fixture.issueId}`
+    const result = `ARCHIVE_RESULT_${suffix}`
+    const clearScenario = await configureIssueDispatchModelScenario(request, match, [
+      { responseContent: result },
+    ])
+    const clearGate = await configureHeldStreamResponse(request, match, result)
+    try {
+      await page.goto(`${fixture.projectPath}/issues/${fixture.issueId}`)
+      await page.getByTestId('cloud-todo-detail-assignee').click()
+      await page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agent.id}`).click()
+      await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
+      await waitForHeldStreamResponse(request, match)
+      await page.getByTestId('cloud-todo-detail-close').click()
+      await expect(page.getByTestId('collaboration-issue-detail')).toHaveCount(0)
+
+      const project = page.getByTestId(`collaboration-workspace-project-${fixture.projectId}`)
+      await project.hover({ timeout: 5000 })
+      await page.getByTestId(`collaboration-project-menu-${fixture.projectId}`).click()
+      await page.getByTestId(`collaboration-project-archive-${fixture.projectId}`).click()
+      await expect(page.getByTestId('collaboration-project-archive-dialog')).toContainText(
+        'Cancellation will be requested'
+      )
+      const archived = page.waitForResponse(
+        response =>
+          response.request().method() === 'DELETE' &&
+          new URL(response.url()).pathname.endsWith(`/cloud-projects/${fixture.projectId}`),
+        { timeout: 10000 }
+      )
+      await page.getByTestId('collaboration-project-archive-confirm').click()
+      expect((await archived).status(), 'Archive must not wait for the agent').toBe(204)
+      await expect(project).toHaveCount(0, { timeout: 5000 })
+      await expect(page.getByTestId('collaboration-project-archive-dialog')).toBeHidden()
+      await page.reload()
+      await expect(page.getByTestId('collaboration-platform-root')).toBeVisible()
+      await expect(project).toHaveCount(0)
+    } finally {
+      await clearGate()
+      await clearScenario()
+    }
+  })
+
   test('cancels delegation without starting work, then runs the new agent with the chosen model and moves only to review', async ({
     page,
     request,
