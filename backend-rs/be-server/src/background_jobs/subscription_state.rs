@@ -286,12 +286,13 @@ pub(crate) async fn emit<M: Mysql, R: Redis>(
     Ok(())
 }
 
-pub(crate) fn result_summary(result: Option<&Value>) -> Option<String> {
-    result?
-        .get("value")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+pub(crate) fn result_summary(result: Option<&Value>, completed: bool) -> Option<&str> {
+    let result = result?;
+    let text = |field| result.get(field).and_then(Value::as_str);
+    if completed && let Some(report) = text("final_report").filter(|text| !text.trim().is_empty()) {
+        return Some(report);
+    }
+    text("value").filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]

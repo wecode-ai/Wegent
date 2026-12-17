@@ -4,6 +4,7 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { normalizeProjectAgent } from '../project-agent-config/model'
 import { SelectField } from '../controls/SelectField'
 import type { CollaborationLocale } from '../i18n'
 import { Button } from '../markdown/Button'
@@ -285,6 +286,18 @@ function ScopedTeam(props: ScopedTeamProps) {
       agents: roster.data.agents.map(({ id, name }) => ({ id, name })),
     })
   }, [roster.data, workspace])
+  const projectModels = useMemo(() => {
+    if (workspace || !roster.data || !props.host.projectAgentConfiguration) return
+    const agents = new Map(
+      roster.data.agents.map(agent => [String(agent.id), normalizeProjectAgent({ ...agent })])
+    )
+    return {
+      agents,
+      host: props.host.projectAgentConfiguration,
+      projectId: scopeId,
+      location: api.projects.location ?? 'cloud',
+    }
+  }, [workspace, roster.data, props.host.projectAgentConfiguration, scopeId, api.projects])
   const [teamId, select] = useState('')
   const [refreshFailed, setRefreshFailed] = useState(false)
   const refreshCatalog = async () => {
@@ -341,6 +354,7 @@ function ScopedTeam(props: ScopedTeamProps) {
       <TeamDetails
         key={team?.id ?? 'solo'}
         {...props}
+        projectModels={projectModels}
         groups={snapshot.data}
         participants={workspaceParticipants}
         candidates={candidates}
@@ -367,6 +381,7 @@ function ScopedTeam(props: ScopedTeamProps) {
 }
 
 function TeamDetails({
+  projectModels,
   agent,
   api,
   host,
@@ -386,6 +401,7 @@ function TeamDetails({
   onEditBasics,
 }: ScopedTeamProps & {
   team?: CollaborationGroup
+  projectModels?: Omit<import('./AgentMemberModel').MemberModelContext, 'saved'>
   groups: CollaborationGroup[]
   participants?: ReturnType<typeof createTeamParticipants>
   candidates: ReturnType<typeof teamCandidates>
@@ -400,6 +416,16 @@ function TeamDetails({
   const mayManage = !workspace || canManageWorkspaceTeams(workspace)
   const leader = candidates.get(leaderKey)
   const name = draftName?.trim() || agent?.name || copy.unnamed
+  const modelContext = useMemo(
+    () =>
+      projectModels && {
+        ...projectModels,
+        saved: new Map(
+          team?.members.filter(m => m.kind === 'agent').map(m => [m.id, m.model_override])
+        ),
+      },
+    [projectModels, team]
+  )
   const roles = useMemo(() => teamRoles(team, candidates, copy.unknown), [team, candidates, copy])
   const [selected, select] = useState<string | undefined>(
     startAdding && leader && !team && mayManage ? 'new' : undefined
@@ -456,6 +482,7 @@ function TeamDetails({
         {adding || role ? (
           <AgentTeamRoleEditor
             key={role ? `${role.id}:${team?.version}` : 'new'}
+            modelContext={modelContext}
             role={role}
             candidates={candidates}
             leaderKey={leaderKey}

@@ -2437,9 +2437,18 @@ class TestSandboxManager:
         assert "not found" in message
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("storage_unavailable", [False, True])
     async def test_cleanup_resumes_metadata_removal_after_container_is_gone(
-        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+        self,
+        sandbox_manager_with_mock_redis,
+        sample_sandbox,
+        mocker,
+        storage_unavailable,
     ):
+        from executor_manager.services.sandbox.repository import (
+            ExecutionStorageUnavailable,
+        )
+
         manager = sandbox_manager_with_mock_redis
         stored = copy.deepcopy(sample_sandbox)
 
@@ -2455,7 +2464,16 @@ class TestSandboxManager:
         )
         mocker.patch.object(manager._repository, "save_sandbox", side_effect=persist)
         mocker.patch.object(
-            manager._repository, "delete_sandbox_if_current", side_effect=[False, True]
+            manager._repository,
+            "delete_sandbox_if_current",
+            side_effect=[
+                (
+                    ExecutionStorageUnavailable("Redis unavailable")
+                    if storage_unavailable
+                    else False
+                ),
+                True,
+            ],
         )
         binding = mocker.patch.object(
             manager._repository, "load_executor_binding_full", return_value=None
@@ -2487,6 +2505,9 @@ class TestSandboxManager:
         )
 
         assert first["skipped"] and not first["redis_cleared"]
+        assert first["reason"] == (
+            "sandbox_storage_unavailable" if storage_unavailable else "delete_failed"
+        )
         assert second["reason"] == "sandbox_metadata_cleared"
         assert stored.cleanup_container_removed and stored.cleanup_archive == "EMPTY"
         callback.assert_awaited_once()
@@ -2850,7 +2871,7 @@ class TestSandboxManager:
             revoke.assert_not_called()
             return
 
-        assert result["reason"] == "sandbox_metadata_cleanup_failed"
+        assert result["reason"] == "sandbox_storage_unavailable"
         assert result["redis_cleared"] is False
         assert revoke.call_args.args == (12345,)
         assert revoke.call_args.kwargs["sandbox"]

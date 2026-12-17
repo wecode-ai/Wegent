@@ -33,6 +33,7 @@ from typing import (
 )
 
 import httpx
+from redis.exceptions import RedisError
 
 from executor_manager.common.config import get_config
 from executor_manager.common.distributed_lock import (
@@ -97,6 +98,7 @@ class _TaskLifecycleLease:
     owner_token: str
     lost: asyncio.Event = field(default_factory=asyncio.Event)
     renew_task: Optional[asyncio.Task[None]] = None
+    storage_unavailable: bool = False
 
 
 class _SandboxArchiveOutcome(Enum):
@@ -349,13 +351,15 @@ class SandboxManager(metaclass=SingletonMeta):
             await asyncio.sleep(min(SANDBOX_TASK_LOCK_RETRY_INTERVAL, remaining))
 
     async def _try_acquire_task_lifecycle_lease(
-        self, task_key: str
+        self, task_key: str, *, require_definitive_result: bool = False
     ) -> Optional[_TaskLifecycleLease]:
         """Acquire a lifecycle lease without waiting for another owner."""
         lock_name = self._task_lifecycle_lock_name(task_key)
         try:
             owner_token = await self._acquire_lifecycle_owner(lock_name)
         except DistributedLockUnavailableError as exc:
+            if require_definitive_result:
+                raise
             logger.error(
                 "[SandboxManager] Lifecycle lock unavailable task_id=%s error=%s",
                 task_key,
@@ -419,6 +423,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     lease.lock_name,
                     exc,
                 )
+                lease.storage_unavailable = True
                 lease.lost.set()
                 return
             if not renewed:
@@ -1170,6 +1175,8 @@ class SandboxManager(metaclass=SingletonMeta):
         sandbox: Sandbox,
         lease: _TaskLifecycleLease,
         archive: _SandboxArchiveOutcome | None = None,
+        *,
+        require_definitive_result: bool = False,
     ) -> bool:
         archive_name = (
             archive.name
@@ -1185,16 +1192,24 @@ class SandboxManager(metaclass=SingletonMeta):
         sandbox.set_terminating()
         sandbox.cleanup_archive = archive_name
         return self._repository.save_sandbox(
-            sandbox, lease_owner=(lease.lock_name, lease.owner_token)
+            sandbox,
+            lease_owner=(lease.lock_name, lease.owner_token),
+            require_definitive_result=require_definitive_result,
         )
 
     def _record_container_removal(
-        self, sandbox: Sandbox, lease: _TaskLifecycleLease
+        self,
+        sandbox: Sandbox,
+        lease: _TaskLifecycleLease,
+        *,
+        require_definitive_result: bool = False,
     ) -> bool:
         """Record removal after the old runtime's callback binding was revoked."""
         sandbox.cleanup_container_removed = True
         return self._repository.save_sandbox(
-            sandbox, lease_owner=(lease.lock_name, lease.owner_token)
+            sandbox,
+            lease_owner=(lease.lock_name, lease.owner_token),
+            require_definitive_result=require_definitive_result,
         )
 
     @staticmethod
@@ -1294,6 +1309,8 @@ class SandboxManager(metaclass=SingletonMeta):
         lease: _TaskLifecycleLease,
         removal: Dict[str, Any] | None = None,
         container_name: str | None = None,
+        *,
+        require_definitive_result: bool = False,
     ) -> bool:
         if lease.lost.is_set():
             return False
@@ -1310,18 +1327,20 @@ class SandboxManager(metaclass=SingletonMeta):
                     return False
             if removed_id and binding.get("container_id") not in (None, removed_id):
                 return False
-        return (
-            self._repository.revoke_executor_binding(
-                task_id,
-                expected_executor_name=binding.get("executor_name") or "",
-                expected_callback_token=binding.get("callback_token") or "",
-                expected_container_id=binding.get("container_id") or "",
-                expect_missing=not binding,
-                sandbox=True,
-                lease_owner=(lease.lock_name, lease.owner_token),
-            )
-            is True
+        revoked = self._repository.revoke_executor_binding(
+            task_id,
+            expected_executor_name=binding.get("executor_name") or "",
+            expected_callback_token=binding.get("callback_token") or "",
+            expected_container_id=binding.get("container_id") or "",
+            expect_missing=not binding,
+            sandbox=True,
+            lease_owner=(lease.lock_name, lease.owner_token),
         )
+        if revoked is None and require_definitive_result:
+            raise ExecutionStorageUnavailable(
+                "Could not revoke sandbox executor binding"
+            )
+        return revoked is True
 
     def _renew_deletion_lease(self, lease: _TaskLifecycleLease) -> bool:
         return not lease.lost.is_set() and self._lifecycle_lock.renew_owned(
@@ -1489,7 +1508,12 @@ class SandboxManager(metaclass=SingletonMeta):
         if dry_run:
             return {**result, "skipped": True, "reason": "dry_run"}
 
-        lease = await self._try_acquire_task_lifecycle_lease(sandbox_id)
+        try:
+            lease = await self._try_acquire_task_lifecycle_lease(
+                sandbox_id, require_definitive_result=True
+            )
+        except DistributedLockUnavailableError:
+            return {**result, "skipped": True, "reason": "sandbox_storage_unavailable"}
         if lease is None:
             return {**result, "skipped": True, "reason": "lifecycle_busy"}
         try:
@@ -1536,11 +1560,27 @@ class SandboxManager(metaclass=SingletonMeta):
                             "reason": "sandbox_became_active",
                         }
                     current = refreshed
-                if not self._prepare_sandbox_termination(current, lease, archive):
-                    return {**result, "skipped": True, "reason": "delete_failed"}
-            return await self._await_sandbox_deletion(
+                if not self._prepare_sandbox_termination(
+                    current, lease, archive, require_definitive_result=True
+                ):
+                    reason = (
+                        "sandbox_storage_unavailable"
+                        if lease.storage_unavailable
+                        else "delete_failed"
+                    )
+                    return {**result, "skipped": True, "reason": reason}
+            cleanup = await self._await_sandbox_deletion(
                 lambda: self._delete_task_sandbox(sandbox_id, current, lease, result)
             )
+            if lease.storage_unavailable and not cleanup["redis_cleared"]:
+                return {
+                    **cleanup,
+                    "skipped": True,
+                    "reason": "sandbox_storage_unavailable",
+                }
+            return cleanup
+        except ExecutionStorageUnavailable:
+            return {**result, "skipped": True, "reason": "sandbox_storage_unavailable"}
         finally:
             await self._release_task_lifecycle_lease(lease)
 
@@ -1557,6 +1597,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     sandbox_id,
                     sandbox,
                     lease_owner=(lease.lock_name, lease.owner_token),
+                    require_definitive_result=True,
                 )
                 return {
                     **result,
@@ -1639,18 +1680,32 @@ class SandboxManager(metaclass=SingletonMeta):
                     (
                         not tracked
                         or self._revoke_sandbox_cleanup_binding(
-                            task_id, binding, lease, delete_status, container_name
+                            task_id,
+                            binding,
+                            lease,
+                            delete_status,
+                            container_name,
+                            require_definitive_result=True,
                         )
                     )
                     and (
                         sandbox is None
-                        or self._record_container_removal(sandbox, lease)
+                        or self._record_container_removal(
+                            sandbox, lease, require_definitive_result=True
+                        )
                     )
                 ) and self._repository.delete_sandbox_if_current(
                     sandbox_id,
                     sandbox,
                     lease_owner=(lease.lock_name, lease.owner_token),
+                    require_definitive_result=True,
                 )
+        except (
+            ExecutionStorageUnavailable,
+            RedisError,
+            DistributedLockUnavailableError,
+        ):
+            return {**result, "skipped": True, "reason": "sandbox_storage_unavailable"}
         except Exception as e:
             result["delete_result"] = {"status": "failed", "error_msg": str(e)}
 

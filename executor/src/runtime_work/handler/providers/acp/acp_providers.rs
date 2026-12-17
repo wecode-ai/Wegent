@@ -13,6 +13,8 @@ use super::*;
 
 #[path = "acp_providers/model_index.rs"]
 pub(super) mod model_index;
+#[path = "acp_providers/stale_models.rs"]
+mod stale_models;
 #[path = "../antigravity/verification.rs"]
 mod verification;
 
@@ -21,6 +23,7 @@ pub(super) use super::providers::antigravity::{antigravity_profile_root, ANTIGRA
 const OPENCODE_ID: &str = "acp-opencode";
 const OPENCODE_KIND: &str = "opencode";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct AcpProvider {
@@ -168,19 +171,38 @@ impl AcpProvider {
     }
 
     fn public_models<'a>(&'a self, discovery: &'a Discovery) -> impl Iterator<Item = Value> + 'a {
+        self.public_models_with_overlay(discovery, None)
+    }
+
+    fn public_models_with_overlay<'a>(
+        &'a self,
+        discovery: &'a Discovery,
+        overlay: Option<&'a stale_models::StaleAntigravityOverlay>,
+    ) -> impl Iterator<Item = Value> + 'a {
+        let supported_command_approvals =
+            supported_command_approvals(&self.kind, &discovery.capabilities);
+        let aliases: &[String] = match overlay {
+            Some(overlay) => overlay.cleaned_aliases(),
+            None => &discovery.provider_model_aliases,
+        };
         discovery
             .models
             .iter()
+            .filter(move |model| overlay.is_none_or(|overlay| !overlay.is_stale(&model.id)))
             .enumerate()
             .map(move |(index, model)| {
+                let is_default = model.is_default
+                    || (index == 0
+                        && overlay.is_some_and(|overlay| overlay.promotes_first_to_default()));
                 let mut entry = json!({
                     "runtime": "acp", "provider": self.id, "provider_instance_id": self.id,
                     "model_id": model.id, "local_model_id": model.id, "label": model.label,
-                    "account_label": self.label, "is_default": model.is_default,
+                    "account_label": self.label, "is_default": is_default,
                     "supported_permission_modes": ["full-access"],
+                    "supported_command_approvals": supported_command_approvals,
                 });
-                if index == 0 && !discovery.provider_model_aliases.is_empty() {
-                    entry["provider_model_aliases"] = json!(discovery.provider_model_aliases);
+                if index == 0 && !aliases.is_empty() {
+                    entry["provider_model_aliases"] = json!(aliases);
                 }
                 if let Some(family) = &model.family {
                     entry["model_family"] = json!(family);
@@ -335,6 +357,9 @@ impl RuntimeWorkRpcHandler {
         tx.execute("DELETE FROM providers WHERE id = ?1", [id])
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
+        if id == ANTIGRAVITY_ID {
+            stale_models::invalidate_cleaned(&provider_db_path());
+        }
         if let Some(provider) = removed.as_ref() {
             self.live_acp_sessions.invalidate(id, &provider.revision());
         }
@@ -430,6 +455,7 @@ impl RuntimeWorkRpcHandler {
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
             && tx.commit().is_ok()
         {
+            stale_models::record_cleaned(&provider_db_path(), expected_generation.to_owned());
             self.live_acp_sessions
                 .clear_idle(ANTIGRAVITY_ID, expected_revision);
         }
@@ -490,8 +516,7 @@ pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
-        .map_err(store_error)?;
+    db.busy_timeout(DB_BUSY_TIMEOUT).map_err(store_error)?;
     // Removing a configured provider deletes its row.
     db.query_row("SELECT EXISTS(SELECT 1 FROM providers)", [], |row| {
         row.get(0)
@@ -515,21 +540,31 @@ pub(super) fn read_catalog(
             true,
         ));
     }
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok((descriptors, Vec::new()));
     }
-    let db = provider_db()?;
+    let mut db = provider_db()?;
+    let stale_antigravity = if include_models {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        None
+    };
     let mut query = db
-        .prepare("SELECT config, snapshot FROM providers ORDER BY id")
+        .prepare("SELECT config, snapshot, generation FROM providers ORDER BY id")
         .map_err(store_error)?;
     let rows = query
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(store_error)?;
     let mut models = Vec::new();
     for row in rows {
-        let (config, snapshot) = row.map_err(store_error)?;
+        let (config, snapshot, generation) = row.map_err(store_error)?;
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery = if include_models {
             serde_json::from_str(&snapshot).map_err(store_error)?
@@ -548,7 +583,10 @@ pub(super) fn read_catalog(
             _ => descriptors.push(descriptor),
         }
         if include_models {
-            models.extend(provider.public_models(&discovery));
+            let overlay = stale_antigravity.as_deref().filter(|overlay| {
+                provider.id == ANTIGRAVITY_ID && overlay.generation() == generation
+            });
+            models.extend(provider.public_models_with_overlay(&discovery, overlay));
         }
     }
     Ok((descriptors, models))
@@ -627,13 +665,14 @@ fn provider_db() -> Result<Connection, AppIpcError> {
     let root = crate::runtime_work::store::runtime_work_dir();
     std::fs::create_dir_all(&root).map_err(store_error)?;
     let mut db = Connection::open(provider_db_path()).map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
+    db.busy_timeout(DB_BUSY_TIMEOUT).map_err(store_error)?;
+    if !model_index::table_exists(&db, "providers").map_err(store_error)? {
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL, generation TEXT NOT NULL)",
+            [],
+        )
         .map_err(store_error)?;
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL, generation TEXT NOT NULL)",
-        [],
-    )
-    .map_err(store_error)?;
+    }
     model_index::initialize(&mut db)?;
     Ok(db)
 }
@@ -696,6 +735,9 @@ fn persist_provider(
     }
     model_index::replace(&tx, provider, discovery)?;
     tx.commit().map_err(store_error)?;
+    if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
+        stale_models::record_cleaned(&provider_db_path(), generation);
+    }
     Ok(previous)
 }
 
@@ -710,12 +752,38 @@ fn store_error(_: impl std::fmt::Display) -> AppIpcError {
     )
 }
 
+pub(super) fn supported_command_approvals(
+    provider_kind: &str,
+    capabilities: &Value,
+) -> Vec<&'static str> {
+    let auto_review = capabilities.get("autoReview").and_then(Value::as_bool);
+    supported_command_approvals_for(provider_kind, auto_review)
+}
+
+pub(super) fn supported_command_approvals_for(
+    provider_kind: &str,
+    auto_review: Option<bool>,
+) -> Vec<&'static str> {
+    if provider_kind == ANTIGRAVITY_ID {
+        if auto_review == Some(false) {
+            vec!["manual", "automatic"]
+        } else {
+            vec!["manual", "ai", "automatic"]
+        }
+    } else if auto_review == Some(true) {
+        vec!["manual", "ai"]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(super) async fn discover(launch: &Launch) -> Discovery {
     match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(launch, None)).await {
         Ok(Ok(session)) => Discovery {
             error: None,
             capabilities: json!({
                 "loadSession": session.can_resume(),
+                "autoReview": session.supports_auto_review(),
                 "promptCapabilities": {
                     "image": session.agent_capabilities()["promptCapabilities"]["image"] == true,
                     "audio": session.agent_capabilities()["promptCapabilities"]["audio"] == true,
@@ -821,6 +889,7 @@ mod tests {
                 "local_model_id": "configured/model", "label": "Configured model",
                 "account_label": "Antigravity", "is_default": true,
                 "supported_permission_modes": ["full-access"],
+                "supported_command_approvals": ["manual", "ai", "automatic"],
                 "provider_model_aliases": ["configured"],
                 "model_family": {
                     "id": "configured",
@@ -828,6 +897,29 @@ mod tests {
                     "effort": {"id": "low", "label": "Lower", "order": 0}
                 },
             })
+        );
+    }
+
+    #[test]
+    fn supported_command_approvals_reflect_provider_auto_review_capability() {
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &json!({"autoReview": true})),
+            vec!["manual", "ai", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &json!({"autoReview": false})),
+            vec!["manual", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &Value::Null),
+            vec!["manual", "ai", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals("acp", &json!({"autoReview": true})),
+            vec!["manual", "ai"]
+        );
+        assert!(
+            supported_command_approvals(OPENCODE_KIND, &json!({"autoReview": false})).is_empty()
         );
     }
 

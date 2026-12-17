@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 //! Project chat definitions and their project-owned resources.
+mod agreements;
 mod binding;
 mod models;
 mod persistence;
@@ -125,8 +126,8 @@ async fn write(
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             let mut meta = input.metadata(initial.clone(), creator)?;
-            if input.changes_policy() {
-                binding::validate_policies(&query, &scope, &meta).await?;
+            if input.changes_policy() && meta["runtime"] != "wegent" {
+                binding::validate_policies(&query, &scope, &meta, &meta["runtime"]).await?;
             }
             let team_backed = meta["runtime"] == "wegent";
             let project_only = meta["authorization_version"] == 3;
@@ -139,8 +140,25 @@ async fn write(
             {
                 return Err(unprocessable("Invalid project Agent authorization scope"));
             }
-            if team_backed && input.status.as_deref() != Some("archived") {
-                team::authorize(&query, &scope, &meta, &input).await?;
+            if team_backed
+                && (input.status.as_deref() != Some("archived") || input.changes_policy())
+            {
+                team::authorize(&query, &scope, user.id, &meta, &input, None).await?;
+                // A workspace grant must not silently undo an owner's explicit departure.
+                if let Some(team_id) = meta["wegent_team_id"].as_i64() {
+                    let restricted: Option<(i64,)> = query
+                        .fetch_optional(
+                            agreements::records::restricted(),
+                            (team_id, project_id.to_string(), user.id),
+                        )
+                        .await
+                        .map_err(internal_error)?;
+                    if restricted.is_some() {
+                        return Err(FastApiError::forbidden(
+                            "Project invitation requires owner approval",
+                        ));
+                    }
+                }
                 agent.device_id = None;
                 agent.local_project_id = None;
             }

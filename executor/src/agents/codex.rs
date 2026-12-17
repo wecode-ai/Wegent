@@ -7534,7 +7534,7 @@ fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     }
 }
 
-fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
+pub(crate) fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
     if !codex_has_full_access(request) {
         return None;
     }

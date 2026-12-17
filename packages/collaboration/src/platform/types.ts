@@ -10,7 +10,6 @@ import type {
   CollaborationProject,
   CollaborationView,
   ProjectSettingsSectionId,
-  CollaborationWorkspace,
 } from "../types";
 import type { ProjectAgentConfigurationHost } from "../project-agent-config/types";
 import type {
@@ -58,6 +57,7 @@ export interface CollaborationPlatformLocation {
   workspaceView: CollaborationWorkspaceView;
   projectId: string | null;
   projectView: CollaborationView;
+  explicitBoard?: boolean;
   projectSettingsSection?: ProjectSettingsSectionId | null;
   agentTeamProjectId?: string;
   issueId: string | null;
@@ -67,6 +67,8 @@ export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
   sidebarHeaderActions?: ReactNode;
   mainRef?: React.Ref<HTMLElement>;
+  renderProjectWorkbench?(project: CollaborationProject, native: ReactNode): ReactNode;
+  workbenchSettings?(project: CollaborationProject): { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   /** Stable authentication and backend identity, independent of optional data readiness. */
   accountScope: string;
@@ -158,13 +160,6 @@ export interface CollaborationPlatformHostAdapter {
     hasCloudDevice: boolean;
     onClose(): void;
     onCreated(deviceId?: number): Promise<void>;
-  }): ReactNode;
-  renderProjectImporter?(input: {
-    workspace: CollaborationWorkspace;
-    mode: "folder" | "existing";
-    projects: CollaborationProject[];
-    onClose(): void;
-    onImported(project: CollaborationProject): Promise<void>;
   }): ReactNode;
   notify?(message: string, kind: "success" | "error"): void;
   openExternal?(url: string): void;

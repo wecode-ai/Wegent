@@ -43,7 +43,18 @@ pub(crate) async fn runner_requirements(
             continue;
         }
         let agent = resolve_agent(&state.mysql, project_id, &member_id(member)).await?;
-        let config = agents::compile(state, &agent, user).await?;
+        if requirements.contains_key(&agent.id) {
+            continue;
+        }
+        let mut config = agents::compile(state, &agent, user).await?;
+        let member_model =
+            wegent_project_coordination::cloud_projects::project_member_model(group, member);
+        if let Some(model) = member_model {
+            if !config["execution_policy"].is_object() || model["runtime"] != config["runtime"] {
+                bail!("RUNNER_RUNTIME_MISMATCH: Review the collaboration member model")
+            }
+            config["model_policy"] = json!({"mode":"user_select"});
+        }
         if !config["execution_policy"].is_object() {
             continue;
         }
@@ -55,6 +66,9 @@ pub(crate) async fn runner_requirements(
             {
                 choices[key] = selection[key].clone();
             }
+        }
+        if let Some(model) = member_model {
+            choices["model"] = model.clone();
         }
         let route = routing::resolve(
             state,

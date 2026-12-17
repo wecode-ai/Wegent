@@ -1,5 +1,8 @@
 import { cloudRunnerModels, type RunnerSelection } from '@wegent/collaboration'
-import { registerRunnerSelectionHandler, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  registerRunnerSelectionHandler,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'

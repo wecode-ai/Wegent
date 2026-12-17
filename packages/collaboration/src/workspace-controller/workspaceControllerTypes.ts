@@ -62,6 +62,7 @@ export interface CollaborationWorkspaceControllerOptions {
   location: CollaborationLocation
   /** Seed a project already authorized and loaded by the parent navigation. */
   initialProject?: CollaborationProject
+  onProjectChange?(project: CollaborationProject): void
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled?: boolean
   pollIntervalMs?: number

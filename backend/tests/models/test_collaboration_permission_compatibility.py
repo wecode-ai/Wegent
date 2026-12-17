@@ -28,7 +28,9 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
         LoopNode.__table__.columns.keys()
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["c9f6ea420d17"]
+    assert scripts.get_heads() == ["d72be4c081af"]
+    assert scripts.get_revision("d72be4c081af").down_revision == "e740c65d931b"
+    assert scripts.get_revision("e740c65d931b").down_revision == "c9f6ea420d17"
     assert scripts.get_revision("f21c8d307a62").down_revision == "d91c4a7e2b50"
 
 

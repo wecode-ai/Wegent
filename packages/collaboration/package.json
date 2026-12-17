@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./runner-selection": "./src/runner-selection.ts",
+    "./project-workbench": "./src/project-workbench/index.ts",
     "./weworkLinks": "./src/weworkLinks.ts",
     "./platform-task-continuation": "./src/platform-task-continuation.ts",
     "./workbench-layout": "./src/workbench-layout.ts",

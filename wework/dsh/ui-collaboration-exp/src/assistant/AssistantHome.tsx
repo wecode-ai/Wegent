@@ -30,7 +30,7 @@ import { useExperienceTeamState } from './useExperienceTeamState'
 
 export function AssistantHome({
   active,
-  stoppedRoleIds,
+  stoppedRoles,
   panel,
   onPanelChange,
   projects = [],
@@ -654,7 +654,7 @@ export function AssistantHome({
               <AssistantComposer
                 active={active}
                 settings={source.settings}
-                stoppedRoleIds={stoppedRoleIds}
+                stoppedRoles={stoppedRoles}
                 onCreated={openCreatedConversation}
               />
             )}

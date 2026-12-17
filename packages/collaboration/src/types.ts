@@ -348,6 +348,7 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
   example?: string;
   capabilityDescription?: string;
   category?: string;
+  completedTasks30d?: number;
   hasFixedDevice?: boolean;
   hasFixedModel?: boolean;
   canDelegate?: boolean;
@@ -373,6 +374,7 @@ export interface CollaborationPlatformResources {
 }
 
 export interface CollaborationGroupMember {
+  model_override?: import('./agent-form/runnerRouting').RunnerModelIdentity
   kind: "human" | "agent";
   id: string;
   /** Display name persisted with the roster so managers can resolve @names. */
@@ -602,6 +604,7 @@ export type ProjectSettingsSectionId =
   | "agents"
   | "members"
   | "environments"
+  | "workbenches"
   | "automatic-processing";
 
 export interface CollaborationLocation {
@@ -619,6 +622,7 @@ export type IssueCreateDialogOptions = Pick<
 
 export interface CollaborationHostAdapter {
   onInvitedIssueViewed?(): void;
+  workbenchSettings?: { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;

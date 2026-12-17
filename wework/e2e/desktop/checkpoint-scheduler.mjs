@@ -76,6 +76,10 @@ const PYTHON_RUNTIME_STARTUP_PEERS = [
   'workbench-control',
   'collaboration-issue-assignment-activity',
   'codex-cloud-config-recovery',
+  // Run 49821847550 hit the 200ms header deadline while these sessions were active.
+  'transcript-sync',
+  'task-board-association',
+  'renderer-storage',
 ]
 
 export function linuxCoreCheckpointResources(checkpoint) {

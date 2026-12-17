@@ -59,6 +59,27 @@ describe("latest-page reconciliation with itemless historical turns", () => {
 });
 
 describe("native positions mixed with streamed turns", () => {
+  it('keeps overlapping rollout positions ordered across multiple history pages', () => {
+    const current = { ...latest, position: 10 }
+    const previous = { ...older, sessionOffset: -1, position: 100 }
+    const first = { id: 'first', status: 'done' as const, sessionOffset: -2, position: 10, items: [] }
+    const external: RuntimeConversationTurn = {
+      status: "done",
+      id: 'external',
+      sessionOffset: -1,
+      items: [{ type: 'assistant_text', createdAt: '', id: 'external-text', content: 'external' }],
+    }
+    const page = hydrateRuntimeConversationTurns([current], [previous, external], [])
+    expect(page.map(turn => turn.id)).toEqual(['older', 'external', 'latest'])
+    const history = hydrateRuntimeConversationTurns(page, [first], [])
+    expect(history.map(turn => turn.id)).toEqual(['first', 'older', 'external', 'latest'])
+    expect(projectRuntimeConversationTurns(history).map(message => message.content)).toEqual([
+      'older',
+      'external',
+      'latest',
+    ])
+  })
+
   it('shares unvisited history across pages and keeps earlier snapshots addressable', () => {
     const reply = (position: number): RuntimeConversationTurn => ({
       id: 'turn-' + position,

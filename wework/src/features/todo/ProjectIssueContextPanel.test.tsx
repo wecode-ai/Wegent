@@ -95,4 +95,5 @@ it('replaces project detail when renewed access only permits the Issue', async (
   expect(screen.queryByRole('heading', { name: 'Member issue' })).not.toBeInTheDocument()
   expect(screen.queryByTestId('work-item-open-board')).not.toBeInTheDocument()
   expect(cloud.getCloudProject).toHaveBeenCalledTimes(1)
+  expect(cloud.listLoopItems).toHaveBeenCalledTimes(1)
 })

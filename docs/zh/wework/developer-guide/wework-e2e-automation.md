@@ -235,8 +235,8 @@ checkpoint 并发上限保持 4。保留的 Core 性能基准分片以及 Cloud 
   `prepareApp`，需要重启时用 runner 通过 `setRestartDesktopApp` 提供的函数。
   该函数会等控制器重新连接并检查设备身份。普通发布包冷启动使用分阶段就绪检查。
 - 在 `e2e/desktop/modules/workspace-flows.mjs` 中复用
-  `createLocalCollaborationProject` 准备已有的本地项目，或用
-  `completeLocalCollaborationFolderImport` 驱动目录导入界面。两个入口共用隔离的 Git 仓库准备。
+  `createLocalCollaborationProject` 准备历史本地项目。已有隔离 Git 仓库的场景可用
+  `importLegacyCollaborationProject` 直接写入历史记录。协作页只创建云端项目。
   验证云协作项目时，可以用 `workspace-agent-setup.mjs` 的
   `createWorkspaceAndProject` 完成创建并等到看板就绪。
 - 创建资源后立即记录对应的清理动作。需要逐项释放资源时，从

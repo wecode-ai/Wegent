@@ -489,19 +489,22 @@ describe('ResourceLibraryPage', () => {
     )
   })
 
-  it('leaves an external marketplace when opening collaboration templates', async () => {
-    const user = userEvent.setup()
-    mockedListSkillMarketProviders.mockResolvedValue([{ key: 'weibo', name: 'SkillHub' }])
-    mockSearchParams = new URLSearchParams('type=skill&marketplace=weibo&keyword=PDF')
-    render(<ResourceLibraryPage />)
+  it.each(['template', 'workbench'])(
+    'leaves an external marketplace when opening %s',
+    async target => {
+      const user = userEvent.setup()
+      mockedListSkillMarketProviders.mockResolvedValue([{ key: 'weibo', name: 'SkillHub' }])
+      mockSearchParams = new URLSearchParams('type=skill&marketplace=weibo&keyword=PDF')
+      render(<ResourceLibraryPage />)
 
-    await screen.findByTestId('external-skill-marketplace-weibo')
-    await user.click(screen.getByTestId('resource-type-template-filter'))
+      await screen.findByTestId('external-skill-marketplace-weibo')
+      await user.click(screen.getByTestId(`resource-type-${target}-filter`))
 
-    expect(mockReplace).toHaveBeenCalledWith('/resource-library?type=template', {
-      scroll: false,
-    })
-  })
+      expect(mockReplace).toHaveBeenCalledWith(`/resource-library?type=${target}`, {
+        scroll: false,
+      })
+    }
+  )
 
   it('shows only system resources in the skill marketplace', () => {
     mockSearchParams = new URLSearchParams('type=skill')

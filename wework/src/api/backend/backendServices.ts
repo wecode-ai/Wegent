@@ -2,7 +2,10 @@ import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
 import { resolveRuntimeProviderExtension, type ProjectDevicePluginApi } from '@/providers'
-import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  requestRunnerSelection,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { getToken } from '@/api/auth'
 import { createAgentResourceApi } from '@/api/agentResources'
 import { createAttachmentApi } from '@/api/attachments'
@@ -203,6 +206,10 @@ export function createBackendWorkbenchServices(
     taskApi,
     deviceApi,
     deliveryApi,
+    projectWorkbenchRequest: (path, init) => {
+      if (!path.startsWith('/api/v1/')) throw new Error('Unexpected project workbench endpoint')
+      return client.requestJson(path.slice('/api'.length), init)
+    },
     sharedWorkspaceApi,
     workspaceRuntimePort,
     projectSpaceApis: {

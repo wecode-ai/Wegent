@@ -9,6 +9,7 @@ import {
   selectProjectBoardGrouping,
 } from './collaboration-board-personal-view.mjs'
 import {
+  importLegacyCollaborationProject,
   reloadMainWindow,
   waitForTestIdByText,
   waitForWorkbenchDebugState,
@@ -133,6 +134,7 @@ export async function verifyBoardPreferenceIsolation(
   await control.command('seedLocalProject', 'body', {
     value: JSON.stringify({ projectKey, path, name: localProject.name }),
   })
+  await importLegacyCollaborationProject(control, projectKey, localProject.name, path)
   await reloadMainWindow(control, 'The local preference fixture did not load')
   try {
     await openProjectBoard(control, scoped, localProject)

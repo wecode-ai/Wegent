@@ -156,6 +156,12 @@ mod leader_agent;
 mod runner_selection;
 mod task_files;
 pub(crate) mod update;
+mod workbenches;
+pub use workbenches::{
+    WorkbenchPublisher, link_created_issue, process_pending_actions, workbench_channels,
+};
 mod write_input;
-pub use runner_selection::normalize_runner_selection;
+pub use runner_selection::{
+    inherit_runner_policies, normalize_runner_selection, project_member_model,
+};
 pub use update::metadata_board_statuses;

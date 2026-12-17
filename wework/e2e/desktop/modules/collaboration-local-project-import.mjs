@@ -9,20 +9,9 @@ import {
   reloadMainWindow,
   expandCollaborationSpaces,
   revealCollaborationSidebarElement,
-  LOCAL_COLLABORATION_WORKSPACE_ID,
+  importLegacyCollaborationProject,
+  openDirectProjectCreation,
 } from './workspace-flows.mjs'
-
-async function waitForLocalProject(control, projectId, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const project = JSON.parse(
-      await control.command('readLocalProject', 'body', { value: projectId })
-    )
-    if (project?.metadata?.execution_environment) return project
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`The local collaboration Project ${projectId} did not persist its Git environment`)
-}
 
 export async function verifyCollaborationLocalProjectImport(
   control,
@@ -40,12 +29,18 @@ export async function verifyCollaborationLocalProjectImport(
   await runChecked('git', ['commit', '-m', 'Initial commit'], { cwd: path })
   await runChecked('git', ['remote', 'add', 'origin', repositoryUrl], { cwd: path })
   const projectId = `local-code-${createHash('sha256').update(key).digest('hex')}`
-  const projectName = '任务项目自动进入本地空间'
-  const importedProjectName = '协作空间后续导入项目'
+  const projectName = '已有本地协作项目'
+  const importedProjectName = '另一个已有本地协作项目'
   await control.command('seedLocalProject', 'body', {
     value: JSON.stringify({ projectKey: key, name: projectName, path }),
   })
-  const localProject = await waitForLocalProject(control, projectId, workbenchReadyTimeoutMs)
+  assert.equal(
+    JSON.parse(await control.command('readLocalProject', 'body', { value: projectId })),
+    null,
+    'Listing collaboration projects must not import a new code project'
+  )
+  const localProject = await importLegacyCollaborationProject(control, key, projectName, path)
+  assert.equal(localProject.id, projectId)
   assert.deepEqual(
     localProject.metadata.execution_environment,
     {
@@ -108,9 +103,8 @@ export async function verifyCollaborationLocalProjectImport(
       timeoutMs: workbenchReadyTimeoutMs,
     })
     await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-    const localWorkspace = inCollaborationSidebar(
-      `[data-testid="collaboration-workspace-tree-${LOCAL_COLLABORATION_WORKSPACE_ID}"] [data-testid^="collaboration-workspace-actions"]`
-    )
+    const personalGroup = inCollaborationSidebar('.collaboration-workspace-group:first-of-type')
+    const personalActions = personalGroup + ' .collaboration-workspace-action-trigger'
     const cloudWorkspace = inCollaborationSidebar(
       `[data-testid="collaboration-workspace-${cloudWorkspaceId}"]`
     )
@@ -118,7 +112,7 @@ export async function verifyCollaborationLocalProjectImport(
       `[data-testid="collaboration-workspace-project-${cloudProjectId}"]`
     )
     await expandCollaborationSpaces(control, scoped('').trim())
-    await revealCollaborationSidebarElement(control, localWorkspace)
+    await revealCollaborationSidebarElement(control, personalActions)
     await revealCollaborationSidebarElement(control, cloudWorkspace)
     assert.equal(
       Number(
@@ -133,8 +127,8 @@ export async function verifyCollaborationLocalProjectImport(
       'The unified board still exposed local/cloud mode selectors'
     )
     assert.ok(
-      await control.command('getAttribute', localWorkspace, { value: 'aria-label' }),
-      'The local project management action must remain available on the unified board'
+      await control.command('getAttribute', personalActions, { value: 'aria-label' }),
+      'The personal group management action must remain available on the unified board'
     )
 
     assert.ok(
@@ -159,48 +153,29 @@ export async function verifyCollaborationLocalProjectImport(
         0,
         'An archived Task project must remain absent before explicit import'
       )
-      await control.command(
-        'click',
-        inCollaborationSidebar(
-          `[data-testid="collaboration-workspace-tree-${LOCAL_COLLABORATION_WORKSPACE_ID}"] .collaboration-workspace-identity`
+      await control.command('click', personalGroup + ' .collaboration-workspace-identity')
+      await openDirectProjectCreation(control, scoped('').trim())
+      await control.command('waitFor', '[data-testid="collaboration-project-workspace-select"]', {
+        visible: true,
+        timeoutMs: 5000,
+      })
+      for (const id of [
+        'collaboration-workspace-project-open-existing',
+        'collaboration-workspace-project-import-folder',
+      ]) {
+        assert.equal(
+          Number(await control.command('getElementCount', '[data-testid="' + id + '"]')),
+          0
         )
-      )
-      await control.command(
-        'clickWhenEnabled',
-        scoped('[data-testid="collaboration-workspace-project-create"]')
-      )
-      await control.command(
-        'click',
-        '[data-testid="collaboration-workspace-project-open-existing"]'
-      )
-      await control.command('waitFor', '[data-testid="existing-local-project-import-dialog"]')
-      await control.command(
-        'markElementWithText',
-        '[data-testid^="existing-local-project-option-"]',
-        {
-          text: projectName,
-          value: 'collaboration-existing-project-option',
-        }
-      )
-      await control.command('click', '[data-e2e-anchor-id="collaboration-existing-project-option"]')
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="confirm-existing-local-project-import"]'
-      )
+      }
+      await control.command('click', '[data-testid="collaboration-project-create-close"]')
+      const restored = await importLegacyCollaborationProject(control, key, projectName, path)
+      assert.equal(restored.id, projectId)
+      await createLocalCollaborationProject(control, scoped('').trim(), importedProjectName)
       await control.command('waitFor', row, {
         text: projectName,
         timeoutMs: workbenchReadyTimeoutMs,
       })
-      assert.equal(
-        Number(
-          await control.command(
-            'getElementCount',
-            '[data-testid="existing-local-project-import-dialog"]'
-          )
-        ),
-        0,
-        'Explicit import must close the project picker after synchronization'
-      )
     } else {
       await control.command('waitFor', row, { text: projectName })
     }
@@ -214,9 +189,6 @@ export async function verifyCollaborationLocalProjectImport(
       0
     )
     const projectRows = inCollaborationSidebar('[data-testid^="collaboration-workspace-project-"]')
-    if (pass === 0) {
-      await createLocalCollaborationProject(control, scoped('').trim(), importedProjectName)
-    }
     await control.command('waitFor', projectRows, {
       text: importedProjectName,
       timeoutMs: workbenchReadyTimeoutMs,
