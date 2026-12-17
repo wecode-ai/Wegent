@@ -375,8 +375,12 @@ export function SubscriptionForm({
   const bindingSessionScopesRef = useRef<Map<number, number | null>>(new Map())
   const bindingSessionTokensRef = useRef<Map<number, symbol>>(new Map())
   const bindingSessionIdsRef = useRef<Map<number, string>>(new Map())
-  const bufferedGroupConfirmationsRef = useRef<Map<number, SubscriptionGroupInfoPayload>>(new Map())
-  const bufferedBindingUpdatesRef = useRef<Map<number, SubscriptionBindingUpdatePayload>>(new Map())
+  const bufferedGroupConfirmationsRef = useRef<
+    Map<number, Map<string, SubscriptionGroupInfoPayload>>
+  >(new Map())
+  const bufferedBindingUpdatesRef = useRef<
+    Map<number, Map<string, SubscriptionBindingUpdatePayload>>
+  >(new Map())
   const [bindingWaitingState, setBindingWaitingState] = useState<Record<number, boolean>>({})
   const [devSettingsLoading, setDevSettingsLoading] = useState(false)
 
@@ -456,6 +460,7 @@ export function SubscriptionForm({
           group_name: payload.group_name,
         }
       })
+      setBindingWaitingState(prev => ({ ...prev, [payload.channel_id]: false }))
     },
     [updateChannelBinding]
   )
@@ -1088,7 +1093,9 @@ export function SubscriptionForm({
             bindingSessionIdsRef.current.set(channelId, response.session_id)
           }
 
-          const bufferedGroup = bufferedGroupConfirmationsRef.current.get(channelId)
+          const bufferedGroup = response.session_id
+            ? bufferedGroupConfirmationsRef.current.get(channelId)?.get(response.session_id)
+            : undefined
           const groupDisposition = bindingEventDisposition(
             bufferedGroup?.session_id,
             response.session_id,
@@ -1109,7 +1116,9 @@ export function SubscriptionForm({
             )
           }
 
-          const bufferedUpdate = bufferedBindingUpdatesRef.current.get(channelId)
+          const bufferedUpdate = response.session_id
+            ? bufferedBindingUpdatesRef.current.get(channelId)?.get(response.session_id)
+            : undefined
           let completedPrivateBinding = false
           if (
             bufferedUpdate &&
@@ -1206,7 +1215,14 @@ export function SubscriptionForm({
         bindingSessionTokensRef.current.has(payload.channel_id)
       )
       if (disposition === 'buffer') {
-        bufferedBindingUpdatesRef.current.set(payload.channel_id, payload)
+        const sessionId = payload.session_id
+        if (sessionId) {
+          const buffered =
+            bufferedBindingUpdatesRef.current.get(payload.channel_id) ??
+            new Map<string, SubscriptionBindingUpdatePayload>()
+          buffered.set(sessionId, payload)
+          bufferedBindingUpdatesRef.current.set(payload.channel_id, buffered)
+        }
       } else if (disposition === 'apply') {
         applyBindingUpdate(payload)
       }
@@ -1224,7 +1240,14 @@ export function SubscriptionForm({
         bindingSessionTokensRef.current.has(payload.channel_id)
       )
       if (disposition === 'buffer') {
-        bufferedGroupConfirmationsRef.current.set(payload.channel_id, payload)
+        const sessionId = payload.session_id
+        if (sessionId) {
+          const buffered =
+            bufferedGroupConfirmationsRef.current.get(payload.channel_id) ??
+            new Map<string, SubscriptionGroupInfoPayload>()
+          buffered.set(sessionId, payload)
+          bufferedGroupConfirmationsRef.current.set(payload.channel_id, buffered)
+        }
       } else if (disposition === 'apply') {
         applyGroupConfirmation(payload)
       }
