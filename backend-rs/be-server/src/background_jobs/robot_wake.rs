@@ -130,17 +130,20 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
         let route = &selection["runner_routing"];
         let fixed_device =
             super::super::project::authority::integer(&route["execution_policy"]["environment_id"]);
-        let source = match route["source"].as_str() {
-            Some(
-                value @ ("fixed"
-                | "pool"
-                | "project_agent"
-                | "execution_selection"
-                | "issue_binding"
-                | "personal_default"),
-            ) => value,
-            _ => "unspecified",
-        };
+        let source = route["source"]
+            .as_str()
+            .filter(|value| {
+                matches!(
+                    *value,
+                    "fixed"
+                        | "pool"
+                        | "project_agent"
+                        | "execution_selection"
+                        | "issue_binding"
+                        | "personal_default"
+                )
+            })
+            .unwrap_or("unspecified");
 
         tracing::debug!(
             execution_id = id,
