@@ -62,10 +62,10 @@ fn asset_query() -> &'static str {
           .replace("{project_filter}","AND (access.direct_priority IS NOT NULL OR access.inherited_priority IS NOT NULL)")
           .replace("{workspace_filter}","");
         format!("WITH active_session AS (
-          SELECT i.project_id,i.release_id,s.user_id {}
-          WHERE s.ticket=? AND s.expires_at>UNIX_TIMESTAMP()
-        ) SELECT a.content FROM active_session s JOIN project_workbench_assets a
-          ON a.release_id=s.release_id WHERE a.path=? AND EXISTS ({access})",sessions::LIVE)
+          SELECT CAST(i.parent_id AS SIGNED) AS project_id,i.path AS release_id,s.user_id {}
+          WHERE s.storage_prefix=CONCAT('wb:t:',?)
+        ) SELECT FROM_BASE64(a.metadata->>'$.content') AS content FROM active_session s JOIN loop_items a
+          ON a.resource_type='wb_asset' AND a.storage_prefix=CONCAT('wb:f:',s.release_id,':',SHA2(?,256)) WHERE EXISTS ({access})",LIVE)
     })
 }
 async fn asset(
