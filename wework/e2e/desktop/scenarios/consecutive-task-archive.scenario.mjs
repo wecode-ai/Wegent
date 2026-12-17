@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -11,6 +10,7 @@ import {
   readRequestBody,
   responseCompleted,
   responseCreated,
+  streamingTextEvents,
 } from '../modules/response-protocol.mjs'
 import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
@@ -51,55 +51,53 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
   getActivePromptRequestCount,
   unexpectedFollowups
 ) {
-  // Leave /settings/archived-conversations so the sidebar is visible and returning
-  // to /settings/archived-conversations mounts a fresh list.
+  const gates = runtimeTransportGates(control)
+  const captureCreateId = 'capture-active-archive-create'
+  // Leave /settings/archived-conversations and start the active task through the UI
+  // so its sidebar row is mounted and returning to archived settings loads fresh data.
   await control.command('navigate', 'body', { value: '/' })
-  await control.command('waitFor', testId('new-chat-button'), { visible: true })
-  const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
-  const model = catalog.models.find(value => value.runtime === 'codex' && value.is_default)
-  assert.ok(model, 'The archive fixture requires the configured real Codex model route')
-  const modelConfig = {
-    model_id: model.local_model_id,
-    model_provider: model.provider,
-    runtime_config: { codex: { use_user_config: true, configured: true } },
-  }
-  const taskId = `archive-active-queued-${randomUUID()}`
-  const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
-  const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
+  await control.command('clickWhenEnabled', testId('new-chat-button'))
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+  await selectE2EModel(control)
+  await gates.arm({
+    id: captureCreateId,
+    kind: 'response',
+    hold: false,
+    name: 'runtime.tasks.create',
+  })
   try {
-    const created = await requestExecutor(
-      control,
-      'runtime.tasks.create',
-      {
-        taskId,
-        title: 'Active queued archive verification',
-        runtime: 'codex',
-        workspacePath,
-        message: ACTIVE_QUEUED_ARCHIVE_PROMPT,
-        executionRequest: {
-          task_id: taskId,
-          subtask_id: `${taskId}-initial`,
-          user_id: 9001,
-          prompt: ACTIVE_QUEUED_ARCHIVE_PROMPT,
-          new_session: true,
-          bot: [{ shell_type: 'Codex', name: 'Archive verification' }],
-          model_config: modelConfig,
-        },
-      },
-      uiTimeoutMs
-    )
-    assert.equal(created.accepted, true, JSON.stringify(created))
-    const deviceId = created.deviceId
-    assert.ok(
-      deviceId,
-      `Expected deviceId in runtime.tasks.create response: ${JSON.stringify(created)}`
-    )
-
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+      value: ACTIVE_QUEUED_ARCHIVE_PROMPT,
+    })
+    await control.command('clickWhenEnabled', testId('send-message-button'))
     await waitForCondition(
       () => streams.has(ACTIVE_QUEUED_ARCHIVE_PROMPT),
       'The active task model request did not start before archiving',
       modelResponseTimeoutMs
     )
+    const createdCapture = await gates.wait(captureCreateId, undefined, uiTimeoutMs)
+    const createdParams = createdCapture?.value?.params
+    const createdResult = createdCapture?.value?.result
+    const taskId = createdResult?.taskId ?? createdParams?.taskId
+    assert.ok(
+      taskId,
+      `Expected taskId in runtime.tasks.create capture: ${JSON.stringify(createdCapture?.value)}`
+    )
+    const taskSnapshot = currentRuntimeTaskFromDebugSnapshot(
+      JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+    )
+    const deviceId =
+      createdResult?.deviceId ??
+      createdCapture?.value?.deviceId ??
+      taskSnapshot?.deviceId ??
+      createdParams?.deviceId
+    assert.ok(deviceId, 'The active task must have a deviceId')
+    assert.ok(
+      createdParams?.executionRequest,
+      `Expected executionRequest in runtime.tasks.create capture: ${JSON.stringify(createdParams)}`
+    )
+    const toastSelector = testId(`runtime-local-task-archive-toast-${taskId}`)
+    const archiveRowButton = testId(`runtime-local-task-archive-${taskId}`)
     assert.equal(
       getActivePromptRequestCount(),
       1,
@@ -120,13 +118,11 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
           queueIfBusy: true,
           clientUserMessageId: `${taskId}-queued-${index}`,
           executionRequest: {
+            ...createdParams.executionRequest,
             task_id: taskId,
             subtask_id: `${taskId}-queued-${index}`,
-            user_id: 9001,
             prompt,
             new_session: false,
-            bot: [{ shell_type: 'Codex', name: 'Archive verification' }],
-            model_config: modelConfig,
           },
         },
         uiTimeoutMs
@@ -135,7 +131,7 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
       assert.equal(queued.status, 'queued', JSON.stringify(queued))
     }
 
-    // Wait for the active task row to appear in the desktop sidebar.
+    // Confirm the active task row is visible in the desktop sidebar.
     await control.command('waitFor', taskRow(taskId), { visible: true, timeoutMs: uiTimeoutMs })
 
     // 1. Simulate stop failure on the first desktop archive attempt: the task must
@@ -185,10 +181,11 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
     // Complete or close the held response stream and confirm neither the active turn
     // nor the drained queued follow-ups restart or overwrite the archived status.
     const held = streams.get(ACTIVE_QUEUED_ARCHIVE_PROMPT)
-    if (held && !held.response.writableEnded && !held.response.destroyed) {
-      held.response.end(
-        createSse([assistantMessage('Late response after archive'), responseCompleted(held.id)])
-      )
+    if (held) {
+      clearInterval(held.keepalive)
+      if (!held.response.writableEnded && !held.response.destroyed) {
+        held.response.end(createSse(held.stream.finish))
+      }
     }
 
     await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
@@ -222,7 +219,11 @@ async function verifyActiveQueuedArchiveStopsWithoutRestart(
     )
   } finally {
     const held = streams.get(ACTIVE_QUEUED_ARCHIVE_PROMPT)
-    if (held && !held.response.writableEnded && !held.response.destroyed) held.response.destroy()
+    if (held) {
+      clearInterval(held.keepalive)
+      if (!held.response.writableEnded && !held.response.destroyed) held.response.destroy()
+    }
+    await gates.reset()
   }
 }
 
@@ -322,14 +323,44 @@ export function createDesktopScenario({
       if (!text.includes(ACTIVE_QUEUED_ARCHIVE_PROMPT)) return false
       activePromptRequestCount += 1
       const id = `active-queued-archive-${activePromptRequestCount}`
+      const stream = streamingTextEvents(id, 'Active turn held before archive')
       response.writeHead(200, {
         'cache-control': 'no-cache',
         connection: 'keep-alive',
         'content-type': 'text/event-stream; charset=utf-8',
       })
-      response.write(createSse([responseCreated(id)]))
+      response.write(createSse(stream.start))
+      response.write(
+        createSse([
+          {
+            type: 'response.output_text.delta',
+            item_id: stream.itemId,
+            output_index: 0,
+            content_index: 0,
+            delta: 'Working',
+          },
+        ])
+      )
       response.flushHeaders()
-      streams.set(ACTIVE_QUEUED_ARCHIVE_PROMPT, { id, response })
+      const keepalive = setInterval(() => {
+        if (response.writableEnded || response.destroyed) {
+          clearInterval(keepalive)
+          return
+        }
+        response.write(
+          createSse([
+            {
+              type: 'response.output_text.delta',
+              item_id: stream.itemId,
+              output_index: 0,
+              content_index: 0,
+              delta: '.',
+            },
+          ])
+        )
+      }, 2500)
+      response.once('close', () => clearInterval(keepalive))
+      streams.set(ACTIVE_QUEUED_ARCHIVE_PROMPT, { id, response, stream, keepalive })
       return true
     },
 
@@ -391,19 +422,15 @@ export function createDesktopScenario({
       }
 
       interceptActiveArchive = true
-      try {
-        await verifyActiveQueuedArchiveStopsWithoutRestart(
-          control,
-          workspacePath,
-          uiTimeoutMs,
-          modelResponseTimeoutMs,
-          streams,
-          () => activePromptRequestCount,
-          unexpectedFollowups
-        )
-      } finally {
-        interceptActiveArchive = false
-      }
+      await verifyActiveQueuedArchiveStopsWithoutRestart(
+        control,
+        workspacePath,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        streams,
+        () => activePromptRequestCount,
+        unexpectedFollowups
+      )
     },
   }
 }
