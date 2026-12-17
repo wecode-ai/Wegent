@@ -48,6 +48,7 @@ import {
   readRendererCpuDiagnostics,
   resolveRendererLongFrames,
   resolveRendererSingleTaskHotspots,
+  resolveSingleTaskTraceSources,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
   rendererDomEventType,
@@ -741,7 +742,9 @@ export async function stopRendererThreadTiming(
             'Sampled and nested call costs must not be summed; missing thread time is reported separately.',
             'Capture is diagnostic and cannot establish a passing performance budget.',
           ],
-          singleTaskHotspots: resolveRendererSingleTaskHotspots(timing, bundleMaps),
+          singleTaskHotspots: await resolveRendererSingleTaskHotspots(timing, bundle =>
+            bundleMaps.get(bundle)
+          ),
         }
       }
     )
@@ -2290,6 +2293,12 @@ export function createDesktopScenario({
             ]).catch(() => [])
           }
           if (singleCpuExceeded) {
+            if (singleTaskTrace?.result) {
+              report.singleTaskHotspots = await resolveSingleTaskTraceSources(
+                singleTaskTrace.result,
+                rendererOrigin
+              ).catch(() => [])
+            }
             report.singleTaskLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
               start,
               end,
