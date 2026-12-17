@@ -3106,10 +3106,13 @@ async fn drive_codex_turn(
         );
         // A new private process has no retained thread or subscription to unload.
         // Its writer gate is already held in the owner's registry.
-        let thread_admission = if private_owner.is_none() {
-            client.prepare_thread_admission(&thread_plan, request, &launch_config).await?
+        let (thread_admission, requested_thread_reloaded) = if private_owner.is_none() {
+            client
+                .prepare_thread_admission_with_decision(&thread_plan, request, &launch_config)
+                .await?
         } else {
-            None
+            // Isolated processes receive the current launch configuration directly.
+            (None, true)
         };
         if let Some(thread_id) = thread_id_to_activate_before_start(&thread_plan) {
             // Native resume may start an active Goal before returning its RPC
@@ -3135,6 +3138,16 @@ async fn drive_codex_turn(
                 Some(mcp_reload::thread_context_configuration(params))
             }
             CodexThreadStart::Direct(_) => None,
+        };
+        let previous_thread_configuration = match subscribed_thread_id.as_deref() {
+            Some(thread_id) => client
+                .state
+                .lock()
+                .await
+                .thread_context_configurations
+                .get(thread_id)
+                .cloned(),
+            None => None,
         };
         let mut resolved_model = (None, None);
         let thread_id = match thread_plan.start {
@@ -3216,12 +3229,17 @@ async fn drive_codex_turn(
             subscribed_thread_id = Some(thread_id.clone());
         }
         if let Some(mcp_configuration) = requested_thread_configuration {
+            let next_configuration = mcp_reload::thread_context_configuration_after_resume(
+                previous_thread_configuration.as_ref(),
+                mcp_configuration,
+                requested_thread_reloaded,
+            );
             client
                 .state
                 .lock()
                 .await
                 .thread_context_configurations
-                .insert(thread_id.clone(), mcp_configuration);
+                .insert(thread_id.clone(), next_configuration);
         }
         drop(thread_admission);
         state.set_root_thread_id(thread_id.clone());
