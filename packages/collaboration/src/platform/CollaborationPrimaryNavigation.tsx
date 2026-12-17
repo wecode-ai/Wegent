@@ -163,7 +163,7 @@ function MyWorkNavigation({ host, domain, messages, locale, homeLabel }: Primary
           </Tooltip>
         )}
       </div>
-      <CollapsiblePanel>
+      <CollapsiblePanel className="collaboration-my-work-panel">
         <div
           id={menuId}
           role="group"
