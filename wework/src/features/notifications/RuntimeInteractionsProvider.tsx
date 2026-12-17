@@ -7,6 +7,7 @@ import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import {
   PendingCommandApprovalContext,
   PendingInteractionCountContext,
+  ProjectAssignmentCountContext,
   RuntimeInteractionsContext,
 } from './RuntimeInteractionsContext'
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreferences'
@@ -96,7 +97,9 @@ export function RuntimeInteractionsProvider({
       <PendingInteractionCountContext.Provider value={value.pending.length}>
         <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
           <QuestionDiscussionProvider accountKey={accountKey}>
-            {children}
+            <ProjectAssignmentCountContext.Provider value={projectIssues.assignmentCount}>
+              {children}
+            </ProjectAssignmentCountContext.Provider>
           </QuestionDiscussionProvider>
         </PendingCommandApprovalContext.Provider>
       </PendingInteractionCountContext.Provider>
