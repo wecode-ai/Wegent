@@ -1314,7 +1314,11 @@ export function SubscriptionForm({
           clearGroupBinding,
           Boolean(activeSubscriptionId)
         )
-        if (!stillCurrent) return false
+        if (!stillCurrent) {
+          clearBindingAttemptRefs(channelId)
+          setBindingWaitingState(prev => ({ ...prev, [channelId]: false }))
+          return false
+        }
 
         if (clearGroupBinding) {
           updateChannelBinding(channelId, current =>

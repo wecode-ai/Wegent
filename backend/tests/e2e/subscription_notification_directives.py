@@ -739,8 +739,8 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
         self.assertEqual(cancelled.status_code, 200, cancelled.text)
         cancelled_body = cancelled.json()
         self.assertFalse(cancelled_body["applied"])
-        self.assertEqual(cancelled_body["notification_channel_ids"], [self.channel_id])
-        self.assertTrue(cancelled_body["channel_binding_configs"])
+        self.assertEqual(cancelled_body["notification_channel_ids"], [])
+        self.assertEqual(cancelled_body["channel_binding_configs"], [])
         self.assertEqual(self._pending_binding_keys(), before)
 
         with Redis.from_url(os.environ["REDIS_URL"]) as redis:
