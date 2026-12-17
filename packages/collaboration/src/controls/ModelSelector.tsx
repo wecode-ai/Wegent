@@ -705,6 +705,7 @@ export function ModelSelector({
             onBlockedModelSelect={onBlockedModelSelect}
             handleSelectModel={selectExplicitModel}
             closeMenu={closeMenu}
+            catalogNotice={catalogNotice}
             emptyState={
               emptyState ?? (
                 <ModelSelectorEmptyState

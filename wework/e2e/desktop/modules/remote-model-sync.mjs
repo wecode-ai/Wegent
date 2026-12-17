@@ -171,7 +171,6 @@ export async function verifyRemoteAntigravityModelSync({
   const peerHome = join(resultDir, `${label}-home`)
   const peerCodexHome = join(peerHome, 'codex')
   const peerClaudeHome = join(peerHome, 'claude')
-  const peerWorkspace = join(peerHome, 'workspace')
   const peerBinDir = join(peerHome, 'bin')
   const peerLogPath = join(resultDir, `${label}.log`)
   const peerSetupLogPath = join(resultDir, `${label}-setup.log`)
@@ -181,7 +180,6 @@ export async function verifyRemoteAntigravityModelSync({
   await Promise.all([
     mkdir(peerCodexHome, { recursive: true }),
     mkdir(peerClaudeHome, { recursive: true }),
-    mkdir(peerWorkspace, { recursive: true }),
   ])
   const executable = await writeRemoteAcpLauncher(peerBinDir)
   // Mark Machine B's isolated Antigravity profile as signed-in while Machine A stays unsigned.
@@ -301,7 +299,8 @@ export async function verifyRemoteAntigravityModelSync({
         schemaVersion: 2,
         deviceId: peerRoute,
         taskId: remoteTaskId,
-        workspacePath: peerWorkspace,
+        standaloneChatWorkspace: true,
+        workspaceKind: 'chat',
         runtime: 'acp',
         providerInstanceId: PEER_PROVIDER_ID,
         message: PEER_INITIAL_PROMPT,
@@ -385,6 +384,17 @@ export async function verifyRemoteAntigravityModelSync({
 
     // 5. Switch to Machine B's second Antigravity model and send a follow-up message from Machine A!
     await control.command('clickWhenEnabled', secondaryOption, { timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', testId('model-switch-warning-dialog'), {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', testId('model-switch-warning-confirm-button'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', testId('model-switch-warning-dialog'), {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
     await closeModelMenu(control, trigger)
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PEER_FOLLOWUP_PROMPT })
     await control.command('clickWhenEnabled', testId('send-message-button'), {

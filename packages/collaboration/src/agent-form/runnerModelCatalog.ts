@@ -1,5 +1,8 @@
 import type { UnifiedModel } from '@wegent/chat-core/models'
-import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
+import {
+  codexPickerDisplayName,
+  localCodexModelSource
+} from '@wegent/chat-core/runtime-model-catalog'
 import {
   foldProviderModelFamilies,
   providerModelDisplayName,
@@ -50,7 +53,11 @@ export function runnerModelCatalog(
               supportedReasoningEfforts: nativeModel.supported_reasoning_efforts ?? undefined
             })
           : null
-      const displayName = runnerModelDisplayName(nativeModel)
+      const rawDisplayName = runnerModelDisplayName(nativeModel)
+      const displayName =
+        modelRuntime === 'codex' && !nativeModel.model_id.startsWith('local-model:')
+          ? codexPickerDisplayName(rawDisplayName)
+          : rawDisplayName
       const source =
         codexSource !== null
           ? {

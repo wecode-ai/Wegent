@@ -113,12 +113,15 @@ test('remote device catalog isolates devices, converts Antigravity models, and c
           ],
         }
       }
-      if (machineBResponses === 2) {
+      if (machineBResponses === 2 || machineBResponses === 4) {
         throw Object.assign(new Error('network blip'), { code: 'runtime_rpc_timeout' })
       }
-      throw Object.assign(new Error('Remote control is disabled for this app device'), {
-        code: 'remote_control_disabled',
-      })
+      if (machineBResponses === 3) {
+        throw Object.assign(new Error('Remote control is disabled for this app device'), {
+          code: 'remote_control_disabled',
+        })
+      }
+      return { models: [], provider_instances: [] }
     }
     return { models: [], provider_instances: [] }
   })
@@ -162,6 +165,15 @@ test('remote device catalog isolates devices, converts Antigravity models, and c
   expect(machineB.getState().providerInstances).toBeUndefined()
   expect(machineB.getState().authBlocked).toBe(true)
   expect(machineB.getState().error).toMatchObject({ code: 'remote_control_disabled' })
+
+  // A timed-out retry after revocation keeps authBlocked until a catalog read succeeds.
+  await machineB.refresh()
+  expect(machineB.getState().authBlocked).toBe(true)
+  expect(machineB.getState().error).toMatchObject({ code: 'runtime_rpc_timeout' })
+
+  await machineB.refresh()
+  expect(machineB.getState().authBlocked).toBe(false)
+  expect(machineB.getState().error).toBeNull()
 
   resubB()
   unsubCloud()

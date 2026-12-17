@@ -85,7 +85,6 @@ export function createRemoteDeviceCatalogEntry(
       ...state,
       loading: true,
       error: nextError,
-      ...(forceRefresh ? { authBlocked: false } : {}),
     }
     const run = Promise.resolve()
       .then(() =>
@@ -121,7 +120,7 @@ export function createRemoteDeviceCatalogEntry(
           loading: false,
           settled: true,
           error: detail,
-          authBlocked: isAuthError,
+          authBlocked: isAuthError || state.authBlocked,
         }
         console.warn('[Wework] Failed to read remote device model catalog', {
           deviceId,
@@ -153,7 +152,7 @@ export function createRemoteDeviceCatalogEntry(
           loading: false,
           settled: false,
           error: null,
-          authBlocked: false,
+          authBlocked: state.authBlocked,
         }
       }
       return loadCatalog(true)

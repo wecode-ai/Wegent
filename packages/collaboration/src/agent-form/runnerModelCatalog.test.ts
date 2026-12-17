@@ -376,7 +376,7 @@ describe('runner model picker catalog', () => {
         provider: 'openai',
         account_label: 'ChatGPT',
         model_id: 'gpt-6.1-sol',
-        label: 'GPT 6.1 Sol',
+        label: 'GPT-6.1-Sol',
         is_default: true,
       },
       {
@@ -384,13 +384,18 @@ describe('runner model picker catalog', () => {
         provider: 'custom-local',
         account_label: 'Custom Local',
         model_id: 'local-model:qwen',
-        label: 'Qwen Local',
+        label: 'Qwen-3-Local',
         is_default: false,
       },
     ])
 
     expect(models.map(inferRuntimeName)).toEqual(['codex', 'codex', 'codex'])
     expect(defaultNewChatModel(models)?.name).toBe('gpt-6.1-sol')
+    expect(models[1].displayName).toBe('GPT-6.1 Sol')
+    expect((models[1].config?.ui as { modelLabel?: string } | undefined)?.modelLabel).toBe(
+      'GPT-6.1 Sol'
+    )
+    expect(models[2].displayName).toBe('Qwen-3-Local')
 
     const localFields = selectedModelExecutionFields(models[2], {})
     expect(localFields.modelOptions?.runnerModelProvider).toBe('custom-local')

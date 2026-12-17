@@ -70,6 +70,7 @@ import {
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
+import { LOCAL_MODEL_NAME_PREFIX } from '@/features/model-settings/localModelSettings'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import {
   isAppDeviceRegistration,
@@ -1196,6 +1197,9 @@ export function createHybridWorkbenchServices(
     return api.catalog(deviceId, { includeCodex: true })
   })
 
+  const localPortableCustomModels = (models: UnifiedModel[]): UnifiedModel[] =>
+    models.filter(model => model.name.startsWith(LOCAL_MODEL_NAME_PREFIX))
+
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
     async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
       const api = await runtimeApiForDevice(deviceId)
@@ -1907,12 +1911,14 @@ export function createHybridWorkbenchServices(
     modelApi: {
       subscribe(listener, subscribeOptions) {
         const remoteDeviceId = resolveRemoteCatalogDeviceId(subscribeOptions?.deviceId)
-        const unsubscribeNative = remoteDeviceId
+        const unsubscribeRemote = remoteDeviceId
           ? remoteDeviceCatalogs.getOrCreate(remoteDeviceId).subscribe(listener)
-          : localModels.subscribe(listener)
+          : null
+        const unsubscribeLocal = localModels.subscribe(listener)
         const unsubscribeCloud = cloudModels.subscribe(listener)
         return () => {
-          unsubscribeNative()
+          unsubscribeRemote?.()
+          unsubscribeLocal()
           unsubscribeCloud()
         }
       },
@@ -1938,15 +1944,29 @@ export function createHybridWorkbenchServices(
         if (remoteDeviceId) {
           const remoteCatalog = remoteDeviceCatalogs.getOrCreate(remoteDeviceId)
           if (listOptions?.forceRefresh) {
-            await Promise.allSettled([remoteCatalog.refresh(), cloudModels.loadIfNeeded()])
+            await Promise.allSettled([
+              remoteCatalog.refresh(),
+              localModels.loadIfNeeded(),
+              cloudModels.loadIfNeeded(),
+            ])
           } else {
-            await Promise.race([remoteCatalog.loadIfNeeded(), cloudModels.loadIfNeeded()])
+            await Promise.race([
+              remoteCatalog.loadIfNeeded(),
+              localModels.loadIfNeeded(),
+              cloudModels.loadIfNeeded(),
+            ])
           }
           const remoteState = remoteCatalog.getState()
           return {
             data: remoteState.authBlocked
               ? []
-              : mergeModelCatalogs(remoteState.models, cloudModels.getModels()),
+              : mergeModelCatalogs(
+                  mergeModelCatalogs(
+                    remoteState.models,
+                    localPortableCustomModels(localModels.getModels())
+                  ),
+                  cloudModels.getModels()
+                ),
             providerInstances: remoteState.providerInstances,
             deviceCatalogLoading: remoteState.loading || !remoteState.settled,
             deviceCatalogError: remoteState.error,
