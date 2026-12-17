@@ -482,16 +482,15 @@ async fn execute_combined_tool(
         }
     }
 
-    let stopped = error
-        .as_ref()
-        .and_then(|value| value.get("code"))
-        .and_then(Value::as_str)
-        .is_some_and(|code| result_text::approval_error_guidance(Some(code)).is_some());
-    let stopped = stopped
-        || matches!(
-            error.as_ref().and_then(|v| v["code"].as_str()),
-            Some("stale_tab" | "site_denied" | "user_control")
-        );
+    let is_terminal_stop = |err: Option<&Value>| {
+        err.and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+            .is_some_and(|code| {
+                result_text::approval_error_guidance(Some(code)).is_some()
+                    || matches!(code, "stale_tab" | "site_denied" | "user_control")
+            })
+    };
+    let stopped = is_terminal_stop(error.as_ref());
     let (wait, inspect) = if stopped {
         (None, None)
     } else {
@@ -532,29 +531,34 @@ async fn execute_combined_tool(
             error = wait.get("error").cloned();
         }
 
-        let inspect = match call_bridge(
-            client,
-            scoped_payload(
-                combined_inspect_payload(arguments),
-                arguments,
-                name == "browser_wait_and_inspect",
-            ),
-            context,
-            sequence,
-            name,
-            started,
-        )
-        .await
-        {
-            Ok(value) => {
-                collect_warnings(&mut warnings, value.get("warnings"));
-                Some(value)
-            }
-            Err(message) => {
-                if error.is_none() {
-                    error = Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+        let inspect = if is_terminal_stop(wait.get("error")) {
+            None
+        } else {
+            match call_bridge(
+                client,
+                scoped_payload(
+                    combined_inspect_payload(arguments),
+                    arguments,
+                    name == "browser_wait_and_inspect",
+                ),
+                context,
+                sequence,
+                name,
+                started,
+            )
+            .await
+            {
+                Ok(value) => {
+                    collect_warnings(&mut warnings, value.get("warnings"));
+                    Some(value)
                 }
-                None
+                Err(message) => {
+                    if error.is_none() {
+                        error =
+                            Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+                    }
+                    None
+                }
             }
         };
 

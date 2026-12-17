@@ -117,6 +117,7 @@ export class FakeWebContents extends EventEmitter {
   })
   capturePage = vi.fn()
   reload = vi.fn()
+  stop = vi.fn()
   sendInputEvent = vi.fn()
   setWindowOpenHandler = vi.fn()
   setUserAgent = vi.fn((userAgent: string) => {

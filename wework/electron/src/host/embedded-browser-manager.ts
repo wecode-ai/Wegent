@@ -1368,118 +1368,142 @@ export class EmbeddedBrowserManager {
     const targetUrl = this.historyTargetUrl(label, direction)
     const token = ++entry.activeNavigationToken
     entry.managedNavigationOwner = { token, sawStart: false }
-    entry.requestedUrlOwner = undefined
-    if (targetUrl) entry.requestedUrl = targetUrl
+    const callOwner = Symbol('history-navigate-requested-url')
+    if (targetUrl) {
+      entry.requestedUrl = targetUrl
+      entry.requestedUrlOwner = callOwner
+    } else {
+      entry.requestedUrlOwner = undefined
+    }
 
-    await new Promise<void>((resolve, reject) => {
-      let settled = false
-      let sawStart = false
-      let sawCommit = false
-      const cleanup = () => {
-        clearTimeout(timer)
-        contents.removeListener('did-start-navigation', onStart)
-        contents.removeListener('did-navigate', onCommit)
-        contents.removeListener('did-navigate-in-page', onInPageCommit)
-        contents.removeListener('did-finish-load', onFinish)
-        contents.removeListener('did-stop-loading', onStopLoading)
-        contents.removeListener('did-fail-load', onFail)
-        contents.removeListener('did-fail-provisional-load', onFail)
-        contents.removeListener('destroyed', onDestroyed)
-        signal?.removeEventListener('abort', onAbort)
-      }
-      const finish = (error?: Error) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        if (error) reject(error)
-        else resolve()
-      }
-      const onStart = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
-        if (!isMainFrame || isInPlace) return
-        if (entry.activeNavigationToken !== token) {
-          finish(new Error('Embedded browser history navigation was superseded'))
-          return
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        let sawStart = false
+        let sawCommit = false
+        const cleanup = () => {
+          clearTimeout(timer)
+          if (entry.managedNavigationOwner?.token === token) {
+            entry.managedNavigationOwner = null
+          }
+          contents.removeListener('did-start-navigation', onStart)
+          contents.removeListener('did-navigate', onCommit)
+          contents.removeListener('did-navigate-in-page', onInPageCommit)
+          contents.removeListener('did-finish-load', onFinish)
+          contents.removeListener('did-stop-loading', onStopLoading)
+          contents.removeListener('did-fail-load', onFail)
+          contents.removeListener('did-fail-provisional-load', onFail)
+          contents.removeListener('destroyed', onDestroyed)
+          signal?.removeEventListener('abort', onAbort)
         }
-        sawStart = true
-      }
-      const onCommit = () => {
-        if (entry.activeNavigationToken !== token) {
-          finish(new Error('Embedded browser history navigation was superseded'))
-          return
+        const finish = (error?: Error) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          if (error) reject(error)
+          else resolve()
         }
-        sawCommit = true
-        // BFCache restores commit without a subsequent did-finish-load when main frame is already idle.
-        if (!contents.isLoadingMainFrame()) finish()
-      }
-      const onInPageCommit = (_event: unknown, _url: string, isMainFrame: boolean) => {
-        if (!isMainFrame) return
-        if (entry.activeNavigationToken !== token) {
-          finish(new Error('Embedded browser history navigation was superseded'))
-          return
+        const onStart = (
+          _event: unknown,
+          _url: string,
+          isInPlace: boolean,
+          isMainFrame: boolean
+        ) => {
+          if (!isMainFrame || isInPlace) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          sawStart = true
         }
-        finish()
-      }
-      const onFinish = () => {
-        if (!sawCommit && !sawStart) return
-        if (entry.activeNavigationToken !== token) {
-          finish(new Error('Embedded browser history navigation was superseded'))
-          return
+        const onCommit = () => {
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          sawCommit = true
+          // BFCache restores commit without a subsequent did-finish-load when main frame is already idle.
+          if (!contents.isLoadingMainFrame()) finish()
         }
-        finish()
-      }
-      const onStopLoading = () => {
-        if (!sawCommit) return
-        if (entry.activeNavigationToken !== token) {
-          finish(new Error('Embedded browser history navigation was superseded'))
-          return
+        const onInPageCommit = (_event: unknown, _url: string, isMainFrame: boolean) => {
+          if (!isMainFrame) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          finish()
         }
-        finish()
-      }
-      const onFail = (
-        _event: unknown,
-        code: number,
-        message: string,
-        failedUrl: string,
-        isMainFrame: boolean
-      ) => {
-        if (!isMainFrame) return
-        if (code === NAVIGATION_ABORTED_ERROR_CODE) {
-          // Starting goBack()/goForward() while a previous page is still loading aborts the prior load
-          // with ERR_ABORTED before our history navigation starts or for the old URL.
-          if (!sawStart || (targetUrl && failedUrl && failedUrl !== targetUrl)) return
-          finish(new Error('Embedded browser history navigation was superseded or aborted'))
-          return
+        const onFinish = () => {
+          if (!sawCommit && !sawStart) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          finish()
         }
-        if (!sawStart && targetUrl && failedUrl && failedUrl !== targetUrl) return
-        finish(new Error(message || `History navigation failed with error code ${code}`))
-      }
-      const onDestroyed = () => finish(new Error('Browser closed during history navigation'))
-      const onAbort = () => {
-        if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
-          contents.stop()
+        const onStopLoading = () => {
+          if (!sawCommit) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          finish()
         }
-        finish(new Error('Browser operation cancelled'))
-      }
-      const timer = setTimeout(() => {
-        if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
-          contents.stop()
+        const onFail = (
+          _event: unknown,
+          code: number,
+          message: string,
+          failedUrl: string,
+          isMainFrame: boolean
+        ) => {
+          if (!isMainFrame) return
+          if (code === NAVIGATION_ABORTED_ERROR_CODE) {
+            // Starting goBack()/goForward() while a previous page is still loading aborts the prior load
+            // with ERR_ABORTED before our history navigation starts or for the old URL.
+            if (!sawStart || (targetUrl && failedUrl && failedUrl !== targetUrl)) return
+            finish(new Error('Embedded browser history navigation was superseded or aborted'))
+            return
+          }
+          if (!sawStart && targetUrl && failedUrl && failedUrl !== targetUrl) return
+          finish(new Error(message || `History navigation failed with error code ${code}`))
         }
-        finish(new Error('Timed out waiting for embedded browser history navigation'))
-      }, timeoutMs)
+        const onDestroyed = () => finish(new Error('Browser closed during history navigation'))
+        const onAbort = () => {
+          if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+            contents.stop()
+          }
+          finish(new Error('Browser operation cancelled'))
+        }
+        const timer = setTimeout(() => {
+          if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+            contents.stop()
+          }
+          finish(new Error('Timed out waiting for embedded browser history navigation'))
+        }, timeoutMs)
 
-      contents.on('did-start-navigation', onStart)
-      contents.on('did-navigate', onCommit)
-      contents.on('did-navigate-in-page', onInPageCommit)
-      contents.on('did-finish-load', onFinish)
-      contents.on('did-stop-loading', onStopLoading)
-      contents.on('did-fail-load', onFail)
-      contents.on('did-fail-provisional-load', onFail)
-      contents.on('destroyed', onDestroyed)
-      signal?.addEventListener('abort', onAbort, { once: true })
-      this.markInteraction(label, 'agent')
-      if (direction === 'back') history.goBack()
-      else history.goForward()
-    })
+        contents.on('did-start-navigation', onStart)
+        contents.on('did-navigate', onCommit)
+        contents.on('did-navigate-in-page', onInPageCommit)
+        contents.on('did-finish-load', onFinish)
+        contents.on('did-stop-loading', onStopLoading)
+        contents.on('did-fail-load', onFail)
+        contents.on('did-fail-provisional-load', onFail)
+        contents.on('destroyed', onDestroyed)
+        signal?.addEventListener('abort', onAbort, { once: true })
+        this.markInteraction(label, 'agent')
+        if (direction === 'back') history.goBack()
+        else history.goForward()
+      })
+    } catch (error) {
+      if (entry.requestedUrlOwner === callOwner) {
+        entry.requestedUrl = this.currentVisibleUrl(entry)
+        entry.requestedUrlOwner = undefined
+      }
+      throw error
+    }
+    if (entry.requestedUrlOwner === callOwner) {
+      entry.requestedUrlOwner = undefined
+    }
   }
 
   goBack(label: string, actor: BrowserHistoryActor = 'user'): void {

@@ -1103,6 +1103,53 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       page as unknown as WebContents
     )
     expect(downloadEvent.defaultPrevented).toBe(true)
+
+    // 5. navigateHistoryAndWait must release managedNavigationOwner on in-page navigation
+    // and roll back pendingUrl/requestedUrl when aborted before commit.
+    const navPage = new FakeWebContents()
+    const navEntries = [
+      { url: 'https://allowed.example.test/page#step0' },
+      { url: 'https://allowed.example.test/page#step1' },
+      { url: 'https://allowed.example.test/next-page' },
+    ]
+    let navIndex = 1
+    navPage.navigationHistory.canGoBack.mockImplementation(() => navIndex > 0)
+    navPage.navigationHistory.canGoForward.mockImplementation(
+      () => navIndex < navEntries.length - 1
+    )
+    navPage.navigationHistory.getActiveIndex.mockImplementation(() => navIndex)
+    navPage.navigationHistory.getEntryAtIndex.mockImplementation(
+      (idx: number) => navEntries[idx] ?? { url: 'about:blank' }
+    )
+    navPage.navigationHistory.goBack.mockImplementation(() => {
+      navIndex -= 1
+      navPage.commitUrl(navEntries[navIndex]!.url)
+      navPage.emit('did-start-navigation', {}, navEntries[navIndex]!.url, true, true)
+      navPage.emit('did-navigate-in-page', {}, navEntries[navIndex]!.url, true)
+    })
+    navPage.navigationHistory.goForward.mockImplementation(() => {})
+    navPage.commitUrl(navEntries[1]!.url)
+    navPage.isLoadingMainFrame.mockReturnValue(false)
+    manager.attach('nav-cleanup', navPage as unknown as WebContents)
+    await manager.open({
+      label: 'nav-cleanup',
+      ownerLabel: 'nav-cleanup',
+      url: navEntries[1]!.url,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+
+    await manager.navigateHistoryAndWait('nav-cleanup', 'back', 2000)
+    const tokenAfterInPage = manager.navigationToken('nav-cleanup')
+    navPage.emit('did-start-navigation', {}, 'https://allowed.example.test/unrelated', false, true)
+    expect(manager.navigationToken('nav-cleanup')).toBe((tokenAfterInPage ?? 0) + 1)
+
+    navIndex = 1
+    navPage.commitUrl(navEntries[1]!.url)
+    const ac = new AbortController()
+    const aborted = manager.navigateHistoryAndWait('nav-cleanup', 'forward', 2000, ac.signal)
+    ac.abort()
+    await expect(aborted).rejects.toThrow(/cancelled/i)
+    expect(manager.state('nav-cleanup').url).toBe('https://allowed.example.test/page#step1')
   } finally {
     await bridge.stop()
     await manager.stop()
