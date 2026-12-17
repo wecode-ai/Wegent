@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from fnmatch import fnmatch
 
+import pytest
+
 from app.models.kind import Kind
 from app.schemas.subscription import (
     NotificationChannelBindingConfig,
@@ -17,11 +19,13 @@ from app.schemas.subscription import (
 from app.services.subscription.notification_service import (
     subscription_notification_service,
 )
+from app.services.subscription.websocket import emit_subscription_group_info
 
 
 class _FakeRedis:
     def __init__(self):
         self._store: dict[str, str] = {}
+        self.published: list[tuple[str, str]] = []
 
     def setex(self, key: str, ttl: int, value: str) -> bool:
         self._store[key] = value
@@ -39,6 +43,10 @@ class _FakeRedis:
         for key in list(self._store.keys()):
             if fnmatch(key, pattern):
                 yield key
+
+    def publish(self, channel: str, payload: str) -> int:
+        self.published.append((channel, payload))
+        return 1
 
     def close(self):
         return None
@@ -68,7 +76,50 @@ def _create_subscription_kind(
     return subscription
 
 
-def test_start_and_cancel_binding_session(test_db, test_user, mocker):
+def _persist_channel_binding(
+    test_db,
+    *,
+    subscription_id: int,
+    user_id: int,
+    bind_private: bool,
+    bind_group: bool,
+    group_conversation_id: str | None,
+    group_name: str | None,
+    channel_id: int = 123,
+) -> None:
+    subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription_id,
+        user_id=user_id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[channel_id],
+        channel_binding_configs=[
+            {
+                "channel_id": channel_id,
+                "bind_private": bind_private,
+                "bind_group": bind_group,
+                "group_conversation_id": group_conversation_id,
+                "group_name": group_name,
+            }
+        ],
+    )
+
+
+def _get_persisted_binding(
+    test_db, *, subscription_id: int, channel_id: int = 123
+) -> dict:
+    subscription = (
+        test_db.query(Kind)
+        .filter(Kind.id == subscription_id, Kind.kind == "Subscription")
+        .first()
+    )
+    assert subscription is not None
+    return subscription.json["_internal"]["notification_channel_bindings"][
+        str(channel_id)
+    ]
+
+
+def test_cancel_binding_session_preserves_group_by_default(test_db, test_user, mocker):
     fake_redis = _FakeRedis()
     mocker.patch(
         "app.services.subscription.notification_service.redis.from_url",
@@ -76,6 +127,15 @@ def test_start_and_cancel_binding_session(test_db, test_user, mocker):
     )
 
     _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1001)
+    _persist_channel_binding(
+        test_db,
+        subscription_id=1001,
+        user_id=test_user.id,
+        bind_private=True,
+        bind_group=True,
+        group_conversation_id="old-group-id",
+        group_name="Old Group",
+    )
 
     started = subscription_notification_service.start_developer_binding_session(
         test_db,
@@ -83,11 +143,11 @@ def test_start_and_cancel_binding_session(test_db, test_user, mocker):
         user_id=test_user.id,
         channel_id=123,
         bind_private=True,
-        bind_group=True,
+        bind_group=False,
     )
     assert started["status"] == "waiting"
     assert started["bind_private"] is True
-    assert started["bind_group"] is True
+    assert started["bind_group"] is False
 
     # New Redis key format without subscription_id
     pending_key = f"subscription:binding:pending:{test_user.id}:123"
@@ -101,10 +161,51 @@ def test_start_and_cancel_binding_session(test_db, test_user, mocker):
     )
     assert cancelled["status"] == "cancelled"
     assert fake_redis.get(pending_key) is None
+    binding = _get_persisted_binding(test_db, subscription_id=1001)
+    assert binding["bind_group"] is True
+    assert binding["group_conversation_id"] == "old-group-id"
+    assert binding["group_name"] == "Old Group"
 
 
-def test_group_message_emits_group_info_event(test_db, test_user, mocker):
-    """Test that group binding emits WebSocket event instead of auto-updating subscription."""
+def test_start_binding_clears_old_persisted_group(test_db, test_user, mocker):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1009)
+    _persist_channel_binding(
+        test_db,
+        subscription_id=1009,
+        user_id=test_user.id,
+        bind_private=False,
+        bind_group=True,
+        group_conversation_id="old-group-id",
+        group_name="Old Group",
+    )
+
+    started = subscription_notification_service.start_developer_binding_session(
+        test_db,
+        subscription_id=1009,
+        user_id=test_user.id,
+        channel_id=123,
+        bind_private=True,
+        bind_group=True,
+    )
+
+    assert started["status"] == "waiting"
+    binding = _get_persisted_binding(test_db, subscription_id=1009)
+    assert binding["bind_private"] is False
+    assert binding["bind_group"] is False
+    assert binding["group_conversation_id"] is None
+    assert binding["group_name"] is None
+
+
+def test_group_message_persists_new_group_and_emits_subscription_id(
+    test_db, test_user, mocker
+):
+    """A completed group binding is authoritative and identifies its subscription."""
     fake_redis = _FakeRedis()
     mocker.patch(
         "app.services.subscription.notification_service.redis.from_url",
@@ -117,8 +218,16 @@ def test_group_message_emits_group_info_event(test_db, test_user, mocker):
         "app.services.subscription.notification_service.emit_subscription_group_info"
     )
 
-    # Create subscription without pre-existing binding config
     _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1002)
+    _persist_channel_binding(
+        test_db,
+        subscription_id=1002,
+        user_id=test_user.id,
+        bind_private=True,
+        bind_group=True,
+        group_conversation_id="old-group-id",
+        group_name="Old Group",
+    )
 
     subscription_notification_service.start_developer_binding_session(
         test_db,
@@ -152,7 +261,112 @@ def test_group_message_emits_group_info_event(test_db, test_user, mocker):
         channel_id=123,
         group_name="Test Group",
         group_conversation_id="new-group-id",
+        subscription_id=1002,
     )
+    binding = _get_persisted_binding(test_db, subscription_id=1002)
+    assert binding["bind_private"] is True
+    assert binding["bind_group"] is True
+    assert binding["group_conversation_id"] == "new-group-id"
+    assert binding["group_name"] == "Test Group"
+
+
+def test_group_info_websocket_payload_includes_subscription_id(mocker):
+    fake_redis = _FakeRedis()
+    mocker.patch("redis.from_url", return_value=fake_redis)
+
+    emit_subscription_group_info(
+        user_id=42,
+        channel_id=123,
+        group_name="Test Group",
+        group_conversation_id="new-group-id",
+        subscription_id=1002,
+    )
+
+    assert len(fake_redis.published) == 1
+    channel, raw_message = fake_redis.published[0]
+    message = json.loads(raw_message)
+    assert channel == "socketio"
+    assert message["event"] == "subscription:group_info_received"
+    assert message["data"][0] == {
+        "channel_id": 123,
+        "group_name": "Test Group",
+        "group_conversation_id": "new-group-id",
+        "subscription_id": 1002,
+    }
+
+
+def test_cancel_with_clear_group_binding_persists_disabled_group(
+    test_db, test_user, mocker
+):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1010)
+    _persist_channel_binding(
+        test_db,
+        subscription_id=1010,
+        user_id=test_user.id,
+        bind_private=False,
+        bind_group=True,
+        group_conversation_id="old-group-id",
+        group_name="Old Group",
+    )
+
+    cancelled = subscription_notification_service.cancel_developer_binding_session(
+        test_db,
+        subscription_id=1010,
+        user_id=test_user.id,
+        channel_id=123,
+        clear_group_binding=True,
+    )
+
+    assert cancelled["status"] == "cancelled"
+    binding = _get_persisted_binding(test_db, subscription_id=1010)
+    assert binding["bind_private"] is False
+    assert binding["bind_group"] is False
+    assert binding["group_conversation_id"] is None
+    assert binding["group_name"] is None
+
+
+def test_cancel_clear_group_binding_surfaces_persistence_failure(
+    test_db, test_user, mocker
+):
+    fake_redis = _FakeRedis()
+    mocker.patch(
+        "app.services.subscription.notification_service.redis.from_url",
+        return_value=fake_redis,
+    )
+
+    _create_subscription_kind(test_db, owner_user_id=test_user.id, subscription_id=1011)
+    _persist_channel_binding(
+        test_db,
+        subscription_id=1011,
+        user_id=test_user.id,
+        bind_private=True,
+        bind_group=True,
+        group_conversation_id="old-group-id",
+        group_name="Old Group",
+    )
+    pending_key = f"subscription:binding:pending:{test_user.id}:123"
+    index_key = f"subscription:binding:pending:index:{test_user.id}"
+    fake_redis.setex(pending_key, 600, "{}")
+    fake_redis.setex(index_key, 600, pending_key)
+    mocker.patch.object(test_db, "commit", side_effect=RuntimeError("db unavailable"))
+
+    with pytest.raises(RuntimeError, match="db unavailable"):
+        subscription_notification_service.cancel_developer_binding_session(
+            test_db,
+            subscription_id=1011,
+            user_id=test_user.id,
+            channel_id=123,
+            clear_group_binding=True,
+        )
+
+    assert fake_redis.get(pending_key) == "{}"
+    assert fake_redis.get(index_key) == pending_key
 
 
 def test_group_message_can_also_complete_private_binding(test_db, test_user, mocker):

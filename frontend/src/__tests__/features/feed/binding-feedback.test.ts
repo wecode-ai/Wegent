@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { shouldShowPrivateBindingSuccessToast } from '@/features/feed/components/subscription-form/binding-feedback'
+import {
+  isSubscriptionEventForForm,
+  shouldShowPrivateBindingSuccessToast,
+} from '@/features/feed/components/subscription-form/binding-feedback'
 
 describe('shouldShowPrivateBindingSuccessToast', () => {
   test('returns true when private binding completes while waiting', () => {
@@ -48,5 +51,15 @@ describe('shouldShowPrivateBindingSuccessToast', () => {
         true
       )
     ).toBe(false)
+  })
+})
+
+describe('isSubscriptionEventForForm', () => {
+  test('matches only the exact subscription scope', () => {
+    expect(isSubscriptionEventForForm(17, 17)).toBe(true)
+    expect(isSubscriptionEventForForm(undefined, 17)).toBe(false)
+    expect(isSubscriptionEventForForm(18, 17)).toBe(false)
+    expect(isSubscriptionEventForForm(18, undefined)).toBe(false)
+    expect(isSubscriptionEventForForm(undefined, undefined)).toBe(true)
   })
 })

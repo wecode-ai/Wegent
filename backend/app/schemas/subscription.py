@@ -1048,6 +1048,10 @@ class DeveloperBindingSessionCancelRequest(BaseModel):
     """Request to cancel a developer notification binding session."""
 
     channel_id: int = Field(..., description="Messager channel ID")
+    clear_group_binding: bool = Field(
+        False,
+        description="Whether to disable and clear the persisted group binding",
+    )
 
 
 class DeveloperBindingSessionResponse(BaseModel):

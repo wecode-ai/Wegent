@@ -526,6 +526,7 @@ export interface DeveloperBindingSessionStartRequest {
 
 export interface DeveloperBindingSessionCancelRequest {
   channel_id: number
+  clear_group_binding?: boolean
 }
 
 export interface DeveloperBindingSessionResponse {
@@ -543,6 +544,7 @@ export interface SubscriptionGroupInfoPayload {
   channel_id: number
   group_name: string
   group_conversation_id: string
+  subscription_id?: number
 }
 
 /**

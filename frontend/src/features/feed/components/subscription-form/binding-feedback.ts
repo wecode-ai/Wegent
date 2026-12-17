@@ -10,3 +10,10 @@ export function shouldShowPrivateBindingSuccessToast(
 ): boolean {
   return Boolean(wasWaiting && payload.completed && payload.private_bound && !payload.group_bound)
 }
+
+export function isSubscriptionEventForForm(
+  eventSubscriptionId: number | null | undefined,
+  formSubscriptionId: number | null | undefined
+): boolean {
+  return eventSubscriptionId === formSubscriptionId
+}

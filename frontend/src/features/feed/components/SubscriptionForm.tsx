@@ -8,7 +8,7 @@
  * Subscription creation/edit form component.
  * Refactored to use sub-components for better maintainability.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, Check, Terminal, AlertTriangle } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
@@ -64,6 +64,7 @@ import {
   sortDevicesForSelection,
   subscriptionDeviceType,
 } from './subscription-form/device-selection'
+import { isSubscriptionEventForForm } from './subscription-form/binding-feedback'
 
 const resolveGitType = (gitDomain?: string): GitRepoInfo['type'] => {
   if (!gitDomain) return 'github'
@@ -282,6 +283,15 @@ export function SubscriptionForm({
   const { socket } = useSocket()
   const isEditing = !!subscription
   const isRental = subscription?.is_rental ?? false
+  const subscriptionId = subscription?.id
+  const createdSubscriptionRef = useRef<Subscription | null>(null)
+  const activeSubscriptionId = subscriptionId ?? createdSubscriptionRef.current?.id
+
+  useEffect(() => {
+    if (!open) {
+      createdSubscriptionRef.current = null
+    }
+  }, [open])
 
   // Form state
   const [displayName, setDisplayName] = useState(initialData?.displayName || '')
@@ -776,7 +786,9 @@ export function SubscriptionForm({
     try {
       const marketWhitelistUserIds = Array.from(new Set(marketWhitelistUsers.map(user => user.id)))
 
-      if (isEditing && subscription) {
+      const subscriptionToUpdate = subscription ?? createdSubscriptionRef.current
+
+      if (subscriptionToUpdate) {
         const updateData: SubscriptionUpdateRequest = {
           display_name: displayName,
           description: description || undefined,
@@ -821,21 +833,17 @@ export function SubscriptionForm({
                   : undefined,
           }),
         }
-        await subscriptionApis.updateSubscription(subscription.id, updateData)
+        await subscriptionApis.updateSubscription(subscriptionToUpdate.id, updateData)
 
         if (!isRental) {
-          try {
-            await subscriptionApis.updateDeveloperNotificationSettings(subscription.id, {
-              notification_level: devNotificationLevel,
-              notification_channel_ids: devNotificationChannels,
-              channel_binding_configs: channelBindingConfigs,
-            })
-          } catch (error) {
-            console.error('Failed to update developer notification settings:', error)
-          }
+          await subscriptionApis.updateDeveloperNotificationSettings(subscriptionToUpdate.id, {
+            notification_level: devNotificationLevel,
+            notification_channel_ids: devNotificationChannels,
+            channel_binding_configs: channelBindingConfigs,
+          })
         }
 
-        toast.success(t('update_success'))
+        toast.success(isEditing ? t('update_success') : t('create_success'))
       } else {
         const createData: SubscriptionCreateRequest = {
           display_name: displayName,
@@ -875,25 +883,21 @@ export function SubscriptionForm({
           }),
         }
         const createdSubscription = await subscriptionApis.createSubscription(createData)
+        createdSubscriptionRef.current = createdSubscription
 
-        try {
-          await subscriptionApis.updateDeveloperNotificationSettings(createdSubscription.id, {
-            notification_level: devNotificationLevel,
-            notification_channel_ids: devNotificationChannels,
-            channel_binding_configs: channelBindingConfigs,
-          })
-        } catch (error) {
-          console.error('Failed to update developer notification settings:', error)
-        }
+        await subscriptionApis.updateDeveloperNotificationSettings(createdSubscription.id, {
+          notification_level: devNotificationLevel,
+          notification_channel_ids: devNotificationChannels,
+          channel_binding_configs: channelBindingConfigs,
+        })
 
         toast.success(t('create_success'))
       }
       onSuccess()
       onOpenChange(false)
     } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : t('save_failed')
       console.error('Failed to save subscription:', error)
-      toast.error(errorMessage)
+      toast.error(t('save_failed'))
     } finally {
       setSubmitting(false)
     }
@@ -937,24 +941,25 @@ export function SubscriptionForm({
 
   const startBindingSession = useCallback(
     async (channelId: number, bindPrivate: boolean, bindGroup: boolean) => {
-      await subscriptionApis.startDeveloperBindingSession(subscription?.id || null, {
+      await subscriptionApis.startDeveloperBindingSession(activeSubscriptionId || null, {
         channel_id: channelId,
         bind_private: bindPrivate,
         bind_group: bindGroup,
       })
       setBindingWaitingState(prev => ({ ...prev, [channelId]: true }))
     },
-    [subscription?.id]
+    [activeSubscriptionId]
   )
 
   const cancelBindingSession = useCallback(
-    async (channelId: number) => {
-      await subscriptionApis.cancelDeveloperBindingSession(subscription?.id || null, {
+    async (channelId: number, clearGroupBinding = false) => {
+      await subscriptionApis.cancelDeveloperBindingSession(activeSubscriptionId || null, {
         channel_id: channelId,
+        clear_group_binding: clearGroupBinding,
       })
       setBindingWaitingState(prev => ({ ...prev, [channelId]: false }))
     },
-    [subscription?.id]
+    [activeSubscriptionId]
   )
 
   // Listen for group info received event from WebSocket
@@ -962,6 +967,8 @@ export function SubscriptionForm({
     if (!socket) return
 
     const bindingUpdateHandler = (payload: SubscriptionBindingUpdatePayload) => {
+      if (!isSubscriptionEventForForm(payload.subscription_id, subscriptionId)) return
+
       setDevAvailableChannels(prev =>
         prev.map(channel =>
           channel.id === payload.channel_id && payload.private_bound
@@ -979,6 +986,8 @@ export function SubscriptionForm({
     }
 
     const handler = (payload: SubscriptionGroupInfoPayload) => {
+      if (!isSubscriptionEventForForm(payload.subscription_id, subscriptionId)) return
+
       // Update channelBindingConfigs with group info
       setChannelBindingConfigs(prev =>
         prev.map(item =>
@@ -1003,7 +1012,7 @@ export function SubscriptionForm({
       socket.off('subscription:group_binding_updated', bindingUpdateHandler)
       socket.off('subscription:group_info_received', handler)
     }
-  }, [socket, t])
+  }, [socket, subscriptionId, t])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

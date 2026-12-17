@@ -66,6 +66,42 @@ def _normalize_channel_binding_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _merge_channel_binding_config(
+    *,
+    existing: Dict[str, Any],
+    bind_private: Optional[bool],
+    bind_group: Optional[bool],
+    group_conversation_id: Optional[str],
+    group_name: Optional[str],
+    clear_group_binding: bool,
+) -> Dict[str, Any]:
+    """Merge binding updates with the existing channel configuration."""
+    resolved_private = (
+        bind_private if bind_private is not None else existing.get("bind_private", True)
+    )
+    if clear_group_binding:
+        return {
+            "bind_private": resolved_private,
+            "bind_group": False,
+            "group_conversation_id": None,
+            "group_name": None,
+        }
+    return {
+        "bind_private": resolved_private,
+        "bind_group": (
+            bind_group if bind_group is not None else existing.get("bind_group", False)
+        ),
+        "group_conversation_id": (
+            group_conversation_id
+            if group_conversation_id is not None
+            else existing.get("group_conversation_id")
+        ),
+        "group_name": (
+            group_name if group_name is not None else existing.get("group_name")
+        ),
+    }
+
+
 class SubscriptionNotificationService:
     """Service for managing subscription follower notifications."""
 
@@ -713,18 +749,22 @@ class SubscriptionNotificationService:
         return result
 
     def _get_subscription_for_owner(
-        self, db: Session, *, subscription_id: int, user_id: int
+        self,
+        db: Session,
+        *,
+        subscription_id: int,
+        user_id: int,
+        for_update: bool = False,
     ) -> Kind:
         """Load a subscription and verify the caller owns it."""
-        subscription = (
-            db.query(Kind)
-            .filter(
-                Kind.id == subscription_id,
-                Kind.kind == SUBSCRIPTION_KIND,
-                Kind.is_active == True,
-            )
-            .first()
+        query = db.query(Kind).filter(
+            Kind.id == subscription_id,
+            Kind.kind == SUBSCRIPTION_KIND,
+            Kind.is_active == True,
         )
+        if for_update:
+            query = query.with_for_update()
+        subscription = query.first()
         if not subscription:
             raise ValueError("Subscription not found")
         if subscription.user_id != user_id:
@@ -764,34 +804,23 @@ class SubscriptionNotificationService:
         bind_group: Optional[bool] = None,
         group_conversation_id: Optional[str] = None,
         group_name: Optional[str] = None,
+        clear_group_binding: bool = False,
     ) -> Dict[str, Any]:
         """Create or update one channel binding and return the stored settings."""
+        subscription_id = subscription.id
+        owner_user_id = subscription.user_id
         json_data = deepcopy(subscription.json or {})
         internal = json_data.get("_internal", {})
         binding_map = internal.get("notification_channel_bindings", {})
         existing = binding_map.get(str(channel_id), {})
-        existing_group_id = existing.get("group_conversation_id")
-
-        merged = {
-            "bind_private": (
-                bind_private
-                if bind_private is not None
-                else existing.get("bind_private", True)
-            ),
-            "bind_group": (
-                bind_group
-                if bind_group is not None
-                else existing.get("bind_group", False)
-            ),
-            "group_conversation_id": (
-                group_conversation_id
-                if group_conversation_id is not None
-                else existing_group_id
-            ),
-            "group_name": (
-                group_name if group_name is not None else existing.get("group_name")
-            ),
-        }
+        merged = _merge_channel_binding_config(
+            existing=existing,
+            bind_private=bind_private,
+            bind_group=bind_group,
+            group_conversation_id=group_conversation_id,
+            group_name=group_name,
+            clear_group_binding=clear_group_binding,
+        )
         updated = {
             **_normalize_channel_binding_config(merged),
             "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -802,11 +831,10 @@ class SubscriptionNotificationService:
         subscription.json = json_data
         subscription.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
-        db.refresh(subscription)
         logger.info(
             "[SubscriptionNotification] Upserted channel binding: subscription_id=%s, user_id=%s, channel_id=%s, bind_private=%s, bind_group=%s, group_conversation_id=%s, group_name=%s",
-            subscription.id,
-            subscription.user_id,
+            subscription_id,
+            owner_user_id,
             channel_id,
             updated["bind_private"],
             updated["bind_group"],
@@ -829,8 +857,27 @@ class SubscriptionNotificationService:
         if not bind_private and not bind_group:
             raise ValueError("At least one binding target is required")
 
-        # Subscription ownership check is optional (only when subscription_id is provided)
-        if subscription_id is not None:
+        if subscription_id is not None and bind_group:
+            subscription = self._get_subscription_for_owner(
+                db,
+                subscription_id=subscription_id,
+                user_id=user_id,
+                for_update=True,
+            )
+            binding_map = (
+                (subscription.json or {})
+                .get("_internal", {})
+                .get("notification_channel_bindings", {})
+            )
+            existing = binding_map.get(str(channel_id))
+            self._upsert_subscription_channel_binding(
+                db,
+                subscription=subscription,
+                channel_id=channel_id,
+                bind_private=None if existing else bind_private,
+                clear_group_binding=True,
+            )
+        elif subscription_id is not None:
             self._get_subscription_for_owner(
                 db, subscription_id=subscription_id, user_id=user_id
             )
@@ -882,13 +929,23 @@ class SubscriptionNotificationService:
         user_id: int,
         channel_id: int,
         subscription_id: Optional[int] = None,
+        clear_group_binding: bool = False,
     ) -> Dict[str, Any]:
         """Cancel a pending binding session."""
-        # Subscription ownership check is optional (only when subscription_id is provided)
         if subscription_id is not None:
-            self._get_subscription_for_owner(
-                db, subscription_id=subscription_id, user_id=user_id
+            subscription = self._get_subscription_for_owner(
+                db,
+                subscription_id=subscription_id,
+                user_id=user_id,
+                for_update=clear_group_binding,
             )
+            if clear_group_binding:
+                self._upsert_subscription_channel_binding(
+                    db,
+                    subscription=subscription,
+                    channel_id=channel_id,
+                    clear_group_binding=True,
+                )
         key = self._get_binding_pending_key(user_id=user_id, channel_id=channel_id)
         index_key = self._get_binding_pending_index_key(user_id=user_id)
         redis_client = self._get_redis_client()
@@ -898,11 +955,12 @@ class SubscriptionNotificationService:
             if index_value == key:
                 redis_client.delete(index_key)
             logger.info(
-                "[SubscriptionNotification] Cancelled binding session: key=%s, index_key=%s, deleted=%s, subscription_id=%s",
+                "[SubscriptionNotification] Cancelled binding session: key=%s, index_key=%s, deleted=%s, subscription_id=%s, clear_group_binding=%s",
                 key,
                 index_key,
                 deleted,
                 subscription_id,
+                clear_group_binding,
             )
         finally:
             redis_client.close()
@@ -1004,12 +1062,43 @@ class SubscriptionNotificationService:
                     conversation_id,
                     resolved_group_name,
                 )
-                # Emit WebSocket event with group info instead of auto-updating subscription
+                pending_subscription_id = pending.get("subscription_id")
+                if pending_subscription_id is not None:
+                    subscription = self._get_subscription_for_owner(
+                        db,
+                        subscription_id=int(pending_subscription_id),
+                        user_id=user_id,
+                        for_update=True,
+                    )
+                    binding_map = (
+                        (subscription.json or {})
+                        .get("_internal", {})
+                        .get("notification_channel_bindings", {})
+                    )
+                    existing = binding_map.get(str(channel_id))
+                    self._upsert_subscription_channel_binding(
+                        db,
+                        subscription=subscription,
+                        channel_id=channel_id,
+                        bind_private=(
+                            bool(existing.get("bind_private", True))
+                            if existing
+                            else bind_private
+                        ),
+                        bind_group=True,
+                        group_conversation_id=conversation_id,
+                        group_name=resolved_group_name,
+                    )
                 emit_subscription_group_info(
                     user_id=user_id,
                     channel_id=channel_id,
                     group_name=resolved_group_name,
                     group_conversation_id=conversation_id,
+                    subscription_id=(
+                        int(pending_subscription_id)
+                        if pending_subscription_id is not None
+                        else None
+                    ),
                 )
                 logger.info(
                     "[SubscriptionNotification] Emitted group info event: user_id=%s, channel_id=%s, group_conversation_id=%s",

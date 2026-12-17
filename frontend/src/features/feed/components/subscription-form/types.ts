@@ -135,6 +135,6 @@ export interface NotificationSectionProps {
   channelBindingConfigs: NotificationChannelBindingConfig[]
   setChannelBindingConfigs: React.Dispatch<React.SetStateAction<NotificationChannelBindingConfig[]>>
   onStartBinding: (channelId: number, bindPrivate: boolean, bindGroup: boolean) => Promise<void>
-  onCancelBinding: (channelId: number) => Promise<void>
+  onCancelBinding: (channelId: number, clearGroupBinding?: boolean) => Promise<void>
   bindingWaitingState: Record<number, boolean>
 }

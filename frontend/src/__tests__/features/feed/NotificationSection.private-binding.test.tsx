@@ -31,7 +31,7 @@ jest.mock('@/lib/runtime-config', () => ({
 interface HarnessProps {
   availableChannels: NotificationChannelInfo[]
   onStartBinding: (channelId: number, bindPrivate: boolean, bindGroup: boolean) => Promise<void>
-  onCancelBinding: (channelId: number) => Promise<void>
+  onCancelBinding: (channelId: number, clearGroupBinding?: boolean) => Promise<void>
   initialBindingConfigs?: NotificationChannelBindingConfig[]
 }
 
@@ -377,6 +377,36 @@ describe('NotificationSection private binding dialog', () => {
     expect(screen.queryByTestId('group-mention-users-410')).not.toBeInTheDocument()
   })
 
+  test('preserves the persisted group when cancelling a waiting group dialog', async () => {
+    const user = userEvent.setup()
+    const onCancelBinding = jest.fn().mockResolvedValue(undefined)
+
+    render(
+      <NotificationSectionHarness
+        availableChannels={[
+          {
+            id: 410,
+            name: '钉钉',
+            channel_type: 'dingtalk',
+            is_bound: true,
+          },
+        ]}
+        onStartBinding={jest.fn().mockResolvedValue(undefined)}
+        onCancelBinding={onCancelBinding}
+      />
+    )
+
+    await user.click(screen.getByRole('switch', { name: '未启用群聊' }))
+    await user.click(screen.getByTestId('group-binding-start-button'))
+    expect(screen.getByText('正在等待群聊消息...')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'common:actions.cancel' }))
+
+    await waitFor(() => {
+      expect(onCancelBinding).toHaveBeenCalledWith(410, false)
+    })
+  })
+
   test('clears group binding when group delivery is disabled', async () => {
     const user = userEvent.setup()
     const onCancelBinding = jest.fn().mockResolvedValue(undefined)
@@ -407,7 +437,7 @@ describe('NotificationSection private binding dialog', () => {
 
     await user.click(screen.getByRole('switch', { name: '已启用群聊' }))
     await waitFor(() => {
-      expect(onCancelBinding).toHaveBeenCalledWith(410)
+      expect(onCancelBinding).toHaveBeenCalledWith(410, true)
     })
 
     const configs = JSON.parse(screen.getByTestId('binding-configs').textContent || '[]')
