@@ -33,10 +33,10 @@ async fn list_models(
 ) -> Result<ModelsResponse, FastApiError> {
     let (namespace, team_name) = parse_agent(query.agent.as_deref())?;
     let limit = RateLimit::get_response();
-    let key = user
-        .rate_limit_key
-        .clone()
-        .unwrap_or_else(|| format!("user:{}", user.id));
+    let key = match user.api_key_id {
+        Some(id) => format!("api-key-id:{id}"),
+        None => format!("user:{}", user.id),
+    };
     if !rate_limit::hit(state.redis.as_ref(), limit, &key, MODELS_PATH).await {
         let error = rate_limit_exceeded(limit);
         return Err(FastApiError::json_body(
@@ -58,8 +58,9 @@ fn parse_agent(agent: Option<&str>) -> Result<(&str, &str), FastApiError> {
         .ok_or_else(|| FastApiError::detail(StatusCode::BAD_REQUEST, "agent is required"))?;
     agent
         .split_once('#')
+        .map(|(namespace, name)| (namespace.trim(), name.trim()))
         .filter(|(namespace, name)| {
-            !namespace.trim().is_empty() && !name.trim().is_empty() && !name.contains('#')
+            !namespace.is_empty() && !name.is_empty() && !name.contains('#')
         })
         .ok_or_else(|| {
             FastApiError::detail(
@@ -95,6 +96,10 @@ mod tests {
         assert_eq!(
             parse_agent(Some("default#智能体")).unwrap(),
             ("default", "智能体")
+        );
+        assert_eq!(
+            parse_agent(Some(" default # my assistant ")).unwrap(),
+            ("default", "my assistant")
         );
     }
 
