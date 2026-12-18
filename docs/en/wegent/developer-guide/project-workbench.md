@@ -72,7 +72,7 @@ The service determines app identity. Pages, menus, layouts and business types st
 
 ## 4. Distribution and management
 
-In Web or Wework, project administrators open Project settings → Workbenches → Add workbench to create with AI, import a folder or ZIP containing project-app.json and dist/, or select a marketplace release. AI creation sends the description to the configured model. Omit private customer data and secrets. The model returns HTML, CSS, JavaScript and requested capabilities. The server adds the official SDK and scans the draft. Each server process accepts four concurrent generations and returns HTTP 429 when busy.
+On the Web, choose **Create with AI → Open project in Wework**. Project administrators can then follow these steps. Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it. You can also import a folder or ZIP containing project-app.json and dist/, or select a marketplace release.
 
 Preview runs against sample data discarded on close. Publishing and granting to this project creates a new private app owned by the administrator, publishes the Web release and grants distribution only to this project. Choose a different name on conflict. Review capabilities and install and open the app, or install later from the market. Publishing alone leaves installed apps and the default view unchanged.
 
@@ -200,13 +200,15 @@ After a write timeout, add `checkOnly: true` to the original arguments with the 
 
 ## 7. Deployment, backend and storage
 
-Deploy the Rust collaboration handlers with MySQL after rehearsing the Alembic upgrade and downgrade. Web releases use the existing Smart App identity with separate assets and leave personal DSH downloads intact.
+The Rust collaboration handlers use the existing Smart App identity. Web releases, assets, grants, installations, sessions and app data use `wb_*` resources in `loop_items` without a schema migration. Personal DSH downloads keep their own release pointers.
+
+The cutover leaves deployed tables intact and does not import existing workbench records. Check the current database revision before deployment. If it is `e740c65d931b`, pause the normal upgrade and follow an approved recovery procedure for that revision.
 
 | Server setting | Purpose |
 | --- | --- |
 | `WEGENT_WORKBENCH_ASSET_ORIGIN` | Use an isolated site with wildcard DNS and TLS, e.g. `https://{instance}.apps.example.net`. Each session gets a separate subdomain. Proxy only the workbench asset route, preserve Host, and exclude primary site cookies. Local testing uses `http://{instance}.localhost:port` |
 | `WEGENT_WORKBENCH_API_ORIGIN` | Trusted gateway root using HTTPS or loopback. Project requests run as the current member |
-| `WEGENT_WORKBENCH_MODEL_ORIGIN`, `WEGENT_WORKBENCH_MODEL` | AI creation and the sample use a loopback OpenAI-compatible service with `/v1/chat/completions`. Keep the optional `WEGENT_WORKBENCH_MODEL_KEY` on the server |
+| `WEGENT_WORKBENCH_MODEL_ORIGIN`, `WEGENT_WORKBENCH_MODEL` | Runtime agents.invoke calls without an agentId use a loopback OpenAI-compatible service with `/v1/chat/completions`. Keep the optional `WEGENT_WORKBENCH_MODEL_KEY` on the server |
 
 Omitting agentId selects local model inference. Providing it requires an administrator binding and Issue creation permission and returns a collaboration record. Connectors require administrator mapping and member authorization.
 
@@ -230,7 +232,7 @@ Routes below use the `/api/v1` prefix. Management validates folders or ZIPs and 
 
 Reuse app identity, object storage, collaboration grants and audit facilities. Store immutable releases unique by app and Web version, grants unique by app and project with revision history, installations indexed by project, state, order and ID, and revisioned configuration snapshots. Keep one default per project and update it transactionally on disablement.
 
-Use unique storage keys by installation, scope, subject, collection and key. Require write privileges for shared writes, owner identity for personal data and resource checks for Issue data. Index references in both directions with uniqueness protection. Use additive Alembic migrations, indexed point reads and bounded batches. Verify statement and examined-row budgets. Publish events after commit.
+Use unique storage keys by installation, scope, subject, collection and key. Require write privileges for shared writes, owner identity for personal data and resource checks for Issue data. Index references in both directions with uniqueness protection. Projects own installation nodes. Installations own application data. Use indexed point reads, bounded batches and versioned updates. Verify statement and examined-row budgets. Publish events after commit.
 
 ## 8. Isolation and failure handling
 
@@ -257,4 +259,4 @@ A team can publish an app using the AI scaffold or code without modifying the ho
 
 Use shared protocol fixtures and existing CI suites. Test a single screen, split view, nested routes, canvas location and apps without Issues. Cover explicit native links, narrow screens, shared URLs, back/forward, account changes, upgrade conflicts, dirty exits and recovery. Exercise private distribution without desktop downloads, guests, revocation, forged cross-project calls, restricted records, connector denial and old clients. Update permission architecture and contracts without changing CP invariants.
 
-Use project switches for fault isolation. Compare native startup, request counts, teardown and query budgets at different sizes. Conduct performance review and migration upgrade and rollback drills. Emergency shutdown stops new leases and renewals, unmounts apps and restores native navigation. Preserve project data and settings. Stop writes and back up new data before database downgrade.
+Use project switches for fault isolation. Compare native startup, request counts, teardown and query budgets at different sizes. Review performance before release. Emergency shutdown stops new leases and renewals, unmounts apps and restores native navigation. Preserve project data and settings.

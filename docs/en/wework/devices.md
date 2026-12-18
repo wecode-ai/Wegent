@@ -11,6 +11,8 @@ If the device list fails to load, it shows the error and a **Retry** action. A f
 
 ## Individual device-card operations
 
+In **Cloud work → Devices**, toggle **Show projects from this device on this computer** on another computer, cloud device or remote device. Projects from all accessible devices are shown by default. Turn the switch off to hide that device’s projects in the sidebar and cloud project list. Turn it back on to restore them. This preference is local to this computer and cloud account. It does not delete projects, stop tasks or change remote access.
+
 Open **left sidebar → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
 
 When signed out, the page shows **Local mode**. The **After connecting** row lists the available cloud features and provides the **Connect cloud** action. After sign-in, the **Connected to cloud** row shows the domain, account, and device count.
@@ -29,6 +31,8 @@ When signed out, the page shows **Local mode**. The **After connecting** row lis
 In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
 
 In **Cloud work → Devices → Registered computers**, select the trash icon on an offline computer's card, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
+
+If a project task is queued, awaiting approval, or waiting for the device to connect, wait for it to finish or cancel it before removing the offline computer. A task that has been claimed, is running, or is awaiting cancellation blocks removal unless its execution lease has expired. A missing expiration time still blocks removal. Removing the registration preserves task history.
 
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
@@ -109,7 +113,7 @@ Use **Copy to another device** in the task menu to continue work elsewhere. A ru
 
 Choose an online device under **Collaboration → Agents → Execution devices → Personal default environment**. Changes save immediately. You can also use **Settings → Personal → Cloud connection → Personal default environment**, including in local mode. If the saved default is unavailable, select **Clear default device**. The options include online devices only.
 
-When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. A manual collaboration Agent run also tries the personal default if the Agent lets the user choose a device and neither the run nor the Issue specifies one.
+When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. When you delegate a project Issue manually and the Agent allows device selection, an unspecified device comes from the authorized project pool unless an existing binding applies. If you choose only a model, the device must support it. If you choose only a device, its default model applies. Fixed Agent settings still apply. If no default model can be determined, choose a model.
 
 Creating an agent requires no fixed device or model. By default, sharing gives recipients only the agent definition. The owner can offer a device and a model separately to each recipient in [Access and sharing](./projects.md#agent-access).
 

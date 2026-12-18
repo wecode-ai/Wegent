@@ -364,6 +364,27 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         Box::pin(async move { self.list_tasks_for_app_ipc(&payload).await })
     }
 
+    fn handle_socket_codex_auth(
+        &self,
+        data: Value,
+        commit: wegent_execution_contracts::ipc::SocketCommit,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + '_>> {
+        Box::pin(async move {
+            let auth = data["savedCodexAuth"].as_str().ok_or_else(|| {
+                AppIpcError::new("permission_denied", "Saved credentials required")
+            })?;
+            if data["payload"]["userId"].as_i64()
+                != Some(self.resolve_or_initialize_runtime_owner().await?)
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Connected account changed",
+                ));
+            }
+            self.replace_codex_auth(auth, commit).await
+        })
+    }
+
     fn handle_socket_runtime_rpc<'a>(
         &'a self,
         data: Value,

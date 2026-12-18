@@ -22,6 +22,7 @@ import type { ChatInputHandle, ProjectChatControls } from '@/components/chat/Cha
 import { WeworkIssueHomeComposer } from '@/features/todo/WeworkIssueHomeComposer'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ComposerProjectSelector, type ComposerInputHandle } from '@wegent/collaboration/composer'
+import { RuntimeTokenMetricsIndicator } from '@wegent/collaboration/composer/RuntimeTokenMetricsIndicator'
 import { IssueHomeComposer, type IssueHomeTaskComposerProps } from '@wegent/collaboration/platform'
 import { createComposerCatalogStore } from '../../../packages/collaboration/src/composer/createComposerCatalogStore'
 import { createCollaborationTranslator, type CollaborationProject } from '@wegent/collaboration'
@@ -698,4 +699,74 @@ function MessageSequencePreview() {
 
 export const MessageSequence: Story = {
   render: () => <MessageSequencePreview />,
+}
+
+function RuntimeTokenMetricsPreview() {
+  const { t, i18n } = useTranslation('componentCatalog')
+  // Follow the Storybook locale toolbar, as the composer examples do.
+  const locale = i18n.language === 'en' ? 'en' : 'zh-CN'
+  const snapshots = [
+    {
+      label: t('runtimeSpeedAndCache'),
+      snapshot: {
+        turnId: 'turn-live',
+        phase: 'streaming' as const,
+        outputStarted: true,
+        tokensPerSecond: 32.4,
+        cacheHitPercent: 99.06,
+        cachedInputTokens: 26_932_864,
+        uncachedInputTokens: 254_574,
+        outputTokens: 169_803,
+        updatedAt: 1,
+      },
+    },
+    {
+      label: t('runtimeCacheMiss'),
+      snapshot: {
+        turnId: 'turn-cache-miss',
+        phase: 'streaming' as const,
+        outputStarted: true,
+        tokensPerSecond: 18.2,
+        cacheHitPercent: 0,
+        cachedInputTokens: 0,
+        uncachedInputTokens: 12_480,
+        outputTokens: 842,
+        updatedAt: 2,
+      },
+    },
+    {
+      label: t('runtimeSettled'),
+      snapshot: {
+        turnId: 'turn-settled',
+        phase: 'settled' as const,
+        outputStarted: true,
+        tokensPerSecond: 27.8,
+        cacheHitPercent: 84.2,
+        cachedInputTokens: 8_400,
+        uncachedInputTokens: 1_580,
+        outputTokens: 320,
+        updatedAt: 3,
+      },
+    },
+  ]
+  return (
+    <section className="min-w-0 space-y-4" data-testid="runtime-token-metrics-story">
+      <h2 className="text-base font-medium">{t('runtimeTokenMetrics')}</h2>
+      <div className="flex flex-wrap items-center gap-4">
+        {snapshots.map(({ label, snapshot }) => (
+          <div key={snapshot.turnId} className="rounded-xl border border-border px-3 py-2">
+            <div className="mb-1 text-xs text-text-muted">{label}</div>
+            <RuntimeTokenMetricsIndicator
+              snapshot={snapshot}
+              translate={createCollaborationTranslator(locale)}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export const RuntimeTokenMetrics: Story = {
+  render: () => <RuntimeTokenMetricsPreview />,
 }

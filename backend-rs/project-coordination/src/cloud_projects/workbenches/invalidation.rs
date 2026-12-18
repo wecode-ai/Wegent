@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Socket.IO carries invalidations only. No app data crosses a room boundary.
-use super::{sessions::LIVE, *};
+use super::*;
 use brz_mysql::MysqlService;
 
 #[async_trait::async_trait]
@@ -46,8 +46,8 @@ pub async fn workbench_channels(mysql: &MysqlService, user: i32, id: &str) -> Op
     let row: Scope = mysql
         .fetch_optional(
             format!(
-                "SELECT i.project_id, i.release_id COLLATE utf8mb4_unicode_ci AS release_id, i.id COLLATE utf8mb4_unicode_ci AS installation_id {LIVE}
-            WHERE s.id=? AND s.user_id=? AND s.expires_at>UNIX_TIMESTAMP()"
+                "SELECT CAST(i.parent_id AS SIGNED) AS project_id, i.path COLLATE utf8mb4_unicode_ci AS release_id, i.id COLLATE utf8mb4_unicode_ci AS installation_id {LIVE}
+            WHERE s.id=? AND s.user_id=?"
             ),
             (id, user),
         )

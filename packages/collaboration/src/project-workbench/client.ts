@@ -97,8 +97,6 @@ export function createWorkbenchClient(projectId: string, request: WorkbenchReque
   return {
     projectId,
     preview: (input: WorkbenchParams) => request<unknown>(path, post(input)),
-    generate: (prompt: string, signal: AbortSignal) =>
-      request<ProjectBundle>(path, post({ action: 'generate', prompt }, signal)),
     async create(bundle: ProjectBundle): Promise<Release> {
       const { name, manifest, files } = bundle
       const { id, appId } = await request<{ id: string; appId: string }>(

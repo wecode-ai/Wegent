@@ -372,6 +372,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || method == "runtime.codex.auth.replace"
                         || control
                         || compiled
                         || payload.get("modelBinding").is_some()
@@ -384,32 +385,42 @@ where
                         match binding {
                             Some(socket) => {
                                 let backend_url = config.backend_url.clone();
-                                let binding = Arc::new(move || {
-                                    socket()
-                                        && connection_snapshot.lock().ok().is_some_and(|snapshot| {
-                                            snapshot.as_ref().is_some_and(|current| {
-                                                current.backend_url == config.backend_url
-                                                    && super::config::normalize_token(
-                                                        &current.auth_token,
-                                                    ) == config.auth_token
-                                                    && config.authenticated_user_id.is_none_or(
-                                                        |owner| {
-                                                            current.authenticated_user_id
-                                                                == Some(owner)
-                                                        },
-                                                    )
-                                            })
+                                let commit: wegent_execution_contracts::ipc::SocketCommit =
+                                    Arc::new(move |action| {
+                                        let Ok(snapshot) = connection_snapshot.lock() else {
+                                            return false;
+                                        };
+                                        snapshot.as_ref().is_some_and(|current| {
+                                            current.backend_url == config.backend_url
+                                                && super::config::normalize_token(
+                                                    &current.auth_token,
+                                                ) == config.auth_token
+                                                && config.authenticated_user_id.is_none_or(
+                                                    |owner| {
+                                                        current.authenticated_user_id == Some(owner)
+                                                    },
+                                                )
+                                                && socket(action)
                                         })
-                                });
-                                if role_result {
-                                    handler.handle_socket_role_result_ready(
-                                        payload["payload"].clone(),
-                                        binding,
-                                    )
+                                    });
+                                if method == "runtime.codex.auth.replace" {
+                                    handler.handle_socket_codex_auth(payload, commit).await
                                 } else {
-                                    handler
-                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
-                                        .await
+                                    let binding = Arc::new(move || commit(&mut || {}));
+                                    if role_result {
+                                        handler.handle_socket_role_result_ready(
+                                            payload["payload"].clone(),
+                                            binding,
+                                        )
+                                    } else {
+                                        handler
+                                            .handle_socket_runtime_rpc(
+                                                payload,
+                                                backend_url,
+                                                binding,
+                                            )
+                                            .await
+                                    }
                                 }
                             }
                             None => Err(AppIpcError::new(

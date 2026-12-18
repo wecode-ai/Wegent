@@ -61,6 +61,9 @@ export interface InteractionReplyDraft {
 }
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
+export const ProjectAssignmentCountContext = createContext<
+  ReturnType<typeof usePendingProjectIssues>['assignmentCount'] | null
+>(null)
 export const PendingInteractionCountContext = createContext(0)
 export const PendingCommandApprovalContext =
   createContext<RuntimeInteractionsValue['pendingCommandApproval']>(undefined)

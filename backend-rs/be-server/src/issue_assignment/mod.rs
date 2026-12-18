@@ -293,7 +293,11 @@ async fn assign_human(
             } else {
                 input.trigger.as_str()
             },
-            redeliver: input.redeliver,
+            repeat: if input.redeliver {
+                journal::Repeat::Redeliver
+            } else {
+                journal::Repeat::Reuse
+            },
         },
     )
     .await?;

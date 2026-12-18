@@ -570,9 +570,9 @@ def mark_loop_item_read(
     current_user: User = Depends(get_current_user),
 ) -> LoopItemReadResponse:
     if external_loop_item_provider.is_external_item(db, item_id):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "External provider tasks do not support Wegent read state",
+        detail = external_loop_item_provider.get(db, item_id, current_user.id)
+        return LoopItemReadResponse.model_validate(
+            {**detail, "notifications_marked_read": 0}
         )
     item, notifications_marked_read = loop_item_service.mark_read(
         db,

@@ -650,7 +650,11 @@ def test_collaboration_round_owner_records_assignment_without_new_execution(
     assert test_db.query(LoopItem).filter(LoopItem.parent_id == item.id).count() == 0
 
 
+@pytest.mark.parametrize(
+    "omitted", [(), ("model",), ("execution_policy",), ("execution_policy", "model")]
+)
 def test_server_round_replays_human_receipt_and_rejects_changed_list(
+    omitted: tuple[str, ...],
     test_db: Session,
     test_user: User,
     collaboration_dispatch: SimpleNamespace,
@@ -702,6 +706,18 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         "execution_policy": {"mode": "fixed", "environment_id": str(device.id)},
         "model": model,
     }
+    if omitted:
+        choices = intent["origin_context"]["runner_selection"]
+        for key in omitted:
+            del choices[key]
+        intent["origin_context"]["runner_selection"] = choices or None
+        intent["runtime_selection"].update(
+            resolved_environment_id=str(device.id),
+            runner_routing={
+                "execution_policy": {"mode": "project_pool"},
+                "model": model,
+            },
+        )
     intent["origin_context"]["dispatch_protocol_version"] = 2
     scenario.execution.execution_payload = json.dumps(intent)
     test_db.commit()

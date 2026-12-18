@@ -48,10 +48,9 @@ pub(super) async fn prepare_request_with_history(
     tool_capabilities: ResponsesToolCapabilities,
     max_output_tokens: Option<u64>,
     model_hint: Option<&str>,
-    body: &[u8],
+    mut responses_body: Value,
     history: &history::CodexToolHistory,
 ) -> Result<(Vec<u8>, Option<Conversion>, HashSet<String>), HttpError> {
-    let mut responses_body = parse_request(body)?;
     if api_format == "openai-responses" {
         let enhanced = history
             .enhance_native_apply_patch_errors(&mut responses_body)
@@ -109,7 +108,7 @@ pub(super) fn prepare_request(
     )
 }
 
-fn parse_request(body: &[u8]) -> Result<Value, HttpError> {
+pub(super) fn parse_request(body: &[u8]) -> Result<Value, HttpError> {
     serde_json::from_slice(body).map_err(|error| HttpError {
         status: StatusCode::BAD_REQUEST,
         detail: format!("Invalid Codex Responses request: {error}"),

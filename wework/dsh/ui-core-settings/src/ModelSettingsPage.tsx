@@ -13,6 +13,7 @@ import { AlertCircle, ChevronDown, Loader2, RefreshCw, ShieldCheck, Upload } fro
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CloudModelsSection, DisconnectedCloudModelsSection } from './CloudModelsSection'
 import { CodexOfficialModelsSection } from './CodexOfficialModelsSection'
+import { ForceSyncCodexAuth } from './ForceSyncCodexAuth'
 import { LocalCodexModelRow } from './LocalCodexModelRow'
 import { LocalCodexTransportSettings } from './LocalCodexTransportSettings'
 import { ProviderSettingsSection } from './ProviderSettingsSection'
@@ -820,6 +821,27 @@ export function ModelSettingsPage({
                         {authSourceActionLabel}
                       </ControlButton>
                     </div>
+                    {config?.auth_json_sha256 && (
+                      <ForceSyncCodexAuth
+                        key={[
+                          cloudConnection.apiBaseUrl,
+                          cloudConnection.user?.id,
+                          config.auth_json_sha256,
+                        ].join(':')}
+                        digest={config.auth_json_sha256}
+                        devices={onlineDevices}
+                        disabled={authSyncBusy}
+                        sync={(recordId, id, digest) =>
+                          createRuntimeSettingsApis(cloudConnection).userApi.forceSyncCodexAuth(
+                            recordId,
+                            id,
+                            digest
+                          )
+                        }
+                        setNotice={setNotice}
+                        setError={setError}
+                      />
+                    )}
                   </div>
                 </div>
               </CodexSettingsGroup>

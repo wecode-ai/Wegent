@@ -54,5 +54,9 @@
   "contextMenuHint": "右键、长按，或使用 Shift+F10",
   "scrollToEnd": "滚动到底部",
   "reviewSurface": "审查界面",
-  "reviewViewport": "视口宽度"
+  "reviewViewport": "视口宽度",
+  "runtimeTokenMetrics": "运行时 token 指标",
+  "runtimeSpeedAndCache": "速度与缓存命中",
+  "runtimeCacheMiss": "缓存命中为零",
+  "runtimeSettled": "结算后保留"
 }

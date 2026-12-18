@@ -273,7 +273,7 @@ fn latest_applied_ghost_on(
     settings: &mut Value,
     owner: &str,
     role: Option<&str>,
-) -> Result<Value, TaskRuntimeError> {
+) -> Result<(Value, Option<f64>), TaskRuntimeError> {
     let row: Option<(String, String)> = db
         .query_row(
             "SELECT id,metadata FROM loop_items WHERE name=?1 AND resource_type='ghost_evaluation'
@@ -283,15 +283,17 @@ fn latest_applied_ghost_on(
         )
         .optional()?;
     let Some((id, raw)) = row else {
-        return Ok(Value::Null);
+        return Ok((Value::Null, None));
     };
     let data: Value = serde_json::from_str(&raw).map_err(|_| invalid("Invalid Ghost revision"))?;
+    let score = data["comparison"]["candidateScore"].as_f64();
     if identity(settings, role)?["prompt"] != data["prompt"] {
-        return Ok(Value::Null);
+        return Ok((Value::Null, score));
     }
-    Ok(
+    Ok((
         json!({"id":id,"before":data["before"],"after":data["prompt"],"version":settings["version"]}),
-    )
+        score,
+    ))
 }
 
 impl LocalTaskStore {
@@ -423,6 +425,9 @@ impl LocalTaskStore {
         if status == "pending" && profile["prompt"] == data["prompt"] {
             return Ok(false);
         }
+        if data["comparison"].is_null() && data["judgments"].is_array() {
+            data["feedbackPrompt"] = json!(prompt_digest(&profile["prompt"]));
+        }
         if !data["comparison"].is_null() {
             let candidate_digest = data["prompt"]
                 .as_str()
@@ -467,7 +472,8 @@ impl LocalTaskStore {
             return Err(TaskRuntimeError::VersionConflict);
         }
         let owner = owner_key(user, device, role);
-        let revision = latest_applied_ghost_on(&tx, &mut settings, &owner, role)?;
+        let (revision, last_accepted_score) =
+            latest_applied_ghost_on(&tx, &mut settings, &owner, role)?;
         let Some(row) = latest_evaluation(&tx, &owner)? else {
             return Ok(json!({"iterations":0,"history":[],"latest":null,"revision":revision}));
         };
@@ -492,6 +498,14 @@ impl LocalTaskStore {
         } else {
             &Value::Null
         };
+        let decisions = judgments.as_array().map(Vec::as_slice).unwrap_or_default();
+        let blocker = decisions.iter().find(|row| {
+            matches!(
+                row["verdict"].as_str(),
+                Some("baseline_better" | "duplicate" | "insufficient")
+            )
+        });
+        let blocked_by = blocker.map(|row| &row["verdict"]);
         let current = prompt_digest(&identity(&mut settings, role)?["prompt"]);
         let current_score = if comparison["baselinePrompt"] == current {
             comparison["baselineScore"].as_f64()
@@ -501,9 +515,11 @@ impl LocalTaskStore {
             previous_score(&tx, &owner, &current)?
         };
         Ok(json!({
-            "iterations":iterations,"revision":revision,
-            "history":history::recent(&tx, &owner, iterations, &row, status, comparison)?,
+            "iterations":iterations,"revision":revision,"lastAcceptedScore":last_accepted_score,
+            "history":history::recent(&tx, &owner, iterations, &row, status, comparison, blocked_by)?,
             "latest":{"status":status,"evaluatedAt":row.evaluated_at,"currentScore":current_score,
+                "blockedBy":blocked_by,"blockReason":blocker.map(|row| &row["reason"]),
+                "checked":decisions.iter().filter(|row| row["round"] == "initial").count(),
                 "pendingProposalId":(status == "pending").then_some(row.id),
                 "baselineScore":comparison["baselineScore"],"candidateScore":comparison["candidateScore"],
                 "sampleCount":comparison["sampleCount"],"dimensions":comparison["dimensions"],"judgments":judgments}
@@ -592,6 +608,7 @@ impl LocalTaskStore {
             return Ok(Value::Null);
         }
         latest_applied_ghost_on(&tx, &mut settings, &owner_key(user, device, role), role)
+            .map(|(revision, _)| revision)
     }
 
     pub fn undo_trained_ghost(
@@ -813,6 +830,7 @@ mod tests {
             .unwrap();
         let report = get();
         assert_eq!(report["iterations"], 2);
+        assert_eq!(report["lastAcceptedScore"], 75.0);
         assert_eq!(report["history"][0]["status"], "unchanged");
         assert_eq!(report["history"][1]["id"], id);
         assert_eq!(report["history"][1]["iteration"], 1);
@@ -822,6 +840,9 @@ mod tests {
         assert!(report["latest"]["candidateScore"].is_null());
         assert!(report["latest"]["dimensions"].is_null());
         assert_eq!(report["latest"]["judgments"], json!(judgments));
+        assert_eq!(report["latest"]["blockReason"], judgments[0]["reason"]);
+        assert_eq!(report["latest"]["checked"], 1);
+        assert_eq!(report["history"][0]["blockedBy"], "baseline_better");
         store
             .undo_trained_ghost(
                 7,

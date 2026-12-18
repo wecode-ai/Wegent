@@ -18,6 +18,7 @@ import {
 import { useDocumentTheme } from '@wegent/collaboration/theme'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { workspaceTabRoute } from '@/features/workspace-tabs/workspaceTabs'
+import { openProjectWorkbenchTask } from '@/features/harness-apps/smartAppBuilder'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo, replaceTo } from '@/lib/navigation'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
@@ -169,6 +170,12 @@ function CloudWorkbench(
               client={client}
               locale={locale}
               nativeViews={nativeViews}
+              onCreateWithAI={() =>
+                openProjectWorkbenchTask(
+                  t('workbench.smart_apps_builder_name'),
+                  t('workbench.project_workbench_task_prompt', { project: project.name })
+                )
+              }
               onNativeView={openNative}
               onOpen={installationId => navigate({ installationId })}
             />

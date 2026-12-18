@@ -1,3 +1,4 @@
+import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDeviceVisibility'
 import {
   createRuntimeTaskPinSource,
   getRuntimeTaskPinOverrideKey,
@@ -64,6 +65,7 @@ export function useDesktopSidebarCatalog({
   currentRuntimeTask,
   storageScope,
 }: SidebarCatalogInput) {
+  const filter = useProjectDeviceFilter(devices)
   const sidebarStateDeviceId = getLocalRuntimeStateDeviceId(devices)
   const standaloneProjectWork = useMemo(
     () =>
@@ -110,11 +112,16 @@ export function useDesktopSidebarCatalog({
     [pinSource, runtimeTaskPersistedPinStates]
   )
   const runtimeTaskPinOverrides = useSyncExternalStore(subscribePins, pinSource.getSnapshot)
+  const visibleProjects = useMemo(
+    () =>
+      filter ? sidebarRuntimeProjectSource.filter(filter.visible) : sidebarRuntimeProjectSource,
+    [filter, sidebarRuntimeProjectSource]
+  )
   const allSidebarRuntimeProjects = useMemo(
     () =>
       runtimeTaskPinOverrides.size === 0
-        ? sidebarRuntimeProjectSource
-        : sidebarRuntimeProjectSource.map(projectWork => ({
+        ? visibleProjects
+        : visibleProjects.map(projectWork => ({
             ...projectWork,
             deviceWorkspaces: projectWork.deviceWorkspaces.map(workspace => ({
               ...workspace,
@@ -134,7 +141,7 @@ export function useDesktopSidebarCatalog({
               }),
             })),
           })),
-    [runtimeTaskPinOverrides, sidebarRuntimeProjectSource]
+    [runtimeTaskPinOverrides, visibleProjects]
   )
   const sidebarRuntimeProjects = useMemo(
     () =>
@@ -144,37 +151,32 @@ export function useDesktopSidebarCatalog({
     [allSidebarRuntimeProjects, devices, showOfflineDeviceItems]
   )
   // Pin overrides affect presentation only, not project status membership.
-  const sidebarStatusProjects = useMemo(
-    () =>
-      runtimeTaskPinOverrides.size === 0
-        ? sidebarRuntimeProjects
-        : showOfflineDeviceItems
-          ? sidebarRuntimeProjectSource
-          : filterOfflineRuntimeProjectWorkspaces(sidebarRuntimeProjectSource, devices),
-    [
-      runtimeTaskPinOverrides.size,
-      sidebarRuntimeProjects,
-      showOfflineDeviceItems,
-      sidebarRuntimeProjectSource,
-      devices,
-    ]
-  )
-  const allSidebarProjects = useMemo(() => {
-    if (runtimeWork || standaloneProjectWork) {
-      return allSidebarRuntimeProjects.map(runtimeProjectToProject)
-    }
-    return projects
-  }, [allSidebarRuntimeProjects, projects, runtimeWork, standaloneProjectWork])
+  const sidebarStatusProjects = useMemo(() => {
+    if (!runtimeTaskPinOverrides.size) return sidebarRuntimeProjects
+    return showOfflineDeviceItems
+      ? visibleProjects
+      : filterOfflineRuntimeProjectWorkspaces(visibleProjects, devices)
+  }, [
+    runtimeTaskPinOverrides.size,
+    sidebarRuntimeProjects,
+    visibleProjects,
+    showOfflineDeviceItems,
+    devices,
+  ])
   const sidebarProjects = useMemo(() => {
     if (runtimeWork || standaloneProjectWork) {
       return sidebarRuntimeProjects.map(runtimeProjectToProject)
     }
-    if (showOfflineDeviceItems) return projects
+    if (showOfflineDeviceItems && !filter) return projects
     return projects.filter(
-      project => getSidebarDeviceState(getProjectDeviceId(project), devices)?.status !== 'offline'
+      project =>
+        !filter?.isHidden(getProjectDeviceId(project)) &&
+        (showOfflineDeviceItems ||
+          getSidebarDeviceState(getProjectDeviceId(project), devices)?.status !== 'offline')
     )
   }, [
     devices,
+    filter,
     projects,
     runtimeWork,
     showOfflineDeviceItems,
@@ -216,8 +218,13 @@ export function useDesktopSidebarCatalog({
     [sidebarProjects]
   )
   const allSidebarProjectIds = useMemo(
-    () => new Set(allSidebarProjects.map(project => project.id)),
-    [allSidebarProjects]
+    () =>
+      new Set(
+        runtimeWork || standaloneProjectWork
+          ? sidebarRuntimeProjectSource.map(item => runtimeProjectUiId(item.project))
+          : projects.map(project => project.id)
+      ),
+    [sidebarRuntimeProjectSource, projects, runtimeWork, standaloneProjectWork]
   )
   const standaloneLocalHarnessSessions = useMemo(
     () =>

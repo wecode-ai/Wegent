@@ -631,6 +631,10 @@ export function createDesktopScenario(options) {
           text: '本轮未提出改进建议',
           timeoutMs: 5000,
         })
+        await control.command('waitFor', testId('stand-in-learning-block-reason'), {
+          text: 'An export format does not address the delay.',
+          timeoutMs: 5000,
+        })
         await control.command('waitFor', firstRound, { text: '已撤回本轮改进', timeoutMs: 5000 })
         await control.command('scrollIntoView', secondRound)
         await options.captureScreenshot(control, 'learning-report-06-history.png')

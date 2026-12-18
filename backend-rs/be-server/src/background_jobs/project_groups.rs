@@ -70,7 +70,7 @@ pub(crate) async fn runner_requirements(
         if let Some(model) = member_model {
             choices["model"] = model.clone();
         }
-        let route = routing::resolve(
+        let (route, candidates) = routing::resolve(
             state,
             &config,
             &agent.id,
@@ -83,12 +83,9 @@ pub(crate) async fn runner_requirements(
             true,
         )
         .await?;
-        let candidates =
-            routing::candidates_for_snapshot(state, project_id, &agent.id, &route, user, automatic)
-                .await?;
         intersection = Some(match intersection {
-            None => candidates,
-            Some(current) => current.intersection(&candidates).copied().collect(),
+            None => candidates.collect(),
+            Some(current) => candidates.filter(|id| current.contains(id)).collect(),
         });
         requirements.insert(agent.id, route);
     }

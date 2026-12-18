@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFile } from 'node:child_process'
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import JSZip from 'jszip'
@@ -46,76 +46,72 @@ async function projectAction<T>(
   return response.json()
 }
 
-async function createFromPrompt(page: Page, projectId: string) {
+async function importWorkbench(page: Page, projectId: string, testInfo: TestInfo) {
   const endpoint = '/api/v1/cloud-projects/' + projectId + '/workbenches'
-  const modelRules =
-    (process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999') + '/stream-rules'
-  const name = 'generated-' + crypto.randomUUID()
-  const prompt = 'Create ' + name + ' with a button that reveals the current project name.'
-  const configured = await page.request.post(modelRules, {
-    data: {
-      matchText: name,
-      responseContent: JSON.stringify({
-        name,
-        required: ['project.context'],
-        html: '<button data-testid="reveal-project">Show project</button><output></output>',
-        css: 'output { display: block }',
-        js: "document.querySelector('button').addEventListener('click', () => { document.querySelector('output').textContent = app.context.project.name })",
-      }),
-    },
-  })
-  expect(configured.ok(), 'Register the unique workbench model response').toBe(true)
-  try {
-    await page.getByTestId('workbench-add').click({ timeout: 5000 })
-    await page.getByTestId('workbench-add-ai').click({ timeout: 5000 })
-    const input = page.getByTestId('workbench-create-prompt')
-    await input.fill(prompt)
-    await projectAction(page, endpoint, 'workbench-create-generate', 'generate')
-    await expect(page.getByTestId('workbench-create-name')).toHaveValue(name)
-    await input.fill(prompt + ' Use a larger button.')
-    await expect(page.getByTestId('workbench-create-publish')).toBeDisabled()
-    await input.fill(prompt)
-    await page.getByTestId('workbench-preview').click({ timeout: 5000 })
-    const preview = page.getByTestId('workbench-preview-frame').contentFrame()
-    await preview.getByTestId('reveal-project').click({ timeout: 8000 })
-    await expect(preview.locator('output')).toHaveText(/\S+/)
-    const release = await projectAction<{ id: string; appId: string }>(
-      page,
-      endpoint,
-      'workbench-create-publish',
-      'create'
-    )
-    const project = await webApi<{ name: string }>(page, '/api/v1/cloud-projects/' + projectId)
-    const installed = await projectAction<{ id: string }>(
-      page,
-      endpoint,
-      'workbench-save',
-      'install'
-    )
-    const frame = page.getByTestId('project-workbench-frame').contentFrame()
-    await frame.getByTestId('reveal-project').click({ timeout: 8000 })
-    await expect(frame.locator('output')).toHaveText(project.name)
-    const state = await webApi<WorkbenchState>(page, endpoint + '?installedOnly=1')
-    expect(state.installations).toMatchObject([
-      {
-        id: installed.id,
-        approved: ['project.context'],
-        release: { id: release.id, appId: release.appId, granted: true },
-      },
-    ])
-    await webApi(page, '/api/v1/smart-apps/project-releases', {
-      method: 'POST',
-      body: { action: 'withdraw', appId: release.appId, releaseId: release.id },
+  const click = (id: string) => page.getByTestId(id).click({ timeout: 5000 })
+  await click('workbench-add')
+  await click('workbench-add-ai')
+  await expect(page.getByTestId('workbench-open-wework')).toHaveAttribute(
+    'href',
+    'wework://boards/' + projectId
+  )
+  await expect(page.getByTestId('workbench-download-wework')).toBeVisible()
+  await expect(page.getByTestId('workbench-create-prompt')).toHaveCount(0)
+  await click('workbench-close')
+  await click('workbench-add-import')
+  const { name, source } = await scaffoldApp(testInfo)
+  await writeFile(
+    resolve(source, 'dist/index.html'),
+    '<button disabled data-testid="reveal-project">Show project</button><output></output><script type="module" src="./main.js"></script>'
+  )
+  await writeFile(
+    resolve(source, 'dist/main.js'),
+    `import { wegent } from './wegent.js'
+    const app = await wegent.ready()
+    const button = document.querySelector('button')
+    button.addEventListener('click', () => {
+      document.querySelector('output').textContent = app.context.project.name
     })
-  } finally {
-    const removed = await page.request.delete(modelRules, { params: { matchText: name } })
-    expect(removed.ok(), 'Remove only this workbench model response').toBe(true)
-  }
+    button.disabled = false`
+  )
+  await page.getByTestId('workbench-create-folder').setInputFiles(source, { timeout: 5000 })
+  const input = page.getByTestId('workbench-create-name')
+  await expect(input).toHaveValue(name)
+  await input.fill('')
+  await expect(page.getByTestId('workbench-create-publish')).toBeDisabled()
+  await input.fill(name)
+  await page.getByTestId('workbench-preview').click({ timeout: 5000 })
+  const preview = page.getByTestId('workbench-preview-frame').contentFrame()
+  await preview.getByTestId('reveal-project').click({ timeout: 8000 })
+  await expect(preview.locator('output')).toHaveText(/\S+/)
+  const release = await projectAction<{ id: string; appId: string }>(
+    page,
+    endpoint,
+    'workbench-create-publish',
+    'create'
+  )
+  const project = await webApi<{ name: string }>(page, '/api/v1/cloud-projects/' + projectId)
+  const installed = await projectAction<{ id: string }>(page, endpoint, 'workbench-save', 'install')
+  const frame = page.getByTestId('project-workbench-frame').contentFrame()
+  await frame.getByTestId('reveal-project').click({ timeout: 8000 })
+  await expect(frame.locator('output')).toHaveText(project.name)
+  const state = await webApi<WorkbenchState>(page, endpoint + '?installedOnly=1')
+  expect(state.installations).toMatchObject([
+    {
+      id: installed.id,
+      approved: ['project.context'],
+      release: { id: release.id, appId: release.appId, granted: true },
+    },
+  ])
+  await webApi(page, '/api/v1/smart-apps/project-releases', {
+    method: 'POST',
+    body: { action: 'withdraw', appId: release.appId, releaseId: release.id },
+  })
 }
 
 projectTest(
   'isolates an unavailable app link and preserves native project and Issue navigation',
-  async ({ page, scheduledProject: { path, issueId } }) => {
+  async ({ page, scheduledProject: { path, issueId } }, testInfo) => {
     await page.goto(`${path}?workbench=missing&loc=customer-1`)
     const host = page.getByTestId('project-workbench-host')
     await expect(host.getByTestId('workbench-return-native')).toBeVisible({ timeout: 8000 })
@@ -149,8 +145,8 @@ projectTest(
     await expect(host.getByTestId('workbench-return-native')).toBeVisible({ timeout: 5000 })
     await page.goto(`${path}?view=manage&section=workbenches`)
     await expect(page.getByTestId('project-workbench-settings')).toBeVisible({ timeout: 8000 })
-    await test.step('Generate, preview, publish and open a custom workbench', () =>
-      createFromPrompt(page, path.split('/').at(-1)!))
+    await test.step('Continue in Wework, then import, preview, publish and open a custom workbench', () =>
+      importWorkbench(page, path.split('/').at(-1)!, testInfo))
     await page.goto(`${path}/issues/${issueId}?workbench=missing`)
     await waitForIssueDrawerToSettle(page)
     await expect(host).toHaveCount(0)

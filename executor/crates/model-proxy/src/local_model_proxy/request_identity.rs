@@ -1,12 +1,17 @@
 use super::*;
 
 pub(super) fn request_tool_diagnostic_fields(body: &[u8]) -> Vec<(&'static str, String)> {
-    let Ok(request) = serde_json::from_slice::<Value>(body) else {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        #[serde(default)]
+        tools: Value,
+    }
+    let Ok(request) = serde_json::from_slice::<Catalog>(body) else {
         return vec![("tool_payload_parse_ok", "false".to_owned())];
     };
     let tools = request
-        .get("tools")
-        .and_then(Value::as_array)
+        .tools
+        .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut namespace_names = HashSet::new();
@@ -124,21 +129,21 @@ pub(super) fn is_wework_space_tool_name(name: &str) -> bool {
 }
 
 pub(super) fn requested_model(body: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(body)
-        .ok()?
-        .get("model")?
-        .as_str()
-        .map(str::to_owned)
+    #[derive(serde::Deserialize)]
+    struct Model {
+        model: String,
+    }
+    Some(serde_json::from_slice::<Model>(body).ok()?.model)
 }
 
 pub(super) fn authorize_task_thread(
     registered: &mut RegisteredUpstream,
-    body: &[u8],
+    identity: Option<&RequestThreadIdentity>,
 ) -> Result<(), HttpError> {
     if registered.thread_ids.is_empty() {
         return Ok(());
     }
-    let identity = request_thread_identity(body).ok_or_else(|| HttpError {
+    let identity = identity.ok_or_else(|| HttpError {
         status: StatusCode::CONFLICT,
         detail: "Codex Responses request is missing task thread metadata".to_owned(),
     })?;
@@ -150,7 +155,7 @@ pub(super) fn authorize_task_thread(
         .as_ref()
         .is_some_and(|parent| registered.thread_ids.contains(parent))
     {
-        registered.thread_ids.insert(identity.thread_id);
+        registered.thread_ids.insert(identity.thread_id.clone());
         return Ok(());
     }
     Err(HttpError {
@@ -160,36 +165,50 @@ pub(super) fn authorize_task_thread(
 }
 
 pub(super) fn request_thread_identity(body: &[u8]) -> Option<RequestThreadIdentity> {
-    let request = serde_json::from_slice::<Value>(body).ok()?;
-    let metadata = request.get("client_metadata")?.as_object()?;
-    let thread_id = metadata.get("thread_id")?.as_str()?.to_owned();
-    let parent_thread_id = metadata
-        .get("parent_thread_id")
-        .or_else(|| metadata.get("x-codex-parent-thread-id"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            metadata
-                .get("x-codex-turn-metadata")
-                .and_then(Value::as_str)
-                .and_then(|value| serde_json::from_str::<Value>(value).ok())
-                .and_then(|value| {
-                    value
-                        .get("parent_thread_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-        });
-    Some(RequestThreadIdentity {
-        thread_id,
-        turn_id: metadata
-            .get("turn_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        parent_thread_id,
-    })
+    // Route lookup and authorization only need metadata, never the full tool history.
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        client_metadata: Value,
+    }
+    // Serde also accepts positional arrays for structs. Only objects carry routing metadata.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    let request = serde_json::from_slice::<Envelope>(body).ok()?;
+    RequestThreadIdentity::from_metadata(&request.client_metadata)
 }
 
+impl RequestThreadIdentity {
+    pub(super) fn from_metadata(value: &Value) -> Option<Self> {
+        let metadata = value.as_object()?;
+        let thread_id = metadata.get("thread_id")?.as_str()?.to_owned();
+        let parent_thread_id = metadata
+            .get("parent_thread_id")
+            .or_else(|| metadata.get("x-codex-parent-thread-id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                metadata
+                    .get("x-codex-turn-metadata")
+                    .and_then(Value::as_str)
+                    .and_then(|value| serde_json::from_str::<Value>(value).ok())
+                    .and_then(|value| {
+                        value
+                            .get("parent_thread_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+            });
+        Some(RequestThreadIdentity {
+            thread_id,
+            turn_id: metadata
+                .get("turn_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            parent_thread_id,
+        })
+    }
+}
 pub(super) fn stale_requested_model(
     upstream: &LocalModelProxyUpstream,
     body: &[u8],
@@ -314,7 +333,11 @@ pub(super) fn prepare_model_switch_request(
         &[
             (
                 "requested_model",
-                requested_model(&body).unwrap_or_default(),
+                object
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
             ),
             (
                 "upstream_model",
