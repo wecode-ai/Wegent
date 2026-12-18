@@ -179,6 +179,21 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       expect(list.scrollTop).toBe(120)
       expect(scrollTo).not.toHaveBeenCalled()
     })
+    it('leaves the Issue header in view when the discussion shares its viewport', async () => {
+      container.style.overflowY = 'auto'
+      container.scrollTo = vi.fn()
+      container.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 }) as DOMRect
+      const onReadSequence = vi.fn()
+      await render(undefined, { issueId: 'embedded', readSequence: 1, onReadSequence })
+      act(() => frame?.(0))
+      expect(container.scrollTop).toBe(0)
+      expect(container.scrollTo).not.toHaveBeenCalled()
+      expect(onReadSequence).not.toHaveBeenCalled()
+      cardBottom = 200
+      act(() => container.dispatchEvent(new Event('scroll')))
+      act(() => frame?.(0))
+      expect(onReadSequence).toHaveBeenCalledExactlyOnceWith(2)
+    })
     it("opens at the first unread activity and advances the cursor after it is visible", async () => {
       const onReadSequence = vi.fn();
       cardBottom = 200;

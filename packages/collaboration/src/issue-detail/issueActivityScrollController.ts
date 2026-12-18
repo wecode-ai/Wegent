@@ -88,7 +88,8 @@ export function createIssueActivityScrollController() {
       initializeRequested = false
       followRequested = false
       if (initialize && input.issueId && !input.loading && initializedIssue !== input.issueId) {
-        if (node.dataset.newestFirst === 'true') initializedIssue = input.issueId
+        // Embedded discussions share the Issue viewport. Only explicit navigation should move it.
+        if (viewport !== node || node.dataset.newestFirst === 'true') initializedIssue = input.issueId
         else {
           const activities = Array.from(
             node.querySelectorAll<HTMLElement>(
