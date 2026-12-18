@@ -72,6 +72,7 @@ export interface TemporaryChatPanelProps {
   allowRequestUserInput?: boolean
   active?: boolean
   searchActive?: boolean
+  requireFindFocus?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode

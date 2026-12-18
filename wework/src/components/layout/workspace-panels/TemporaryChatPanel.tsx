@@ -211,6 +211,7 @@ export function TemporaryChatPanel({
   focusRequestKey,
   active = true,
   searchActive = false,
+  requireFindFocus,
 }: TemporaryChatPanelProps) {
   const hideProcessing = hideProcessingRequested || isAssistantView
   const { t, i18n } = useTranslation('common')
@@ -1681,6 +1682,7 @@ export function TemporaryChatPanel({
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
       <TemporaryChatFindSurface
         active={findActive && !starterOpen}
+        requireFindFocus={requireFindFocus}
         conversationKey={address?.taskId ?? instanceId}
         messages={presentation.messages}
         loading={historyLoading || historyLoadingMoreBefore}

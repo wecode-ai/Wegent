@@ -537,6 +537,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               initialAddress={getChatInitialAddress?.(tab)}
               onAddressChange={address => onChatAddressChange?.(tab, address)}
               searchActive={visible && activeView === tab}
+              requireFindFocus={!expanded}
               expanded={expanded && activeView === tab}
               showWorkbenchBackground={showWorkbenchBackground}
               onRestoreConversation={onRestoreConversation}

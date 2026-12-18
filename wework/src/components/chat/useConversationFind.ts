@@ -130,10 +130,12 @@ export function useConversationFind(
       signal: AbortSignal
     ) => Promise<void>
     findSurfaceRef?: RefObject<HTMLElement | null>
+    requireFindFocus?: boolean
+    shortcutsActive?: boolean
   },
   active: boolean
 ) {
-  const { findSurfaceRef } = props
+  const { findSurfaceRef, requireFindFocus } = props
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
   const ownerId = useId()
@@ -503,6 +505,8 @@ export function useConversationFind(
             : null
         const eventSurface = targetSurface ?? activeSurface
         if (eventSurface && eventSurface !== surface) return
+        // A pane title belongs to its main conversation, not the docked side chat.
+        if (openShortcut && requireFindFocus && !eventSurface) return
       }
       if (openShortcut) {
         event.preventDefault()
@@ -529,9 +533,10 @@ export function useConversationFind(
         close()
       }
     },
-    [changeQuery, close, conversationKey, findSurfaceRef, open, ownerId, submit]
+    [changeQuery, close, conversationKey, findSurfaceRef, open, ownerId, requireFindFocus, submit]
   )
-  useWindowEvent('keydown', handleKeyDown, { enabled: active })
+  // Switching panes suspends shortcuts without restarting the transcript search.
+  useWindowEvent('keydown', handleKeyDown, { enabled: active && props.shortcutsActive !== false })
 
   const searchFailed = !queryPending && remoteSearch.status === 'error'
   const failure =

@@ -20,6 +20,7 @@ const FindLoadingIcon = createLucideIcon('FindLoading', [
 ])
 
 interface ContentFindBarProps {
+  hidden?: boolean
   query: string
   result: { matches: number; active: number; isCapped?: boolean } | null
   unavailable: boolean
@@ -39,6 +40,7 @@ interface ContentFindBarProps {
 
 // Shares the floating find UI between conversations and the built-in browser.
 export function ContentFindBar({
+  hidden,
   query,
   result,
   unavailable,
@@ -98,7 +100,11 @@ export function ContentFindBar({
     <div
       data-testid={`${testIdPrefix}-bar`}
       data-browser-find-owner={ownerLabel}
-      className="electron-titlebar-interactive-region pointer-events-none fixed right-4 top-7 z-system-popover flex justify-end text-text-primary"
+      hidden={hidden}
+      className={cn(
+        'electron-titlebar-interactive-region pointer-events-none fixed right-4 top-7 z-system-popover justify-end text-text-primary',
+        hidden ? 'hidden' : 'flex'
+      )}
     >
       <div className="pointer-events-auto grid w-[340px] max-w-[70vw] grid-cols-[minmax(0,1fr)_auto] overflow-hidden rounded-[20px] border-[0.5px] border-border bg-popover shadow-[0px_8px_16px_-4px_rgba(0,0,0,0.12)]">
         <div className="col-[1/2] row-[1] flex h-[44px] min-w-0 items-center gap-2 ps-4">

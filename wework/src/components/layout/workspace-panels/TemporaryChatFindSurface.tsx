@@ -5,6 +5,7 @@ import {
   useConversationFind,
   type ConversationFindController,
 } from '@/components/chat/useConversationFind'
+import { useWorkbenchPaneActive } from '../workbenchPanePresentation'
 
 const FindContext = createContext<ConversationFindController | null>(null)
 
@@ -16,11 +17,15 @@ export function TemporaryChatFindSurface({
   ...options
 }: Parameters<typeof useConversationFind>[0] & { children: ReactNode; active: boolean }) {
   const findSurfaceRef = useRef<HTMLDivElement>(null)
-  const find = useConversationFind({ ...options, findSurfaceRef }, active)
+  const paneActive = useWorkbenchPaneActive()
+  const find = useConversationFind(
+    { ...options, findSurfaceRef, shortcutsActive: paneActive },
+    active
+  )
   return (
     <div ref={findSurfaceRef} data-conversation-find-surface className="contents">
       <FindContext.Provider value={find}>{children}</FindContext.Provider>
-      <ConversationFindBar find={find} />
+      <ConversationFindBar find={find} hidden={!paneActive} />
     </div>
   )
 }
