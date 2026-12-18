@@ -39,9 +39,15 @@ use super::{
 mod comments;
 pub(crate) mod connection_context;
 mod context;
+mod feedback;
 pub(crate) mod git_connections;
 mod human_requests;
 mod parent_issue;
+mod project_config;
+mod project_rules;
+mod project_team;
+mod review_signal;
+pub(crate) use review_signal::publish_review_signal;
 mod stand_in;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
@@ -165,7 +171,9 @@ pub(crate) struct SpaceMcpRequestContext {
     principal_id: Option<String>,
     local_comment_origin: Option<Value>,
     bound_project_store: Option<String>,
+    feedback_source: Option<feedback::Execution>,
     managed_manager: bool,
+    direct_configuration: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -207,10 +215,12 @@ pub(super) enum ContextAuthority {
         device: Option<String>,
         store: Option<String>,
         catalog_task: Option<String>,
+        direct_configuration: bool,
     },
     Conversation {
         device: String,
         task: String,
+        direct_configuration: bool,
         backend: Option<String>,
         token: Option<String>,
         runtime_token: Option<String>,
@@ -225,6 +235,9 @@ impl SpaceMcpRequestContext {
             return Some(ContextAuthority::Conversation {
                 device: control.device_id.clone(),
                 task: control.task_id.clone(),
+                direct_configuration: crate::workbench_control::direct_configuration_request(
+                    &control.request,
+                ),
                 backend: control.request.backend_url.clone(),
                 token: control.request.auth_token.clone(),
                 runtime_token: control.request.runtime_auth_token.clone(),
@@ -247,6 +260,7 @@ impl SpaceMcpRequestContext {
             origin: self.local_comment_origin.clone(),
             device: self.current_device_id.clone(),
             store: self.bound_project_store.clone(),
+            direct_configuration: self.direct_configuration,
             catalog_task: self
                 .personal_project_catalog
                 .as_ref()
@@ -281,7 +295,9 @@ impl SpaceMcpRequestContext {
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
+            feedback_source: None,
             managed_manager: false,
+            direct_configuration: false,
         }
     }
 
@@ -308,7 +324,9 @@ impl SpaceMcpRequestContext {
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
+            feedback_source: None,
             managed_manager: false,
+            direct_configuration: false,
         }
     }
 
@@ -473,6 +491,7 @@ pub(crate) fn project_space_request_context(
             .filter(|value| !value.trim().is_empty()),
     );
     context.current_device_id = request.device_id.clone();
+    context.direct_configuration = crate::workbench_control::direct_configuration_request(request);
     if context.grant.is_none() {
         context.personal_project_catalog =
             crate::workbench_control::ControlContext::for_personal_project_catalog(request);
@@ -484,6 +503,7 @@ pub(crate) fn project_space_request_context(
         .filter(|id| *id > 0)
         .map(|id| id.to_string());
     context.local_comment_origin = comments::local_stand_in_origin(request);
+    context.feedback_source = feedback::Execution::from_request(request, context.grant());
     context.bound_project_store = request
         .extra
         .get("origin")
@@ -1103,6 +1123,9 @@ async fn call_tool_with_runtime_context(
     arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
+    if project_config::handles(name) {
+        return project_config::call(runtime, context, name, arguments).await;
+    }
     if batch::contains(name) {
         return batch::call(runtime, name, arguments, context).await;
     }
@@ -1116,8 +1139,6 @@ async fn call_individual_tool(
     context: &SpaceMcpRequestContext,
 ) -> Value {
     let grant = context.grant.as_ref();
-    let backend_url = context.backend_url.as_deref();
-    let auth_token = context.auth_token.as_deref();
     if is_role_bound(grant) && board_tool_category(name).is_none() {
         return text_result(
             format!("The current dispatch role cannot call wework_space tool: {name}"),
@@ -1146,6 +1167,12 @@ async fn call_individual_tool(
             Ok(false) => return text_result(error, true),
             Err(error) => return text_result(error, true),
         }
+    }
+    if name == feedback::CLASSIFY {
+        return match feedback::classify(context, arguments).await {
+            Ok(report) => text_result(report.to_string(), false),
+            Err(error) => text_result(error, true),
+        };
     }
     // The managed platform owns admission and resumption. Its Task-scoped MCP
     // reads the execution binding and returns the committed Backend receipt.
@@ -1200,9 +1227,31 @@ async fn call_individual_tool(
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .or_else(|| default_project_id.clone());
-    let is_locally_routed = requested_project_id
-        .as_deref()
-        .is_some_and(|project_id| is_locally_routed_project(runtime, project_id, name));
+    let delegation = if name == "assign_board_item"
+        && (arguments.get("with_collaborators").is_some()
+            || arguments.get("assignment_id").is_some())
+    {
+        match project_team::Assignments::prepare_issue(runtime, context, &mut arguments).await {
+            Ok(route) => route,
+            Err(error) => return text_result(error, true),
+        }
+    } else {
+        None
+    };
+    let is_locally_routed = match &delegation {
+        Some(route) => route.local,
+        None => requested_project_id
+            .as_deref()
+            .is_some_and(|project_id| is_locally_routed_project(runtime, project_id, name)),
+    };
+    let (backend_url, auth_token) =
+        match delegation.as_ref().and_then(|route| route.account.as_ref()) {
+            Some((url, token)) => (Some(url.as_str()), Some(token.as_str())),
+            None => (
+                context.backend_url.as_deref(),
+                context.auth_token.as_deref(),
+            ),
+        };
     let should_use_backend = backend_url.is_some()
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
@@ -1269,6 +1318,13 @@ async fn call_individual_tool(
             collaboration_dispatcher: context.cloud_collaboration_dispatcher.as_ref(),
             comment_origin: context.local_comment_origin.as_ref(),
         };
+        if delegation.is_some() {
+            if let Err(error) =
+                project_team::Assignments::backend_issue(&backend_context, &mut arguments).await
+            {
+                return text_result(error, true);
+            }
+        }
         return match call_backend_tool(&backend_context, name, &arguments).await {
             Ok(value) => text_result(value.to_string(), false),
             Err(error) => text_result(error, true),
@@ -3241,7 +3297,7 @@ fn build_tools() -> Vec<Value> {
         human_requests::blocking_tool(),
         tool(
             "submit_workflow_plan",
-            "For a manager-bound Issue, first read get_board_item and get_assignment_candidates, then submit exactly one concurrent batch. Assign each item to a non-leader group agent or human member; the leader only coordinates and cannot execute an item. Use this tool instead of Codex subagents or doing member work yourself. For an agent with multiple models, choose one allowed model_id. Agent items start independent Executor runs; human items wait for delivery. End the manager turn after submitting. The Executor starts a fresh manager run after the batch finishes.",
+            "For a manager-bound Issue, first read get_board_item and get_assignment_candidates, then submit exactly one concurrent batch. Assign each item to a human or agent among the configured collaborators. The lead only coordinates and cannot execute an item. Use this tool instead of Codex subagents or doing member work yourself. For an agent with multiple models, choose one allowed model_id. Agent items start independent Executor runs; human items wait for delivery. End the manager turn after submitting. The Executor starts a fresh manager run after the batch finishes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3413,7 +3469,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "get_assignment_candidates",
-            "List assignable project members, robots, and collaboration groups with their capability descriptions",
+            "List assignable project members and agents. Entries under groups are saved roles for a lead and their collaborators. Use the matching assignment ID when the lead should coordinate them.",
             json!({
                 "type": "object",
                 "properties": {"space_id": {"type": "string"}},
@@ -3422,7 +3478,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "assign_board_item",
-            "Assign a board item directly to one project member, robot, or collaboration group. Use assignee_type=group for a collaboration group; never substitute its leader or a member. Human assignees are notified by default; do not send a duplicate notification.",
+            "Assign an Issue to a member or agent. Use assignee_type=agent and assignee_id set to the agent ID. The agent works alone by default. Only in a direct owner conversation, set with_collaborators=true to use that agent’s saved roles. If several assignments exist, select assignment_id from list_project_agents with agent_id. Dispatched sessions must omit both options. Human assignees are notified by default.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3430,6 +3486,8 @@ fn build_tools() -> Vec<Value> {
                     "item_id": {"type": "string"},
                     "assignee_type": {"enum": ["user", "agent", "group"]},
                     "assignee_id": {"type": "string"},
+                    "with_collaborators": {"type": "boolean", "default": false, "description": "Direct owner conversations only. Delegate to this agent with its saved collaborators."},
+                    "assignment_id": {"type": "string", "minLength": 1, "description": "Only with with_collaborators=true, to select one of this agent’s saved assignments."},
                     "notify_assignee": {"type": "boolean", "default": true}
                 },
                 "required": ["space_id", "item_id", "assignee_type", "assignee_id"]
@@ -3793,7 +3851,8 @@ fn build_tools() -> Vec<Value> {
         ),
     ];
     tools.extend(collaborators::tools());
-    tools.extend(batch::tools());
+    tools.extend_from_slice(batch::tools());
+    tools.extend(project_config::definitions());
     tools
 }
 
@@ -3813,9 +3872,15 @@ fn grant_allows(grant: Option<&SpaceContextGrant>, category: BoardToolCategory) 
 }
 
 fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
+    if project_config::handles(name) {
+        return Some(BoardToolCategory::ProjectMembership);
+    }
     if matches!(
         name,
-        "list_human_requests" | "assign_human_request" | "set_human_request_blocking"
+        "list_human_requests"
+            | "assign_human_request"
+            | "set_human_request_blocking"
+            | feedback::CLASSIFY
     ) {
         return Some(BoardToolCategory::Execution);
     }
@@ -5324,7 +5389,14 @@ mod tests {
         for name in personal {
             assert!(!names.contains(&name));
         }
-        assert_eq!(names.len() + personal.len(), tools().len());
+        let configuration = project_config::definitions();
+        for tool in &configuration {
+            assert!(!names.contains(&tool["name"].as_str().unwrap()));
+        }
+        assert_eq!(
+            names.len() + personal.len() + configuration.len(),
+            tools().len()
+        );
         assert!(names.contains(&"update_board_item"));
         assert!(names.contains(&"update_issue_status"));
         assert!(names.contains(&"upload_item_attachment"));

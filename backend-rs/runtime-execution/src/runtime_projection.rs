@@ -587,8 +587,18 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             if updated != 1 {
                 return Ok(None);
             }
-            set_automation_run_status(transaction, row.automation_run_id.as_deref(), "running")
-                .await?;
+            // Streaming updates after the first running observation only need
+            // the status projection. Do not process the event snapshot again.
+            let first_start = (row.observed_state.as_deref() != Some("running")
+                || row.last_event_seq.unwrap_or_default() == 0)
+                .then(|| row.observed_start(now));
+            set_automation_run_status(
+                transaction,
+                row.automation_run_id.as_deref(),
+                "running",
+                first_start,
+            )
+            .await?;
             let turn_id = identity
                 .payload
                 .get("subtaskId")
@@ -657,7 +667,13 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
         "failed" => "failed",
         _ => "cancelled",
     };
-    set_automation_run_status(transaction, row.automation_run_id.as_deref(), run_status).await?;
+    set_automation_run_status(
+        transaction,
+        row.automation_run_id.as_deref(),
+        run_status,
+        None,
+    )
+    .await?;
     *messages = activity::finish_runtime_activity(
         transaction,
         activities,

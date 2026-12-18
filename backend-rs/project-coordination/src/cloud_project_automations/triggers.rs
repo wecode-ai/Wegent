@@ -13,6 +13,8 @@ use chrono::{NaiveDateTime, Utc};
 use std::collections::HashSet;
 use wegent_python_compat::json_compat::{python_str, python_truthy};
 
+const CHECKS_COMPLETED: &str = "change_request.checks_completed";
+
 pub(super) fn validate(kind: &str, event: Option<&str>, expr: Option<&str>) -> ApiResult<()> {
     match kind {
         "schedule" => {
@@ -45,6 +47,10 @@ pub(super) fn canonical(event: Option<&str>, config: &Value) -> Value {
     if let Some(event) = event {
         if event.starts_with("task.") {
             cfg.insert("execution_target".into(), json!("existing_issue"));
+        } else if event == CHECKS_COMPLETED {
+            cfg.insert("require_head_match".into(), json!(true));
+            cfg.entry("execution_target")
+                .or_insert(json!("continue_binding"));
         } else if !cfg.get("execution_target").is_some_and(python_truthy) {
             cfg.insert("execution_target".into(), json!("create_issue"));
         }
@@ -72,7 +78,7 @@ pub(super) async fn validate_config(
     match event {
         "task.created" | "task.tag_added" => Ok(()),
         "task.status_changed" => check_statuses(tx, project, cfg, enabled).await,
-        _ => check_subscription(tx, project, event, cfg, target).await,
+        _ => check_subscription(tx, project, event, cfg, target, enabled).await,
     }
 }
 
@@ -118,13 +124,14 @@ async fn check_subscription(
     event: &str,
     cfg: &Value,
     target: &str,
+    enabled: bool,
 ) -> ApiResult<()> {
     let id = cfg
         .get("subscription_id")
         .filter(|v| python_truthy(v))
         .map(python_str)
         .ok_or_else(|| invalid("External event automation requires subscription_id"))?;
-    let lookup:Option<MysqlRow>=tx.fetch_optional(format!("SELECT cloud_project_id AS loop_items_cloud_project_id, deleted_at AS loop_items_deleted_at, metadata AS loop_items_metadata, source AS loop_items_source FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('incoming_hook')",literal(&id)),()).await.map_err(internal_error)?;
+    let lookup:Option<MysqlRow>=tx.fetch_optional(format!("SELECT cloud_project_id AS loop_items_cloud_project_id, deleted_at AS loop_items_deleted_at, metadata AS loop_items_metadata, source AS loop_items_source, status AS hook_status FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('incoming_hook')",literal(&id)),()).await.map_err(internal_error)?;
     let unavailable = || invalid("Event subscription is unavailable");
     let row = lookup.ok_or_else(unavailable)?;
     if row
@@ -149,6 +156,16 @@ async fn check_subscription(
         .map_err(internal_error)?
         .unwrap_or_default();
     let source = text(&metadata["source_type"]).unwrap_or(&source);
+    if requires_exact_head(event, cfg, target, source, &metadata)?
+        && enabled
+        && row
+            .get::<String>("hook_status")
+            .map_err(internal_error)?
+            .as_deref()
+            != Some("active")
+    {
+        return Err(unavailable());
+    }
     let supported = match source {
         "github" => event.starts_with("change_request."),
         "gitlab" => {
@@ -166,6 +183,36 @@ async fn check_subscription(
         )));
     }
     Ok(())
+}
+
+fn requires_exact_head(
+    event: &str,
+    cfg: &Value,
+    target: &str,
+    source: &str,
+    subscription: &Value,
+) -> ApiResult<bool> {
+    if cfg
+        .get("require_head_match")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(invalid("require_head_match must be a boolean"));
+    }
+    if event != CHECKS_COMPLETED && cfg["require_head_match"] != true {
+        return Ok(false);
+    }
+    if !matches!(
+        event,
+        CHECKS_COMPLETED | "change_request.checks_failed" | "change_request.merge_conflict"
+    ) || source != "github"
+        || subscription["collection_mode"] != "webhook"
+        || target != "continue_binding"
+    {
+        return Err(invalid(
+            "Exact change request checks require a GitHub webhook and continue_binding",
+        ));
+    }
+    Ok(true)
 }
 
 pub(super) fn bind_workflow(meta: &mut Value, id: &str) -> ApiResult<bool> {
@@ -194,6 +241,44 @@ pub(super) fn bind_workflow(meta: &mut Value, id: &str) -> ApiResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn check_completions_can_only_resume_a_bound_github_webhook_revision() {
+        let cfg = canonical(Some(CHECKS_COMPLETED), &json!({"require_head_match":false}));
+        assert_eq!(cfg["require_head_match"], true);
+        assert_eq!(cfg["execution_target"], "continue_binding");
+        let subscription = json!({"collection_mode":"webhook"});
+        for event in [
+            CHECKS_COMPLETED,
+            "change_request.checks_failed",
+            "change_request.merge_conflict",
+        ] {
+            let allowed = |source, target, subscription: &Value| {
+                requires_exact_head(event, &cfg, target, source, subscription)
+            };
+            assert!(allowed("github", "continue_binding", &subscription).unwrap());
+            assert!(allowed("gitlab", "continue_binding", &subscription).is_err());
+            assert!(allowed("github", "create_issue", &subscription).is_err());
+            assert!(
+                allowed(
+                    "github",
+                    "continue_binding",
+                    &json!({"collection_mode":"hybrid"})
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            !requires_exact_head(
+                "change_request.checks_failed",
+                &json!({}),
+                "create_issue",
+                "gitlab",
+                &subscription
+            )
+            .unwrap()
+        );
+    }
+
     #[test]
     fn task_event_normalization_preserves_extension_keys() {
         assert_eq!(

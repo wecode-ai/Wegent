@@ -4,12 +4,14 @@
 
 //! Persist one automation and its optional workflow association while locked.
 use super::{
-    ApiResult, NaiveDateTime, Rule, Value, dispatch, internal_error, invalid, json, literal,
-    schedule::next_occurrence, text, triggers, write::Project,
+    ApiResult, NaiveDateTime, Rule, Value, dispatch, feedback_handoff, internal_error, invalid,
+    json, literal, schedule::next_occurrence, text, triggers, write::Project,
 };
 use crate::{
     ProjectState,
     auth::UserRow,
+    board_snapshot::repository::ProjectRow,
+    loop_item_executions::TransactionView,
     loop_node_storage::{LoopNodeSchema, MYSQL_UNSET_DATETIME_SQL, json_literal},
     project_store,
 };
@@ -30,6 +32,7 @@ pub(super) async fn save(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,
     project: i64,
+    source: &ProjectRow,
     user: &UserRow,
     input: Value,
     rule: Option<Rule>,
@@ -70,7 +73,7 @@ pub(super) async fn save(
             cron = None
         }
     }
-    let cfg = triggers::canonical(
+    let mut cfg = triggers::canonical(
         event,
         input
             .get("eventConfig")
@@ -79,6 +82,25 @@ pub(super) async fn save(
     );
     triggers::validate_config(tx, project, event, &cfg, enabled).await?;
     let mut metadata = old.as_object().cloned().unwrap_or_default();
+    let id = previous.map_or_else(project_store::id, |rule| rule.id.clone());
+    metadata.remove("feedback_handoff_grant");
+    metadata.remove("last_feedback_handoff_status");
+    if event != Some("task.created") && input["eventConfig"].get("feedback_handoff").is_none() {
+        cfg.as_object_mut().unwrap().remove("feedback_handoff");
+    }
+    if let Some(destination) = feedback_handoff::destination(event, &mut cfg, old, project)?
+        && enabled
+    {
+        if source.task_provider() != "local" {
+            return Err(invalid("Feedback handoff requires a native Issue source"));
+        }
+        let view = TransactionView::new(tx, &state.mysql);
+        feedback_handoff::validate_destination(&view, user.id, &destination).await?;
+        metadata.insert(
+            "feedback_handoff_grant".into(),
+            destination.grant(&id, project, user.id),
+        );
+    }
     for (k, v) in [
         ("trigger_type", json!(trigger)),
         ("event_type", json!(event)),
@@ -123,7 +145,7 @@ pub(super) async fn save(
         update(tx, row, &changed, None).await?;
         Ok(row.id.clone())
     } else {
-        insert(tx, project, changed).await
+        insert(tx, project, id, changed).await
     }
 }
 
@@ -142,9 +164,9 @@ fn status(enabled: bool) -> &'static str {
 async fn insert(
     tx: &mut impl MysqlTransaction,
     project: i64,
+    id: String,
     mut values: Changes<'_>,
 ) -> ApiResult<String> {
-    let id = project_store::id();
     let schema = LoopNodeSchema::load(tx).await.map_err(internal_error)?;
     let mut fields = BTreeMap::from([
         ("id", literal(&id)),

@@ -33,13 +33,21 @@ pub(super) fn bind_compiled_continuation(
     Ok(())
 }
 
-fn desktop_personal_create(payload: &Value) -> bool {
-    ["origin", "runtimeHandle", "runtime_handle"]
-        .iter()
-        .all(|key| {
-            let value = &payload[*key];
-            value.is_null() || value.as_object().is_some_and(|value| value.is_empty())
-        })
+fn desktop_personal_create(payload: &Value, device_id: &str) -> bool {
+    // Hybrid desktop requests carry the local routing ID even for unbound chats.
+    let local_handle = |value: &Value| {
+        value.is_null()
+            || value.as_object().is_some_and(|handle| {
+                handle.is_empty()
+                    || (handle.len() == 1
+                        && !device_id.is_empty()
+                        && value["executionDeviceId"] == device_id)
+            })
+    };
+    let origin = &payload["origin"];
+    (origin.is_null() || origin.as_object().is_some_and(|value| value.is_empty()))
+        && local_handle(&payload["runtimeHandle"])
+        && local_handle(&payload["runtime_handle"])
         && [
             "wegentTeamId",
             "wegent_team_id",
@@ -73,7 +81,14 @@ fn desktop_personal_create(payload: &Value) -> bool {
 #[test]
 fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     let ordinary = json!({"executionRequest":{"user_id":7}});
-    assert!(desktop_personal_create(&ordinary));
+    let eligible = |payload: &Value| desktop_personal_create(payload, "local-device");
+    assert!(eligible(&ordinary));
+    let mut local = ordinary.clone();
+    local["runtimeHandle"] = json!({"executionDeviceId":"local-device"});
+    assert!(eligible(&local));
+    assert!(!desktop_personal_create(&local, "other-device"));
+    local["runtimeHandle"]["wegentTeam"] = json!({"id":42});
+    assert!(!eligible(&local));
     for (field, value) in [
         ("wegentTeamId", json!(42)),
         ("projectSpace", json!({"itemId":"issue"})),
@@ -86,15 +101,15 @@ fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     ] {
         let mut bound = ordinary.clone();
         bound[field] = value;
-        assert!(!desktop_personal_create(&bound), "{field}");
+        assert!(!eligible(&bound), "{field}");
     }
     let mut project_workspace = ordinary.clone();
     project_workspace["projectId"] = json!(42);
     project_workspace["deviceWorkspaceId"] = json!(17);
-    assert!(!desktop_personal_create(&project_workspace));
+    assert!(!eligible(&project_workspace));
     let mut role = ordinary;
     role["executionRequest"]["origin"] = json!({"type":"stand_in_task"});
-    assert!(!desktop_personal_create(&role));
+    assert!(!eligible(&role));
 }
 
 fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
@@ -724,7 +739,7 @@ impl RuntimeWorkRpcHandler {
                 Some(scope)
             } else if app_ipc
                 && method == "runtime.tasks.create"
-                && desktop_personal_create(&payload)
+                && desktop_personal_create(&payload, &self.device_id)
             {
                 self.verified_desktop_session()
                     .await

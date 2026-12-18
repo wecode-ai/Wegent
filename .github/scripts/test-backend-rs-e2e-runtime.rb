@@ -46,7 +46,7 @@ digest = steps.find { |candidate| candidate["id"] == "runtime" }
   .fetch("env").fetch("SOURCE_DIGEST")
 
 recipe = ".github/runtime-images/backend-rs-e2e.Dockerfile"
-%W[backend-rs/*/Cargo.toml backend-rs/*/src/** backend-rs/src/task_export_docx/templates/thumbnail.jpeg shared/rust/** shared/assets/codex-models/** shared/assets/calendars/** shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json backend-rs/be-server/examples/** backend-rs/migrations/** #{recipe} .github/runtime-images/backend-rs-builder.Dockerfile].each do |input|
+%W[backend-rs/*/Cargo.toml backend-rs/*/src/** backend-rs/src/task_export_docx/templates/thumbnail.jpeg shared/rust/** shared/assets/codex-models/** shared/assets/calendars/** shared/data/collaboration-team.sql shared/protocol/wework_iteration_signal.json packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json backend-rs/be-server/examples/** backend-rs/migrations/** #{recipe} .github/runtime-images/backend-rs-builder.Dockerfile].each do |input|
   raise "Backend Rust runtime digest omits #{input}" unless digest.include?("'#{input}'")
 end
 
@@ -62,6 +62,12 @@ end
   "docker/backend/Dockerfile" => "/app"
 }.each do |path, workspace|
   content = File.read(File.join(root, path))
+  signals = "shared/protocol/wework_iteration_signal.json"
+  signal_root = workspace == "/workspace" ? "/source" : workspace
+  signal_copy = "COPY #{signals} #{signal_root}/#{signals}"
+  unless content.include?(signal_copy) && content.index(signal_copy) < content.rindex("cargo build")
+    raise "#{path} must copy the iteration vocabulary before compiling the server"
+  end
   calendar_copy = "COPY shared/assets/calendars #{workspace}/shared/assets/calendars"
   unless content.include?(calendar_copy) && content.index(calendar_copy) < content.index("cargo build")
     raise "#{path} must copy the offline calendar before compiling shared crates"

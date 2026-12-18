@@ -10,15 +10,20 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, status
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.delivery import (
     LoopItemTaskBinding,
     ProjectIncomingEvent,
     loop_datetime_is_unset,
+    loop_datetime_value_is_unset,
+    loop_unset_datetime_for_connection,
 )
 from app.schemas.project_incoming_hook import ChangeRequestBindingInput
+from app.services import project_change_request_index as pr_index
 from app.services.project_automation_domain import utcnow
+from app.services.project_change_request_index import ChangeRequestKey
 
 
 @dataclass(frozen=True)
@@ -41,39 +46,6 @@ class ProjectChangeRequestBindingService:
             values.url,
             values.number,
         )
-        identity = (
-            values.provider,
-            instance_url,
-            repository,
-            values.number,
-        )
-        project_bindings = (
-            db.query(LoopItemTaskBinding)
-            .filter(
-                LoopItemTaskBinding.cloud_project_id == binding.cloud_project_id,
-                loop_datetime_is_unset(LoopItemTaskBinding.unlinked_at),
-            )
-            .with_for_update()
-            .all()
-        )
-        for candidate in project_bindings:
-            if candidate.id == binding.id:
-                continue
-            if any(
-                self.identity(item) == identity
-                for item in self.change_requests(candidate)
-            ):
-                raise HTTPException(
-                    status.HTTP_409_CONFLICT,
-                    "Change request is already bound to another active task",
-                )
-
-        now = utcnow().isoformat()
-        current = self.change_requests(binding)
-        existing = next(
-            (item for item in current if self.identity(item) == identity),
-            None,
-        )
         stored = {
             "provider": values.provider,
             "instance_url": instance_url,
@@ -84,26 +56,45 @@ class ProjectChangeRequestBindingService:
             "base_branch": values.base_branch,
             "head_commit": values.head_commit,
             "source": values.source,
-            "bound_at": existing.get("bound_at") if existing else now,
-            "last_confirmed_at": now,
         }
-        next_values = [
-            stored if self.identity(item) == identity else item for item in current
+        identity = self.identity(stored)
+        index = None
+        if values.provider == "github" and binding.cloud_project_id:
+            key = pr_index.index_key(str(binding.cloud_project_id), identity)
+            index = pr_index.lock_index(db, binding, key, self.identity)
+        self._lock_active_tasks(
+            db, binding, identity, pr_index.owners(index) if index is not None else None
+        )
+        now = utcnow().isoformat()
+        current = self.change_requests(binding)
+        positions = [
+            i for i, item in enumerate(current) if self.identity(item) == identity
         ]
-        if existing is None:
-            next_values.append(stored)
+        if len(positions) > 1:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Ambiguous change request")
+        position = positions[0] if positions else len(current)
+        existing = current[position] if positions else None
+        stored["bound_at"] = existing.get("bound_at") if existing else now
+        stored["last_confirmed_at"] = now
+        current[position : position + 1] = [stored]
         metadata = (
             dict(binding.metadata_json)
             if isinstance(binding.metadata_json, dict)
             else {}
         )
-        metadata["change_requests"] = next_values
+        metadata["change_requests"] = current
         binding.metadata_json = metadata
         binding.version += 1
+        if index is not None:
+            pr_index.point_to_binding(db, index, binding, position)
+            path = pr_index.receipt_path(index.public_id, values.head_commit)
+            if path is not None:
+                self._resume_indexed_receipts(db, str(binding.cloud_project_id), path)
         self._mark_matching_unresolved_events(
             db,
             project_id=str(binding.cloud_project_id),
             identity=identity,
+            head_commit=values.head_commit,
         )
         if commit:
             db.commit()
@@ -112,47 +103,145 @@ class ProjectChangeRequestBindingService:
             db.flush()
         return stored
 
+    def _lock_active_tasks(
+        self,
+        db: Session,
+        binding: LoopItemTaskBinding,
+        identity: ChangeRequestKey,
+        previous_owners: set[str] | None,
+    ) -> None:
+        candidates = (
+            db.query(LoopItemTaskBinding)
+            .filter(
+                LoopItemTaskBinding.cloud_project_id == binding.cloud_project_id,
+                loop_datetime_is_unset(LoopItemTaskBinding.unlinked_at),
+                loop_datetime_is_unset(LoopItemTaskBinding.deleted_at),
+            )
+            .populate_existing()
+            .with_for_update()
+        )
+        if previous_owners is not None:
+            # Project GitHub claims probe only the requester and the previously
+            # indexed owner(s). Other providers retain their existing semantics.
+            candidates = candidates.filter(
+                LoopItemTaskBinding.id.in_(previous_owners | {binding.id})
+            ).order_by(LoopItemTaskBinding.id)
+        active = False
+        for candidate in candidates.all():
+            if candidate.id == binding.id:
+                active = True
+                continue
+            if any(
+                self.identity(item) == identity
+                for item in self.change_requests(candidate)
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Change request is already bound to another active task",
+                )
+
+        if not active or not binding.loop_item_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Task binding not found")
+
+    @staticmethod
+    def _resume_indexed_receipts(db: Session, project: str, path: str) -> None:
+        # An UPDATE is a current read in InnoDB, even if an earlier permission
+        # check opened a REPEATABLE READ snapshot before receipt registration.
+        # Incrementing the version also fences the in-flight worker's finish.
+        incoming = ProjectIncomingEvent
+        attempts = incoming.metadata_json["attempt_count"].as_integer()
+        db.query(incoming).filter(
+            incoming.cloud_project_id == project,
+            incoming.resource_type == "incoming_event",
+            incoming.path == path,
+            incoming.source == "github",
+            incoming.status.in_(("unresolved", "processing")),
+            loop_datetime_is_unset(incoming.deleted_at),
+        ).update(
+            {
+                incoming.path: "",
+                incoming.status: "received",
+                incoming.version: incoming.version + 1,
+                incoming.description: "",
+                incoming.due_at: loop_unset_datetime_for_connection(
+                    db.connection(), "due_at"
+                ),
+                incoming.metadata_json: func.json_set(
+                    func.json_remove(
+                        incoming.metadata_json,
+                        "$.processed_at",
+                        "$.processing_started_at",
+                    ),
+                    "$.reason",
+                    "Change request binding added; pending reprocessing",
+                    "$.attempt_count",
+                    case((attempts > 0, attempts - 1), else_=0),
+                ),
+            },
+            synchronize_session=False,
+        )
+
     def _mark_matching_unresolved_events(
         self,
         db: Session,
         *,
         project_id: str,
-        identity: tuple[str, str, str, int | None],
+        identity: ChangeRequestKey,
+        head_commit: str | None,
     ) -> None:
-        events = (
-            db.query(ProjectIncomingEvent)
-            .filter(
-                ProjectIncomingEvent.cloud_project_id == project_id,
-                ProjectIncomingEvent.status == "unresolved",
-                loop_datetime_is_unset(ProjectIncomingEvent.deleted_at),
-            )
-            .order_by(ProjectIncomingEvent.created_at.desc())
-            .limit(200)
-            .with_for_update()
-            .all()
-        )
-        for event in events:
-            metadata = (
-                dict(event.metadata_json)
-                if isinstance(event.metadata_json, dict)
-                else {}
-            )
-            normalized_events = metadata.get("normalized_events")
-            if not isinstance(normalized_events, list):
-                continue
-            if not any(
+        def matches(normalized: object) -> bool:
+            return isinstance(normalized, list) and any(
                 isinstance(item, dict)
                 and isinstance(item.get("subject"), dict)
                 and self.identity(item["subject"]) == identity
-                for item in normalized_events
-            ):
+                and (
+                    item.get("event_type") != "change_request.checks_completed"
+                    or (
+                        head_commit
+                        and self._text(item["subject"].get("head_commit")).lower()
+                        == head_commit.lower()
+                    )
+                )
+                for item in normalized
+            )
+
+        # Older deliveries do not carry an indexed revision. Keep their bounded
+        # recovery path separate from new, exact GitHub receipts.
+        incoming = ProjectIncomingEvent
+        filters = (
+            incoming.cloud_project_id == project_id,
+            incoming.status == "unresolved",
+            or_(incoming.path.is_(None), incoming.path == ""),
+            loop_datetime_is_unset(incoming.deleted_at),
+        )
+        candidates = (
+            db.query(incoming.id, incoming.metadata_json["normalized_events"])
+            .filter(*filters)
+            .order_by(incoming.created_at.desc())
+            .limit(200)
+        )
+        ids = [key for key, normalized in candidates if matches(normalized)]
+        if not ids:
+            return
+        receipts = (
+            db.query(incoming)
+            .filter(*filters, incoming.id.in_(ids))
+            .populate_existing()
+            .with_for_update()
+        )
+        for event in receipts:
+            metadata = dict(event.metadata_json or {})
+            if not matches(metadata.get("normalized_events")):
                 continue
             metadata["reason"] = "Change request binding added; pending reprocessing"
             metadata.pop("processed_at", None)
             event.metadata_json = metadata
             event.description = ""
             event.status = "received"
-            event.due_at = None
+            if not loop_datetime_value_is_unset(event.due_at):
+                event.due_at = loop_unset_datetime_for_connection(
+                    db.connection(), "due_at"
+                )
             event.version += 1
 
     def resolve(
@@ -235,11 +324,13 @@ class ProjectChangeRequestBindingService:
             return []
         return [dict(item) for item in values if isinstance(item, dict)]
 
-    def identity(self, value: Mapping[str, Any]) -> tuple[str, str, str, int | None]:
+    def identity(self, value: Mapping[str, Any]) -> ChangeRequestKey:
+        provider = self._text(value.get("provider"))
+        repository = self._normalized_repository(value.get("repository"))
         return (
-            self._text(value.get("provider")),
+            provider,
             self._normalized_instance(value.get("instance_url")),
-            self._normalized_repository(value.get("repository")),
+            repository.lower() if provider == "github" else repository,
             self._integer(value.get("number")),
         )
 

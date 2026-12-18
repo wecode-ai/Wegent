@@ -131,7 +131,7 @@ async fn mutate(
                 Operation::Delete(_) => Value::Null,
             };
             let project = parse_project_id(project_id)?;
-            require_role(
+            let access = require_role(
                 &TransactionView::new(tx, &state.mysql),
                 project,
                 user.id,
@@ -153,11 +153,23 @@ async fn mutate(
                             "Automation version conflict",
                         ));
                     }
-                    Some(mutation::save(tx, state, project, &user, values, Some(rule)).await?)
+                    Some(
+                        mutation::save(
+                            tx,
+                            state,
+                            project,
+                            &access.project,
+                            &user,
+                            values,
+                            Some(rule),
+                        )
+                        .await?,
+                    )
                 }
-                Operation::Create(_) => {
-                    Some(mutation::save(tx, state, project, &user, values, None).await?)
-                }
+                Operation::Create(_) => Some(
+                    mutation::save(tx, state, project, &access.project, &user, values, None)
+                        .await?,
+                ),
             };
             Ok(Completion::Commit((project, id)))
         },

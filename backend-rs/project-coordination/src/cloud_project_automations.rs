@@ -4,6 +4,7 @@
 
 //! Project automation rules: authorization, mutation and current execution state.
 mod dispatch;
+pub mod feedback_handoff;
 mod input;
 mod mutation;
 mod project_team;
@@ -13,7 +14,7 @@ mod triggers;
 mod write;
 
 use crate::auth::SessionUser;
-use crate::board_snapshot::repository::{BoardSnapshotRepository, has_permission};
+use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
 use crate::cloud_projects::cloud_project_not_found;
 use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
@@ -77,7 +78,12 @@ fn parse_project_id(raw: &str) -> ApiResult<i64> {
         .ok_or_else(cloud_project_not_found)
 }
 
-async fn require_role(mysql: &impl Mysql, project: i64, actor: i32, role: &str) -> ApiResult<()> {
+async fn require_role(
+    mysql: &impl Mysql,
+    project: i64,
+    actor: i32,
+    role: &str,
+) -> ApiResult<ProjectAccess> {
     let repository = BoardSnapshotRepository::new(mysql);
     let access = repository
         .require_cloud_project_role(project, actor)
@@ -87,7 +93,7 @@ async fn require_role(mysql: &impl Mysql, project: i64, actor: i32, role: &str) 
     if !has_permission(&access.role, role) {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
-    Ok(())
+    Ok(access)
 }
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/automations", group = project_coordination)]
@@ -186,6 +192,8 @@ struct ProjectAutomationView {
     next_run_at: Option<String>,
     last_run_at: Option<String>,
     last_run_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_feedback_handoff_status: Option<String>,
     version: i64,
     created_at: String,
     updated_at: String,
@@ -220,6 +228,8 @@ fn rule_view(row: Rule, recent: Vec<Run>) -> ApiResult<ProjectAutomationView> {
             .unwrap_or("schedule")
             .to_owned(),
         event_type: text(&metadata["event_type"]).map(str::to_owned),
+        last_feedback_handoff_status: text(&metadata["last_feedback_handoff_status"])
+            .map(str::to_owned),
         event_config: metadata
             .get("event_config")
             .filter(|v| v.is_object())

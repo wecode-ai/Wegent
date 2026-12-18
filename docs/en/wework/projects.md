@@ -182,6 +182,8 @@ Credentials are shown only this time. Do not put their values in chat, documents
 
 ## Collaboration templates and configuration sharing
 
+See [Develop Wework with Wework](./self-iteration.md) for an example of product, engineering, testing and analytics agents handling feedback, verifying changes and following PRs.
+
 <a id="collaboration-template-models"></a>
 
 When creating a cloud project from a template that routes new issues, select one available device and confirm or change the agent model. Wework preselects a unique default model when available. Once the group’s agents have execution environments and models, the rule starts enabled. The project lead can start work on new issues without manual reassignment.

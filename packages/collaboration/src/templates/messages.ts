@@ -258,7 +258,7 @@ export const templateMessages = {
     unsupportedAgent:
       'This Agent runtime or multi-Bot configuration cannot be fully represented in a template. Adjust the Agent configuration first.',
     unavailableAgent:
-      'Cannot read a group Agent definition. Check its availability and your access.',
+      'Cannot read the Agent configuration. Check its availability and your access.',
     unsupportedPolicy:
       'Cloud groups cannot preserve the template execution settings. Apply it directly to a project instead.',
     autoCreate: 'Created automatically',

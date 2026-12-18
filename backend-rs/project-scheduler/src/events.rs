@@ -7,10 +7,14 @@ use anyhow::Result;
 use brz_mysql::{Json, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use wegent_project_coordination::project_issues;
+use wegent_project_polling::sources::CHECKS_COMPLETED;
 
 use super::store::{self, COLUMNS, LIVE, Node, UNSET};
 use super::{Scheduler, dispatch};
+
+mod checks;
 
 pub struct AutomationEvent {
     pub event_type: String,
@@ -24,6 +28,14 @@ pub struct AutomationEvent {
     pub subscription_id: String,
 }
 
+/// One stable run per event and rule, also used to verify callbacks that
+/// arrive while the original dispatcher is still recording its outcome.
+pub fn event_run_public_id(event_id: &str, rule: &str) -> String {
+    wegent_storage::s3_signing::hex_sha256(format!("automation-event:{event_id}:{rule}").as_bytes())
+        [..36]
+        .to_owned()
+}
+
 fn supported(event_type: &str) -> bool {
     matches!(
         event_type,
@@ -31,6 +43,7 @@ fn supported(event_type: &str) -> bool {
             | "task.tag_added"
             | "task.status_changed"
             | "change_request.checks_failed"
+            | CHECKS_COMPLETED
             | "change_request.merge_conflict"
             | "change_request.review_submitted"
             | "change_request.comment_created"
@@ -176,12 +189,29 @@ pub(super) async fn process(
     state: &Scheduler<'_>,
     event: &AutomationEvent,
     selected: Option<&str>,
-) -> Result<Vec<Node>> {
+    github_webhook: Option<(&Value, &Node)>,
+) -> Result<(Vec<Node>, bool)> {
     if !supported(&event.event_type) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
+    }
+    let revision = github_webhook.and_then(|(resource, receipt)| {
+        checks::Revision::observed(event, resource).map(|revision| (revision, receipt))
+    });
+    let mut confirmed = None;
+    if event.event_type == CHECKS_COMPLETED {
+        // Completion rules always require an exact binding. Retain the
+        // incoming receipt for a late binding without loading project rules
+        // or admitting a run for each unbound suite.
+        let Some((observed, receipt)) = &revision else {
+            return Ok((Vec::new(), false));
+        };
+        confirmed = observed.lookup(state, receipt).await?;
+        if confirmed.is_none() {
+            return Ok((Vec::new(), true));
+        }
     }
     let Some(project) = store::get(state.mysql, "project", &event.project_id).await? else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let sql = format!(
         "SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_rule' AND cloud_project_id=? AND status='enabled' AND {LIVE}"
@@ -191,13 +221,39 @@ pub(super) async fn process(
             .mysql
             .fetch_all(format!("{sql} AND id=?"), (event.project_id.as_str(), id))
             .await?
+    } else if event.event_type == CHECKS_COMPLETED {
+        state
+            .mysql
+            .fetch_all(
+                format!(
+                    "{sql} AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.event_type'))=?
+             AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.event_config.subscription_id'))=?"
+                ),
+                (
+                    event.project_id.as_str(),
+                    CHECKS_COMPLETED,
+                    event.subscription_id.as_str(),
+                ),
+            )
+            .await?
     } else {
         state
             .mysql
             .fetch_all(sql, (event.project_id.as_str(),))
             .await?
     };
-    rules.retain(|rule| event.matches_rule(&rule.id, &rule.metadata.0, &project.metadata.0));
+    rules.retain(|rule| {
+        event.matches_rule(&rule.id, &rule.metadata.0, &project.metadata.0)
+            && (!checks::required(rule)
+                || revision.is_some() && checks::authorized_route(rule, event))
+    });
+    if confirmed.is_none()
+        && rules.iter().any(checks::required)
+        && let Some((observed, receipt)) = &revision
+    {
+        confirmed = observed.lookup(state, receipt).await?;
+    }
+    let mut awaiting_binding = false;
     if matches!(
         event.event_type.as_str(),
         "task.created" | "task.tag_added" | "task.status_changed"
@@ -213,15 +269,21 @@ pub(super) async fn process(
         if !bound.is_empty() {
             rules.retain(|rule| rule.id == bound)
         } else if rules.len() > 1 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
     }
     let mut runs = Vec::new();
     for rule in rules {
-        let public_id = wegent_storage::s3_signing::hex_sha256(
-            format!("automation-event:{}:{}", event.event_id, rule.id).as_bytes(),
-        )[..36]
-            .to_owned();
+        let expected = revision
+            .as_ref()
+            .filter(|_| checks::required(&rule))
+            .map(|(revision, _)| revision);
+        if expected.is_some() && confirmed.is_none() {
+            awaiting_binding = true;
+            continue;
+        }
+        let event_id = expected.map(|reference| reference.delivery(event));
+        let public_id = event_run_public_id(event_id.as_ref().unwrap_or(&event.event_id), &rule.id);
         let (mut run, needs_dispatch) = state
             .mysql
             .with_transaction(async |tx| {
@@ -230,7 +292,8 @@ pub(super) async fn process(
             .await?;
         if needs_dispatch {
             let mut metadata = run.meta();
-            metadata["event"] = json!({"type":event.event_type,"source":event.source,"event_id":event.event_id,"subscription_id":event.subscription_id,"subject_type":event.subject_type,"subject_id":event.subject_id,"actor_user_id":event.actor_user_id,"payload":event.payload});
+            let signal = expected.map(|revision| revision.signal(event));
+            metadata["event"] = json!({"type":event.event_type,"source":event.source,"event_id":event.event_id,"subscription_id":event.subscription_id,"subject_type":event.subject_type,"subject_id":event.subject_id,"actor_user_id":event.actor_user_id,"payload":signal.as_ref().unwrap_or(&event.payload)});
             if event.payload["execution_config"].is_object() {
                 metadata["workflow_execution_config"] = event.payload["execution_config"].clone();
             }
@@ -247,15 +310,43 @@ pub(super) async fn process(
                     },
                 );
             let outcome = match target {
-                "continue_binding" => match resolve_binding(state, event).await? {
-                    Ok(binding) => {
-                        metadata["execution_target"] = json!({"kind":"continue_binding","binding_id":binding.id,"device_id":binding.device_id,"runtime_task_id":binding.task_id});
-                        state.mysql.execute("UPDATE loop_items SET task_id=?,task_title=?,device_id=?,backend_task_id=?,metadata=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(binding.loop_item_id.as_str(),binding.task_title.as_str(),binding.device_id.as_str(),binding.backend_task_id,Json(metadata.clone()),run.id.as_str())).await?;
-                        dispatch::continue_binding(state, &rule, &run, &binding, event).await?;
-                        None
+                "continue_binding" => {
+                    match resolve_binding(state, event, &project, &rule, confirmed.as_ref()).await?
+                    {
+                        Ok(binding) => {
+                            metadata["execution_target"] = json!({"kind":"continue_binding","binding_id":binding.id,"device_id":binding.device_id,"runtime_task_id":binding.task_id});
+                            // Local sessions have no backend task. Node decodes NULL
+                            // as zero, which is not a valid foreign key on write.
+                            state
+                                .mysql
+                                .execute(
+                                    "UPDATE loop_items SET task_id=?,task_title=?,device_id=?,\
+                                 backend_task_id=COALESCE(NULLIF(?,0),backend_task_id),\
+                                 metadata=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+                                    (
+                                        binding.loop_item_id.as_str(),
+                                        binding.task_title.as_str(),
+                                        binding.device_id.as_str(),
+                                        binding.backend_task_id,
+                                        Json(metadata.clone()),
+                                        run.id.as_str(),
+                                    ),
+                                )
+                                .await?;
+                            dispatch::continue_binding(
+                                state,
+                                &rule,
+                                &run,
+                                &binding,
+                                event,
+                                signal.as_ref(),
+                            )
+                            .await?;
+                            None
+                        }
+                        Err(reason) => Some(Err(reason)),
                     }
-                    Err(reason) => Some(Err(reason)),
-                },
+                }
                 "existing_issue"
                     if matches!(
                         event.event_type.as_str(),
@@ -318,13 +409,26 @@ pub(super) async fn process(
             runs.push(run)
         }
     }
-    Ok(runs)
+    Ok((runs, awaiting_binding))
 }
 
-async fn resolve_binding(
+async fn resolve_binding<'a>(
     state: &Scheduler<'_>,
     event: &AutomationEvent,
-) -> Result<std::result::Result<Node, String>> {
+    project: &Node,
+    rule: &Node,
+    confirmed: Option<&'a checks::Confirmed>,
+) -> Result<std::result::Result<Cow<'a, Node>, String>> {
+    if checks::required(rule) {
+        let Some(current) = confirmed else {
+            return Ok(Err("A confirmed webhook revision is required".into()));
+        };
+        return Ok(if current.authorized(state, project, rule).await {
+            Ok(Cow::Borrowed(&current.binding))
+        } else {
+            Err("Current Issue execution access is required".into())
+        });
+    }
     let bindings:Vec<Node>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='execution' AND cloud_project_id=? AND loop_item_id IS NOT NULL AND (unlinked_at IS NULL OR unlinked_at<='1970-01-02') AND {LIVE}"),(event.project_id.as_str(),)).await?;
     let subject = &event.payload["subject"];
     let mut matches: Vec<_> = bindings
@@ -341,7 +445,7 @@ async fn resolve_binding(
         .collect();
     Ok(match matches.len() {
         0 => Err("No active task binding was found".into()),
-        1 => Ok(matches.remove(0)),
+        1 => Ok(Cow::Owned(matches.remove(0))),
         _ => Err("Multiple active task bindings matched the change request".into()),
     })
 }

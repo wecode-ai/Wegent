@@ -25,6 +25,7 @@ export function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
       'executor',
       'backend-rs',
       'shared/assets',
+      'shared/data/collaboration-templates.json',
       'shared/protocol',
       'shared/rust',
       'wework',

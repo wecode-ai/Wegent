@@ -5423,9 +5423,7 @@ fn build_codex_launch_config_with_route_scope(
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
 
-    if memory_review::applies(request) {
-        memory_review::configure(&mut launch_config)?;
-    }
+    memory_review::configure(request, &mut launch_config)?;
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
         || memory_review::applies(request)
     {

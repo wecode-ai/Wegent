@@ -41,6 +41,7 @@ from app.services.project_automation_domain import (
     ACTIVE_RUN_STATUSES,
     ProjectAutomationEvent,
     integer,
+    issue_creation_observation,
 )
 from app.services.project_automation_domain import metadata as _metadata
 from app.services.project_automation_domain import next_run as _next_run
@@ -1201,6 +1202,7 @@ class ProjectAutomationService:
             "created_at": _utc_aware(row.created_at),
             "updated_at": _utc_aware(row.updated_at),
             "completed_at": _utc_aware(row.completed_at),
+            **issue_creation_observation(run_metadata, row.task_id),
             "retryable": row.status == "failed",
             "trigger_type": trigger_type,
             "event_type": event_type or None,

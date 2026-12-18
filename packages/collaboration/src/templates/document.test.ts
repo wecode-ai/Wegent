@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { templateAgentBindings } from './agents'
 import { builtinCollaborationTemplates } from './builtins'
 import {
   bindTemplate,
@@ -17,6 +18,25 @@ describe('portable collaboration templates', () => {
       ['产品定义', '体验设计', '技术方案', '研发实现', '测试验收', '发布交付']
     )
     expect(importTemplate(exportTemplate(document))).toEqual(document)
+  })
+
+  it('keeps self-iteration roles independent without taking over issue routing or the default board', () => {
+    const { document } = builtinCollaborationTemplates().find(
+      record => record.document.metadata.name === 'wework-self-iteration'
+    )!
+    const portable = importTemplate(exportTemplate(document))
+    const { project } = portable.spec.resources.collaboration
+    expect(project.taskAssignment).toBeUndefined()
+    expect(project.board).toBeUndefined()
+    const bindings = templateAgentBindings(portable)
+    const [draft] = bindTemplate(portable, bindings)
+    expect(draft.leader.id).toBe(bindings.main.product.id)
+    expect(draft.members).toHaveLength(4)
+    const assignees = new Map(draft.stages.map(stage => [stage.id, stage.assignee?.id ?? null]))
+    expect(assignees.get('implement')).toBe(bindings.main.engineering.id)
+    expect(assignees.get('verify')).toBe(bindings.main.testing.id)
+    expect(assignees.get('measure')).toBe(bindings.main.analytics.id)
+    expect(assignees.get('handoff')).toBeNull()
   })
 
   it('rejects duplicate YAML keys, aliases, ownership, credentials and dangling roles', () => {

@@ -14,6 +14,7 @@
 
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
+use std::sync::LazyLock;
 
 use crate::sql_support::StatementArg;
 
@@ -224,29 +225,50 @@ pub async fn accept_observation<T: MysqlTransaction>(
     Ok(execution.rows_affected)
 }
 
-/// `_set_automation_run_status` / `_update_project_automation_run`.
-pub async fn set_automation_run_status<T: MysqlTransaction>(
-    transaction: &mut T,
-    run_id: Option<&str>,
-    status: &str,
-) -> MysqlResult<()> {
-    let Some(run_id) = run_id.filter(|value| !value.is_empty()) else {
-        return Ok(());
-    };
+fn automation_update(extra: &str) -> String {
     let terminal = AUTOMATION_RUN_TERMINAL_STATUSES
         .iter()
         .map(|value| format!("'{value}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    transaction
-        .execute(
-            format!(
-                "UPDATE loop_items SET status=?, version=version+1, updated_at=UTC_TIMESTAMP(6) \
-                 WHERE id=? AND resource_type='automation_run' AND status NOT IN ({terminal})"
-            ),
-            (status, run_id),
+    format!(
+        "UPDATE loop_items SET status=?, version=version+1, updated_at=UTC_TIMESTAMP(6){extra} \
+         WHERE id=? AND resource_type='automation_run' AND status NOT IN ({terminal})"
+    )
+}
+
+/// `_set_automation_run_status` / `_update_project_automation_run`.
+pub async fn set_automation_run_status<T: MysqlTransaction>(
+    transaction: &mut T,
+    run_id: Option<&str>,
+    status: &str,
+    observed_start: Option<NaiveDateTime>,
+) -> MysqlResult<()> {
+    let Some(run_id) = run_id.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    static STATUS: LazyLock<String> = LazyLock::new(|| automation_update(""));
+    static FIRST_OBSERVATION: LazyLock<String> = LazyLock::new(|| {
+        // A queue admission alone cannot establish a start. JSON_INSERT
+        // retains the original observation across retries and reconciliation.
+        automation_update(
+            ", metadata=IF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.event.type'))='task.created' \
+             AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.event.source'))='wework', \
+             JSON_INSERT(metadata,'$.first_started_at',?),metadata)",
         )
-        .await?;
+    });
+    if let Some(start) = observed_start {
+        transaction
+            .execute(
+                FIRST_OBSERVATION.as_str(),
+                (status, start.and_utc().to_rfc3339(), run_id),
+            )
+            .await?;
+    } else {
+        transaction
+            .execute(STATUS.as_str(), (status, run_id))
+            .await?;
+    }
     Ok(())
 }
 

@@ -96,6 +96,8 @@ test('Windows package reuse follows build inputs and toolchain, independently of
       'executor/vendor/dependency/src/lib.rs',
       'backend-rs/be-server/src/main.rs',
       'shared/assets/migration.sql',
+      'shared/data/collaboration-templates.json',
+      'packages/collaboration/src/templates/builtins.en.json',
       'shared/rust/protocol/src/execution.rs',
       'shared/rust/crypto/src/lib.rs',
       'shared/protocol/runtime_task_create_request_v2.schema.json',

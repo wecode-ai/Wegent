@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
@@ -64,6 +64,41 @@ def utc_aware(
 def metadata(row: object) -> dict:
     value = getattr(row, "metadata_json", None)
     return dict(value) if isinstance(value, dict) else {}
+
+
+def _observed_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+        return utc_aware(timestamp) if timestamp.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def issue_creation_observation(run: dict, task_id: str | None) -> dict:
+    """Report this creation's first observed execution without reading a newer turn."""
+    event = run.get("event")
+    if (
+        not isinstance(event, dict)
+        or event.get("type") != "task.created"
+        or event.get("source") != "wework"
+        or not task_id
+        or event.get("subject_id") != task_id
+    ):
+        return {}
+    payload = event.get("payload")
+    created = _observed_timestamp(
+        payload.get("created_at") if isinstance(payload, dict) else None
+    )
+    started = _observed_timestamp(run.get("first_started_at"))
+    fields: dict[str, object] = {"issue_created_at": created, "started_at": started}
+    if created and started and started >= created:
+        fields["triage_latency_ms"] = (started - created) // timedelta(milliseconds=1)
+    status = run.get("feedback_handoff_status")
+    if status in ("delivered", "unclassified", "unavailable", "stale", "failed"):
+        fields["feedback_handoff_status"] = status
+    return fields
 
 
 def status_automation_target(context: object) -> str | None:

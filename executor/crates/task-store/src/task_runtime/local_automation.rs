@@ -2,6 +2,12 @@
 use super::*;
 use wegent_automation::{next_run_after_checked, scheduled_dispatch_allowed, AutomationSchedule};
 
+#[path = "local_automation_history.rs"]
+pub(super) mod history;
+
+#[path = "local_automation_targets.rs"]
+mod targets;
+
 #[derive(Clone, Copy)]
 pub(super) enum AutomationEvent<'a> {
     Created,
@@ -34,6 +40,33 @@ fn rules(project: &LoopItem) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn creates_issue(rule: &Value) -> bool {
+    let config = &rule["eventConfig"];
+    rule["triggerType"] == "schedule"
+        && config
+            .get("execution_target")
+            .or_else(|| config.get("executionTarget"))
+            .is_some_and(|target| target == "create_issue")
+}
+
+fn automation_agent(
+    connection: &Connection,
+    project_id: &str,
+    agent_id: &str,
+) -> Result<LoopItem, TaskRuntimeError> {
+    let agent = get_item_from(connection, agent_id, "chat_agent")?
+        .ok_or_else(|| TaskRuntimeError::Invalid("Automation agent is unavailable".into()))?;
+    if (agent.cloud_project_id.as_deref() != Some(project_id)
+        && !has_active_project_team_binding(connection, project_id, agent_id)?)
+        || agent.status.as_deref() != Some("active")
+    {
+        return Err(TaskRuntimeError::Invalid(
+            "automation Agent is not active in this project".into(),
+        ));
+    }
+    Ok(agent)
+}
+
 pub(super) fn validate_rules(
     connection: &Connection,
     project_id: &str,
@@ -43,7 +76,18 @@ pub(super) fn validate_rules(
     let rules = value
         .as_array()
         .ok_or_else(|| TaskRuntimeError::Invalid("automation rules must be an array".into()))?;
+    let previous: HashMap<_, _> = metadata["automatic_processing_rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|rule| (text(rule, "id"), rule))
+        .collect();
+    let mut changed_targets = Vec::new();
     for rule in rules {
+        let old = previous.get(text(rule, "id")).copied();
+        if old == Some(rule) {
+            continue;
+        }
         if rule
             .get("workdayOnly")
             .is_some_and(|value| !value.is_boolean())
@@ -65,36 +109,44 @@ pub(super) fn validate_rules(
                 "unsupported local automation target".into(),
             ));
         }
-        if rule["enabled"] != false && text(rule, "targetKind") == "agent" {
-            let agent = get_item_from(connection, text(rule, "targetId"), "chat_agent")?
-                .ok_or_else(|| {
-                    TaskRuntimeError::Invalid("Automation agent is unavailable".into())
-                })?;
-            super::super::runner_routing::validate_automation(
-                &agent.metadata,
-                &rule["runnerSelection"],
-            )?;
+        let enabling =
+            rule["enabled"] != false && old.is_none_or(|prior| prior["enabled"] == false);
+        let changed = |fields: &[&str]| {
+            old.is_none_or(|prior| fields.iter().any(|key| prior[*key] != rule[*key]))
+        };
+        if rule["enabled"] != false
+            && (enabling
+                || changed(&[
+                    "targetId",
+                    "targetKind",
+                    "runnerSelection",
+                    "executionDeviceId",
+                ]))
+        {
+            changed_targets.push(rule);
         }
-        if rule["enabled"] != false && text(rule, "targetKind") == "collaboration_group" {
-            let group = metadata["collaboration_groups"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|group| group["id"] == rule["targetId"])
-                .ok_or_else(|| {
-                    TaskRuntimeError::Invalid("Automation group is unavailable".into())
-                })?;
-            if group["leader"]["kind"] == "agent" {
-                let agent =
-                    collaboration_agent(connection, project_id, text(&group["leader"], "id"))?;
-                super::super::runner_routing::validate_automation(
-                    &agent.metadata,
-                    &rule["runnerSelection"],
-                )?;
-            }
+        // Do not revalidate stale time zones or removed board statuses to pause a rule.
+        if !enabling
+            && !changed(&[
+                "triggerType",
+                "eventType",
+                "eventConfig",
+                "cronExpression",
+                "timezone",
+                "workdayOnly",
+            ])
+        {
+            continue;
         }
         match text(rule, "triggerType") {
             "schedule" => {
+                if creates_issue(rule)
+                    && metadata["task_provider"]
+                        .as_str()
+                        .is_some_and(|provider| provider != "local")
+                {
+                    return Err(TaskRuntimeError::UnsupportedProvider("external".into()));
+                }
                 next_schedule(rule, Utc::now())?;
             }
             "event"
@@ -112,7 +164,7 @@ pub(super) fn validate_rules(
             validate_status_rule(metadata, &rule["eventConfig"], rule["enabled"] != false)?;
         }
     }
-    Ok(())
+    targets::validate(connection, project_id, metadata, &changed_targets)
 }
 
 fn validate_status_rule(
@@ -266,7 +318,7 @@ pub(super) fn on_event(
                 continue;
             }
         }
-        run_for_issue(connection, &project, task_id, &rule, "event")?;
+        run_for_issue(connection, &project, task_id, &rule, "event", None)?;
     }
     Ok(())
 }
@@ -347,14 +399,18 @@ fn run_for_issue(
     task_id: &str,
     rule: &Value,
     trigger: &str,
+    scheduled_for: Option<&str>,
 ) -> Result<Value, TaskRuntimeError> {
     let run_id = format!("local-run-{}", Uuid::new_v4());
     let stamp = now();
     let mut run = json!({"id": run_id, "automationId": rule["id"], "projectId": project.id, "issueId": task_id,
-        "trigger": trigger, "status": "queued", "timezone": rule["timezone"].as_str().unwrap_or("UTC"), "scheduledFor": stamp,
+        "trigger": trigger, "status": "queued", "timezone": rule["timezone"].as_str().unwrap_or("UTC"), "scheduledFor": scheduled_for.unwrap_or(&stamp),
         "taskId": null, "backendTaskId": null, "deviceId": null, "error": null, "startedAt":null, "expiresAt":null,
         "createdAt": stamp, "updatedAt": stamp, "completedAt": null});
     run["workdayOnly"] = json!(rule["workdayOnly"] == true);
+    // A queued run owns the attempt links created during dispatch. The caller's
+    // transaction commits the run and its final initial state together.
+    history::insert(connection, &run)?;
     // A bad rule must be visible as a failed run without losing the user's Issue.
     connection.execute_batch("SAVEPOINT local_automation_dispatch")?;
     match dispatch(connection, project, task_id, rule, &run_id) {
@@ -380,7 +436,12 @@ fn run_for_issue(
             return Err(error);
         }
     }
-    connection.execute("INSERT INTO loop_items (id, resource_type, cloud_project_id, metadata, created_at, updated_at) VALUES (?1, 'automation_run', ?2, ?3, ?4, ?4)", params![run_id, project.id, run.to_string(), stamp])?;
+    if run["status"] != "queued" {
+        connection.execute(
+            "UPDATE loop_items SET metadata=?1 WHERE id=?2 AND resource_type='automation_run'",
+            params![run.to_string(), run_id],
+        )?;
+    }
     Ok(run)
 }
 
@@ -406,7 +467,16 @@ fn dispatch(
                     .any(|node| !matches!(text(node, "status"), "completed" | "forced_completed"))
             })
     {
-        let has_failed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM loop_item_executions WHERE json_extract(execution_payload,'$.automation_run_id')=?1 AND status IN ('failed','cancelled'))", [text(&task.metadata["workflow"], "automation_run_id")], |row| row.get(0))?;
+        let has_failed: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_item_executions INDEXED BY ix_exec_item_status
+              WHERE loop_item_id=?1 AND status IN ('failed','cancelled')
+                AND json_extract(execution_payload,'$.automation_run_id')=?2)",
+            params![
+                task_id,
+                text(&task.metadata["workflow"], "automation_run_id")
+            ],
+            |row| row.get(0),
+        )?;
         if !has_failed {
             return Err(TaskRuntimeError::Invalid(
                 "Issue already has an unfinished workflow".into(),
@@ -420,6 +490,9 @@ fn dispatch(
         ));
     }
     let target_id = text(rule, "targetId");
+    let prompt = (task.metadata["automation"]["rule_id"] != rule["id"]
+        || task.description != text(rule, "prompt"))
+    .then(|| text(rule, "prompt"));
     let has_execution = match text(rule, "targetKind") {
         "human" => {
             let user_id: i64 = target_id
@@ -429,23 +502,12 @@ fn dispatch(
             false
         }
         "agent" => {
-            let agent = get_item_from(connection, target_id, "chat_agent")?.ok_or_else(|| {
-                TaskRuntimeError::Invalid("automation Agent was not found".into())
-            })?;
-            if (agent.cloud_project_id.as_deref() != Some(&project.id)
-                && !has_active_project_team_binding(connection, &project.id, target_id)?)
-                || agent.status.as_deref() != Some("active")
-            {
-                return Err(TaskRuntimeError::Invalid(
-                    "automation Agent is not active in this project".into(),
-                ));
-            }
-            let message = format!(
-                "{}\n\n{}\n{}",
-                text(rule, "prompt"),
-                task.title.as_deref().unwrap_or_default(),
-                task.description
-            );
+            let agent = automation_agent(connection, &project.id, target_id)?;
+            let title = task.title.as_deref().unwrap_or_default();
+            let message = match prompt {
+                Some(prompt) => format!("{prompt}\n\n{title}\n{}", task.description),
+                None => format!("{title}\n{}", task.description),
+            };
             create_local_execution(
                 connection,
                 task_id,
@@ -483,7 +545,7 @@ fn dispatch(
                     issue_title: task.title.as_deref().unwrap_or_default(),
                     issue_description: &task.description,
                     issue_status: task.status.as_deref(),
-                    prompt: Some(text(rule, "prompt")),
+                    prompt,
                     priority: task.priority.as_deref().unwrap_or("none"),
                     payload: json!({"automation_run_id":run_id,"runnerSelection":rule["runnerSelection"]}),
                 },
@@ -526,11 +588,7 @@ impl LocalTaskStore {
         run_id: &str,
     ) -> Result<Value, TaskRuntimeError> {
         let mut run = self.project_automation_run(project_id, run_id)?;
-        let current = self
-            .list_project_automation_runs(project_id, text(&run, "automationId"))?
-            .into_iter()
-            .find(|item| text(item, "id") == run_id)
-            .ok_or_else(|| TaskRuntimeError::Invalid("automation run not found".into()))?;
+        let current = self.automation_run_state(project_id, &run)?;
         if matches!(
             text(&current, "status"),
             "succeeded" | "failed" | "cancelled"
@@ -555,9 +613,17 @@ impl LocalTaskStore {
         }
         let ids = {
             let connection = self.connection()?;
-            let mut statement=connection.prepare("SELECT id FROM loop_item_executions WHERE cloud_project_id=?1 AND json_extract(execution_payload,'$.automation_run_id')=?2")?;
+            let mut statement = connection.prepare(
+                "SELECT e.id FROM loop_items a INDEXED BY idx_loop_items_parent_type
+                  CROSS JOIN loop_item_executions e
+                  WHERE a.parent_id=?2 AND a.resource_type='automation_run_attempt'
+                    AND e.id=a.sort_order AND e.cloud_project_id=?1
+                    AND e.loop_item_id=?3",
+            )?;
             let ids = statement
-                .query_map(params![project_id, run_id], |row| row.get::<_, i64>(0))?
+                .query_map(params![project_id, run_id, text(&run, "issueId")], |row| {
+                    row.get::<_, i64>(0)
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             ids
         };
@@ -574,11 +640,7 @@ impl LocalTaskStore {
         run_id: &str,
     ) -> Result<Value, TaskRuntimeError> {
         let run = self.project_automation_run(project_id, run_id)?;
-        let current = self
-            .list_project_automation_runs(project_id, text(&run, "automationId"))?
-            .into_iter()
-            .find(|run| text(run, "id") == run_id)
-            .ok_or_else(|| TaskRuntimeError::Invalid("automation run not found".into()))?;
+        let current = self.automation_run_state(project_id, &run)?;
         if !matches!(text(&current, "status"), "failed" | "cancelled") {
             return Err(TaskRuntimeError::Invalid(
                 "only failed or cancelled automation runs can be retried".into(),
@@ -664,9 +726,16 @@ impl LocalTaskStore {
                         continue;
                     }
                     if rule_dispatch_allowed(&rule, current_time)? {
-                        let ids = local_open_issue_ids(&transaction, &project.id)?;
-                        for id in ids {
-                            run_for_issue(&transaction, &project, &id, &rule, "scheduled")?;
+                        let scheduled_for = due.to_rfc3339();
+                        for id in rule_issue_ids(&transaction, &project, &rule, due)? {
+                            run_for_issue(
+                                &transaction,
+                                &project,
+                                &id,
+                                &rule,
+                                "scheduled",
+                                Some(&scheduled_for),
+                            )?;
                         }
                     }
                 }
@@ -704,120 +773,60 @@ impl LocalTaskStore {
         let ids = if let Some(id) = issue_id {
             vec![id.to_owned()]
         } else {
-            local_open_issue_ids(&transaction, project_id)?
+            rule_issue_ids(&transaction, &project, &rule, Utc::now())?
         };
         let mut runs = Vec::new();
         for id in ids {
-            runs.push(run_for_issue(&transaction, &project, &id, &rule, "manual")?);
+            runs.push(run_for_issue(
+                &transaction,
+                &project,
+                &id,
+                &rule,
+                "manual",
+                None,
+            )?);
         }
         transaction.commit()?;
         Ok(json!(runs))
     }
-
-    pub fn list_project_automation_runs(
-        &self,
-        project_id: &str,
-        rule_id: &str,
-    ) -> Result<Vec<Value>, TaskRuntimeError> {
-        let connection = self.connection()?;
-        let mut statement=connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='automation_run' AND cloud_project_id=?1 AND json_extract(metadata,'$.automationId')=?2 ORDER BY created_at DESC")?;
-        let records = statement
-            .query_map(params![project_id, rule_id], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut runs = Vec::new();
-        for record in records {
-            let mut run: Value = serde_json::from_str(&record)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-            let mut executions=connection.prepare("SELECT status, runtime_task_id, runtime_device_id, error_message, started_at, completed_at, updated_at FROM loop_item_executions e WHERE json_extract(execution_payload,'$.automation_run_id')=?1 AND NOT EXISTS(SELECT 1 FROM loop_item_executions retry WHERE retry.previous_execution_id=e.id) ORDER BY id")?;
-            let states = executions
-                .query_map([text(&run, "id")], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            let task = get_item_from(&connection, text(&run, "issueId"), "task")?;
-            let workflow_error = task
-                .as_ref()
-                .filter(|task| {
-                    text(&task.metadata["workflow"], "automation_run_id") == text(&run, "id")
-                })
-                .and_then(|task| task.metadata["workflow"]["error"].as_str());
-            let workflow_pending = task.as_ref().is_some_and(|task| {
-                text(&task.metadata["workflow"], "automation_run_id") == text(&run, "id")
-                    && task.metadata["workflow"]["cancelled"] != true
-                    && task.metadata["workflow"]["nodes"]
-                        .as_array()
-                        .is_some_and(|nodes| {
-                            nodes.iter().any(|node| {
-                                !matches!(text(node, "status"), "completed" | "forced_completed")
-                            })
-                        })
-            });
-            if let Some(latest) = states.last() {
-                let status = if states.iter().any(|state| {
-                    matches!(state.0.as_str(), "running" | "claimed" | "cancel_requested")
-                }) {
-                    "running"
-                } else if text(&run, "status") == "cancelled" {
-                    "cancelled"
-                } else if workflow_error.is_some() || states.iter().any(|state| state.0 == "failed")
-                {
-                    "failed"
-                } else if states.iter().any(|state| state.0 == "cancelled") {
-                    "cancelled"
-                } else if states
-                    .iter()
-                    .any(|state| matches!(state.0.as_str(), "queued" | "pending_approval"))
-                {
-                    "queued"
-                } else if workflow_pending {
-                    "running"
-                } else {
-                    "succeeded"
-                };
-                run["status"] = json!(status);
-                run["taskId"] = json!(latest.1);
-                run["deviceId"] = json!(latest.2);
-                run["startedAt"] = json!(states.iter().filter_map(|state| state.4.as_ref()).min());
-                run["updatedAt"] = json!(states.iter().map(|state| &state.6).max());
-                if matches!(status, "succeeded" | "failed" | "cancelled") {
-                    if run["completedAt"].is_null() {
-                        run["completedAt"] =
-                            json!(states.iter().filter_map(|state| state.5.as_ref()).max());
-                    }
-                } else {
-                    run["completedAt"] = Value::Null;
-                }
-                if let Some(error) = workflow_error {
-                    run["error"] = json!(error);
-                }
-                if !latest.3.is_empty() {
-                    run["error"] = json!(latest.3);
-                }
-            }
-            if workflow_pending && states.is_empty() && text(&run, "status") == "queued" {
-                run["status"] = json!("running");
-            }
-            runs.push(run);
-        }
-        Ok(runs)
-    }
 }
 
-fn local_open_issue_ids(
-    connection: &Connection,
-    project_id: &str,
+fn rule_issue_ids(
+    connection: &rusqlite::Transaction<'_>,
+    project: &LoopItem,
+    rule: &Value,
+    due: chrono::DateTime<Utc>,
 ) -> Result<Vec<String>, TaskRuntimeError> {
+    if creates_issue(rule) {
+        let title = format!(
+            "{} · {}",
+            text(rule, "name"),
+            due.format("%Y-%m-%d %H:%M UTC")
+        );
+        let item = LocalTaskStore::insert_task_on(
+            connection,
+            &project.id,
+            TaskCreate {
+                title: title.chars().take(255).collect(),
+                description: text(rule, "prompt").to_owned(),
+                status: project_status::initial_status(&project.metadata)?,
+                priority: "medium".into(),
+                tags: vec!["automation".into()],
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                parent_id: None,
+                milestone_id: None,
+                workflow: None,
+            },
+            Default::default(),
+            task_records::TaskOrigin::Automation(text(rule, "id")),
+        )?;
+        return Ok(vec![item.id]);
+    }
     let mut statement=connection.prepare("SELECT id FROM loop_items WHERE resource_type='task' AND cloud_project_id=?1 AND deleted_at IS NULL AND status NOT IN ('completed','cancelled') ORDER BY created_at")?;
     let items = statement
-        .query_map([project_id], |row| row.get::<_, String>(0))?
+        .query_map([&project.id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(items)
 }

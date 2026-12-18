@@ -29,6 +29,7 @@ AutomationEventType = Literal[
     "task.tag_added",
     "task.status_changed",
     "change_request.checks_failed",
+    "change_request.checks_completed",
     "change_request.merge_conflict",
     "change_request.review_submitted",
     "change_request.comment_created",
@@ -157,6 +158,12 @@ class ProjectAutomationRunView(ProjectChatSchema):
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None = None
+    issue_created_at: datetime | None = None
+    started_at: datetime | None = None
+    triage_latency_ms: int | None = Field(default=None, ge=0)
+    feedback_handoff_status: (
+        Literal["delivered", "unclassified", "unavailable", "stale", "failed"] | None
+    ) = None
     retryable: bool = False
     trigger_type: Literal["schedule", "event", "workflow"] | None = None
     event_type: AutomationEventType | None = None

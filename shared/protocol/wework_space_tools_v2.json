@@ -902,7 +902,7 @@
     },
     {
       "name": "batch_get_assignment_candidates",
-      "description": "Resolve members, robots and collaboration groups per project before assignment; never replace a group with its leader.",
+      "description": "Resolve project members, agents and saved role assignments before delegating. Entries under groups pair a lead with collaborators. Use the saved assignment ID to keep their roles together. A lead's own ID assigns only that agent.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1122,7 +1122,7 @@
     },
     {
       "name": "batch_assign_board_items",
-      "description": "Assign members, robots or groups using observed versions. Human notification defaults remain enabled; agent/group assignments may start execution.",
+      "description": "Assign a member, an agent or a lead with collaborators using observed versions. Use type group with a saved assignment ID for the configured roles. Human notifications are on by default. Assigning agents can start execution.",
       "inputSchema": {
         "type": "object",
         "properties": {

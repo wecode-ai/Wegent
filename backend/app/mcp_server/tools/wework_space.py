@@ -541,7 +541,7 @@ def get_board_item(
 def get_assignment_candidates(
     token_info: MCPAuthInfo, space_id: str = ""
 ) -> dict[str, Any]:
-    """List assignable project members, robots, and collaboration groups."""
+    """List project members, agents and saved role assignments under groups."""
 
     with SessionLocal() as db:
         project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
@@ -599,7 +599,9 @@ async def assign_board_item(
     item_id: str = "",
     notify_assignee: bool = True,
 ) -> dict[str, Any]:
-    """Assign a board item to a member, robot, or collaboration group."""
+    """Assign an Issue to a member or agent. Use group with a saved assignment ID
+    to include the lead's configured collaborators.
+    """
 
     with SessionLocal() as db:
         project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)

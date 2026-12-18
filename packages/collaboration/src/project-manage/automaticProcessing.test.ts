@@ -4,29 +4,140 @@ import {
   buildScheduleCron,
   processingTargets,
   draftFromRule,
+  automationPatch,
   EMPTY_DRAFT,
+  eventTypesForHook,
+  externalEventConfig,
   scheduleLabel,
 } from './automaticProcessing'
 
 describe('statutory workday schedule drafts', () => {
-  it('preserves legacy Monday–Friday semantics and defaults the filter to off', () => {
-    const rule = {
-      ...EMPTY_DRAFT,
-      id: 'rule',
-      version: 1,
-      triggerType: 'schedule',
-      targetName: '',
-      eventType: null,
-      eventConfig: {},
-      timezone: 'Asia/Shanghai',
+  const stored = {
+    ...EMPTY_DRAFT,
+    id: 'rule',
+    version: 1,
+    triggerType: 'schedule',
+    targetName: '',
+    eventType: null,
+    eventConfig: {},
+    timezone: 'Asia/Shanghai',
+    projectId: 'project',
+    executionDeviceId: null,
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: null,
+    createdAt: '',
+    updatedAt: '',
+  } as WorkspaceAutomationRule
+
+  it('keeps the stored execution scope and bindings when editing a rule', () => {
+    const subscription = {
+      execution_target: 'continue_binding',
+      subscription_id: 'hook',
+      repositories: ['org/app'],
+      targetBranches: ['main'],
+      sources: ['github'],
+    }
+    const prRule: WorkspaceAutomationRule = {
+      ...stored,
+      triggerType: 'event',
+      eventType: 'change_request.checks_failed',
+      eventConfig: subscription,
+    }
+    for (const rule of [
+      stored,
+      { ...stored, eventConfig: { execution_target: 'create_issue' } },
+      prRule,
+    ]) {
+      const patch = automationPatch(draftFromRule(rule), {
+        ...rule,
+        eventConfig: { executionTarget: 'existing_issue' },
+        enabled: false,
+      })
+      expect(patch.enabled).toBe(false)
+      expect(patch).not.toHaveProperty('eventConfig')
+      expect(patch).not.toHaveProperty('targetId')
+      expect(patch).not.toHaveProperty('executionDeviceId')
+    }
+    const changed = { ...draftFromRule(prRule), hookId: 'other' }
+    const scopedConfig = {
+      execution_target: 'continue_binding',
+      subscription_id: 'other',
+      repositories: ['org/app'],
+      target_branches: ['main'],
+      sources: ['github'],
+    }
+    expect(automationPatch(changed, prRule).eventConfig).toEqual(scopedConfig)
+    const completed = { ...changed, eventType: 'change_request.checks_completed' as const }
+    expect(automationPatch(completed, prRule).eventConfig).toEqual({
+      ...scopedConfig,
+      require_head_match: true,
+    })
+    expect(externalEventConfig({ ...changed, eventType: 'document.changed' })).toEqual({
+      execution_target: 'create_issue',
+      subscription_id: 'other',
+    })
+  })
+
+  it('infers the processing boundary only for status rules without a transition or statuses', () => {
+    const status = (eventConfig: Record<string, unknown>) =>
+      draftFromRule({
+        ...stored,
+        triggerType: 'event',
+        eventType: 'task.status_changed',
+        eventConfig,
+      }).statusTransition
+    expect(status({})).toBe('entered_processing')
+    expect(status({ transition: 'any' })).toBe('any')
+    expect(status({ statuses: ['review'] })).toBe('any')
+  })
+
+  it('keeps hidden status filters when switching to the processing boundary', () => {
+    const rule: WorkspaceAutomationRule = {
+      ...stored,
+      triggerType: 'event',
+      eventType: 'task.status_changed',
+      eventConfig: {
+        execution_target: 'existing_issue',
+        transition: 'any',
+        statuses: ['review'],
+        tags: ['feedback-candidate'],
+      },
+    }
+    const draft = draftFromRule(rule)
+    draft.statuses = []
+    draft.statusTransition = 'entered_processing'
+    const eventConfig = { executionTarget: 'existing_issue', transition: 'entered_processing' }
+    expect(automationPatch(draft, { ...rule, eventConfig }).eventConfig).toEqual({
+      ...eventConfig,
+      tags: ['feedback-candidate'],
+    })
+  })
+
+  it('resumes only a matching commit for completed check webhooks', () => {
+    const hook = {
+      id: 'hook',
       projectId: 'project',
-      executionDeviceId: null,
-      nextRunAt: null,
-      lastRunAt: null,
-      lastRunStatus: null,
-      createdAt: '',
-      updatedAt: '',
-    } as WorkspaceAutomationRule
+      name: 'PR',
+      sourceType: 'github',
+      status: 'active' as const,
+      collectionMode: 'webhook',
+      version: 1,
+    }
+    const eventType = 'change_request.checks_completed'
+    expect(eventTypesForHook(hook)).toContain(eventType)
+    expect(eventTypesForHook({ ...hook, sourceType: 'gitlab' })).not.toContain(eventType)
+    expect(eventTypesForHook({ ...hook, collectionMode: 'poll' })).not.toContain(eventType)
+    expect(eventTypesForHook({ ...hook, status: 'disabled' })).not.toContain(eventType)
+    expect(externalEventConfig({ ...EMPTY_DRAFT, eventType, hookId: hook.id })).toEqual({
+      subscription_id: 'hook',
+      execution_target: 'continue_binding',
+      require_head_match: true,
+    })
+  })
+
+  it('preserves legacy Monday–Friday semantics and defaults the filter to off', () => {
+    const rule = { ...stored }
     delete rule.workdayOnly
     expect(draftFromRule(rule).workdayOnly).toBe(false)
     expect(draftFromRule({ ...rule, workdayOnly: true }).workdayOnly).toBe(true)

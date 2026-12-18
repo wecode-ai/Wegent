@@ -154,6 +154,20 @@ impl LocalTaskStore {
                 params![timestamp, error, execution_id],
             )?;
             let retry_id = transaction.last_insert_rowid();
+            if let Some(run_id) = current
+                .execution_payload
+                .as_ref()
+                .and_then(|data| data["automation_run_id"].as_str())
+            {
+                local_automation::history::record_attempt(
+                    &transaction,
+                    run_id,
+                    retry_id,
+                    &current.loop_item_id,
+                    &current.cloud_project_id,
+                    &timestamp,
+                )?;
+            }
             create_execution_comment(&transaction, retry_id, "pending", "")?;
             transaction.commit()?;
             return execution_row(&connection, retry_id).map(Some);

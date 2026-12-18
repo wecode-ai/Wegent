@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "local_automation_schedule_tests.rs"]
+mod schedules;
+
 fn setup() -> (tempfile::TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("automations.sqlite")).unwrap();

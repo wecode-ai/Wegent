@@ -6,6 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod checks;
+pub use checks::{CHECKS_COMPLETED, github_revision_source, github_webhook};
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Event {
     pub event_type: String,
@@ -71,6 +74,9 @@ pub fn resource_matches(configured: &Value, observed: &Value) -> bool {
 
 impl Event {
     pub fn identity(&self) -> String {
+        if self.event_type == CHECKS_COMPLETED {
+            return checks::identity(self);
+        }
         let mut object = String::new();
         let mut version = String::new();
         for key in ["check", "review", "comment", "pipeline", "note"] {

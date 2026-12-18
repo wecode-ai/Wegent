@@ -41,6 +41,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
         issue_creation_notices: Default::default(),
+        issue_automation_events: Default::default(),
         callback_subscriptions: None,
         background_jobs: crate::background_jobs::BackgroundJobsClient::new(
             crate::background_jobs::config::BackgroundJobsConfig {

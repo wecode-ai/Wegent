@@ -75,6 +75,8 @@ for (const component of Object.keys(incompleteDigests)) {
               "sdk/plugin-auth/auth.ts": "export const auth = true\n",
               "sdk/plugin-creator/README.md": "Embedded SDK guide\n",
               "shared/assets/instructions.md": "Embedded instructions\n",
+              "shared/data/collaboration-templates.json": "[]",
+              "packages/collaboration/src/templates/builtins.en.json": "[]",
               "shared/protocol/runtime_task_create_request_v2.schema.json":
                 '{"type":"object"}\n',
             }
@@ -83,6 +85,7 @@ for (const component of Object.keys(incompleteDigests)) {
               "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",
               "shared/data/collaboration-team.sql": "SELECT 1",
+              "shared/protocol/wework_iteration_signal.json": "{}",
               "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json":
                 '{"plugins":[]}\n',
             }),

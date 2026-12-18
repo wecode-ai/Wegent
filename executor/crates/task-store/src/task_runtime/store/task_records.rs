@@ -31,6 +31,11 @@ fn decode_board_json<T: serde::de::DeserializeOwned>(
     })
 }
 
+pub(super) enum TaskOrigin<'a> {
+    Board(Option<&'a board_receipts::BoardWriteReceipt>),
+    Automation(&'a str),
+}
+
 impl LocalTaskStore {
     pub fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         self.list_project_tasks(&self.get_project(project_id)?)
@@ -250,6 +255,26 @@ impl LocalTaskStore {
         options: super::super::TaskCreateOptions,
         receipt: Option<&board_receipts::BoardWriteReceipt>,
     ) -> Result<LoopItem, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let item = Self::insert_task_on(
+            &transaction,
+            project_id,
+            input,
+            options,
+            TaskOrigin::Board(receipt),
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub(super) fn insert_task_on(
+        transaction: &rusqlite::Transaction<'_>,
+        project_id: &str,
+        input: TaskCreate,
+        options: super::super::TaskCreateOptions,
+        origin: TaskOrigin<'_>,
+    ) -> Result<LoopItem, TaskRuntimeError> {
         let super::super::TaskCreateOptions {
             start_at,
             due_at,
@@ -260,14 +285,12 @@ impl LocalTaskStore {
         validate_priority(&input.priority)?;
         crate::task_runtime::tagging::validate_tags(&input.tags)?;
         validate_schedule_range(start_at.as_deref(), due_at.as_deref())?;
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(receipt) = receipt {
-            if let Some(result) = receipt.replay(&transaction)? {
+        if let TaskOrigin::Board(Some(receipt)) = origin {
+            if let Some(result) = receipt.replay(transaction)? {
                 return Ok(result);
             }
         }
-        let project = get_item_from(&transaction, project_id, "project")?
+        let project = get_item_from(transaction, project_id, "project")?
             .ok_or(TaskRuntimeError::ProjectNotFound)?;
         project_status::validate(&project.metadata, &input.status)?;
         if task_provider(&project)? != TaskProviderKind::Local {
@@ -284,7 +307,7 @@ impl LocalTaskStore {
         let assigned_agent = input
             .assignee_agent_id
             .as_deref()
-            .map(|agent_id| collaboration_agent(&transaction, project_id, agent_id))
+            .map(|agent_id| collaboration_agent(transaction, project_id, agent_id))
             .transpose()?;
         let assigned_group = input
             .assignee_group_id
@@ -292,7 +315,7 @@ impl LocalTaskStore {
             .map(|group_id| collaboration_group(&project, group_id))
             .transpose()?;
         if let Some(parent_id) = input.parent_id.as_deref() {
-            require_parent(&transaction, project_id, parent_id, None)?;
+            require_parent(transaction, project_id, parent_id, None)?;
         }
         if let Some(request_id) = request_id.as_deref() {
             if request_id.is_empty() || request_id.len() > 64 {
@@ -305,7 +328,7 @@ impl LocalTaskStore {
                 params![project_id, request_id], |row| row.get(0),
             ).optional()?;
             if let Some(id) = existing {
-                return get_item_from(&transaction, &id, "task")?
+                return get_item_from(transaction, &id, "task")?
                     .ok_or(TaskRuntimeError::TaskNotFound);
             }
         }
@@ -323,8 +346,11 @@ impl LocalTaskStore {
             input.status
         };
         let completed_at = (status == "completed").then(|| now.clone());
-        milestones::require_milestone(&transaction, project_id, input.milestone_id.as_deref())?;
+        milestones::require_milestone(transaction, project_id, input.milestone_id.as_deref())?;
         let mut metadata = json!({"tags": input.tags});
+        if let TaskOrigin::Automation(rule_id) = origin {
+            metadata["automation"] = json!({"rule_id": rule_id});
+        }
         if let Some(request_id) = request_id {
             metadata["creation_request_id"] = json!(request_id);
         }
@@ -414,10 +440,10 @@ impl LocalTaskStore {
                 input.assignee_user_id,
             ],
         )?;
-        assignment_receipts::sync_assignment_receipt(&transaction, project_id, &id, &metadata)?;
+        assignment_receipts::sync_assignment_receipt(transaction, project_id, &id, &metadata)?;
         if let Some(group) = assigned_group.as_ref() {
             dispatch_collaboration_group_assignment(
-                &transaction,
+                transaction,
                 CollaborationGroupExecutionInput {
                     item_id: &id,
                     project_id,
@@ -432,7 +458,7 @@ impl LocalTaskStore {
             )?;
         } else if let Some(agent) = assigned_agent.as_ref() {
             create_local_execution(
-                &transaction,
+                transaction,
                 &id,
                 project_id,
                 &agent.id,
@@ -442,20 +468,22 @@ impl LocalTaskStore {
             )?;
         }
         if let Some(parent_id) = parent_id.as_deref() {
-            refresh_runtime_projection_additional_context(&transaction, parent_id)?;
+            refresh_runtime_projection_additional_context(transaction, parent_id)?;
         }
-        local_automation::on_event(
-            &transaction,
-            project_id,
-            &id,
-            local_automation::AutomationEvent::Created,
-        )?;
+        // A schedule already dispatches its own Issue. It must not re-enter creation rules.
+        if matches!(origin, TaskOrigin::Board(_)) {
+            local_automation::on_event(
+                transaction,
+                project_id,
+                &id,
+                local_automation::AutomationEvent::Created,
+            )?;
+        }
         let item =
-            get_item_from(&transaction, &id, "task")?.ok_or(TaskRuntimeError::TaskNotFound)?;
-        if let Some(receipt) = receipt {
-            receipt.record(&transaction, &item)?;
+            get_item_from(transaction, &id, "task")?.ok_or(TaskRuntimeError::TaskNotFound)?;
+        if let TaskOrigin::Board(Some(receipt)) = origin {
+            receipt.record(transaction, &item)?;
         }
-        transaction.commit()?;
         Ok(item)
     }
 

@@ -134,8 +134,14 @@ async fn process_claimed(state: &Scheduler<'_>, claimed: ClaimedEvent) -> Result
         Err(error) => {
             tracing::error!(event_id=id, error=%error, "project incoming event processing failed");
             let error = error.to_string();
+            let claim_version = (event.source == "github"
+                && event.metadata.0["collection_mode"] == "webhook")
+                .then_some(event.version);
             state.mysql.with_transaction(async |tx| {
                 let Some(event) = store::locked(tx, "incoming_event", id).await? else { return Ok(()) };
+                if claim_version.is_some_and(|version| version != event.version || event.status != "processing") {
+                    return Ok(());
+                }
                 let mut metadata = event.meta();
                 let attempts = metadata["attempt_count"].as_i64().unwrap_or(1);
                 metadata["last_error"] = json!(error); metadata["reason"] = json!(error);
@@ -172,7 +178,19 @@ async fn apply(
     let source = hook.metadata.0["source_type"]
         .as_str()
         .unwrap_or(&hook.source);
-    let normalized: Vec<_> = sources::normalize(source, &metadata["payload"], &metadata["headers"])
+    let github_hook = source == "github"
+        && event.source == "github"
+        && hook.status == "active"
+        && hook.cloud_project_id == event.cloud_project_id
+        && metadata["collection_mode"] == "webhook"
+        && hook.metadata.0["collection_mode"] == "webhook"
+        && sources::github_revision_source(&metadata["payload"], &metadata["headers"]);
+    let received = if github_hook {
+        sources::github_webhook(&metadata["payload"], &metadata["headers"])
+    } else {
+        sources::normalize(source, &metadata["payload"], &metadata["headers"])
+    };
+    let normalized: Vec<_> = received
         .into_iter()
         .filter(|item| {
             hook.metadata.0["resource"].is_object()
@@ -192,31 +210,35 @@ async fn apply(
         return Ok((0, false));
     }
     let mut runs = Vec::new();
+    let mut reasons = Vec::new();
     for item in &normalized {
         let mut payload = item.payload.clone();
         payload["resource"] = item.resource.clone();
         payload["subject"] = item.subject.clone();
-        runs.extend(
-            events::process(
-                state,
-                &events::AutomationEvent {
-                    event_type: item.event_type.clone(),
-                    project_id: event.cloud_project_id.clone(),
-                    subject_id: sources::identity(&item.subject["id"]),
-                    subject_type: item.subject["type"].as_str().unwrap_or("unknown").into(),
-                    source: item.source_type.clone(),
-                    actor_user_id: hook.created_by_user_id,
-                    payload,
-                    event_id: format!("{}:{}", hook.id, item.identity()),
-                    subscription_id: hook.id.clone(),
-                },
-                None,
-            )
-            .await?,
-        );
+        let (matched, awaiting_binding) = events::process(
+            state,
+            &events::AutomationEvent {
+                event_type: item.event_type.clone(),
+                project_id: event.cloud_project_id.clone(),
+                subject_id: sources::identity(&item.subject["id"]),
+                subject_type: item.subject["type"].as_str().unwrap_or("unknown").into(),
+                source: item.source_type.clone(),
+                actor_user_id: hook.created_by_user_id,
+                payload,
+                event_id: format!("{}:{}", hook.id, item.identity()),
+                subscription_id: hook.id.clone(),
+            },
+            None,
+            github_hook.then_some((&hook.metadata.0["resource"], event)),
+        )
+        .await?;
+        if awaiting_binding && reasons.is_empty() {
+            reasons
+                .push("No current task binding confirms this exact change request revision".into());
+        }
+        runs.extend(matched);
     }
     let ids: Vec<_> = runs.iter().map(|run| run.id.clone()).collect();
-    let mut reasons = Vec::new();
     for run in &runs {
         if run.status == "skipped"
             && run.description.to_lowercase().contains("binding")
@@ -293,17 +315,34 @@ async fn internal(state: &Scheduler<'_>, row: &Node, public_id: String) -> Resul
             return Ok(0);
         }
     }
-    let runs = events::process(state, &event, metadata["automation_id"].as_str()).await?;
+    let (runs, _) =
+        events::process(state, &event, metadata["automation_id"].as_str(), None).await?;
+    let mut reason = runs.is_empty().then_some("No automation rule matched");
+    if let (Some(rule), Some(revision), [run]) = (
+        metadata["automation_id"].as_str(),
+        metadata["feedback_handoff_revision"].as_str(),
+        runs.as_slice(),
+    ) && event.event_type == "task.created"
+        && run.parent_id == rule
+    {
+        let result = state.host.handoff_feedback(&event, rule, revision).await;
+        let status = result.as_ref().map_or("failed", |value| value.status());
+        // A stale grant can still mark its own run, never a newer editor's
+        // rule. A late dispatch cannot erase a committed delivery.
+        state.mysql.execute(
+            "UPDATE loop_items AS r LEFT JOIN loop_items AS a ON a.id=r.parent_id AND a.resource_type='automation_rule' \
+             AND JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.feedback_handoff_grant.revision'))=? \
+             SET r.metadata=JSON_SET(r.metadata,'$.feedback_handoff_status',?), \
+                 a.metadata=JSON_SET(a.metadata,'$.last_feedback_handoff_status',?) \
+             WHERE r.id=? AND r.parent_id=? AND r.resource_type='automation_run' \
+             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.metadata,'$.feedback_handoff_status')),'')<>'delivered'",
+            (revision,status,status,run.id.as_str(),rule),
+        ).await?;
+        result.map_err(|_| anyhow::anyhow!("Could not deliver the feedback candidate"))?;
+        reason = Some(status);
+    }
     let ids: Vec<_> = runs.into_iter().map(|run| run.id).collect();
-    finish(
-        state,
-        row,
-        "processed",
-        normalized,
-        &ids,
-        ids.is_empty().then_some("No automation rule matched"),
-    )
-    .await?;
+    finish(state, row, "processed", normalized, &ids, reason).await?;
     Ok(ids.len())
 }
 
@@ -321,6 +360,28 @@ async fn finish(
     metadata["reason"] = json!(reason);
     metadata["processed_at"] = json!(iso(Utc::now().naive_utc()));
     metadata.as_object_mut().unwrap().remove("last_error");
+    if event.source == "github" && event.metadata.0["collection_mode"] == "webhook" {
+        // Only the original claimant may acknowledge this delivery. An exact
+        // binding may already have moved it back to received during lookup.
+        state
+            .mysql
+            .execute(
+                "UPDATE loop_items SET status=?, description=?, metadata=?, due_at=?, \
+             path=IF(?='unresolved',path,''), version=version+1,updated_at=UTC_TIMESTAMP(6) \
+             WHERE id=? AND resource_type='incoming_event' AND status='processing' AND version=?",
+                (
+                    status,
+                    reason.unwrap_or(""),
+                    Json(metadata),
+                    UNSET,
+                    status,
+                    event.id.as_str(),
+                    event.version,
+                ),
+            )
+            .await?;
+        return Ok(());
+    }
     state.mysql.execute("UPDATE loop_items SET status=?, description=?, metadata=?, due_at=?, version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='incoming_event'",(status,reason.unwrap_or(""),Json(metadata),UNSET,event.id.as_str())).await?;
     Ok(())
 }

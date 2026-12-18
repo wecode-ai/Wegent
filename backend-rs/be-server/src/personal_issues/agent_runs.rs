@@ -358,6 +358,7 @@ impl Turn {
                 model_grant: offer.model.as_ref().map(|m| m.grant),
                 device_grant: offer.device.map(|d| d.grant),
             }),
+            None,
         )
         .await
         .map_err(|_| invalid("Cloud model unavailable"))?;

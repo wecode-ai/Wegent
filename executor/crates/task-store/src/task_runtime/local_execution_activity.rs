@@ -136,6 +136,16 @@ pub(super) fn create_scoped_local_execution(
         ],
     )?;
     let execution_id = connection.last_insert_rowid();
+    if let Some(run_id) = payload["automation_run_id"].as_str() {
+        local_automation::history::record_attempt(
+            connection,
+            run_id,
+            execution_id,
+            item_id,
+            project_id,
+            &now,
+        )?;
+    }
     create_execution_comment(connection, execution_id, "pending", "")?;
     Ok(execution_id)
 }

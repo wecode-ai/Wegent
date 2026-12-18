@@ -304,7 +304,9 @@ pub(super) async fn assign(
         let status=if kind!="human"&&issue.status!="completed"&&issue.status!="in_progress"&&has_status(project,"in_progress"){
             assignment_status_history(&mut metadata,project,&issue.status,"in_progress",owner);attribute_history(&mut metadata, "status_history", &automation);"in_progress".to_owned()
         }else{issue.status.clone()};
-        tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=?,assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
+        // The optional Team foreign key defaults to NULL on native boards and
+        // to zero on sentinel schemas. Resolve that default in the same write.
+        tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=COALESCE(NULLIF(?,0),DEFAULT(assignee_team_id)),assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
         issue.status=status;issue.metadata=Json(metadata);issue.assignee_user_id=user;issue.assignee_team_id=team;issue.assignee_agent_id=agent.to_owned();
         let execution=if created&&issue.status!="completed" {if let Some(admission)=admission.as_ref(){
             let execution=queue::enqueue_on(tx,state,&issue,run,admission).await?;

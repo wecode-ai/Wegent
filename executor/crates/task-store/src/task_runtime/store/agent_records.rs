@@ -383,7 +383,7 @@ impl LocalTaskStore {
         Ok(())
     }
 
-    fn get_chat_agent(
+    pub fn get_chat_agent(
         &self,
         project_id: &str,
         agent_id: &str,
