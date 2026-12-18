@@ -48,6 +48,17 @@ export function cancelNativeDialog(target: Pick<WebContents, 'emit' | 'isDestroy
   target.emit('-cancel-dialogs', { resetState: false })
 }
 
+/** Observe Electron's private `-run-dialog` event for a target. */
+export function observeNativeDialogs(
+  target: Pick<WebContents, 'emit' | 'isDestroyed'>,
+  listener: (event: unknown) => void
+): () => void {
+  const events = target as unknown as PrivateEventTarget
+  const handle = (event: unknown) => listener(event)
+  events.on('-run-dialog', handle)
+  return () => events.off('-run-dialog', handle)
+}
+
 export interface NativeDialogWatch {
   expect(type: string, message: string): void
   handled(): void
