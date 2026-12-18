@@ -146,13 +146,22 @@ export function useConversationFind(
   const liveSnapshot = useConversationSnapshot(visible ? props.transcript : undefined)
   // Keep the last message set for the hidden search. The list subscribes independently
   // until the pane regains focus, then search catches up with the current transcript.
-  const [pausedMessages, setPausedMessages] = useState<WorkbenchMessage[] | null>(null)
+  const [pausedSnapshot, setPausedSnapshot] = useState<{
+    messages: WorkbenchMessage[]
+    searchMessages?: WorkbenchMessage[]
+    loading?: boolean
+  } | null>(null)
   const paused = open && active && !shortcutsActive && conversationKey === props.conversationKey
   const snapshot = paused
-    ? (pausedMessages ?? props.transcript?.getSnapshot().messages ?? props.messages)
+    ? (pausedSnapshot ?? {
+        messages: props.transcript?.getSnapshot().messages ?? props.messages,
+        searchMessages: props.searchMessages,
+        loading: props.loading,
+      })
     : null
-  if (snapshot !== pausedMessages) setPausedMessages(snapshot)
-  const messages = snapshot ?? liveSnapshot?.messages ?? props.messages
+  if (snapshot !== pausedSnapshot) setPausedSnapshot(snapshot)
+  const messages = snapshot?.messages ?? liveSnapshot?.messages ?? props.messages
+  const { searchMessages, loading } = snapshot ?? props
   const input = useMemo(
     () => createConversationSearchInput(props.conversationKey),
     [props.conversationKey]
@@ -202,11 +211,11 @@ export function useConversationFind(
   const queryPending = hasQuery && searchRequest !== completedRequest
   const enabled = open && active && hasQuery
   const { onSearchTranscript, onEnsureSearchMatch } = props
-  const indexReady = open && active && Boolean(completedRequest.query.trim()) && !props.loading
+  const indexReady = open && active && Boolean(completedRequest.query.trim()) && !loading
   const searchIndex = useMemo(() => {
     if (!indexReady) return []
     return measureSearch('search-index', { messageCount: messages.length }, () => {
-      const pageMessages = props.searchMessages ?? []
+      const pageMessages = searchMessages ?? []
       const liveReplies = conversationReplyQuestions(messages)
       const pageReplies = conversationReplyQuestions(pageMessages)
       return deduplicateConversationSearchIndex(
@@ -228,7 +237,7 @@ export function useConversationFind(
         })
       )
     })
-  }, [indexReady, onSearchTranscript, messages, props.searchMessages])
+  }, [indexReady, onSearchTranscript, messages, searchMessages])
   const transcriptSource = useMemo(
     () =>
       createTranscriptSearchResource(conversationKey, completedRequest.query, onSearchTranscript),
@@ -242,8 +251,10 @@ export function useConversationFind(
     getIdleResourceSnapshot
   )
 
+  // Keep an in-flight reply in the resource, but defer matching and page loads until focus returns.
+  const deferMatching = queryPending || (paused && publishedSnapshot.request !== completedRequest)
   const candidateResult = useMemo(() => {
-    if (!indexReady || queryPending) return null
+    if (!indexReady || deferMatching) return null
     if (onSearchTranscript && remoteSearch.status !== 'ready') return null
     return measureSearch(
       'search-match',
@@ -256,7 +267,7 @@ export function useConversationFind(
           onSearchTranscript ? remoteSearch.data : undefined
         )
     )
-  }, [indexReady, queryPending, onSearchTranscript, remoteSearch, completedRequest, searchIndex])
+  }, [indexReady, deferMatching, onSearchTranscript, remoteSearch, completedRequest, searchIndex])
   const resultChanged = useMemo(
     () => candidateResult && !sameSearchResult(publishedSnapshot.result, candidateResult),
     [publishedSnapshot.result, candidateResult]
@@ -275,14 +286,9 @@ export function useConversationFind(
   const resolvedMatch = useMemo(
     () =>
       match
-        ? resolveConversationMatch(
-            match,
-            messages,
-            publishedSnapshot.request.query,
-            props.searchMessages
-          )
+        ? resolveConversationMatch(match, messages, publishedSnapshot.request.query, searchMessages)
         : null,
-    [match, messages, props.searchMessages, publishedSnapshot.request]
+    [match, messages, searchMessages, publishedSnapshot.request]
   )
   const hydrationEnabled =
     enabled && !queryPending && publishedSnapshot.request === completedRequest
@@ -293,7 +299,7 @@ export function useConversationFind(
     hydrationRequest.key === matchKey &&
     hydrationRequest.load === onEnsureSearchMatch &&
     hydrationRequest.conversationKey === conversationKey
-  if (hydrationEnabled && match?.cursor && !resolvedMatch && !sameHydrationScope) {
+  if (visible && hydrationEnabled && match?.cursor && !resolvedMatch && !sameHydrationScope) {
     setHydrationRequest({
       request: publishedSnapshot.request,
       selection: selected,
@@ -324,7 +330,8 @@ export function useConversationFind(
     getIdleResourceSnapshot
   )
   const projectionExpired = useDeadlineExpired(
-    hydrationEnabled &&
+    visible &&
+      hydrationEnabled &&
       sameHydrationScope &&
       !resolvedMatch &&
       hydrationQuery.status === 'ready' &&
@@ -360,7 +367,7 @@ export function useConversationFind(
         match,
         messages,
         publishedSnapshot.request.query,
-        props.searchMessages
+        searchMessages
       )
       if (target)
         counts.set(
@@ -369,7 +376,7 @@ export function useConversationFind(
         )
     }
     return counts
-  }, [matches, messages, props.searchMessages, publishedSnapshot.request])
+  }, [matches, messages, searchMessages, publishedSnapshot.request])
   const candidateTarget = useMemo(() => {
     if (
       publishedSnapshot.request !== completedRequest ||
