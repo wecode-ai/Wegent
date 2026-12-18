@@ -31,13 +31,11 @@ use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
 pub use wegent_resource_store::kind_rows::*;
 
 mod model_binding;
-mod model_catalog;
 pub use model_binding::{
     RecordedModel, resolve_execution_model, resolve_model_for_bot_with_override,
     resolve_recorded_model,
 };
 use model_binding::{find_model_with_namespace, first_visible_model};
-pub use model_catalog::{executable_model_names, team_model_overrides};
 
 /// `KindReader.get_by_id(kind=Team)`: one Team row.
 pub async fn team_by_id<M: Mysql>(mysql: &M, team_id: i64) -> MysqlResult<Option<KindRow>> {
@@ -634,16 +632,12 @@ async fn find_visible_model<R: Redis>(
     if !enforce_public_whitelist {
         return Ok(Some(model));
     }
-    if allowed_public_model(&model, user_name.as_deref()) {
+    let model_json = brz_json::OpaqueJson::from(model.json.0.clone());
+    if wegent_access::public_models::allowed_for_user_name(&model_json, user_name.as_deref()) {
         Ok(Some(model))
     } else {
         Ok(None)
     }
-}
-
-fn allowed_public_model(model: &KindRow, user_name: Option<&str>) -> bool {
-    let model_json = brz_json::OpaqueJson::from(model.json.0.clone());
-    wegent_access::public_models::allowed_for_user_name(&model_json, user_name)
 }
 
 /// `_resolve_model_for_bot`'s failure modes. A dependency read failure is the
@@ -722,34 +716,41 @@ pub async fn resolve_allowed_model_names<R: Redis>(
     user_id: i64,
     bot_spec: &Value,
 ) -> MysqlResult<Option<std::collections::HashSet<String>>> {
-    let agent_config = &bot_spec["agent_config"];
-    if let Some(configured) = explicit_allowed_models(agent_config) {
-        return Ok(allowed_model_names(Some(configured)));
-    }
-    for bound_model_name in bound_model_names(bot_spec, agent_config) {
-        // Only inspect the bound Model's metadata here; the user is not
-        // executing with it, so the public-user whitelist must not apply.
-        let Some(bound) =
-            find_model_with_namespace(mysql, resolvers, redis, user_id, &bound_model_name, false)
-                .await?
-        else {
-            continue;
-        };
-        if let Some(configured) = bound_allowed_models(&bound) {
-            return Ok(allowed_model_names(Some(configured)));
-        }
-    }
-    Ok(None)
-}
-
-fn explicit_allowed_models(config: &Value) -> Option<&Value> {
-    config
+    let agent_config = bot_spec.get("agent_config").cloned().unwrap_or(Value::Null);
+    let mut allowed_models = agent_config
         .get("allowed_models")
         .filter(|value| brz_json::adapters::python_truthy(value))
-}
-
-fn bound_allowed_models(model: &KindRow) -> Option<&Value> {
-    explicit_allowed_models(&model.json.0["spec"]["modelConfig"])
+        .cloned();
+    if allowed_models.is_none() {
+        for bound_model_name in bound_model_names(bot_spec, &agent_config) {
+            // Only inspect the bound Model's metadata here; the user is not
+            // executing with it, so the public-user whitelist must not apply.
+            let Some(bound) = find_model_with_namespace(
+                mysql,
+                resolvers,
+                redis,
+                user_id,
+                &bound_model_name,
+                false,
+            )
+            .await?
+            else {
+                continue;
+            };
+            let bound_allowed_models = bound
+                .json
+                .0
+                .get("spec")
+                .and_then(|spec| spec.get("modelConfig"))
+                .and_then(|config| config.get("allowed_models"))
+                .filter(|value| brz_json::adapters::python_truthy(value));
+            if let Some(value) = bound_allowed_models {
+                allowed_models = Some(value.clone());
+                break;
+            }
+        }
+    }
+    Ok(allowed_model_names(allowed_models.as_ref()))
 }
 
 /// `_bound_model_names` (`model_resolver.py:617-629`): `agent_config.bind_model`

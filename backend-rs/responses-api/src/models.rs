@@ -38,7 +38,11 @@ async fn list_models(
         .clone()
         .unwrap_or_else(|| format!("user:{}", user.id));
     if !rate_limit::hit(state.redis.as_ref(), limit, &key, MODELS_PATH).await {
-        return Err(rate_limit_exceeded(limit).into());
+        let error = rate_limit_exceeded(limit);
+        return Err(FastApiError::json_body(
+            error.status,
+            serde_json::json!({ "error": error.error }),
+        ));
     }
     let models = state
         .commands

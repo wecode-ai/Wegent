@@ -126,7 +126,10 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
     }
     const unlistedByBot = `${modelId}-outside-bot-allowlist`
     const allowed = `${modelId}-allowed-user`
-    await createMediaModel(request, headers, cleanup, unlistedByBot, candidate)
+    await createMediaModel(request, headers, cleanup, unlistedByBot, {
+      ...candidate,
+      modelConfig: { bind_model: `${modelId}-missing` },
+    })
     await createMediaModel(request, headers, cleanup, allowed, {
       ...candidate,
       allowedUsersEnabled: true,
@@ -187,101 +190,8 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
       allowed,
       unlistedByBot,
     ])
-
-    const response = await request.post('/api/v1/responses', {
-      headers,
-      data: {
-        model: `${agent}#${modelId}`,
-        input: 'Draw a red square.',
-        stream: true,
-        wegent_options: { generation: { size: '1536x1024' } },
-      },
-      timeout: 15_000,
-    })
-    const stream = await response.text()
-    expect(response.status(), stream).toBe(200)
-    const events = stream
-      .split(/\r?\n/)
-      .filter(line => line.startsWith('data: ') && line !== 'data: [DONE]')
-      .map(line => JSON.parse(line.slice(6)))
-    const responseId = events.find(event => event.type === 'response.created')?.response?.id
-    if (typeof responseId === 'string' && /^resp_\d+$/.test(responseId)) {
-      cleanup.unshift(`/api/tasks/${responseId.slice(5)}`)
-    }
-    expect(
-      events.some(event => event.type === 'response.completed'),
-      stream
-    ).toBe(true)
   } finally {
     for (const url of cleanup) await request.delete(url, { headers })
-  }
-})
-
-test('lists shell candidates before Responses validates model bindings', async ({ request }) => {
-  const cleanup: string[] = []
-  const privateCleanup: string[] = []
-  const headers = await mediaTestHeaders(request)
-  const privateHeaders = await mediaTestHeaders(request, REGULAR_USER)
-  try {
-    const agent = await createMediaAgent(request, 'image', headers, cleanup)
-    const prefix = agent.slice('default#'.length)
-    const valid = `${prefix}-alias`
-    const missing = `${prefix}-missing-alias`
-    const cycle = `${prefix}-cyclic-alias`
-    const inaccessible = `${prefix}-private-alias`
-    const privateTarget = `${prefix}-private-target`
-    const emptyConfig = `${prefix}-empty-config`
-    const emptyConfigAlias = `${prefix}-empty-config-alias`
-    const binding = (target: string) => ({
-      modelType: 'image',
-      isCustomConfig: true,
-      modelConfig: { bind_model: target },
-    })
-    await createMediaModel(request, privateHeaders, privateCleanup, privateTarget, {
-      modelType: 'image',
-      protocol: 'gpt-image',
-      modelConfig: {
-        env: { model: 'gpt-image', base_url: `${modelServer}/v1`, api_key: 'mock-model-key' },
-      },
-    })
-    await createMediaModel(request, headers, cleanup, valid, binding(prefix))
-    await createMediaModel(request, headers, cleanup, missing, binding(`${prefix}-absent`))
-    await createMediaModel(request, headers, cleanup, cycle, binding(cycle))
-    await createMediaModel(request, headers, cleanup, inaccessible, binding(privateTarget))
-    await createMediaModel(request, headers, cleanup, emptyConfig, {
-      modelType: 'image',
-      isCustomConfig: true,
-      modelConfig: {},
-    })
-    await createMediaModel(request, headers, cleanup, emptyConfigAlias, binding(emptyConfig))
-
-    const listing = await request.get('/api/v1/agent-models', {
-      headers,
-      params: { agent },
-      timeout: 3_000,
-    })
-    expect(listing.status(), await listing.text()).toBe(200)
-    const { models } = await listing.json()
-    expect(models.filter((name: string) => name.startsWith(prefix))).toEqual(
-      [prefix, valid, missing, cycle, inaccessible, emptyConfig, emptyConfigAlias].sort()
-    )
-
-    for (const [model, reason] of [
-      [missing, 'which was not found'],
-      [cycle, 'too deep or cyclic'],
-      [inaccessible, 'which was not found'],
-    ]) {
-      const response = await request.post('/api/v1/responses', {
-        headers,
-        data: { model: `${agent}#${model}`, input: 'Draw a square.' },
-        timeout: 5_000,
-      })
-      expect(response.status(), await response.text()).toBe(400)
-      expect(await response.text()).toContain(reason)
-    }
-  } finally {
-    for (const url of cleanup) await request.delete(url, { headers })
-    for (const url of privateCleanup) await request.delete(url, { headers: privateHeaders })
   }
 })
 

@@ -13,8 +13,6 @@
 mod scoped;
 pub use scoped::group_roles_on;
 
-use std::collections::{BTreeSet, HashSet};
-
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlService};
 use brz_redis::Redis;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
@@ -388,13 +386,16 @@ where
 {
     // `chain_names`: every requested name plus its ancestors, sorted (the
     // source builds a `sorted(set(...))`).
-    let mut chain_names = BTreeSet::new();
+    let mut chain_names: Vec<String> = Vec::new();
     for name in group_names {
-        chain_names.insert(name.as_str());
-        for (separator, _) in name.match_indices('/') {
-            chain_names.insert(&name[..separator]);
+        for depth in 1..=name.split('/').count() {
+            let ancestor = name.split('/').take(depth).collect::<Vec<_>>().join("/");
+            if !chain_names.contains(&ancestor) {
+                chain_names.push(ancestor);
+            }
         }
     }
+    chain_names.sort();
     if chain_names.is_empty() {
         return Ok(Vec::new());
     }
@@ -480,12 +481,12 @@ where
         if members.is_empty() {
             continue;
         }
-        let mut seen = HashSet::new();
-        let entity_ids: Vec<_> = members
-            .iter()
-            .filter(|member| seen.insert(member.entity_id.as_str()))
-            .map(|member| member.entity_id.clone())
-            .collect();
+        let mut entity_ids: Vec<String> = Vec::new();
+        for member in &members {
+            if !entity_ids.contains(&member.entity_id) {
+                entity_ids.push(member.entity_id.clone());
+            }
+        }
         let matched: std::collections::HashSet<String> = resolvers
             .match_bindings(
                 redis,
