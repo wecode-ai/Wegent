@@ -6,6 +6,19 @@ assert_case "Native Goal archive harness changes run Executor contracts" \
   "${all_false/executor=false/executor=true}" \
   ".github/scripts/verify-native-event-goal.sh"
 
+assert_case "Platform test filters run the Executor workflow" \
+  "${all_false/executor=false/executor=true}" \
+  ".github/scripts/run-executor-platform-tests.sh"
+
+assert_case "Preparing the shared images runs platform E2E" \
+  "${all_false/platform_e2e=false/platform_e2e=true}" \
+  ".github/scripts/prepare-e2e-images.sh"
+
+rust_test_consumers="${all_false/backend_rs=false/backend_rs=true}"
+assert_case "The shared ignored-test runner exercises both Rust workspaces" \
+  "${rust_test_consumers/executor=false/executor=true}" \
+  ".github/scripts/run-rust-ignored-test.sh"
+
 electron_cache_expected="${all_false/wework=false/wework=true}"
 for path in .github/scripts/prime-ci-electron-installer-cache.mjs \
   .github/actions/prepare-electron-installer-cache/action.yml; do

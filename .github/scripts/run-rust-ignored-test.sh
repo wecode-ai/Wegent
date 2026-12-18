@@ -3,7 +3,7 @@ set -euo pipefail
 
 package="$1"
 shift
-artifacts="${RUNNER_TEMP:?}/backend-rs-test-artifacts.jsonl"
+artifacts="${RUNNER_TEMP:?}/rust-test-artifacts.jsonl"
 target="${package//-/_}"
 
 artifact="$(jq -rs --arg target "$target" '

@@ -1,3 +1,31 @@
+select_cloud_connection_checkpoints() {
+  local path="$1"
+  if [[ "$pull_request" != true ]]; then
+    select_target "cloud:all"
+    return
+  fi
+  select_catalog_path_targets "$path" || true
+  select_target "cloud:cloud-device-lifecycle"
+  select_target "cloud:cloud-http-authorization"
+  select_target "cloud:stand-in-permissions"
+  select_target "cloud:permission-modes"
+  select_target "cloud:window-lifecycle"
+  select_target "cloud:core-task-flow"
+  case "$path" in
+    wework/src/api/cloud/* | wework/src/features/cloud-connection/* | \
+      wework/src/lib/cloud-authorization-window* | wework/src/extensions/cloud-desktop*)
+      select_account_auth_checkpoints
+      select_target "cloud:stand-in-connections"
+      select_target "cloud:cloud-project-creation"
+      select_target "cloud:cloud-executor-restart"
+      select_target "cloud:cloud-model-recovery"
+      select_target "cloud:connector-oauth"
+      select_target "cloud:plugin-package-integrity-recovery"
+      select_plugin_sync_checkpoints
+      ;;
+  esac
+}
+
 classify_wework_path() {
   local path="$1"
 
@@ -310,7 +338,7 @@ classify_wework_path() {
       return
       ;;
     wework/dsh/ui-core-apps/src/DesktopWorkbenchLayout.tsx)
-      select_all_desktop_suites
+      select_shared_desktop_checkpoints "$path"
       return
       ;;
 
@@ -345,7 +373,7 @@ classify_wework_path() {
     wework/src/components/vnc/* | \
       wework/src/pages/DeviceDesktopPage* | \
       wework/src/pages/deviceDesktopRoute.ts)
-      select_target "cloud:all"
+      select_cloud_connection_checkpoints "$path"
       return
       ;;
 
@@ -354,7 +382,7 @@ classify_wework_path() {
       wework/src/features/cloud-connection/* | \
       wework/src/lib/cloud-authorization-window* | \
       wework/src/extensions/cloud-desktop*)
-      select_target "cloud:all"
+      select_cloud_connection_checkpoints "$path"
       return
       ;;
 
@@ -460,7 +488,11 @@ classify_wework_path() {
       ;;
     wework/e2e/desktop/scenarios/project-automation.scenario.mjs)
       select_target "core:project-automation"
-      select_target "cloud:all"
+      if [[ "$pull_request" == true ]]; then
+        select_target "cloud:project-automation"
+      else
+        select_target "cloud:all"
+      fi
       return
       ;;
     wework/e2e/desktop/scenarios/project-assignment-notification.scenario.mjs)
