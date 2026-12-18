@@ -370,7 +370,15 @@ bytes. Desktop-only PRs in the same repository read the runtime from OCI.
 The macOS platform regression and desktop performance jobs turn off Spotlight
 indexing only on disposable GitHub-hosted VMs. The macOS and Windows platform
 jobs check out the directories needed for native tests and share one set of
-Cargo test targets per job. The macOS warmup builds release artifacts, so
+Cargo test targets per job. Linux runs the full Executor workspace suite.
+macOS covers native homes, plugin recovery, subprocesses, Git, workspaces
+and filesystems. Changes to Codex, connector authentication, native homes,
+subprocesses or the shared Rust filesystem also run the `wegent-executor`
+main crate's platform tests on macOS. These verify that authentication leases
+are released only after process exit. Other PRs avoid this extra compilation.
+Use `ci:all` to run all platform checks on any PR. Windows always
+runs the main crate's platform tests for named pipes, PowerShell and long paths.
+The macOS warmup builds release artifacts, so
 platform tests query sccache only for reusable C/C++ and assembly objects.
 The desktop build validates the source fingerprint
 and SHA-256 before unpacking Harness archives cached by the main branch.
@@ -415,9 +423,10 @@ artifact delivery, embedded browser, and plugin routing checks. These cover
 project creation, file operations, and window interactions. The full suites
 exercise the helper's other callers.
 
-Backend Rust MySQL and Redis regressions and Executor native Goal and personal
-coordination checks reuse their workspace test binaries, retaining each step's
-service configuration and logs. A filter that matches no tests fails the check.
+Selected Backend Rust MySQL and Redis regressions and the Executor native Goal
+and personal coordination checks use `run-rust-ignored-test.sh` to reuse workspace
+test binaries with separate service configurations and logs. This script fails
+when no tests match. Direct `cargo test` calls retain Cargo's filtering behavior.
 Linux Executor tests and low-priority Clippy share one runner. Both must pass.
 
 Windows desktop builds share the `build-wework-windows-e2e` action between PRs

@@ -343,7 +343,12 @@ Linux 功能测试以优化级别 0 编译 Executor 工作区，保留已优化�
 PR 直接从 OCI 读取运行时。
 
 macOS 平台回归和桌面性能检查仅在 GitHub 托管的临时虚拟机上关闭 Spotlight 索引。
-macOS 和 Windows 平台回归只检出原生测试所需的目录，共用一组 Cargo 测试目标。
+macOS 和 Windows 平台回归只检出原生测试所需的目录，每个作业内共用一组 Cargo 测试目标。
+Linux 运行完整的 Executor 工作区测试。macOS 回归保留原生目录、插件恢复、子进程、
+Git、工作区和文件系统检查。改动涉及 Codex、连接器授权、原生目录、子进程或共享
+Rust 文件系统时，macOS 还会运行 `wegent-executor` 主 crate 的平台测试，验证
+进程退出后才能释放认证租约。其他 PR 省去这次重复编译，可通过 `ci:all` 运行全部平台检查。
+Windows 始终运行主 crate 的平台回归，包括命名管道、PowerShell 和长路径检查。
 macOS 的预热任务编译 release 产物，平台测试只向 sccache 查询可复用的 C/C++ 和汇编对象。
 桌面构建复用主分支预热的 Harness 归档，在解包前校验输入指纹和 SHA-256。
 桌面包需要重新打包且运行时均已命中缓存时，仅安装锁定的 Rust 工具链来编译启动器。
@@ -372,9 +377,10 @@ CI 调度、分类或 Rust E2E 构建编排改动触发桌面打包启动、原�
 仅修改桌面 E2E 的共享辅助模块时，PR 运行原生生命周期、设备文件交付、内嵌浏览器和插件路由，
 覆盖项目创建、文件和窗口操作，完整套件继续验证其他调用方。
 
-Backend Rust 的 MySQL 和 Redis 回归、Executor 原生 Goal 和个人协作检查复用各自
-工作区编译出的测试二进制，保留独立的服务配置和日志。筛选条件未命中任何测试时，
-检查失败。Linux Executor 的测试和低优先级 Clippy 在同一 runner 上执行，两项都必须通过。
+`run-rust-ignored-test.sh` 为部分 Backend Rust 的 MySQL 和 Redis 回归，以及 Executor
+原生 Goal 和个人协作检查复用工作区测试二进制，保留各自的服务配置和日志。
+该脚本在筛选不到测试时会失败。直接调用 `cargo test` 的检查沿用 Cargo 的筛选行为。
+Linux Executor 的测试和低优先级 Clippy 在同一 runner 上执行，两项都必须通过。
 
 Windows 桌面构建由 `build-wework-windows-e2e` 共享 action 负责，主分支缓存预热与
 PR 使用同一路径。只有 `main` 可以写入共享缓存；完整桌面包按源码输入、Node、
