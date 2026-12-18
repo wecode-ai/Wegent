@@ -4056,6 +4056,7 @@ fn assert_no_live_home_writers(workbench_home: &Path) -> io::Result<()> {
         ] {
             probe_windows_file_unopened(&workbench_home.join(relative))?;
         }
+        probe_windows_live_executors(workbench_home)?;
     }
     Ok(())
 }
@@ -4134,6 +4135,322 @@ fn probe_windows_file_unopened(path: &Path) -> io::Result<()> {
                 error
             }
         })
+}
+
+#[cfg(windows)]
+fn probe_windows_live_executors(workbench_home: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
+
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let target_home = normalize_windows_home_path(workbench_home);
+    let current_pid = std::process::id();
+    let mut pids = vec![0u32; 2048];
+    let mut bytes_needed = 0u32;
+    loop {
+        let cb = (pids.len() * std::mem::size_of::<u32>()) as u32;
+        let ok = unsafe { EnumProcesses(pids.as_mut_ptr(), cb, &mut bytes_needed) };
+        if ok == 0 {
+            return Ok(());
+        }
+        if (bytes_needed as usize) < pids.len() * std::mem::size_of::<u32>() || pids.len() >= 65536
+        {
+            pids.truncate((bytes_needed as usize) / std::mem::size_of::<u32>());
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+
+    for pid in pids {
+        if pid == 0 || pid == current_pid {
+            continue;
+        }
+        let raw =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if raw.is_null() {
+            continue;
+        }
+        let handle = OwnedHandle(raw);
+        let mut name_buf = vec![0u16; 1024];
+        let mut name_len = name_buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(handle.0, 0, name_buf.as_mut_ptr(), &mut name_len) }
+            == 0
+        {
+            continue;
+        }
+        let image = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let basename = image.rsplit(['\\', '/']).next().unwrap_or("");
+        if !basename.eq_ignore_ascii_case("wegent-executor.exe") {
+            continue;
+        }
+        if windows_executor_targets_home(handle.0, &target_home) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work storage migration is blocked by an active legacy executor",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_executor_targets_home(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    target_home: &str,
+) -> bool {
+    use core::ffi::c_void;
+    use windows_sys::Win32::Foundation::NTSTATUS;
+    use windows_sys::Win32::System::Threading::{
+        PEB, PROCESS_BASIC_INFORMATION, RTL_USER_PROCESS_PARAMETERS,
+    };
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: windows_sys::Win32::Foundation::HANDLE,
+            process_information_class: u32,
+            process_information: *mut c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> NTSTATUS;
+    }
+
+    let mut pbi: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut ret_len = 0u32;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            0,
+            (&mut pbi as *mut PROCESS_BASIC_INFORMATION).cast::<c_void>(),
+            std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            &mut ret_len,
+        )
+    };
+    if status < 0 || pbi.PebBaseAddress.is_null() {
+        return false;
+    }
+    let Some(peb) = read_windows_remote_value::<PEB>(handle, pbi.PebBaseAddress.cast::<c_void>())
+    else {
+        return false;
+    };
+    if peb.ProcessParameters.is_null() {
+        return false;
+    }
+    let Some(params) = read_windows_remote_value::<RTL_USER_PROCESS_PARAMETERS>(
+        handle,
+        peb.ProcessParameters.cast::<c_void>(),
+    ) else {
+        return false;
+    };
+    if let Some(command_line) = read_windows_remote_utf16(
+        handle,
+        params.CommandLine.Buffer.cast::<c_void>(),
+        (params.CommandLine.Length as usize) / 2,
+    ) {
+        if is_executor_helper_command_line(&command_line) {
+            return false;
+        }
+    }
+    let env_ptr_addr =
+        (peb.ProcessParameters as usize) + std::mem::size_of::<RTL_USER_PROCESS_PARAMETERS>();
+    let Some(env_ptr) =
+        read_windows_remote_value::<*const u16>(handle, env_ptr_addr as *const c_void)
+    else {
+        return false;
+    };
+    if env_ptr.is_null() {
+        return false;
+    }
+    let Some(env_block) = read_windows_remote_env_block(handle, env_ptr) else {
+        return false;
+    };
+    let mut configured_home: Option<String> = None;
+    let mut user_profile: Option<String> = None;
+    for entry in env_block.split(|&unit| unit == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        let pair = String::from_utf16_lossy(entry);
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("WEGENT_EXECUTOR_HOME") {
+            configured_home = Some(trimmed.to_owned());
+        } else if key.eq_ignore_ascii_case("USERPROFILE") {
+            user_profile = Some(trimmed.to_owned());
+        }
+    }
+    let candidate = configured_home.map(PathBuf::from).or_else(|| {
+        user_profile
+            .or_else(|| std::env::var("USERPROFILE").ok())
+            .map(|profile| PathBuf::from(profile).join(".wegent-executor"))
+    });
+    candidate.is_some_and(|path| normalize_windows_home_path(&path) == target_home)
+}
+
+#[cfg(windows)]
+fn read_windows_remote_value<T: Copy>(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    address: *const core::ffi::c_void,
+) -> Option<T> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(
+            hprocess: windows_sys::Win32::Foundation::HANDLE,
+            lpbaseaddress: *const core::ffi::c_void,
+            lpbuffer: *mut core::ffi::c_void,
+            nsize: usize,
+            lpnumberofbytesread: *mut usize,
+        ) -> windows_sys::core::BOOL;
+    }
+
+    let mut value = std::mem::MaybeUninit::<T>::uninit();
+    let mut bytes_read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            handle,
+            address,
+            value.as_mut_ptr().cast::<core::ffi::c_void>(),
+            std::mem::size_of::<T>(),
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 || bytes_read != std::mem::size_of::<T>() {
+        return None;
+    }
+    Some(unsafe { value.assume_init() })
+}
+
+#[cfg(windows)]
+fn read_windows_remote_utf16(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    address: *const core::ffi::c_void,
+    unit_count: usize,
+) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(
+            hprocess: windows_sys::Win32::Foundation::HANDLE,
+            lpbaseaddress: *const core::ffi::c_void,
+            lpbuffer: *mut core::ffi::c_void,
+            nsize: usize,
+            lpnumberofbytesread: *mut usize,
+        ) -> windows_sys::core::BOOL;
+    }
+
+    if address.is_null() || unit_count == 0 {
+        return None;
+    }
+    let capped = unit_count.min(32 * 1024);
+    let mut buffer = vec![0u16; capped];
+    let mut bytes_read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            handle,
+            address,
+            buffer.as_mut_ptr().cast::<core::ffi::c_void>(),
+            capped * std::mem::size_of::<u16>(),
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 || bytes_read < 2 {
+        return None;
+    }
+    buffer.truncate(bytes_read / 2);
+    Some(String::from_utf16_lossy(&buffer))
+}
+
+#[cfg(windows)]
+fn read_windows_remote_env_block(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    env_ptr: *const u16,
+) -> Option<Vec<u16>> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(
+            hprocess: windows_sys::Win32::Foundation::HANDLE,
+            lpbaseaddress: *const core::ffi::c_void,
+            lpbuffer: *mut core::ffi::c_void,
+            nsize: usize,
+            lpnumberofbytesread: *mut usize,
+        ) -> windows_sys::core::BOOL;
+    }
+
+    const PAGE_BYTES: usize = 4096;
+    const MAX_PAGES: usize = 128;
+    let mut all = Vec::new();
+    let mut addr = env_ptr as usize;
+    for _ in 0..MAX_PAGES {
+        let to_page_end = PAGE_BYTES - (addr & (PAGE_BYTES - 1));
+        let read_bytes = to_page_end & !1usize;
+        if read_bytes < 2 {
+            break;
+        }
+        let mut chunk = vec![0u16; read_bytes / 2];
+        let mut bytes_read = 0usize;
+        let ok = unsafe {
+            ReadProcessMemory(
+                handle,
+                addr as *const core::ffi::c_void,
+                chunk.as_mut_ptr().cast::<core::ffi::c_void>(),
+                read_bytes,
+                &mut bytes_read,
+            )
+        };
+        let units_read = bytes_read / 2;
+        if units_read > 0 {
+            all.extend_from_slice(&chunk[..units_read]);
+            if all.windows(2).any(|pair| pair == [0, 0]) {
+                return Some(all);
+            }
+        }
+        if ok == 0 || bytes_read < read_bytes {
+            break;
+        }
+        addr += bytes_read;
+    }
+    if all.is_empty() {
+        None
+    } else {
+        Some(all)
+    }
+}
+
+#[cfg(windows)]
+fn is_executor_helper_command_line(command_line: &str) -> bool {
+    [
+        "--workbench-lock",
+        "--workbench-schema",
+        "--runtime-work-storage",
+        "--codex-home-migration",
+    ]
+    .iter()
+    .any(|flag| command_line.contains(flag))
+}
+
+#[cfg(windows)]
+fn normalize_windows_home_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = text.strip_prefix("\\\\?\\").unwrap_or(&text);
+    stripped.trim_end_matches('\\').to_ascii_lowercase()
 }
 
 fn default_index_path() -> PathBuf {

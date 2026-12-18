@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { chmod, lstat, readdir, readFile, readlink, realpath, rm } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync, backup } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { Worker } from 'node:worker_threads'
@@ -17,6 +18,12 @@ const IDLE_HOME_PROBE_TIMEOUT_MS = 5_000
 const LINUX_PROC_SCAN_CONCURRENCY = 16
 const STORAGE_COMMAND_MAX_STDOUT_BYTES = 16 * 1024
 const LINUX_HOME_WRITER_COMMS = ['wegent-executor', 'codex', 'wework', 'electron']
+const EXECUTOR_HELPER_FLAGS = [
+  '--workbench-lock',
+  '--workbench-schema',
+  '--runtime-work-storage',
+  '--codex-home-migration',
+]
 
 const SQLITE_MIGRATION_PROBE_WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads')
@@ -139,6 +146,101 @@ function isCandidateLinuxHomeWriter(comm: string): boolean {
   return LINUX_HOME_WRITER_COMMS.some(prefix => normalized.includes(prefix))
 }
 
+function isExecutorHelperCommandLine(commandLine: string): boolean {
+  return EXECUTOR_HELPER_FLAGS.some(flag => commandLine.includes(flag))
+}
+
+function extractPsEnvVar(line: string, name: string): string | null {
+  const match = new RegExp(`(?:^|\\s)${name}=(.+?)(?=\\s+[A-Za-z_][A-Za-z0-9_]*=|$)`).exec(line)
+  const value = match?.[1]?.trim()
+  return value ? value : null
+}
+
+async function resolveNormalizedHome(path: string): Promise<string> {
+  return realpath(path).catch(() => resolve(path))
+}
+
+async function assertNoLiveMacosExecutorForHome(
+  executorHome: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const selfPid = String(process.pid)
+  const { stdout: processList } = await execute('/bin/ps', ['-axo', 'pid=,comm='], {
+    timeout: IDLE_HOME_PROBE_TIMEOUT_MS,
+    signal,
+    maxBuffer: 2 * 1024 * 1024,
+  })
+  const executorPids: string[] = []
+  for (const line of processList.split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(.+)$/)
+    if (!match) continue
+    const [, pid, comm] = match
+    if (pid === selfPid) continue
+    if (basename(comm.trim()) === 'wegent-executor') {
+      executorPids.push(pid)
+    }
+  }
+  if (!executorPids.length) return
+  let envOutput: string
+  try {
+    const { stdout } = await execute(
+      '/bin/ps',
+      ['eww', '-p', executorPids.join(','), '-o', 'pid=,command='],
+      {
+        timeout: IDLE_HOME_PROBE_TIMEOUT_MS,
+        signal,
+        maxBuffer: 4 * 1024 * 1024,
+      }
+    )
+    envOutput = stdout
+  } catch (error) {
+    // ps exits with code 1 when all matched PIDs exited before the second call.
+    if ((error as { code?: unknown }).code === 1) return
+    throw error
+  }
+  const targetHome = await resolveNormalizedHome(executorHome)
+  const defaultHome = join(homedir(), '.wegent-executor')
+  for (const line of envOutput.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed || isExecutorHelperCommandLine(trimmed)) continue
+    const configuredHome = extractPsEnvVar(trimmed, 'WEGENT_EXECUTOR_HOME')
+    const candidate = configuredHome || defaultHome
+    if ((await resolveNormalizedHome(candidate)) === targetHome) {
+      throw new Error('Runtime work Home is actively held by another process')
+    }
+  }
+}
+
+async function linuxExecutorTargetsHome(
+  pid: string,
+  targetHome: string,
+  defaultHome: string
+): Promise<boolean> {
+  let cmdline: string
+  try {
+    cmdline = await readFile(`/proc/${pid}/cmdline`, 'utf8')
+  } catch {
+    return false
+  }
+  const args = cmdline.split('\0').filter(Boolean)
+  if (!args.length || isExecutorHelperCommandLine(args.join(' '))) return false
+  let environ: string
+  try {
+    environ = await readFile(`/proc/${pid}/environ`, 'utf8')
+  } catch {
+    return false
+  }
+  let configuredHome: string | null = null
+  for (const entry of environ.split('\0')) {
+    if (entry.startsWith('WEGENT_EXECUTOR_HOME=')) {
+      const value = entry.slice('WEGENT_EXECUTOR_HOME='.length).trim()
+      if (value) configuredHome = value
+      break
+    }
+  }
+  return (await resolveNormalizedHome(configuredHome || defaultHome)) === targetHome
+}
+
 /**
  * Refuse startup migration when another process still holds Home files open.
  * Windows writer exclusion is enforced natively in the executor migrate command.
@@ -152,36 +254,40 @@ export async function assertRuntimeWorkHomeIdle(
   }
   if (process.platform === 'darwin') {
     const files = await existingHomeActivityFiles(executorHome)
-    if (!files.length) return
-    try {
-      const { stdout } = await execute('/usr/sbin/lsof', ['-n', '-P', '-t', '--', ...files], {
-        timeout: IDLE_HOME_PROBE_TIMEOUT_MS,
-        signal,
-      })
-      const otherPids = stdout
-        .split(/\s+/)
-        .map(entry => entry.trim())
-        .filter(entry => entry && entry !== String(process.pid))
-      if (otherPids.length > 0) {
-        throw new Error('Runtime work Home is actively held by another process')
+    if (files.length) {
+      try {
+        const { stdout } = await execute('/usr/sbin/lsof', ['-n', '-P', '-t', '--', ...files], {
+          timeout: IDLE_HOME_PROBE_TIMEOUT_MS,
+          signal,
+        })
+        const otherPids = stdout
+          .split(/\s+/)
+          .map(entry => entry.trim())
+          .filter(entry => entry && entry !== String(process.pid))
+        if (otherPids.length > 0) {
+          throw new Error('Runtime work Home is actively held by another process')
+        }
+      } catch (error) {
+        const stdout = (error as { stdout?: string }).stdout ?? ''
+        const otherPids = stdout
+          .split(/\s+/)
+          .map(entry => entry.trim())
+          .filter(entry => entry && entry !== String(process.pid))
+        if (otherPids.length > 0) {
+          throw new Error('Runtime work Home is actively held by another process', { cause: error })
+        }
+        if (!((error as { code?: unknown }).code === 1 && !stdout.trim())) {
+          throw error
+        }
       }
-    } catch (error) {
-      const stdout = (error as { stdout?: string }).stdout ?? ''
-      const otherPids = stdout
-        .split(/\s+/)
-        .map(entry => entry.trim())
-        .filter(entry => entry && entry !== String(process.pid))
-      if (otherPids.length > 0) {
-        throw new Error('Runtime work Home is actively held by another process', { cause: error })
-      }
-      if ((error as { code?: unknown }).code === 1 && !stdout.trim()) return
-      throw error
     }
+    await assertNoLiveMacosExecutorForHome(executorHome, signal)
     return
   }
   if (process.platform === 'linux') {
     const files = new Set(await existingHomeActivityFiles(executorHome))
-    if (!files.size) return
+    const targetHome = await resolveNormalizedHome(executorHome)
+    const defaultHome = join(homedir(), '.wegent-executor')
     const deadline = Date.now() + IDLE_HOME_PROBE_TIMEOUT_MS
     const selfPid = String(process.pid)
     let entries: string[]
@@ -191,7 +297,7 @@ export async function assertRuntimeWorkHomeIdle(
       return
     }
     const pids = entries.filter(entry => entry !== selfPid && /^\d+$/.test(entry))
-    const candidates: string[] = []
+    const candidates: Array<{ pid: string; isExecutor: boolean }> = []
     for (let index = 0; index < pids.length; index += LINUX_PROC_SCAN_CONCURRENCY) {
       if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
       if (Date.now() > deadline) {
@@ -202,21 +308,26 @@ export async function assertRuntimeWorkHomeIdle(
         batch.map(async pid => {
           try {
             const comm = await readFile(`/proc/${pid}/comm`, 'utf8')
-            return isCandidateLinuxHomeWriter(comm) ? pid : null
+            if (!isCandidateLinuxHomeWriter(comm)) return null
+            return { pid, isExecutor: basename(comm.trim()) === 'wegent-executor' }
           } catch {
             return null
           }
         })
       )
-      for (const pid of matched) {
-        if (pid) candidates.push(pid)
+      for (const item of matched) {
+        if (item) candidates.push(item)
       }
     }
-    for (const pid of candidates) {
+    for (const { pid, isExecutor } of candidates) {
       if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
       if (Date.now() > deadline) {
         throw new Error('Runtime work Home idle check timed out')
       }
+      if (isExecutor && (await linuxExecutorTargetsHome(pid, targetHome, defaultHome))) {
+        throw new Error('Runtime work Home is actively held by another process')
+      }
+      if (!files.size) continue
       let fds: string[]
       try {
         fds = await readdir(`/proc/${pid}/fd`)
