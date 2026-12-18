@@ -249,9 +249,9 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping �
 
 ## 窗口激活日志
 
-窗口激活日志是一个可选的 Electron **主进程**诊断开关，用于归因是哪条代码路径呈现或激活了窗口。它是一个通用的归因设施（而非针对单一 bug 的一次性追踪）：在窗口被显示/聚焦前，先用有界关联 ID 记录内部呈现请求，同时记录观察到的应用激活/聚焦事件；没有待处理请求的激活本身也会被记录为外部/系统触发的证据。主要用途是排查 [#5013](https://github.com/wecode-ai/Wegent/issues/5013) 中 macOS 上偶发的前台切换问题。
+窗口激活日志是一个可选的 Electron **主进程**诊断开关，用于归因是哪条代码路径呈现或激活了窗口。它是一个通用的归因设施（而非针对单一 bug 的一次性追踪）：在窗口被显示/聚焦前，先用有界关联 ID 记录内部呈现请求，同时记录既有应用处理器观察到的激活事件。没有匹配已归因请求的激活会记录为未关联（`correlated=false`）——这只说明没有待处理的已插桩呈现请求，与外部/系统触发一致但**不能作为其证明**，因为并非所有内部路径都已插桩。主要用途是排查 [#5013](https://github.com/wecode-ai/Wegent/issues/5013) 中 macOS 上偶发的前台切换问题。
 
-该开关**默认关闭**，并按安装持久化。关闭时，设施不挂任何事件监听、不注册关联状态、不写任何记录（零成本）。
+该开关**默认关闭**，并按安装持久化。关闭时，设施不写任何记录、不持有监听；无论开关状态如何，激活观察都由既有应用处理器完成（关闭时零成本）。
 
 切换方式：打开 **Developer Commands** 菜单（参见[开启方式](#开启方式)中的隐藏快捷键），选择 **Enable Window Activation Logs** / **Disable Window Activation Logs**。该设置会跨重启保留。
 
@@ -262,7 +262,7 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping �
 [window-activation] event="app-did-become-active" correlated=true requestId=1 source="workbench-reactivate" windowLabel="main" appActive=true dockVisible=true
 ```
 
-记录字段固定：`event`、`requestId`、`source`、`windowLabel`、`appActive`、`dockVisible`，以及目标的 `visible`/`focused`/`minimized`。`app-did-become-active` 上的 `correlated=false` 表示该激活没有匹配的内部请求。设施不会记录 URL、scheme 参数、命令行参数、路径、凭据或用户内容，且日志失败绝不会阻塞被描述的呈现操作。
+记录字段固定：`event`、`requestId`、`source`、`windowLabel`、`appActive`、`dockVisible`，以及 `present-request` 上的 `pending` 和 `app-did-become-active` 上的 `correlated`。`appActive` 和 `dockVisible` 在写入每条记录时采样。应用已处于活动状态时记录的 `present-request` 会标记 `pending=false` 并**不进入**关联队列——后续的激活切换无法解释它；超过 10 秒的待处理请求会过期（`expired=true`），不会关联到很久之后的激活。`window-focus` 是呈现路径在聚焦窗口后立即写入的标记，**不是**对原生窗口聚焦事件的订阅。`app-did-become-active` 上的 `correlated=false` 表示该激活没有匹配的已归因请求。设施不会记录 URL、scheme 参数、命令行参数、路径、凭据或用户内容，且日志失败绝不会阻塞被描述的呈现操作。
 
 ## 流式消息渲染
 

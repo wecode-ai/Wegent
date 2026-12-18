@@ -235,7 +235,13 @@ async function toggleWindowActivationLogs() {
   if (windowActivationDiagnosticsEnabled === null) {
     await refreshWindowActivationLogsStatus()
   }
-  const previous = windowActivationDiagnosticsEnabled ?? false
+  if (windowActivationDiagnosticsEnabled === null) {
+    // The current state is unknown; toggling would risk writing a value the
+    // user did not choose. Keep the unknown status retryable instead.
+    console.warn('[Wework dev] Window activation log state is unavailable; toggle skipped.')
+    return
+  }
+  const previous = windowActivationDiagnosticsEnabled
   const enabled = !previous
   windowActivationDiagnosticsEnabled = enabled
   try {

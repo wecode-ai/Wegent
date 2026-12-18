@@ -1,11 +1,6 @@
 import { describe, expect, test, vi, beforeEach } from 'vitest'
-import { EventEmitter } from 'node:events'
 
 const writeSpy = vi.fn()
-
-vi.mock('electron', () => ({
-  app: { on: vi.fn(), removeListener: vi.fn() },
-}))
 
 vi.mock('./main-process-log.js', () => ({
   mainProcessLog: { write: (...args: unknown[]) => writeSpy(...args) },
@@ -17,32 +12,46 @@ function lines(): string[] {
   return writeSpy.mock.calls.map(call => String(call[1]))
 }
 
+function createHarness(options: { appActive?: boolean } = {}) {
+  let appActive = options.appActive ?? false
+  let nowMs = 1_000
+  const diagnostics = createWindowActivationDiagnostics({
+    isAppActive: () => appActive,
+    isDockVisible: () => true,
+    now: () => nowMs,
+  })
+  return {
+    diagnostics,
+    setAppActive(value: boolean) {
+      appActive = value
+    },
+    advance(ms: number) {
+      nowMs += ms
+    },
+  }
+}
+
 describe('window activation diagnostics', () => {
   beforeEach(() => {
     writeSpy.mockClear()
   })
 
-  test('attaches no listeners and writes no records while disabled', () => {
-    const application = new EventEmitter()
-    const onSpy = vi.spyOn(application, 'on')
-    const diagnostics = createWindowActivationDiagnostics({ application })
+  test('writes no records while disabled', () => {
+    const { diagnostics } = createHarness()
 
     expect(diagnostics.enabled).toBe(false)
-    expect(onSpy).not.toHaveBeenCalled()
     expect(diagnostics.recordPresentRequest('workspace-window', 'workspace-1')).toBeNull()
     diagnostics.recordDidBecomeActive()
     expect(writeSpy).not.toHaveBeenCalled()
   })
 
-  test('correlates a synchronously delivered did-become-active with the pending request', () => {
-    const application = new EventEmitter()
-    const diagnostics = createWindowActivationDiagnostics({ application })
+  test('correlates a did-become-active forwarded by the application handlers with the pending request', () => {
+    const { diagnostics } = createHarness()
     diagnostics.enable()
 
     const id = diagnostics.recordPresentRequest('workbench-reactivate', 'main')
     expect(id).toBe(1)
-    // Simulate the app emitting did-become-active synchronously during presentation.
-    application.emit('did-become-active')
+    diagnostics.recordDidBecomeActive()
 
     const present = lines().find(line => line.includes('event="present-request"'))
     const active = lines().find(line => line.includes('event="app-did-become-active"'))
@@ -52,12 +61,11 @@ describe('window activation diagnostics', () => {
     expect(active).toContain('requestId=1')
   })
 
-  test('marks an activation with no pending request as uncorrelated external activation', () => {
-    const application = new EventEmitter()
-    const diagnostics = createWindowActivationDiagnostics({ application })
+  test('marks an activation with no pending request as uncorrelated', () => {
+    const { diagnostics } = createHarness()
     diagnostics.enable()
 
-    application.emit('did-become-active')
+    diagnostics.recordDidBecomeActive()
 
     const active = lines().find(line => line.includes('event="app-did-become-active"'))
     expect(active).toContain('correlated=false')
@@ -65,13 +73,12 @@ describe('window activation diagnostics', () => {
   })
 
   test('only consumes one pending request per activation', () => {
-    const application = new EventEmitter()
-    const diagnostics = createWindowActivationDiagnostics({ application })
+    const { diagnostics } = createHarness()
     diagnostics.enable()
 
     diagnostics.recordPresentRequest('first', 'main')
-    application.emit('did-become-active')
-    application.emit('did-become-active')
+    diagnostics.recordDidBecomeActive()
+    diagnostics.recordDidBecomeActive()
 
     const activations = lines().filter(line => line.includes('event="app-did-become-active"'))
     expect(activations[0]).toContain('correlated=true')
@@ -79,14 +86,13 @@ describe('window activation diagnostics', () => {
   })
 
   test('bounds the pending request queue', () => {
-    const application = new EventEmitter()
-    const diagnostics = createWindowActivationDiagnostics({ application })
+    const { diagnostics } = createHarness()
     diagnostics.enable()
 
     for (let index = 0; index < 60; index += 1) {
       diagnostics.recordPresentRequest(`source-${index}`, 'main')
     }
-    application.emit('did-become-active')
+    diagnostics.recordDidBecomeActive()
 
     // The oldest 10 requests were evicted; the surviving pending request is source-10 (id 11).
     const active = lines().find(line => line.includes('event="app-did-become-active"'))
@@ -94,26 +100,71 @@ describe('window activation diagnostics', () => {
     expect(active).toContain('source="source-10"')
   })
 
+  test('does not queue a request for a presentation while the app is already active', () => {
+    const harness = createHarness({ appActive: true })
+    const { diagnostics } = harness
+    diagnostics.enable()
+
+    diagnostics.recordPresentRequest('workspace-window', 'workspace-1')
+    harness.setAppActive(false)
+    diagnostics.recordDidBecomeActive()
+
+    const present = lines().find(line => line.includes('event="present-request"'))
+    const active = lines().find(line => line.includes('event="app-did-become-active"'))
+    expect(present).toContain('pending=false')
+    // The already-active presentation cannot explain a later activation.
+    expect(active).toContain('correlated=false')
+  })
+
+  test('expires stale pending requests before correlating an activation', () => {
+    const harness = createHarness()
+    const { diagnostics } = harness
+    diagnostics.enable()
+
+    diagnostics.recordPresentRequest('workspace-window', 'workspace-1')
+    harness.advance(11_000)
+    diagnostics.recordDidBecomeActive()
+
+    const expired = lines().find(line => line.includes('expired=true'))
+    const active = lines().find(line => line.includes('event="app-did-become-active"'))
+    expect(expired).toContain('requestId=1')
+    expect(active).toContain('correlated=false')
+  })
+
+  test('samples the current app activity state at record time', () => {
+    const harness = createHarness()
+    const { diagnostics } = harness
+    diagnostics.enable()
+
+    diagnostics.recordPresentRequest('open-url', 'main')
+    harness.setAppActive(true)
+    diagnostics.recordDidBecomeActive()
+
+    const present = lines().find(line => line.includes('event="present-request"'))
+    const active = lines().find(line => line.includes('event="app-did-become-active"'))
+    expect(present).toContain('appActive=false')
+    expect(active).toContain('appActive=true')
+  })
+
   test('logging failures never block presentation recording', () => {
     writeSpy.mockImplementationOnce(() => {
       throw new Error('disk full')
     })
-    const application = new EventEmitter()
-    const diagnostics = createWindowActivationDiagnostics({ application })
+    const { diagnostics } = createHarness()
     diagnostics.enable()
 
     expect(() => diagnostics.recordPresentRequest('open-url', 'main')).not.toThrow()
   })
 
-  test('disable detaches listeners and stops recording', () => {
-    const application = new EventEmitter()
-    const diagnostics = createWindowActivationDiagnostics({ application })
+  test('disable clears correlation state and stops recording', () => {
+    const { diagnostics } = createHarness()
     diagnostics.enable()
+    writeSpy.mockClear()
     diagnostics.disable()
 
     expect(diagnostics.enabled).toBe(false)
     expect(diagnostics.recordPresentRequest('second-instance', 'main')).toBeNull()
-    application.emit('did-become-active')
+    diagnostics.recordDidBecomeActive()
     expect(writeSpy).not.toHaveBeenCalled()
   })
 })
