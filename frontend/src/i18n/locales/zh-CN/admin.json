@@ -1,4 +1,17 @@
 {
+  "managed_plugins": {
+    "previous": "上一页",
+    "next": "下一页",
+    "title": "桌面插件授权",
+    "description": "为 {{name}} 选择可用的插件版本。选择旧版本可回滚，选择不授权可撤销访问。",
+    "off": "不授权",
+    "loading": "正在读取插件…",
+    "empty": "暂无已发布的插件。",
+    "load_error": "无法读取插件授权。",
+    "save_error": "无法保存授权。请重新加载并检查版本和授权是否已变更。",
+    "reload": "重新加载",
+    "missing": "已下架"
+  },
   "title": "系统管理",
   "description": "管理用户、角色和公共模型",
   "tabs": {

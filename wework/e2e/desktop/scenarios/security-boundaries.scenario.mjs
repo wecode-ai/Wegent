@@ -1,3 +1,4 @@
+import { verifyManagedPluginGrants } from '../modules/managed-plugin-grants.mjs'
 import {
   verifyRealCloudCredentials,
   verifyNativePluginAdmission,
@@ -46,6 +47,7 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
+    backendEnv: { WEGENT_MANAGED_PLUGIN_DIR: join(resultDir, 'managed-releases') },
     requiresRemoteExecutor: false,
     appEnvironment,
     setCloudEnvironment(environment) {
@@ -117,6 +119,7 @@ export function createDesktopScenario({
         [],
         'Default accounts cannot fetch plugin sources directly'
       )
+      await verifyManagedPluginGrants(cloud, join(resultDir, 'managed-releases'))
       await verifyNativePluginAdmission({
         control,
         electronUserDataDirectory,
