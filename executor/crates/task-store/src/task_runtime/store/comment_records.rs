@@ -136,6 +136,45 @@ impl LocalTaskStore {
         Ok(comment)
     }
 
+    /// Local projects are owned by the device user. Keep replies and runtime events intact.
+    pub fn delete_comment(
+        &self,
+        project: &str,
+        task: &str,
+        message: &str,
+    ) -> Result<bool, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sender: Option<String> = transaction.query_row(
+            "UPDATE loop_item_comments SET deleted_at=?1, updated_at=?1
+             WHERE project_id=?2 AND task_id=?3 AND message_id=?4 AND deleted_at IS NULL
+             AND (sender_type='user' OR (sender_type='agent' AND json_extract(metadata, '$.execution_dispatch')='comment_only'))
+             RETURNING sender_type",
+            params![now(), project, task, message], |row| row.get(0),
+        ).optional()?;
+        let sender = sender.ok_or(TaskRuntimeError::TaskNotFound)?;
+        let mut issue = projections::load_runtime_projection_task(&transaction, task)?
+            .ok_or(TaskRuntimeError::TaskNotFound)?;
+        let context_changed = sender == "user"
+            && projections::update_projection_context(&transaction, task, &mut issue)?;
+        let source = format!("comment:{message}");
+        let badges_changed = issue.metadata["badge_sources"].get(&source).is_some();
+        if badges_changed {
+            issue_badges::update_source(&mut issue.metadata, &source, "");
+            transaction.execute(
+                "UPDATE loop_items SET metadata=?1, version=version+1, updated_at=?2 WHERE id=?3 AND resource_type='task'",
+                params![issue.metadata.to_string(), now(), task],
+            )?;
+        } else if context_changed {
+            transaction.execute(
+                "UPDATE loop_items SET metadata=?1 WHERE id=?2 AND resource_type='task'",
+                params![issue.metadata.to_string(), task],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(badges_changed)
+    }
+
     pub fn list_comments(
         &self,
         project_id: &str,

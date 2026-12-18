@@ -74,6 +74,14 @@ impl Failure {
             error_code: Some("network_error"),
         }
     }
+
+    pub fn classified(message: String, error_code: &'static str) -> Self {
+        Self {
+            message,
+            persist: true,
+            error_code: Some(error_code),
+        }
+    }
 }
 
 use serde_json::Value;

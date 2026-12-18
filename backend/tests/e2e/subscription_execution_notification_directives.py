@@ -359,6 +359,7 @@ class SubscriptionExecutionFixture(unittest.TestCase):
                         "group_name": "E2E group",
                     }
                 ],
+                "expected_channel_binding_revision": 0,
             },
         )
         with SessionLocal() as db:

@@ -49,6 +49,7 @@ export function BasicInfoSection({
           value={displayName}
           onChange={e => setDisplayName(e.target.value)}
           placeholder={t('display_name_placeholder')}
+          data-testid="subscription-display-name"
           className="h-10"
         />
       </div>

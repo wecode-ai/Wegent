@@ -108,7 +108,7 @@ pub async fn callback_info<R: Redis>(
 /// unwraps both layers: the stored value is a JSON string containing the JSON
 /// object. A native object payload is still accepted for callers that store
 /// the document directly.
-fn parse_callback_document(bytes: &[u8]) -> Option<serde_json::Value> {
+pub(crate) fn parse_callback_document(bytes: &[u8]) -> Option<serde_json::Value> {
     let outer = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     let document = match outer {
         serde_json::Value::Object(_) => outer,
@@ -282,8 +282,8 @@ impl<R: Redis, C: super::dingtalk_card::CardStream, T: TelegramTransport> Channe
     }
 }
 
-/// `_is_current_card_round`: a card-bound channel only accepts the card's
-/// active round. Runtime addresses use subtask `0`, so the Source's
+/// A registered DingTalk reply only accepts its active round. Runtime
+/// addresses use subtask `0`, so the Source's
 /// `card_subtask_id in (None, 0, subtask_id)` accepts a stored zero for every
 /// turn.
 fn is_current_card_round(info: Option<&serde_json::Value>, subtask_id: i64) -> bool {
@@ -292,9 +292,6 @@ fn is_current_card_round(info: Option<&serde_json::Value>, subtask_id: i64) -> b
     };
     if info.get("delivered").is_some_and(truthy) {
         return false;
-    }
-    if !info.get("chat_card").is_some_and(truthy) {
-        return true;
     }
     match info.get("card_subtask_id") {
         None | Some(serde_json::Value::Null) => true,
@@ -783,17 +780,29 @@ mod tests {
 
     #[tokio::test]
     async fn numeric_completion_does_not_finish_a_newer_card_round() {
-        let original = Box::leak(card_info("old", Some(7)).into_boxed_str());
-        let next = Box::leak(card_info("new", Some(8)).into_boxed_str());
-        let redis = QueueRedis::new(vec![
-            Read::Hit(original),
-            Read::Hit(original),
-            Read::Hit(original),
-            Read::Hit(next),
-        ]);
-        let delivery = RecordingDelivery::default();
-        assert!(!handle_task_completed(&redis, &delivery, "123", 7, "COMPLETED", None, None).await);
-        assert!(delivery.sent.lock().unwrap().is_empty());
+        for reply in [
+            json!({"chat_card": {"content_key": "content"}}),
+            json!({"builtin_card": true, "chat_card": null}),
+            json!({"text_only": true}),
+        ] {
+            let document = |card, subtask| {
+                let mut info = reply.clone();
+                info["card_instance_id"] = json!(card);
+                info["card_subtask_id"] = json!(subtask);
+                Read::Hit(Box::leak(info.to_string().into_boxed_str()))
+            };
+            let redis = QueueRedis::new(vec![
+                document("old", 7),
+                document("old", 7),
+                document("old", 7),
+                document("new", 8),
+            ]);
+            let delivery = RecordingDelivery::default();
+            assert!(
+                !handle_task_completed(&redis, &delivery, "123", 7, "COMPLETED", None, None).await
+            );
+            assert!(delivery.sent.lock().unwrap().is_empty());
+        }
         assert!(!is_current_card_round(Some(&json!({"delivered":true})), 7));
     }
 

@@ -111,7 +111,8 @@ export function issueAssignmentShortcuts(
   candidates: SearchableSelectOption<IssueAssigneeTarget>[],
   currentName: string | null,
   canRedeliver: boolean,
-  translate: CollaborationTranslate
+  translate: CollaborationTranslate,
+  teams?: ReadonlyMap<string, { id: string }>
 ): IssueAssignmentShortcut[] {
   const current = issueAssigneeTarget(issue)
   const shortcuts: IssueAssignmentShortcut[] = []
@@ -137,7 +138,12 @@ export function issueAssignmentShortcuts(
     const target = `${entry.to_type}:${entry.to_id}`
     if (seen.has(target)) continue
     seen.add(target)
-    const candidate = byTarget.get(target)
+    // Keep the history key for stale-return checks, but require a selectable binding.
+    const team = entry.to_type === 'team' && teams?.get(String(entry.to_id))
+    const binding = team && byTarget.get(`agent:${team.id}`)
+    const candidate = binding
+      ? { ...binding, value: `team:${entry.to_id}` as IssueAssigneeTarget }
+      : byTarget.get(target)
     if (!previousFound) {
       // The most recent distinct assignee is the previous assignee, even if unavailable now.
       previousFound = true

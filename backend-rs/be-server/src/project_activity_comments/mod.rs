@@ -12,6 +12,7 @@ mod assistant;
 mod automation;
 mod automation_journal;
 mod collaboration;
+mod delete;
 mod external;
 mod mentions;
 mod push;
@@ -766,6 +767,16 @@ mod tests {
         .filter(|route| route.path == PATH)
         .fold(0, |methods, route| methods | route.methods);
         assert_eq!(registered & (GET | POST), GET | POST);
+        assert!(table.matches(
+            &http::Method::DELETE,
+            "/api/v1/cloud-projects/1/loop-items/i/activity-comments/m"
+        ));
+        assert!(
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>(
+            )
+            .flat_map(|entry| (entry.0.routes)())
+            .any(|route| route.path == format!("{PATH}/:message_id") && route.methods & 1 != 0)
+        );
     }
 
     #[test]

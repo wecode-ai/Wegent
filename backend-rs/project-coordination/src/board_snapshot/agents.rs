@@ -12,6 +12,7 @@
 //! overridden by the team-backed edit policy, the `execute` project decision
 //! from that same access, and `require_project_agent`'s stored resource
 //! authorization.
+use brz_mysql::FromMysqlRow;
 use serde::Serialize;
 
 use super::handler::internal_error;
@@ -51,6 +52,13 @@ impl WorkspaceBindingView {
             runtime_project_key: None,
         }
     }
+}
+
+#[derive(FromMysqlRow)]
+struct AgentTeam {
+    user_id: i32,
+    namespace: String,
+    supported: bool,
 }
 
 /// One `ProjectChatAgentView` projection used by
@@ -120,16 +128,20 @@ pub(crate) async fn agent_to_view(
     viewer_id: i32,
     viewer_name: &str,
     access: &ProjectAccess,
-) -> Result<AgentView, FastApiError> {
+    include_unavailable: bool,
+) -> Result<Option<AgentView>, FastApiError> {
     let config = row.bot_config();
-    // `db.get(Kind, int(config["wegent_team_id"]))` for a team-backed
-    // definition; the source retains the loaded row for `require_project_team`.
-    let team = match config.wegent_team_id() {
-        Some(team_id) => workspace_kind(&state.mysql, Some(team_id))
-            .await
-            .map_err(internal_error)?,
+    // Management keeps unsupported bindings so their owner can remove them.
+    let team: Option<AgentTeam> = match config.wegent_team_id() {
+        Some(id) => state.mysql.fetch_optional(
+            format!("SELECT user_id, namespace, {} AS supported FROM kinds WHERE id=? AND kind='Team' AND is_active", crate::project_authority::SUPPORTED_TEAM),
+            (id,),
+        ).await.map_err(internal_error)?,
         None => None,
     };
+    if !include_unavailable && team.as_ref().is_some_and(|team| !team.supported) {
+        return Ok(None);
+    }
     // `can_edit_project_definition`: a team-backed definition always yields to
     // `can_edit_team`; an inline definition needs visibility and `Maintainer`
     // on the shared access.
@@ -156,14 +168,14 @@ pub(crate) async fn agent_to_view(
     };
     let (can_use, unavailable_reason) =
         agent_can_use(state, row, &config, team.as_ref(), access).await?;
-    Ok(agent_view_from_row(
+    Ok(Some(agent_view_from_row(
         row,
         viewer_id,
         created_by_user_name,
         can_edit,
         can_use,
         unavailable_reason,
-    ))
+    )))
 }
 
 /// `team_access_policy.can_edit_team`: an active `Team` definition owned by
@@ -171,15 +183,12 @@ pub(crate) async fn agent_to_view(
 /// holds at least `Developer`.
 async fn can_edit_team(
     state: &ProjectState,
-    team: Option<&super::repository::WorkspaceKindRow>,
+    team: Option<&AgentTeam>,
     viewer_id: i32,
 ) -> Result<bool, FastApiError> {
     let Some(team) = team else {
         return Ok(false);
     };
-    if !team.is_active || team.kind != "Team" {
-        return Ok(false);
-    }
     if team.namespace == "default" {
         return Ok(team.user_id == viewer_id);
     }
@@ -199,7 +208,7 @@ async fn agent_can_use(
     state: &ProjectState,
     row: &AgentRow,
     config: &BotConfig<'_>,
-    team: Option<&super::repository::WorkspaceKindRow>,
+    team: Option<&AgentTeam>,
     access: &ProjectAccess,
 ) -> Result<(bool, Option<String>), FastApiError> {
     let mut unavailable_reason = config.permission_migration_reason();
@@ -224,7 +233,7 @@ async fn project_agent_authorized(
     row: &AgentRow,
     access: &ProjectAccess,
     config: &BotConfig<'_>,
-    team: Option<&super::repository::WorkspaceKindRow>,
+    team: Option<&AgentTeam>,
 ) -> Result<bool, FastApiError> {
     if row.status.as_deref() != Some("active") || !datetime_is_unset(row.deleted_at) {
         return Ok(false);
@@ -253,7 +262,7 @@ async fn project_agent_authorized(
             let Some(team) = team else {
                 return Ok(false);
             };
-            if team.kind != "Team" || !team.is_active {
+            if !team.supported {
                 return Ok(false);
             }
             match grant {
