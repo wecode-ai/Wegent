@@ -640,6 +640,23 @@ fn local_comment_thread_and_enqueue_writeback() {
         .unwrap();
     assert_eq!(private.runtime_owner_user_id.as_deref(), Some("7"));
     assert!(!private.runtime_shared);
+
+    assert!(store
+        .delete_comment(&project.id, "another", &user_comment.message_id)
+        .is_err());
+    assert!(store
+        .delete_comment(&project.id, &task.id, &continuation.message_id)
+        .is_err());
+    store
+        .delete_comment(&project.id, &task.id, &user_comment.message_id)
+        .unwrap();
+    let remaining = store.list_comments(&project.id, &task.id, 0).unwrap();
+    assert!(!remaining
+        .iter()
+        .any(|row| row.message_id == user_comment.message_id));
+    assert!(remaining
+        .iter()
+        .any(|row| row.message_id == follow_up.message_id));
 }
 
 #[test]

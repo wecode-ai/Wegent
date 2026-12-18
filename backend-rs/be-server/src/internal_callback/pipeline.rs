@@ -210,6 +210,33 @@ pub(super) async fn prepare_dispatch(
         None,
     )
     .await?;
+    // Each stage gets a fresh request. Only an active, authorized Issue execution
+    // may attach board tools to the new Bot's own credentials.
+    let labels = &advance.task_json["metadata"]["labels"];
+    if let Some(id) = labels["projectRobotExecutionId"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+    {
+        let allowed = crate::background_jobs::robot::managed::authorize_turn(
+            state,
+            advance.task_id,
+            advance.user_id,
+            id,
+            &advance.task_json,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "pipeline Issue authorization failed");
+            FastApiError::internal()
+        })?;
+        if !allowed {
+            return Err(FastApiError::forbidden(
+                "Issue execution is no longer authorized",
+            ));
+        }
+        crate::background_jobs::project::managed::add_board_capabilities(&mut execution, labels)
+            .map_err(|error| FastApiError::forbidden(error.to_string()))?;
+    }
     execution.new_session |= advance
         .previous_bot_id
         .is_some_and(|id| id != advance.bot.id);

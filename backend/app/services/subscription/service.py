@@ -532,6 +532,7 @@ class SubscriptionService:
                 Kind.kind == "Subscription",
                 Kind.is_active == True,
             )
+            .with_for_update()
             .first()
         )
 

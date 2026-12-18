@@ -78,6 +78,15 @@ describe('Issue assignment suggestions', () => {
     ])
   })
 
+  it('allows a historical Team return only through a selectable project binding', () => {
+    const past = { ...baseIssue, assignment_history: [{ ...history(1)[0], to_type: 'team' as const, to_id: '91' }] }
+    const teams = new Map([['91', { id: 'historical' }]])
+    const [shortcut] = issueAssignmentShortcuts(past, candidates, 'Member 1', false, translate, teams)
+    expect(shortcut.target).toBe('team:91')
+    expect(isValidIssueAssignmentShortcut(past, shortcut)).toBe(true)
+    expect(issueAssignmentShortcuts(past, [], 'Member 1', false, translate, teams)).toEqual([])
+  })
+
   it.each([7, 8])('does not replace an unavailable previous assignee (%s)', previous => {
     const shortcuts = issueAssignmentShortcuts(
       { ...baseIssue, assignment_history: history(2, previous, 1) },

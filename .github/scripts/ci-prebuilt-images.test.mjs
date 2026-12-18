@@ -80,6 +80,7 @@ test("dependency keys follow build inputs and survive application-only changes",
       "backend-rs/be-server/Cargo.toml",
       "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
       "backend-rs/backend-config",
+      "shared/data/collaboration-team.sql",
       "packages/smart-app-sdk/wegent.js",
       "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
     ]) {
@@ -123,6 +124,7 @@ test("dependency keys follow build inputs and survive application-only changes",
     for (const input of [
       "shared/assets/calendars/china-workdays.json",
       "shared/assets/calendars/LICENSE.chinesecalendar",
+      "shared/data/collaboration-team.sql",
       "packages/smart-app-sdk/wegent.js",
       "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
     ]) {

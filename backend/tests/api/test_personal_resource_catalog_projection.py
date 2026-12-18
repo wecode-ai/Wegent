@@ -87,6 +87,102 @@ async def test_light_catalog_does_not_read_execution_dependencies(
     record_property("catalog_selects", len(statements))
 
 
+def test_market_checks_all_members_and_resolves_private_shell_aliases(
+    test_db: Session, test_user: User
+) -> None:
+    owner = test_user.id
+    leader = {"botRef": {"name": "lead", "namespace": "default"}}
+    worker = {"botRef": {"name": "worker", "namespace": "default"}}
+    test_db.add_all(
+        [
+            _kind(owner, "Shell", "custom", {"shellType": "Dify"}),
+            _kind(owner, "Bot", "lead", {"shellRef": {"name": "Chat"}}),
+            _kind(owner, "Bot", "worker", {"shellRef": {"name": "custom"}}),
+            _kind(owner, "Team", "solo", {"members": [leader]}),
+            _kind(owner, "Team", "mixed", {"members": [leader, worker]}),
+        ]
+    )
+    test_db.flush()
+    assert [row["name"] for row in list_agent_market(test_db, owner)] == ["solo"]
+
+
+@pytest.mark.parametrize("scope", ["user", "namespace", "group"])
+def test_unsupported_shell_scopes(test_db, test_user, test_admin_user, scope):
+    owner, other = test_user.id, test_admin_user.id
+    ns = Namespace(name="shared-runtime", owner_user_id=owner)
+    test_db.add(ns)
+    namespace = "default" if scope == "user" else ns.name
+    shell = _kind(other, "Shell", "alias", {"runtime": "Agno"}, ns.name)
+    bot = _kind(
+        owner, "Bot", "worker", {"shellRef": {"name": "alias", "namespace": namespace}}
+    )
+    team = _kind(owner, "Team", "mixed", {"members": [{"botRef": {"name": "worker"}}]})
+    test_db.add_all([shell, bot, team])
+    test_db.flush()
+    if scope != "group":
+        test_db.add(
+            ResourceMember.create(
+                resource_type="Shell",
+                resource_id=shell.id,
+                entity_type=scope,
+                entity_id=str(owner if scope == "user" else ns.id),
+                role="Developer",
+                status="approved",
+                invited_by_user_id=other,
+            )
+        )
+        test_db.flush()
+    assert not list_agent_market(test_db, owner)
+    catalog = WorkspacePersonalResourceService()._load_personal_resource_catalog(
+        test_db, owner, False
+    )
+    assert not catalog.agents
+
+
+@pytest.mark.parametrize("namespace", ["default", "shared-runtime"])
+def test_market_resolves_public_and_group_bots(
+    test_db: Session, test_user: User, test_admin_user: User, namespace: str
+) -> None:
+    owner = test_user.id
+    public = namespace == "default"
+    if not public:
+        test_db.add(Namespace(name=namespace, owner_user_id=owner))
+    member = {"botRef": {"name": "worker", "namespace": namespace}}
+    bot = _kind(
+        0 if public else test_admin_user.id,
+        "Bot",
+        "worker",
+        {"shellRef": {"name": "Dify"}},
+        namespace,
+    )
+    team = _kind(owner, "Team", "mixed", {"members": [member]})
+    test_db.add_all([bot, team])
+    test_db.flush()
+    assert not list_agent_market(test_db, owner)
+    catalog = WorkspacePersonalResourceService()._load_personal_resource_catalog(
+        test_db, owner, False
+    )
+    assert not catalog.agents
+    if public:
+        # An untyped personal Shell must not mask the builtin in the light catalog.
+        test_db.add(_kind(owner, "Shell", "Dify", {}))
+        test_db.flush()
+        assert not list_agent_market(test_db, owner)
+        assert (
+            not WorkspacePersonalResourceService()
+            ._load_personal_resource_catalog(test_db, owner, False)
+            .agents
+        )
+
+        private = _kind(owner, "Bot", "worker", {"shellRef": {"name": "Chat"}})
+        test_db.add(private)
+        test_db.flush()
+        assert [row["name"] for row in list_agent_market(test_db, owner)] == ["mixed"]
+        private.is_active = False
+        test_db.flush()
+        assert not list_agent_market(test_db, owner)
+
+
 def test_market_work_is_independent_of_unrelated_resources(
     test_db: Session, test_user: User, test_admin_user: User
 ) -> None:

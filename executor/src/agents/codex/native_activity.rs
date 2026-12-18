@@ -440,6 +440,21 @@ impl CodexAppServerSharedState {
         })
     }
 
+    pub(super) fn thread_has_busy_native_work(&self, thread_id: &str) -> bool {
+        self.process.as_ref().is_some_and(|process| {
+            let activity = process
+                .notifications
+                .native_activity
+                .lock()
+                .expect("Codex native activity registry should not be poisoned");
+            activity.has_active_turn(thread_id)
+                || activity
+                    .goals
+                    .get(thread_id)
+                    .is_some_and(GoalActivity::is_busy)
+        })
+    }
+
     pub(super) fn thread_is_active(&self, thread_id: &str) -> bool {
         self.active_threads.contains_key(thread_id)
             || self.process.as_ref().is_some_and(|process| {

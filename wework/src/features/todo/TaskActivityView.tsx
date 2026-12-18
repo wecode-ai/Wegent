@@ -1,9 +1,9 @@
 import { LOCAL_USER } from '@/api/local/localSession'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
-import { AvatarMark, IssueCommentChildAction } from '@wegent/collaboration'
+import { useIssueCommentDeletion, AvatarMark, IssueCommentChildAction } from '@wegent/collaboration'
 import { Bot, Check, Users } from 'lucide-react'
-import { useContext, useMemo, type ComponentProps } from 'react'
+import { Fragment, useContext, useMemo, type ComponentProps } from 'react'
 import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
@@ -27,6 +27,7 @@ import { issueActivityRole } from './issueActivityRole'
 
 import {
   IssueActivityFeed,
+  IssueActivityItems,
   IssueActivityThread,
   IssueActivityTimelineRows,
 } from '@wegent/collaboration'
@@ -86,6 +87,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     client,
     commentActions,
     commentAssignment,
+    commentCards,
     commentProjectChat,
     commentProjectWork,
     compact,
@@ -247,6 +249,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     }
     return targets
   }, [members, mentionCandidates, projectMembers])
+  const { renderDelete, deleteDialog } = useIssueCommentDeletion(
+    project,
+    chatCurrentUserId ?? currentUserId,
+    client?.deleteComment
+      ? async id => {
+          await activity.deleteComment(id)
+          if (replyTarget?.root.messageId === id) setReplyTarget(null)
+        }
+      : undefined,
+    activityTranslate
+  )
   const renderCommentChildAction = (message: ProjectChatMessage) =>
     issueTimeline && commentAssignment?.createChild && client && message.content.trim() ? (
       <IssueCommentChildAction
@@ -268,6 +281,65 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }}
       />
     ) : null
+  function renderChatMessage(message: ProjectChatMessage, eventOnly = false) {
+    const address = messageRuntimeAddress(message)
+    const binding =
+      linear && issueTimeline && address && !onOpenRuntimeTask
+        ? taskBindings.find(
+            item => item.device_id === address.deviceId && item.task_id === address.taskId
+          )
+        : undefined
+    return (
+      <ChatMessage
+        key={message.messageId}
+        message={message}
+        memberNames={memberNames}
+        mentionTargets={projectMentionTargets}
+        executionTurnId={executionBinding.getTurnId(message)}
+        flash={message.messageId === flashedCommentId}
+        mine={
+          message.sender.type === 'user' &&
+          String(message.sender.id) === String(chatCurrentUserId ?? currentUserId ?? '')
+        }
+        compact={compact}
+        {...(linear && {
+          plain: true,
+          showInlineExecutionStatus: issueTimeline,
+          agentRole: issueActivityRole(message),
+          allowBackendExecutionFallback: !issueTimeline,
+          eventOnly,
+        })}
+        taskAiState={task.ai_state}
+        executionDeviceName={deviceNameForMessage(message)}
+        taskSummary={taskSummaryForMessage(message)}
+        onOpenExecution={
+          address && onOpenRuntimeTask
+            ? () => onOpenRuntimeTask(address)
+            : linear && issueTimeline
+              ? binding && onOpenTask
+                ? () => onOpenTask(binding)
+                : undefined
+              : address
+                ? () =>
+                    setExecutionDetail({
+                      address,
+                      messageId: message.messageId,
+                      senderName: message.sender.name,
+                      runId:
+                        typeof message.metadata.run_id === 'string'
+                          ? message.metadata.run_id
+                          : null,
+                      modelName:
+                        typeof message.metadata.model === 'string' ? message.metadata.model : null,
+                      runStatus: resolveMessageRunStatus(task.ai_state, message),
+                    })
+                : undefined
+        }
+        onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
+        stopping={cancellingMessageId === message.messageId}
+      />
+    )
+  }
   const renderActivityMessage = (
     message: ProjectChatMessage,
     {
@@ -280,14 +352,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       reply?: { label: string; active: boolean; onClick: () => void }
     } = {}
   ) => {
-    const role = issueActivityRole(message)
-    const agentRole = role
-    const address = messageRuntimeAddress(message)
-    const binding = address
-      ? taskBindings.find(
-          item => item.device_id === address.deviceId && item.task_id === address.taskId
-        )
-      : undefined
     const copyMarkdown = issueMessageMarkdownForCopy(message, eventOnly)
     const actionLayout = issueMessageActionLayout({
       eventOnly,
@@ -295,60 +359,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       issueTimeline,
       markdown: copyMarkdown,
     })
+    const deleteAction = issueTimeline && !isRoot && !eventOnly ? renderDelete(message) : null
     const childAction = actionLayout.showInlineChildAction
       ? renderCommentChildAction(message)
       : null
     return (
       <div key={message.messageId}>
-        <ChatMessage
-          key={message.messageId}
-          message={message}
-          memberNames={memberNames}
-          mentionTargets={projectMentionTargets}
-          executionTurnId={executionBinding.getTurnId(message)}
-          flash={message.messageId === flashedCommentId}
-          mine={
-            message.sender.type === 'user' &&
-            String(message.sender.id) === String(chatCurrentUserId ?? currentUserId ?? '')
-          }
-          compact
-          plain
-          showInlineExecutionStatus={issueTimeline}
-          agentRole={agentRole}
-          allowBackendExecutionFallback={!issueTimeline}
-          eventOnly={eventOnly}
-          taskAiState={task.ai_state}
-          executionDeviceName={deviceNameForMessage(message)}
-          taskSummary={taskSummaryForMessage(message)}
-          onOpenExecution={
-            address && onOpenRuntimeTask
-              ? () => onOpenRuntimeTask(address)
-              : issueTimeline
-                ? binding && onOpenTask
-                  ? () => onOpenTask(binding)
-                  : undefined
-                : address
-                  ? () =>
-                      setExecutionDetail({
-                        address,
-                        messageId: message.messageId,
-                        senderName: message.sender.name,
-                        runId:
-                          typeof message.metadata.run_id === 'string'
-                            ? message.metadata.run_id
-                            : null,
-                        modelName:
-                          typeof message.metadata.model === 'string'
-                            ? message.metadata.model
-                            : null,
-                        runStatus: resolveMessageRunStatus(task.ai_state, message),
-                      })
-                  : undefined
-          }
-          onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
-          stopping={cancellingMessageId === message.messageId}
-        />
-        {actionLayout.showInlineActions && (reply || actionLayout.showInlineCopy || childAction) ? (
+        {renderChatMessage(message, eventOnly)}
+        {actionLayout.showInlineActions &&
+        (reply || actionLayout.showInlineCopy || childAction || deleteAction) ? (
           <IssueTimelineActions
             rootId={message.messageId}
             reply={reply}
@@ -365,6 +384,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             }
           >
             {childAction}
+            {deleteAction}
           </IssueTimelineActions>
         ) : null}
       </div>
@@ -383,11 +403,13 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         members={members}
       />
       {requestDialogs}
+      {deleteDialog}
       <IssueActivityFeed
         mode={linear ? 'linear' : rail ? 'rail' : 'document'}
         testId={`cloud-task-activity-${task.id}`}
         listTestId="cloud-task-activity-list"
         listRef={listRef}
+        onOrderChange={checkVisibleRead}
         translate={activityTranslate}
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
         discussionTotal={discussion.total}
@@ -753,6 +775,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                       }
                     >
                       {renderCommentChildAction(card.root)}
+                      {renderDelete(card.root)}
                     </IssueTimelineActions>
                   </div>
                 )
@@ -783,6 +806,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   }
                 >
                   {renderCommentChildAction(card.root)}
+                  {renderDelete(card.root)}
                 </IssueTimelineActions>
               ) : null
               return (
@@ -876,53 +900,14 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 : cn(DESKTOP_MESSAGE_LIST_CLASS, 'flex flex-col gap-4 pb-4 pt-5')
             }
           >
-            {threadMessages.map(message => {
-              const runtimeAddress = messageRuntimeAddress(message)
-              return (
-                <ChatMessage
-                  key={message.messageId}
-                  message={message}
-                  memberNames={memberNames}
-                  mentionTargets={projectMentionTargets}
-                  executionTurnId={executionBinding.getTurnId(message)}
-                  flash={message.messageId === flashedCommentId}
-                  mine={
-                    message.sender.type === 'user' &&
-                    String(message.sender.id) === String(chatCurrentUserId ?? currentUserId ?? '')
-                  }
-                  compact={compact}
-                  taskAiState={task.ai_state}
-                  executionDeviceName={deviceNameForMessage(message)}
-                  taskSummary={taskSummaryForMessage(message)}
-                  onOpenExecution={
-                    runtimeAddress
-                      ? () => {
-                          if (onOpenRuntimeTask) {
-                            onOpenRuntimeTask(runtimeAddress)
-                            return
-                          }
-                          setExecutionDetail({
-                            address: runtimeAddress,
-                            messageId: message.messageId,
-                            senderName: message.sender.name,
-                            runId:
-                              typeof message.metadata.run_id === 'string'
-                                ? message.metadata.run_id
-                                : null,
-                            modelName:
-                              typeof message.metadata.model === 'string'
-                                ? message.metadata.model
-                                : null,
-                            runStatus: resolveMessageRunStatus(task.ai_state, message),
-                          })
-                        }
-                      : undefined
-                  }
-                  onStopExecution={runtimeAddress ? () => void stopRuntimeTask(message) : undefined}
-                  stopping={cancellingMessageId === message.messageId}
-                />
-              )
-            })}
+            <IssueActivityItems items={commentCards}>
+              {({ root, replies }) => (
+                <Fragment key={root.messageId}>
+                  {renderChatMessage(root)}
+                  {replies.map(reply => renderChatMessage(reply))}
+                </Fragment>
+              )}
+            </IssueActivityItems>
           </div>
         )}
       </IssueActivityFeed>
