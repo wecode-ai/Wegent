@@ -52,8 +52,8 @@ export function GroupTemplateActions({
           data-testid="group-template-saved-version-hint"
         >
           {locale === 'zh-CN'
-            ? '如需将本次更改写入模板，请先保存分工。'
-            : 'Save your changes to the assignments first to include them in the template.'}
+            ? '模板使用上次保存的版本。如需包含本次更改，请先保存分工。'
+            : 'The template uses the last saved version. Save the assignments to include your changes.'}
         </p>
       ) : null}
       {error && <p role="alert">{error}</p>}
