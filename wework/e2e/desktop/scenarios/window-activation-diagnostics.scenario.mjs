@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+
+const TOGGLE_TESTID = '[data-testid="developer-command-toggle-window-activation-logs"]'
+const SHORTCUT_KEY = 'Meta+Alt+Shift+P'
+
+function preferencesPath(electronUserDataDirectory) {
+  return join(electronUserDataDirectory, 'app-preferences.json')
+}
+
+function candidateMainLogPaths(electronUserDataDirectory) {
+  return [
+    join(dirname(electronUserDataDirectory), 'electron-logs', 'wework-main.log'),
+    join(electronUserDataDirectory, 'logs', 'wework-main.log'),
+  ]
+}
+
+async function readPreferences(electronUserDataDirectory) {
+  try {
+    return JSON.parse(await readFile(preferencesPath(electronUserDataDirectory), 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return {}
+    throw error
+  }
+}
+
+async function readMainLog(electronUserDataDirectory) {
+  for (const path of candidateMainLogPaths(electronUserDataDirectory)) {
+    try {
+      return await readFile(path, 'utf8')
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+  return ''
+}
+
+async function openDeveloperCommandMenu(control) {
+  await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: SHORTCUT_KEY })
+  await control.command('waitFor', TOGGLE_TESTID)
+}
+
+async function clickWindowActivationToggle(control) {
+  await openDeveloperCommandMenu(control)
+  await control.command('click', TOGGLE_TESTID)
+}
+
+async function readToggleLabel(control) {
+  await openDeveloperCommandMenu(control)
+  const label = await control.command('getText', TOGGLE_TESTID)
+  await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: 'Escape' })
+  return label
+}
+
+export function createDesktopScenario(options) {
+  const { electronUserDataDirectory, restartDesktopApp, workbenchReadyTimeoutMs } = options
+  assert.ok(electronUserDataDirectory, 'The diagnostics checkpoint needs the user data directory')
+  return {
+    async verify(control) {
+      const initial = await readPreferences(electronUserDataDirectory)
+      assert.notEqual(
+        initial.windowActivationDiagnosticsEnabled,
+        true,
+        'The diagnostics toggle must default to disabled'
+      )
+
+      // Enable through the real hidden Developer Commands menu and preference bridge.
+      await clickWindowActivationToggle(control)
+      const enabled = await readPreferences(electronUserDataDirectory)
+      assert.equal(
+        enabled.windowActivationDiagnosticsEnabled,
+        true,
+        'Toggling the command did not persist the preference'
+      )
+
+      // The persisted toggle must survive a restart and the main process must
+      // write attribution records for the startup presentation paths.
+      const logBeforeRestart = await readMainLog(electronUserDataDirectory)
+      await restartDesktopApp({})
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      const persisted = await readPreferences(electronUserDataDirectory)
+      assert.equal(persisted.windowActivationDiagnosticsEnabled, true)
+      const newRecords = (await readMainLog(electronUserDataDirectory)).slice(
+        logBeforeRestart.length
+      )
+      assert.match(newRecords, /\[window-activation\]/)
+
+      // The menu must reflect the persisted enabled state after the restart.
+      const english = (await control.command('getAttribute', 'html', { value: 'lang' })).startsWith(
+        'en'
+      )
+      const label = await readToggleLabel(control)
+      assert.ok(
+        label.includes(english ? 'Disable' : '关闭'),
+        'The enabled toggle must offer to disable after a restart'
+      )
+
+      // Disable again through the menu and verify the persisted value flips back.
+      await clickWindowActivationToggle(control)
+      const disabled = await readPreferences(electronUserDataDirectory)
+      assert.equal(disabled.windowActivationDiagnosticsEnabled, false)
+
+      // Disabled means zero cost: a restart writes no new attribution records.
+      const logBeforeSecondRestart = await readMainLog(electronUserDataDirectory)
+      await restartDesktopApp({})
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      const secondRecords = (await readMainLog(electronUserDataDirectory)).slice(
+        logBeforeSecondRestart.length
+      )
+      assert.doesNotMatch(secondRecords, /\[window-activation\]/)
+    },
+  }
+}
