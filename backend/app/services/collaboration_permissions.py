@@ -25,6 +25,7 @@ from app.services.cloud_project_visibility import (
     project_access_query,
     project_grant_roles,
 )
+from app.services.workspaces.team_support import supported_team
 
 Action = Literal["read", "manage", "edit", "comment", "assign", "execute", "transfer"]
 ACTION_ROLES = {
@@ -476,9 +477,16 @@ class CollaborationPermissionService:
             or not parent.is_active
         ):
             raise HTTPException(404, "Project not found")
-        team = db.get(Kind, team_id)
+        team = db.scalar(
+            select(Kind).where(
+                Kind.id == team_id,
+                Kind.kind == "Team",
+                Kind.is_active.is_(True),
+                supported_team(db),
+            )
+        )
         unavailable = "Agent resource authorization is revoked or unavailable"
-        if team is None or team.kind != "Team" or not team.is_active:
+        if team is None:
             raise HTTPException(422, unavailable)
         if not require_binding:
             # The legacy writer creates v2 bindings. It may never reuse a

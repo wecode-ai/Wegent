@@ -22,7 +22,12 @@ from app.services.collaboration_revocation import (
 from app.services.loop_item_executions.service import loop_item_execution_service
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
-from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
+from tests.api.test_workspace_shared_agents import (
+    _agent_grant,
+    _native_team,
+    _source_bot,
+    _source_component,
+)
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent, authorize_resource
 from tests.utils.namespace_members import add_group_member
@@ -385,6 +390,15 @@ def test_cp04_cp11_project_team_binding_cannot_inherit_workspace_authority(
     assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
     with pytest.raises(HTTPException):
         service.require_project_agent(test_db, pid, binding.id)
+
+    # An existing grant cannot make an unsupported runtime executable.
+    bot = _source_bot(test_db, team)
+    shell = _source_component(test_db, team, "Shell", bot.json["spec"]["shellRef"])
+    shell.json = {**shell.json, "spec": {**shell.json["spec"], "shellType": "Dify"}}
+    test_db.flush()
+    with pytest.raises(HTTPException) as denied:
+        service.require_project_agent(test_db, pid, legacy.id)
+    assert denied.value.status_code == 422
 
 
 def test_cp14_issue_read_requires_project_then_relation(test_client, scope):

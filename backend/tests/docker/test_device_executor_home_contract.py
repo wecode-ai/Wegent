@@ -204,6 +204,49 @@ def test_device_entrypoint_defaults_codex_homes_to_persisted_executor_home(
     ]
 
 
+def test_acceptance_waits_for_current_entrypoint_with_matching_binary(
+    tmp_path: Path,
+) -> None:
+    result = _run_entrypoint(
+        tmp_path=tmp_path,
+        executor_home=_executor_home(tmp_path),
+        home_id="device-stable-1",
+        legacy_executor_home=True,
+    )
+    assert result.returncode == 0, result.stderr
+    script = ROOT / "scripts/acceptance/remote-device-worktree-persistence.sh"
+    source = script.read_text(encoding="utf-8")
+    start = source.index("wait_for_executor_home()")
+    check = source[start : source.index("\n}", start) + 2]
+
+    # A fresh volume already matches the image. Only expose the current
+    # container's entrypoint output after the first Docker status check.
+    probe = """
+        set -euo pipefail
+        fail() { echo "$*" >&2; exit 1; }
+        run_docker() {
+            case "$1" in
+                logs) if [ -f running ]; then printf '%s' "$ENTRYPOINT_LOG" >&2; fi ;;
+                inspect) touch running; echo running ;;
+                exec) echo compared ;;
+                *) exit 1 ;;
+            esac
+        }
+        wait_for_executor_home device
+        test -f running
+    """
+    completed = subprocess.run(
+        ["bash", "-c", check + probe],
+        cwd=tmp_path,
+        env={**os.environ, "ENTRYPOINT_LOG": result.stderr},
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "compared" in completed.stdout
+
+
 def test_device_entrypoint_uses_canonical_legacy_home_for_existing_volume(tmp_path):
     executor_home = _executor_home(tmp_path)
     legacy_home = tmp_path / "legacy-home"

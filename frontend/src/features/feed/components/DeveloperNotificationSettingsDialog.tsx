@@ -25,6 +25,7 @@ import {
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { subscriptionApis } from '@/apis/subscription'
+import { getChannelBindingConflictSnapshot } from './subscription-form/binding-feedback'
 import type { NotificationLevel, DeveloperNotificationSettingsResponse } from '@/types/subscription'
 
 interface DeveloperNotificationSettingsDialogProps {
@@ -48,6 +49,7 @@ export function DeveloperNotificationSettingsDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [settings, setSettings] = useState<DeveloperNotificationSettingsResponse | null>(null)
+  const [settingsRevision, setSettingsRevision] = useState<number | undefined>(undefined)
   const [selectedLevel, setSelectedLevel] = useState<NotificationLevel>('notify')
   const [selectedChannels, setSelectedChannels] = useState<number[]>([])
 
@@ -57,6 +59,7 @@ export function DeveloperNotificationSettingsDialog({
       setLoading(true)
       const response = await subscriptionApis.getDeveloperNotificationSettings(subscriptionId)
       setSettings(response)
+      setSettingsRevision(response.channel_binding_revision)
       setSelectedLevel(response.notification_level)
       setSelectedChannels(response.notification_channel_ids)
     } catch (error) {
@@ -77,20 +80,55 @@ export function DeveloperNotificationSettingsDialog({
   const handleSave = useCallback(async () => {
     try {
       setSaving(true)
-      await subscriptionApis.updateDeveloperNotificationSettings(subscriptionId, {
+      const response = await subscriptionApis.updateDeveloperNotificationSettings(subscriptionId, {
         notification_level: selectedLevel,
         notification_channel_ids: selectedLevel === 'notify' ? selectedChannels : undefined,
+        expected_channel_binding_revision: settingsRevision,
       })
+      setSettings(response)
+      setSettingsRevision(response.channel_binding_revision)
       toast.success(t('notification_settings.save_success'))
       onOpenChange(false)
       onSettingsUpdated?.()
     } catch (error) {
       console.error('Failed to save developer notification settings:', error)
+      const conflict = getChannelBindingConflictSnapshot(error)
+      if (conflict) {
+        setSettings(prev =>
+          prev
+            ? {
+                ...prev,
+                notification_level: conflict.notification_level ?? prev.notification_level,
+                notification_channel_ids:
+                  conflict.notification_channel_ids ?? prev.notification_channel_ids,
+                channel_binding_configs:
+                  conflict.channel_binding_configs ?? prev.channel_binding_configs,
+                channel_binding_revision:
+                  conflict.channel_binding_revision ?? prev.channel_binding_revision,
+              }
+            : prev
+        )
+        if (conflict.notification_level) setSelectedLevel(conflict.notification_level)
+        if (conflict.notification_channel_ids) {
+          setSelectedChannels(conflict.notification_channel_ids)
+        }
+        if (conflict.channel_binding_revision !== undefined) {
+          setSettingsRevision(conflict.channel_binding_revision)
+        }
+      }
       toast.error(t('notification_settings.save_failed'))
     } finally {
       setSaving(false)
     }
-  }, [subscriptionId, selectedLevel, selectedChannels, t, onOpenChange, onSettingsUpdated])
+  }, [
+    subscriptionId,
+    selectedLevel,
+    selectedChannels,
+    settingsRevision,
+    t,
+    onOpenChange,
+    onSettingsUpdated,
+  ])
 
   // Handle channel toggle
   const handleChannelToggle = useCallback((channelId: number, checked: boolean) => {
