@@ -876,6 +876,7 @@ class LoopItemService:
             commit=False,
             assign_creator_if_unassigned=can_edit,
             apply_project_workflow=can_edit,
+            notify_creator=can_edit,
         )
         item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
         db.commit()
@@ -893,6 +894,7 @@ class LoopItemService:
         instruction: str | None = None,
         assign_creator_if_unassigned: bool = True,
         apply_project_workflow: bool = True,
+        notify_creator: bool = True,
     ) -> LoopItem:
         parent = None
         if values.parent_id is not None:
@@ -1268,7 +1270,6 @@ class LoopItemService:
         from app.services.notification_target import board_notification_target
         from app.services.wework_notifications import notify_issue_participation
 
-        target = board_notification_target(db, project, item)
         assignee_notified = self._notify_updated_assignee(
             db,
             item=item,
@@ -1277,7 +1278,10 @@ class LoopItemService:
             previous_user_id=None,
             notify=values.notify_assignee,
         )
-        if not assignee_notified or item.assignee_user_id != user_id:
+        if notify_creator and (
+            not assignee_notified or item.assignee_user_id != user_id
+        ):
+            target = board_notification_target(db, project, item)
             notify_issue_participation(
                 db, user_id=user_id, actor_user_id=user_id, target=target, created=True
             )

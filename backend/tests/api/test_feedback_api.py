@@ -7,6 +7,7 @@ import io
 import json
 import uuid
 from typing import BinaryIO
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -171,6 +172,8 @@ def test_feedback_does_not_grant_project_access(
     saved = test_client.patch(project_url, headers=admin, json=update)
     assert saved.status_code == 200, saved.text
     assert saved.json()["feedback_reporters"] == scope
+    schedule = Mock()
+    monkeypatch.setattr("app.core.async_utils.schedule_async_task", schedule)
 
     response = test_client.post(
         "/api/v1/feedback",
@@ -182,6 +185,12 @@ def test_feedback_does_not_grant_project_access(
     assert response.status_code == 201, response.text
     item = test_db.get(LoopItem, response.json()["item_id"])
     assert item.created_by_user_id == reporter.id
+    assert not any(
+        len(call.args) > 1
+        and isinstance(call.args[1], dict)
+        and call.args[1].get("kind") == "issue_participation"
+        for call in schedule.call_args_list
+    )
     assert item.assignee_user_id is None
     assert list(feedback_storage.objects.values()) == [b"diagnostics"]
     assert test_client.get(path, headers=headers).status_code == 404
