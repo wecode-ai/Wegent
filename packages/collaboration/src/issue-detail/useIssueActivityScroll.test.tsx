@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { IssueActivityFeed, IssueActivityItems } from './IssueActivityFeed'
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -586,25 +587,48 @@ describe("visible Issue read state", () => {
     expect(onReadSequence).not.toHaveBeenCalled();
   });
 
-  it('waits for earlier unread cards before acknowledging a visible newer one', async () => {
+  it('acknowledges newer cards only after switching order exposes earlier unread cards', async () => {
     const onReadSequence = vi.fn()
-    const items = [12, 11].map(sequenceNumber => ({
+    const items = [11, 12].map(sequenceNumber => ({
       ...message('root'),
       messageId: String(sequenceNumber),
       sequenceNumber,
     }))
-    positions = new Map([[12, 50], [11, 600]])
-    await act(async () =>
-      root.render(
-        <Fixture items={items} readSequence={10} unreadRevision={3} onReadSequence={onReadSequence} />
+    function Feed() {
+      const { listRef, checkVisibleRead } = useIssueActivityScroll({
+        messages: items,
+        loading: false,
+        issueId: 'issue',
+        readSequence: 10,
+        unreadRevision: 3,
+        onReadSequence,
+        cardTestIdPrefix: 'card-',
+      })
+      return (
+        <IssueActivityFeed
+          mode="rail"
+          testId="feed"
+          listTestId="list"
+          listRef={listRef}
+          onOrderChange={checkVisibleRead}
+          translate={key => key}
+          count={items.length}
+          loading={false}
+          emptyDescription=""
+          composer={null}
+        >
+          <IssueActivityItems items={items}>
+            {item => <div key={item.messageId} data-activity-sequence={item.sequenceNumber} />}
+          </IssueActivityItems>
+        </IssueActivityFeed>
       )
-    )
-    const list = container.firstElementChild as HTMLElement
-    list.dataset.newestFirst = 'true'
+    }
+    positions = new Map([[12, 50], [11, 600]])
+    await act(async () => root.render(<Feed />))
     await flushFrames()
     expect(onReadSequence).not.toHaveBeenCalled()
     positions = new Map([[12, -200], [11, 50]])
-    list.dispatchEvent(new Event('scroll'))
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="issue-activity-sort"]')!.click())
     await flushFrames()
     expect(onReadSequence.mock.calls).toEqual([[12]])
   })

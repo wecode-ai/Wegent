@@ -1287,6 +1287,7 @@ export function useTaskActivityController({
     client,
     commentActions,
     commentAssignment,
+    commentCards,
     commentProjectChat,
     commentProjectWork,
     compact,

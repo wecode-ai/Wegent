@@ -66,6 +66,7 @@ export function IssueActivityFeed({
   testId,
   listTestId,
   listRef,
+  onOrderChange,
   translate: t,
   count,
   loading,
@@ -87,6 +88,7 @@ export function IssueActivityFeed({
   testId: string;
   listTestId: string;
   listRef?: Ref<HTMLDivElement>;
+  onOrderChange?(): void
   translate: CollaborationTranslate;
   count: number;
   loading: boolean;
@@ -190,7 +192,10 @@ export function IssueActivityFeed({
               variant="unstyled"
               type="button"
               data-testid="issue-activity-sort"
-              onClick={() => setNewestFirst(current => !current)}
+              onClick={() => {
+                setNewestFirst(current => !current)
+                onOrderChange?.()
+              }}
               className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary max-md:min-h-11"
             >
               <ArrowDownUp aria-hidden="true" className="h-3.5 w-3.5" />

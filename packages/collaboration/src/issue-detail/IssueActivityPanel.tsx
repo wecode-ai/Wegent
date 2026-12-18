@@ -194,6 +194,7 @@ export function IssueActivityPanel({
         testId="collaboration-issue-activity"
         listTestId="collaboration-comments"
         listRef={scroll.listRef}
+        onOrderChange={scroll.checkVisibleRead}
         translate={translate}
         count={entries.length + chat.messages.length}
         loading={chat.loading}
