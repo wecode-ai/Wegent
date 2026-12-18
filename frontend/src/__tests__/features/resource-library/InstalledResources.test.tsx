@@ -26,6 +26,11 @@ import type {
 
 const mockPush = jest.fn()
 const mockToast = jest.fn()
+let mockUserId = 1
+
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: { id: mockUserId } }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -684,6 +689,34 @@ describe('InstalledResources', () => {
     expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
   })
 
+  it('does not apply a previous account’s default enablement to the current account', async () => {
+    let completeUpdate: (binding: Awaited<ReturnType<typeof addSkillToMyDefault>>) => void
+    jest
+      .mocked(addSkillToMyDefault)
+      .mockImplementationOnce(() => new Promise(resolve => (completeUpdate = resolve)))
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [makeInstall('skill', { installed_reference: { skill_id: 92 } })],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    const { rerender } = render(
+      <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
+    )
+    fireEvent.click(await screen.findByTestId('add-skill-default-button-92'))
+    mockUserId = 2
+    try {
+      rerender(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+      expect(await screen.findByTestId('add-skill-default-button-92')).toBeEnabled()
+      await act(async () => completeUpdate({} as Awaited<ReturnType<typeof addSkillToMyDefault>>))
+      expect(screen.getByTestId('add-skill-default-button-92')).toBeEnabled()
+      expect(screen.queryByTestId('remove-skill-default-button-92')).not.toBeInTheDocument()
+      expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
+    } finally {
+      mockUserId = 1
+    }
+  })
+
   it('shows downloads but no personal default switch for a binding-only skill', async () => {
     const install = makeInstall('skill', {
       skill_actions: {
@@ -991,7 +1024,10 @@ describe('InstalledResources', () => {
     mockedListGroupInstallsBatch.mockImplementation((_groupNamespaces, params) => {
       const page = params?.page || 1
       const listingId = page === 1 ? 301 : 302
-      if (mockedListGroupInstallsBatch.mock.calls.length === 3) {
+      if (mockedListGroupInstallsBatch.mock.calls.length === 2) {
+        return Promise.reject(new Error('second page unavailable'))
+      }
+      if (mockedListGroupInstallsBatch.mock.calls.length === 5) {
         return new Promise((_, reject) => {
           rejectNewPage = reject
         })
@@ -1032,6 +1068,20 @@ describe('InstalledResources', () => {
       limit: 100,
     })
     fireEvent.click(screen.getByTestId('pagination-next'))
+    expect(await screen.findByTestId('installed-resources-error')).toBeVisible()
+    expect(screen.getByText('Group Page One')).toBeVisible()
+    expect(screen.getByTestId('pagination-prev')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('update-skill-from-git-button-301'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('installed-resources-error')).not.toBeInTheDocument()
+      expect(screen.getByTestId('pagination-next')).toBeEnabled()
+    })
+    expect(mockedListGroupInstallsBatch).toHaveBeenNthCalledWith(3, ['engineering'], {
+      resourceType: 'skill',
+      page: 1,
+      limit: 100,
+    })
+    fireEvent.click(screen.getByTestId('pagination-next'))
     expect(await screen.findByText('Group Page Two')).toBeInTheDocument()
     expect(screen.queryByText('Group Page One')).not.toBeInTheDocument()
     expect(mockedListGroupInstallsBatch).toHaveBeenNthCalledWith(2, ['engineering'], {
@@ -1040,7 +1090,7 @@ describe('InstalledResources', () => {
       limit: 100,
     })
     fireEvent.click(screen.getByTestId('update-skill-from-git-button-302'))
-    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(5))
     expect(mockedListGroupInstallsBatch).toHaveBeenLastCalledWith(['engineering'], {
       resourceType: 'skill',
       page: 2,

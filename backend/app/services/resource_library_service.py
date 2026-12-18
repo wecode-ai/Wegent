@@ -122,11 +122,20 @@ def _group_skill_search_text(db: Session):
     if db.get_bind().dialect.name == "mysql":
         tags = literal_column(
             "(SELECT GROUP_CONCAT(tag.value ORDER BY tag.position SEPARATOR ' ') "
-            "FROM JSON_TABLE(kinds.json, '$.spec.tags[*]' COLUMNS ("
+            "FROM JSON_TABLE(CASE WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.tags')) "
+            "= 'ARRAY' THEN JSON_EXTRACT(kinds.json, '$.spec.tags') "
+            "ELSE JSON_ARRAY() END, '$[*]' COLUMNS ("
             "position FOR ORDINALITY, value LONGTEXT PATH '$')) AS tag)"
         )
     else:
-        tag = func.json_each(Kind.json, "$.spec.tags").table_valued("key", "value")
+        tag_array = case(
+            (
+                func.json_type(Kind.json, "$.spec.tags") == "array",
+                func.json_extract(Kind.json, "$.spec.tags"),
+            ),
+            else_="[]",
+        )
+        tag = func.json_each(tag_array).table_valued("key", "value")
         tags = (
             select(func.group_concat(tag.c.value, " "))
             .correlate(Kind)
@@ -1080,15 +1089,32 @@ class ResourceLibraryService:
             keyword,
         )
         query = db.query(candidates)
-        total = query.count()
+        has_keyword = bool(keyword and keyword.strip())
+        # Search expands tags for every matching candidate. Count the same result
+        # set as the page instead of repeating that work in a separate query.
+        page_query = query
+        count_query = db.query(func.count()).select_from(candidates)
+        if has_keyword:
+            page_query = query.add_columns(func.count().over().label("search_total"))
+            # MySQL otherwise defaults to 1024 bytes for GROUP_CONCAT, hiding
+            # trailing tags on older skills. This setting is local to the statement.
+            hint = "/*+ SET_VAR(group_concat_max_len=4294967295) */"
+            page_query = page_query.prefix_with(hint, dialect="mysql")
+            count_query = count_query.prefix_with(hint, dialect="mysql")
+        total = 0 if has_keyword else count_query.scalar()
         rows = (
-            query.order_by(
+            page_query.order_by(
                 candidates.c.updated_at.desc(), candidates.c.install_id.desc()
             )
             .offset((page - 1) * limit)
             .limit(limit)
             .all()
         )
+        if has_keyword:
+            if rows:
+                total = rows[0].search_total
+            elif page > 1:
+                total = count_query.scalar()
         ids = {row.install_id for row in rows} | {row.skill_id for row in rows}
         by_id = (
             {kind.id: kind for kind in db.query(Kind).filter(Kind.id.in_(ids)).all()}

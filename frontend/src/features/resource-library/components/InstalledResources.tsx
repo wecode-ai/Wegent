@@ -188,6 +188,11 @@ async function loadAllInstallPages(
 }
 
 export function InstalledResources(props: InstalledResourcesProps) {
+  const { user } = useUser()
+  return <AccountInstalledResources key={user?.id ?? 'anonymous'} {...props} />
+}
+
+function AccountInstalledResources(props: InstalledResourcesProps) {
   const pendingGitSkillIds = useRef(new Set<number>())
   const [updatingGitSkillIds, setUpdatingGitSkillIds] = useState<ReadonlySet<number>>(
     () => new Set()
@@ -211,7 +216,9 @@ export function InstalledResources(props: InstalledResourcesProps) {
       } else {
         await removeSkillFromMyDefault(skillId)
       }
-      activeDefaultChange.current?.(skillId, enabled)
+      const applyDefaultChange = activeDefaultChange.current
+      if (!applyDefaultChange) return false
+      applyDefaultChange(skillId, enabled)
       return true
     } finally {
       pendingDefaultUpdate.current = false
@@ -219,23 +226,22 @@ export function InstalledResources(props: InstalledResourcesProps) {
     }
   }, [])
 
-  const updateSharedSkillFromGit = useCallback(
-    async (skillId: number) => {
-      const updating = pendingGitSkillIds.current
-      if (updating.has(skillId)) return false
-      updating.add(skillId)
+  const updateSharedSkillFromGit = useCallback(async (skillId: number) => {
+    const updating = pendingGitSkillIds.current
+    if (updating.has(skillId)) return false
+    updating.add(skillId)
+    setUpdatingGitSkillIds(new Set(updating))
+    try {
+      await updateSkillFromGit(skillId)
+      const refresh = activeSkillRefresh.current
+      if (!refresh) return false
+      refresh(skillId)
+      return true
+    } finally {
+      updating.delete(skillId)
       setUpdatingGitSkillIds(new Set(updating))
-      try {
-        await updateSkillFromGit(skillId)
-        refreshSharedSkills(skillId)
-        return true
-      } finally {
-        updating.delete(skillId)
-        setUpdatingGitSkillIds(new Set(updating))
-      }
-    },
-    [refreshSharedSkills]
-  )
+    }
+  }, [])
 
   return (
     <InstalledResourceList
@@ -286,7 +292,11 @@ function InstalledResourceList({
   const { t: tSettings } = useTranslation('settings')
   const { toast } = useToast()
   const { user } = useUser()
-  const [loadedInstalls, setLoadedInstalls] = useState({ scope: '', items: EMPTY_INSTALLS })
+  const [loadedInstalls, setLoadedInstalls] = useState({
+    scope: '',
+    page: 1,
+    items: EMPTY_INSTALLS,
+  })
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [skillBindings, setSkillBindings] = useState<SkillBinding[]>([])
@@ -321,7 +331,7 @@ function InstalledResourceList({
     setIsLoading(true)
     setHasError(false)
     setLoadedInstalls(current =>
-      current.scope === scope ? current : { scope, items: EMPTY_INSTALLS }
+      current.scope === scope ? current : { scope, page: 1, items: EMPTY_INSTALLS }
     )
 
     try {
@@ -366,7 +376,11 @@ function InstalledResourceList({
             return
           }
         }
-        setLoadedInstalls({ scope, items: normalizeInstalls(items, requestDefaultChanges.skills) })
+        setLoadedInstalls({
+          scope,
+          page,
+          items: normalizeInstalls(items, requestDefaultChanges.skills),
+        })
         if (!isGroupMode) setSkillBindings(bindings)
       }
     } catch {
@@ -402,7 +416,11 @@ function InstalledResourceList({
           total > INSTALLS_PAGE_LIMIT ||
           installedSkillIds.has(skillId))
       ) {
-        void loadInstalls()
+        if (hasError && page !== loadedInstalls.page) {
+          setPage(loadedInstalls.page)
+        } else {
+          void loadInstalls()
+        }
       }
     }
     return () => {
@@ -416,6 +434,8 @@ function InstalledResourceList({
     isGroupMode,
     isLoading,
     loadInstalls,
+    loadedInstalls.page,
+    page,
     resourceType,
     total,
   ])
@@ -440,7 +460,7 @@ function InstalledResourceList({
       setLoadedInstalls(current =>
         current.scope === scope
           ? {
-              scope,
+              ...current,
               items: current.items.map(item =>
                 item.installed_reference.skill_id === skillId
                   ? { ...item, inMyDefault: enabled }
@@ -489,7 +509,7 @@ function InstalledResourceList({
       }
       setLoadedInstalls(current =>
         current.scope === scope
-          ? { scope, items: current.items.filter(item => item.id !== install.id) }
+          ? { ...current, items: current.items.filter(item => item.id !== install.id) }
           : current
       )
       setPendingRemoval(null)
@@ -752,13 +772,19 @@ function InstalledResourceList({
       {retry}
       {paginatesSkills && (
         <Pagination
-          page={page}
+          page={loadedInstalls.page}
           totalPages={Math.ceil(total / INSTALLS_PAGE_LIMIT)}
           totalCount={total}
           pageSize={INSTALLS_PAGE_LIMIT}
           showPageSizeSelector={false}
           disabled={isLoading}
-          onGoToPage={setPage}
+          onGoToPage={nextPage => {
+            if (nextPage === page && nextPage !== loadedInstalls.page) {
+              void loadInstalls()
+            } else {
+              setPage(nextPage)
+            }
+          }}
         />
       )}
 

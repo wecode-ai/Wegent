@@ -1382,6 +1382,32 @@ def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
         if total == 1:
             assert matching_page.items[0].listing_id == visible.id
 
+    missing_page = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[group],
+        current_user=test_user,
+        resource_type="skill",
+        page=3,
+        limit=1,
+        keyword="capacity review",
+    )
+    assert missing_page.total == 2
+    assert missing_page.items == []
+    hidden_bound.json["spec"]["visible"] = True
+    hidden_bound.json["spec"]["tags"] = {"legacy": "object-only-tag"}
+    flag_modified(hidden_bound, "json")
+    test_db.commit()
+    ignored_tag = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[group],
+        current_user=test_user,
+        resource_type="skill",
+        page=1,
+        limit=1,
+        keyword="object-only-tag",
+    )
+    assert ignored_tag.total == 0
+
 
 def test_group_install_list_includes_group_owned_skill(test_db, test_user):
     group_name = _create_group_with_member(test_db, test_user)
