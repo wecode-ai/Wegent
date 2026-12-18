@@ -3047,6 +3047,15 @@ async fn handle_task_runtime_request(
                     .map_err(task_runtime_error)?,
             )
         }
+        "todos.comment.delete" => {
+            let project = required_task_string(&params, "project_id")?;
+            let task = required_task_string(&params, "task_id")?;
+            let message = required_task_string(&params, "message_id")?;
+            let changed = runtime
+                .delete_comment(project, task, message)
+                .map_err(task_runtime_error)?;
+            Ok(json!({"badges_changed": changed}))
+        }
         "todos.comment.create" => {
             let create = task_input::<LocalCommentCreate>(&params, "comment")?;
             serialize_task_value(runtime.create_comment(create).map_err(task_runtime_error)?)

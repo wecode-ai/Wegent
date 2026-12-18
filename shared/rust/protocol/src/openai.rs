@@ -154,6 +154,7 @@ impl OpenAIResponsesRequest {
             claude_edit: None,
             stand_in_task_permissions: None,
             stand_in_command_approval: None,
+            verified_dingtalk_source: None,
             owner_stand_in_chat: false,
             stand_in_private_conversation: false,
             backend_url: get_string(&metadata, "backend_url"),

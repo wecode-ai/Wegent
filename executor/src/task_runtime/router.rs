@@ -1021,6 +1021,15 @@ impl TaskRuntime {
             .execution_by_runtime_task_id(runtime_task_id)
     }
 
+    pub fn delete_comment(
+        &self,
+        project: &str,
+        task: &str,
+        message: &str,
+    ) -> Result<bool, TaskRuntimeError> {
+        self.local_store.delete_comment(project, task, message)
+    }
+
     pub fn list_comments(
         &self,
         project_id: &str,

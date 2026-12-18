@@ -1,5 +1,5 @@
 import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
-import { Bot, ChevronDown, ExternalLink, Settings2 } from 'lucide-react'
+import { Bot, ChevronDown, ExternalLink, RefreshCw, Settings2 } from 'lucide-react'
 import { openExternalUrl } from '@/lib/external-links'
 import { navigateTo } from '@/lib/navigation'
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
@@ -14,9 +14,11 @@ interface WorkbenchHarnessSelectorProps {
   conversationToolLabel?: string
   conversationTools: ConversationExecutionTool[]
   setup?: ReturnType<typeof conversationToolSetup>
-  onError(message: string): void
+  onError?(message: string): void
   selectedToolId?: string
   nativeFallbackRuntimes?: ReadonlySet<RuntimeProviderId>
+  catalogError?: boolean
+  onRetryCatalog?: () => void
   onConversationToolChange(tool: ConversationExecutionTool): void
   onOpenChange?(open: boolean): void
 }
@@ -28,6 +30,8 @@ export function WorkbenchHarnessSelector({
   onError,
   selectedToolId,
   nativeFallbackRuntimes,
+  catalogError = false,
+  onRetryCatalog,
   onConversationToolChange,
   onOpenChange,
 }: WorkbenchHarnessSelectorProps) {
@@ -48,6 +52,14 @@ export function WorkbenchHarnessSelector({
     testId: getRuntimeProvider(tool.runtime).modelPolicy.toolOptionTestId(tool.id),
     onSelect: () => onConversationToolChange(tool),
   }))
+  if (catalogError && onRetryCatalog) {
+    items.push({
+      label: t('workbench.conversation_tools_load_failed_retry', '执行工具加载失败，重试'),
+      icon: RefreshCw,
+      testId: 'workbench-conversation-tools-retry',
+      onSelect: onRetryCatalog,
+    })
+  }
   const addSetup = (id: string, label: string) =>
     items.push({
       label,
@@ -67,7 +79,7 @@ export function WorkbenchHarnessSelector({
         try {
           await openExternalUrl('https://code.claude.com/docs/en/setup', { target: 'system' })
         } catch {
-          onError(t('workbench.browser_open_external_failed'))
+          onError?.(t('workbench.browser_open_external_failed'))
         }
       },
     })
