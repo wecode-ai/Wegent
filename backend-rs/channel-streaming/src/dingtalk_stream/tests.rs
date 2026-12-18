@@ -340,11 +340,13 @@ async fn a_terminal_turn_repeats_the_lease_and_saves_final_state() {
 async fn a_finishing_card_preserves_the_next_turn_registered_during_delivery() -> anyhow::Result<()>
 {
     use brz_redis::RedisService;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     struct ReplacingCard<'a> {
         redis: &'a RedisService,
         callback_key: &'a str,
         next_callback: &'a str,
+        fail_first_finish: AtomicBool,
     }
 
     impl CardStream for ReplacingCard<'_> {
@@ -353,6 +355,9 @@ async fn a_finishing_card_preserves_the_next_turn_registered_during_delivery() -
         }
 
         async fn finish(&self, _: &CardRef<'_>, _: &str) -> Result<(), String> {
+            if self.fail_first_finish.swap(false, Ordering::Relaxed) {
+                return Err("temporary DingTalk failure".into());
+            }
             self.redis
                 .set(self.callback_key, self.next_callback)
                 .await
@@ -376,14 +381,32 @@ async fn a_finishing_card_preserves_the_next_turn_registered_during_delivery() -
     next["card_instance_id"] = json!("card-test-2");
     next["card_subtask_id"] = json!(9_007_199_254_740_993_i64);
     let stored_next = json!(serde_json::to_string(&next)?).to_string();
-    redis.set(&callback_key, finished.to_string()).await?;
+    let stored_finished = finished.to_string();
+    redis.set(&callback_key, &stored_finished).await?;
     redis.set(&base_key, "ongoing").await?;
 
     let transport = ReplacingCard {
         redis: &redis,
         callback_key: &callback_key,
         next_callback: &stored_next,
+        fail_first_finish: AtomicBool::new(true),
     };
+    assert!(
+        !finish(
+            &redis,
+            &transport,
+            &task_key,
+            &finished,
+            "COMPLETED",
+            None,
+            None
+        )
+        .await
+    );
+    assert_eq!(
+        redis.get::<_, String>(&callback_key).await?.as_deref(),
+        Some(stored_finished.as_str())
+    );
     assert!(
         finish(
             &redis,

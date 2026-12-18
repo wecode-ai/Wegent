@@ -192,7 +192,10 @@ pub(crate) async fn finish<R: Redis, C: CardStream>(
     let _ = redis.set(keys.answer.as_str(), content.as_str()).await;
     let _ = redis.expire(keys.answer.as_str(), STATE_TTL_SECONDS).await;
     let card_ref = card_ref(redis, &keys, callback_info, card).await;
-    await_finish_card(transport, &card_ref, &content, status == "FAILED").await;
+    if !await_finish_card(transport, &card_ref, &content, status == "FAILED").await {
+        release_writer(redis, &keys.writer, &token).await;
+        return false;
+    }
     // `_finish_card` calls the adapter's `finish`/`fail`, whose
     // `mark_card_ready` reads the card binding before the terminal marker.
     if card_ref.builtin.is_some() {
@@ -261,13 +264,14 @@ async fn clear_finished_callback<R: Redis>(
 }
 
 /// `_call_card("update")` then `finish`/`fail`, logging delivery failures the
-/// way `_write_card` does instead of failing the terminal event.
+/// way `_write_card` does. The terminal request includes the final content even
+/// if the preceding update failed.
 async fn await_finish_card<C: CardStream>(
     transport: &C,
     card: &CardRef<'_>,
     content: &str,
     failed: bool,
-) {
+) -> bool {
     if let Err(error) = transport.update(card, content).await {
         tracing::warn!(%error, "DingTalk card update failed");
     }
@@ -278,7 +282,9 @@ async fn await_finish_card<C: CardStream>(
     };
     if let Err(error) = outcome {
         tracing::warn!(%error, "DingTalk card terminal delivery failed");
+        return false;
     }
+    true
 }
 
 /// `mark_card_ready` -> `load_binding` / `save_binding`
