@@ -22,7 +22,10 @@ import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnersh
 import { useTranslation } from '@/hooks/useTranslation'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
-import { resolveRuntimeTaskWorkspaceBinding } from '@/lib/runtime-task-workspace-binding'
+import {
+  resolveRuntimeTaskWorkspaceBinding,
+  resolveRuntimeTaskWorkspaceDeviceId,
+} from '@/lib/runtime-task-workspace-binding'
 import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import type { ProjectExecutionMode, ProjectWithTasks } from '@/types/api'
@@ -151,6 +154,11 @@ export function IssueComposer({
     projectUiId: localProjectId,
     deviceWorkspaceId: localDeviceWorkspaceId,
   })
+  const selectedWorkspaceDeviceId = resolveRuntimeTaskWorkspaceDeviceId({
+    runtimeWork: projectRuntimeWork,
+    projectUiId: localProjectId,
+    deviceWorkspaceId: localDeviceWorkspaceId,
+  })
   const selectLocalProject = (projectId: number | null) => {
     setField('localProjectId', projectId)
     setLocalDeviceWorkspaceId(null)
@@ -226,7 +234,7 @@ export function IssueComposer({
   const cloudConnection = useOptionalCloudConnection()
   const ownershipKey = resolveWorkbenchOwnership(cloudConnection, workbench?.state.user ?? null).key
   const requestedToolDeviceId =
-    selectedWorkspaceBinding?.deviceId ??
+    selectedWorkspaceDeviceId ??
     getPreferredStandaloneDeviceId(
       workbench?.state.devices ?? [],
       workbench?.state.standaloneDeviceId ?? null
@@ -236,7 +244,7 @@ export function IssueComposer({
     resolveLocalWorkbenchDeviceId(workbench?.state.devices ?? [], requestedToolDeviceId) ??
     requestedToolDeviceId
   const canSwitchConversationTools = Boolean(creationMode === 'task' && workbench)
-  const toolSelectionScopeKey = `issue-composer:${boardKey}:${selectedLocalProject?.id ?? ''}:${selectedWorkspaceBinding?.deviceId ?? ''}:${localDeviceWorkspaceId ?? ''}`
+  const toolSelectionScopeKey = `issue-composer:${boardKey}:${selectedLocalProject?.id ?? ''}:${selectedWorkspaceDeviceId ?? ''}:${localDeviceWorkspaceId ?? ''}`
   const toolSelection = useConversationToolSelection({
     enabled: canSwitchConversationTools,
     catalogEnabled: canSwitchConversationTools,

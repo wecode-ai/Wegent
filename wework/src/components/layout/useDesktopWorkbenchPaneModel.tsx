@@ -643,6 +643,11 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     canSwitchTools &&
     activeNewChatLauncher === 'conversation' &&
     (!selectedToolId || unavailableDraftTool)
+  const hasSelectableConversationTools = [...toolIndex.values()].some(
+    tool => tool.preferredModel || nativeFallbackRuntimes.has(tool.runtime)
+  )
+  const showToolRequiredModelOverride =
+    requiresConversationToolSelection && hasSelectableConversationTools
   const composerSupportsGoal = paneContext.currentRuntimeTask
     ? currentRuntimeTaskSupportsGoal
     : supportsRuntimeCapability(activeNewChatRuntime, 'supportsGoal') && activeDeviceSupportsGoal
@@ -1125,6 +1130,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       }
     },
     requiresConversationToolSelection,
+    showToolRequiredModelOverride,
     selectedConversationToolUnavailable: Boolean(
       requiresConversationToolSelection ||
       (canSwitchTools &&

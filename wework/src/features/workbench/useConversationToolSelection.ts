@@ -117,7 +117,10 @@ export function useConversationToolSelection({
   const selectedToolId = boundToolId ?? draftToolId
   const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
   const unavailableDraftTool = Boolean(
-    enabled && canSwitchTools && conversationTool?.available === false
+    enabled &&
+    canSwitchTools &&
+    selectedToolId &&
+    (!conversationTool || conversationTool.available === false)
   )
   const requiresToolSelection = Boolean(
     enabled && canSwitchTools && (!selectedToolId || unavailableDraftTool)

@@ -440,6 +440,13 @@ export function TemporaryChatPanel({
   })
   const effectiveDraftSelectedModel =
     filterByConversationTool && !address ? toolSelection.selectedModel : draftSelectedModel
+  const {
+    selectedToolId: selectedConversationToolId,
+    models: conversationToolModels,
+    selectedModel: conversationToolSelectedModel,
+    catalogError: conversationToolCatalogError,
+    retryCatalog: retryConversationToolCatalog,
+  } = toolSelection
   const catalogModel = modelControls ? modelControls.selectedModel : effectiveDraftSelectedModel
   const requiresConversationToolSelection = toolSelection.requiresToolSelection
   const runtimeComposerCatalog = useRuntimeComposerCatalog(
@@ -536,11 +543,18 @@ export function TemporaryChatPanel({
             getSelectedModel: () => draftSelectedModel,
             getSelectedModelOptions: () => draftSelectedOptions,
           }),
-      ...(filterByConversationTool && toolSelection.selectedToolId
+      ...(filterByConversationTool && selectedConversationToolId
         ? {
-            models: toolSelection.models,
-            selectedModel: toolSelection.selectedModel,
-            getSelectedModel: () => toolSelection.selectedModel,
+            models: conversationToolModels,
+            selectedModel: conversationToolSelectedModel,
+            getSelectedModel: () => conversationToolSelectedModel,
+            onModelSelectorOpenChange: (
+              open: boolean,
+              closeReason?: Parameters<NonNullable<typeof projectChat.onModelSelectorOpenChange>>[1]
+            ) => {
+              projectChat.onModelSelectorOpenChange?.(open, closeReason)
+              if (open && conversationToolCatalogError) retryConversationToolCatalog()
+            },
           }
         : {}),
       ...(modelControls
@@ -599,9 +613,11 @@ export function TemporaryChatPanel({
       setDraftModel,
       selectDraftModel,
       filterByConversationTool,
-      toolSelection.selectedToolId,
-      toolSelection.models,
-      toolSelection.selectedModel,
+      selectedConversationToolId,
+      conversationToolModels,
+      conversationToolSelectedModel,
+      conversationToolCatalogError,
+      retryConversationToolCatalog,
       boundRuntime,
       taskPermissions,
       taskModelSelection,
@@ -1309,6 +1325,21 @@ export function TemporaryChatPanel({
               <StandInNotificationPrompt scopeKey={lifecycleStore.notificationScope} />
             )}
             {!readOnly && !pendingRequest && composerHeader}
+            {!readOnly &&
+              !pendingRequest &&
+              filterByConversationTool &&
+              !canSwitchConversationTools &&
+              toolSelection.catalogError && (
+                <Button
+                  variant="ghost"
+                  type="button"
+                  className="min-h-11 self-start md:min-h-8"
+                  data-testid="conversation-tool-catalog-retry"
+                  onClick={toolSelection.retryCatalog}
+                >
+                  {t('workbench.conversation_tools_load_failed_retry', '执行工具加载失败，重试')}
+                </Button>
+              )}
             {!readOnly &&
               !pendingRequest &&
               !showModelSelector &&

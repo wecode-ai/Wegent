@@ -55,11 +55,11 @@ function normalizedRuntimeWorkspaceRoots(roots: { path: string }[] | null | unde
   ]
 }
 
-export function resolveRuntimeTaskWorkspaceBinding({
+function resolveSelectedWorkspace({
   runtimeWork,
   projectUiId,
   deviceWorkspaceId,
-}: ResolveRuntimeTaskWorkspaceBindingInput): RuntimeTaskWorkspaceBinding | null {
+}: ResolveRuntimeTaskWorkspaceBindingInput) {
   if (projectUiId == null) return null
   const projectWork = runtimeWork?.projects.find(
     item => runtimeProjectUiId(item.project) === projectUiId
@@ -71,7 +71,22 @@ export function resolveRuntimeTaskWorkspaceBinding({
     deviceWorkspaceId,
     isDeviceRuntimeProject(projectWork.project) ? projectWork.project.roots?.[0]?.path : undefined
   )
-  if (!workspace) return null
+  return workspace ? { projectWork, workspace } : null
+}
+
+export function resolveRuntimeTaskWorkspaceDeviceId(
+  input: ResolveRuntimeTaskWorkspaceBindingInput
+): string | null {
+  const resolved = resolveSelectedWorkspace(input)
+  return resolved ? executionDeviceId(resolved.workspace) : null
+}
+
+export function resolveRuntimeTaskWorkspaceBinding(
+  input: ResolveRuntimeTaskWorkspaceBindingInput
+): RuntimeTaskWorkspaceBinding | null {
+  const resolved = resolveSelectedWorkspace(input)
+  if (!resolved) return null
+  const { projectWork, workspace } = resolved
 
   const isDeviceProject = isDeviceRuntimeProject(projectWork.project)
   const backendProjectId =

@@ -205,6 +205,7 @@ function DesktopWorkbenchConversationSurface({
     retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
+    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     activeHarnessDisplayError,
     submitWorkbenchInput,
@@ -872,7 +873,7 @@ function DesktopWorkbenchConversationSurface({
                         presentation === 'popout' ? newChatToolSelector : undefined
                       }
                       modelSelectorOverride={
-                        requiresConversationToolSelection ? (
+                        showToolRequiredModelOverride ? (
                           <ModelSelector
                             models={[]}
                             selectedModel={null}
