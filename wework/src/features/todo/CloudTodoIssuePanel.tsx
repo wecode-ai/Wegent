@@ -305,7 +305,6 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: selectedItemApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               projectChatClient={selectedProjectChatClient}
               selfManagedExecution={selectedProjectSelfManagedExecution}
               currentUserId={selectedItemProject?.current_user_id ?? user.id}

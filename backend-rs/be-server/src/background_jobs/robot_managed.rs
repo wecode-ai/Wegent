@@ -278,8 +278,20 @@ pub(crate) async fn authorize_task(app: &AppState, task_id: i64, owner: i64) -> 
     else {
         return Ok(true);
     };
+    authorize_turn(app, task_id, owner, id, &document.0).await
+}
+
+pub(crate) async fn authorize_turn(
+    app: &AppState,
+    task_id: i64,
+    owner: i64,
+    id: i64,
+    task: &Value,
+) -> Result<bool> {
     let row: Option<Execution> = app.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? AND runtime_task_id=? AND execution_environment='wegent' AND status IN ('claimed','running')"),(id,owner,task_id.to_string())).await?;
-    let Some(row) = row else { return Ok(false) };
+    let Some(row) = row.filter(|row| source_labels_match(row, task)) else {
+        return Ok(false);
+    };
     authority::authorized(app, &row).await
 }
 

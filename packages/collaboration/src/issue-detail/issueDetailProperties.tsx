@@ -305,7 +305,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     addingCollaborator,
     setAddingCollaborator,
@@ -407,7 +406,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     ...model.choices.standalone.map(agent => ({
       value: `agent:${agent.id}` as IssueAssigneeTarget,
       label: agent.name,
-      group: t('issue_creation.agent'),
+      group: agent.teamId == null ? t('issue_creation.agent') : t('todo.agent_teams'),
     })),
     ...workspaceAgents
       .filter(agent => !model.choices.leaderIds.has(String(agent.team_id ?? agent.id)))
@@ -415,13 +414,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         value: `resource:${agent.id}` as IssueAssigneeTarget,
         label: agent.name,
         group: t('todo.workspace_agents', '分组智能体'),
-      })),
-    ...wegentTeams
-      .filter(team => model.choices.teamIds.has(team.id))
-      .map(team => ({
-        value: `team:${team.id}` as IssueAssigneeTarget,
-        label: team.displayName || team.name,
-        group: t('todo.agent_teams', 'Wegent 智能体'),
       })),
   ]
   const shortcuts =
@@ -431,7 +423,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           assigneeOptions,
           assigneeName,
           Boolean(project && (project.task_provider ?? 'local') === 'local'),
-          t
+          t,
+          model.choices.byTeam
         )
       : []
   const changeAssignee = (target: IssueAssigneeTarget) => {
