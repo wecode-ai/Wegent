@@ -225,7 +225,9 @@ export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent, command?: st
   if (
     command &&
     PANEL_TOGGLE_COMMANDS.has(command) &&
-    target.closest('[data-testid="workspace-browser-panel"]')
+    target.closest(
+      '[data-testid="workspace-browser-panel"], [data-testid="workspace-browser-find-bar"], [data-testid="conversation-find-bar"]'
+    )
   )
     return false
   if (

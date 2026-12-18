@@ -203,6 +203,7 @@ export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
 export interface RuntimeTranscriptSearchRequest extends RuntimeTaskAddress {
   query: string;
   limit?: number;
+  outcomeOnly?: boolean
 }
 
 export interface RuntimeTranscriptSearchMatch {
