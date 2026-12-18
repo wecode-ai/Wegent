@@ -1393,7 +1393,7 @@ def test_stale_failure_cannot_requeue_revoked_work(
 
 
 @pytest.mark.parametrize("source", ["report", "snapshot", "failure", "managed"])
-def test_revoked_run_preserves_runtime_truth_without_delivering_results(
+def test_cp16_revoked_run_preserves_runtime_truth_without_delivering_results(
     test_db: Session, test_user: User, source: str
 ) -> None:
     service = loop_item_execution_service
@@ -4406,7 +4406,7 @@ def test_single_claim_uses_priority_fifo_without_backend_agent_fairness(
     assert second.status == "queued"
 
 
-def test_repeat_start_after_revocation_never_delivers_a_late_success(
+def test_cp16_repeat_start_after_revocation_never_delivers_a_late_success(
     test_db: Session, test_user: User
 ) -> None:
     service = loop_item_execution_service
