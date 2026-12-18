@@ -66,6 +66,7 @@ export function WorkspaceBrowserTabPanel(props: WorkspaceBrowserPanelProps) {
 const EMPTY_COMMENT_CONTEXTS: NonNullable<WorkspaceBrowserPanelProps['codeCommentContexts']> = []
 function WorkspaceBrowserSession({
   active,
+  expanded = false,
   hideToolbar = false,
   label = 'workspace-browser',
   transferFromLabel,
@@ -91,6 +92,7 @@ function WorkspaceBrowserSession({
   const { state, source, browserPanelRef, bindPanel, bindHost, bindAddressInput } =
     useWorkspaceBrowserPanelSession({
       active,
+      expanded,
       hideToolbar,
       label,
       transferFromLabel,
@@ -146,6 +148,7 @@ function WorkspaceBrowserSession({
     invalidTlsCertificate,
     zoomPercent,
     findOpen,
+    findFocusRequest,
     findQuery,
     findResult,
     findUnavailable,
@@ -185,7 +188,6 @@ function WorkspaceBrowserSession({
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
-    handleBrowserKeyDown,
   } = source.actions
   const setAddress = (value: BrowserStateUpdate<'address'>) => source.set('address', value)
   const setError = (value: BrowserStateUpdate<'error'>) => source.set('error', value)
@@ -245,7 +247,6 @@ function WorkspaceBrowserSession({
       data-browser-annotation-original-view={annotationOriginalView}
       data-browser-annotation-revision={annotationRevision}
       data-browser-annotation-runtime-revision={annotationRuntimeRevision}
-      onKeyDown={handleBrowserKeyDown}
       className={cn(
         'relative flex h-full min-h-0 w-full flex-col bg-background text-text-primary',
         !active && 'hidden'
@@ -459,11 +460,13 @@ function WorkspaceBrowserSession({
           ) : null}
         </div>
       )}
-      {findOpen && (!annotationMode || internalExtensionPage) ? (
+      {active && findOpen && canUsePageFind && !annotationMode ? (
         <BrowserFindBar
+          ownerLabel={label}
           query={findQuery}
           result={findResult}
           unavailable={findUnavailable}
+          focusRequest={findFocusRequest}
           onQueryChange={setFindQuery}
           onStep={stepFind}
           onClose={closeFindBar}

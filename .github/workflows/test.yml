@@ -382,6 +382,12 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-workbench-mysql.log
           bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::agent_deletion_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-deletion-mysql.log
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_handler_retries_a_deadlock_and_publishes_only_the_committed_attempt \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-retry-mysql.log
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_deadlock_retries_are_bounded_and_ordinary_errors_do_not_retry \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-bounds-mysql.log
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::team_share_preserves_deadlocks_and_keeps_permission_failures_non_retryable \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-team-share-mysql.log
           cargo test --locked --lib cloud_projects::collaboration_metrics::mysql_tests -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/collaboration-metrics-mysql.log
           cargo test --locked --lib loop_tasks::assistant_participation::mysql_tests -- --ignored \

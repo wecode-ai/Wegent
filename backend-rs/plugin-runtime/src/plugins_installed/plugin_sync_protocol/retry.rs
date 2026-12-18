@@ -92,11 +92,21 @@ where
             return Err(coordination_error("plugin_write_busy"));
         }
         let outcome = write().await;
-        if !retryable(outcome.as_ref().err(), retry_busy) {
+        let Some(delay) = plugin_receipt_retry_delay(&outcome, retry_busy, &mut backoff) else {
             return outcome;
-        }
-        tokio::time::sleep_until((Instant::now() + next_delay(&mut backoff)).min(deadline)).await;
+        };
+        tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
     }
+}
+
+/// Next backoff delay before retrying a failed receipt attempt, or `None` when
+/// the outcome must be returned as final.
+pub(in crate::plugins_installed) fn plugin_receipt_retry_delay<T>(
+    outcome: &MysqlResult<T>,
+    retry_busy: bool,
+    backoff_ms: &mut u64,
+) -> Option<Duration> {
+    retryable(outcome.as_ref().err(), retry_busy).then(|| next_delay(backoff_ms))
 }
 
 fn retryable(error: Option<&MysqlError>, retry_busy: bool) -> bool {

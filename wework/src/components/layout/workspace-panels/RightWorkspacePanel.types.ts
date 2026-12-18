@@ -181,6 +181,7 @@ export interface RightWorkspacePanelProps {
 export interface RightWorkspaceBrowserPanelSlotProps {
   tab: RightWorkspaceBrowserTab
   active: boolean
+  expanded?: boolean
   state: RightWorkspaceBrowserState
   transferFromLabel?: string
   codeCommentCount: number

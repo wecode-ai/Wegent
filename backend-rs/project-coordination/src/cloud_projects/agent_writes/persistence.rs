@@ -132,7 +132,7 @@ pub(super) async fn insert(
         fields.insert("metadata", json_literal(&metadata.0));
     }
     schema.insert(tx, fields).await?;
-    save_team(tx, agent).await
+    save_team(tx, agent, true).await
 }
 
 type Values = [(&'static str, Option<String>); 7];
@@ -203,7 +203,7 @@ pub(super) async fn update(
         (),
     )
     .await?;
-    save_team(tx, agent).await
+    save_team(tx, agent, false).await
 }
 
 #[derive(FromMysqlRow)]
@@ -251,7 +251,22 @@ fn specs(meta: &Value, reference: &Value, shell: &str) -> [(&'static str, Value)
     ]
 }
 
-async fn save_team(tx: &mut MysqlTransactionService, agent: &AgentRow) -> MysqlResult<()> {
+fn team_lookup_sql(owner: i32, ns: &str, key: &str, create: bool) -> String {
+    // New agent rows use a fresh Snowflake id; skipping FOR UPDATE avoids InnoDB
+    // gap locks across concurrent agent creations while updates still lock rows.
+    let lock = if create { "" } else { " FOR UPDATE" };
+    format!(
+        "SELECT kinds.id, kinds.kind, kinds.json, kinds.is_active \nFROM kinds \nWHERE \
+                kinds.user_id = {owner} AND kinds.namespace = {ns} AND kinds.name = {key} AND \
+                kinds.kind IN ('Ghost', 'Shell', 'Bot', 'Team'){lock}"
+    )
+}
+
+async fn save_team(
+    tx: &mut MysqlTransactionService,
+    agent: &AgentRow,
+    create: bool,
+) -> MysqlResult<()> {
     let Some(owner) = agent.created_by_user_id.filter(|v| *v > 0) else {
         return Ok(());
     };
@@ -268,14 +283,7 @@ async fn save_team(tx: &mut MysqlTransactionService, agent: &AgentRow) -> MysqlR
         native_shell(&metadata["runtime"]).filter(|_| metadata["wegent_team_id"].is_null())
     {
         let rows: Vec<Existing> = tx
-            .fetch_all(
-                format!(
-                    "SELECT kinds.id, kinds.kind, kinds.json, kinds.is_active \nFROM kinds \nWHERE \
-                kinds.user_id = {owner} AND kinds.namespace = {ns} AND kinds.name = {key} AND \
-                kinds.kind IN ('Ghost', 'Shell', 'Bot', 'Team') FOR UPDATE"
-                ),
-                (),
-            )
+            .fetch_all(team_lookup_sql(owner, &ns, &key, create), ())
             .await?;
         let mut existing = HashMap::new();
         for row in rows {
@@ -356,31 +364,32 @@ pub(super) async fn share(
     tx: &mut MysqlTransactionService,
     scope: &Scope<'_>,
     agent: &AgentRow,
-) -> Result<(), FastApiError> {
+) -> Result<(), WriteError> {
     let workspace = scope
         .workspace_id
         .ok_or_else(|| FastApiError::not_found("Project not found"))?;
     let mysql = TransactionView::new(tx, &scope.state.mysql);
     let grant = permissions::project_agent_grant(&mysql, workspace, &agent.id)
         .await
-        .map_err(internal_error)?;
+        .map_err(write_mysql_error)?;
     if grant.as_ref().is_some_and(team::approved) {
         return Ok(());
     }
     if !BoardSnapshotRepository::new(&mysql)
         .require_cloud_project_role(scope.project_id, scope.user.id)
         .await
-        .map_err(internal_error)?
+        .map_err(write_mysql_error)?
         .is_some_and(|a| has_permission(&a.role, "Maintainer"))
     {
         return Err(FastApiError::forbidden(
             "Project administration is required to authorize this Agent",
-        ));
+        )
+        .into());
     }
     if agent.created_by_user_id != Some(scope.user.id) {
-        return Err(FastApiError::forbidden(
-            "Only the definition owner can share this Agent",
-        ));
+        return Err(
+            FastApiError::forbidden("Only the definition owner can share this Agent").into(),
+        );
     }
     drop(mysql);
     let id = quote(&agent.id);
@@ -404,7 +413,7 @@ pub(super) async fn share(
                 now())"
         )
     };
-    tx.execute(sql, ()).await.map_err(internal_error)?;
+    tx.execute(sql, ()).await.map_err(write_mysql_error)?;
     Ok(())
 }
 
@@ -438,5 +447,13 @@ mod tests {
         assert_eq!(bot["ghostRef"], reference);
         assert_eq!(bot["shellRef"], reference);
         assert_eq!(team["members"][0]["botRef"], reference);
+    }
+
+    #[test]
+    fn team_lookup_skips_gap_lock_on_create_and_locks_existing_rows_on_update() {
+        let create_sql = team_lookup_sql(3, "'projects/10'", "'agent-20'", true);
+        let update_sql = team_lookup_sql(3, "'projects/10'", "'agent-20'", false);
+        assert!(!create_sql.ends_with("FOR UPDATE"));
+        assert!(update_sql.ends_with("FOR UPDATE"));
     }
 }

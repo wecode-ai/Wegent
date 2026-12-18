@@ -60,7 +60,8 @@ import {
   TemporaryConversationLayout,
 } from '@wegent/collaboration/conversation'
 import { createCollaborationTranslator } from '@wegent/collaboration'
-import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
+import { TemporaryChatFindSurface, TemporaryChatMessages } from './TemporaryChatFindSurface'
+import { useTemporaryChatSearch } from './useTemporaryChatSearch'
 import {
   RequestUserInputCard,
   type RequestUserInputPayload,
@@ -209,6 +210,8 @@ export function TemporaryChatPanel({
   onHistorySourceAvailabilityChange,
   focusRequestKey,
   active = true,
+  searchActive = false,
+  requireFindFocus,
 }: TemporaryChatPanelProps) {
   const hideProcessing = hideProcessingRequested || isAssistantView
   const { t, i18n } = useTranslation('common')
@@ -225,6 +228,7 @@ export function TemporaryChatPanel({
     cancelRuntimePaneTask,
     subscribeRuntimeTaskStream,
     loadRuntimeTranscriptForPane,
+    searchRuntimeTranscriptForPane,
     loadTurnFileChangesDiff,
     revertTurnFileChanges,
     refreshWorkLists,
@@ -1285,8 +1289,19 @@ export function TemporaryChatPanel({
       : busy
   const messageCount =
     presentation.messages.length + Number(showReplyWaitingIndicator) + Number(Boolean(timelineItem))
+  const findActive = Boolean(active && searchActive)
+  const conversationSearch = useTemporaryChatSearch({
+    active: findActive,
+    address,
+    hideProcessing,
+    hasHistorySource: Boolean(historySource),
+    searchRuntimeTranscript: searchRuntimeTranscriptForPane,
+    loadRuntimeTranscript: loadRuntimeTranscriptForPane,
+  })
+  const hasVisibleContent =
+    messageCount > 0 || Boolean(conversationSearch.searchPage?.messages.length)
   const showStarter = Boolean(
-    renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
+    renderStarter && (starterOpen ?? (!hasVisibleContent && !historyLoading && !historyError))
   )
   const showComposer =
     active &&
@@ -1298,7 +1313,7 @@ export function TemporaryChatPanel({
     : DESKTOP_MESSAGE_LIST_CLASS
   const layout = (
     <TemporaryConversationLayout
-      messageCount={messageCount}
+      messageCount={hasVisibleContent ? Math.max(messageCount, 1) : 0}
       bodyOverride={renderStarter?.(starterTarget, showStarter)}
       bodyOverrideVisible={showStarter}
       loading={historyLoading}
@@ -1551,9 +1566,14 @@ export function TemporaryChatPanel({
         )
       }
     >
-      <ScrollableMessageArea
+      <TemporaryChatMessages
         trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
+        onSearchTranscript={conversationSearch.onSearchTranscript}
+        onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
+        searchPage={conversationSearch.searchPage}
+        onLoadSearchContext={conversationSearch.onLoadSearchContext}
+        onReleaseSearchPage={conversationSearch.onReleaseSearchPage}
         onFillSelectionToAnswer={onFillSelectionToAnswer}
         messageTarget={messageTarget}
         messages={presentation.messages}
@@ -1660,7 +1680,24 @@ export function TemporaryChatPanel({
   )
   return (
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
-      {layout}
+      <TemporaryChatFindSurface
+        active={findActive && !starterOpen}
+        requireFindFocus={requireFindFocus}
+        conversationKey={address?.taskId ?? instanceId}
+        messages={presentation.messages}
+        loading={historyLoading || historyLoadingMoreBefore}
+        loadingMoreBefore={historyLoadingMoreBefore}
+        loadedTranscriptRanges={loadedTranscriptRanges}
+        hasMoreBefore={!historySource && Boolean(historyBeforeCursor)}
+        onLoadMoreBefore={historySource ? undefined : loadMoreHistory}
+        searchMessages={conversationSearch.searchPage?.messages}
+        transcriptError={messages.length ? historyError : null}
+        onSearchTranscript={conversationSearch.onSearchTranscript}
+        onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
+        onReleaseSearchPage={conversationSearch.onReleaseSearchPage}
+      >
+        {layout}
+      </TemporaryChatFindSurface>
     </ImageEditProvider>
   )
 }
