@@ -11,6 +11,7 @@ Projects are containers for organizing tasks. Each task can belong to one projec
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
@@ -30,13 +31,14 @@ from app.schemas.project import (
     ProjectTaskCreate,
     ProjectTaskDeletionCount,
     ProjectTaskDeletionScope,
+    ProjectTaskDeletionStatus,
     ProjectTaskListResponse,
     ProjectWithTasksResponse,
     ProjectWorktreeDeleteResponse,
     ProjectWorktreeListResponse,
     RemoveTaskFromProjectResponse,
 )
-from app.schemas.task import TaskArchiveBatchResponse
+from app.schemas.task import MAX_TASK_DELETE_BATCH_SIZE, TaskArchiveBatchResponse
 from app.services import (
     project_device_session_service,
     project_service,
@@ -356,7 +358,8 @@ async def start_project_code_server_session_endpoint(
     "/{project_id}/tasks",
     response_model=ProjectTaskListResponse
     | ProjectTaskDeletionScope
-    | ProjectTaskDeletionCount,
+    | ProjectTaskDeletionCount
+    | ProjectTaskDeletionStatus,
 )
 def list_project_tasks_endpoint(
     project_id: int = Path(..., description="Project ID"),
@@ -367,14 +370,23 @@ def list_project_tasks_endpoint(
     include_total: bool = Query(
         True, description="Whether to count all matching tasks"
     ),
-    deletion_scope: Literal["count", "ids"] | None = Query(
-        None, description="Preview or capture the task deletion scope as project owner"
+    deletion_scope: Literal["count", "ids", "status"] | None = Query(
+        None, description="Preview, capture, or verify deletion as project owner"
+    ),
+    task_id: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] | None = Query(
+        None, min_length=1, max_length=MAX_TASK_DELETE_BATCH_SIZE
     ),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """List one page of active tasks in an accessible project."""
+    if deletion_scope == "status":
+        if not task_id:
+            raise HTTPException(status_code=422, detail="Task IDs are required")
+        return project_service.project_task_deletion_status(
+            db, project_id, current_user.id, client_origin, task_id
+        )
     if deletion_scope is not None:
         if deletion_scope == "ids" and cursor is not None:
             raise HTTPException(

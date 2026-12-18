@@ -117,6 +117,16 @@ export const projectApis = {
     return scope
   },
 
+  getDeletedProjectTaskIds: async (projectId: number, taskIds: string[], signal: AbortSignal) => {
+    const query = new URLSearchParams({ deletion_scope: 'status' })
+    for (const id of taskIds) query.append('task_id', id)
+    const result = await apiClient.get<{ deleted_task_ids: string[] }>(
+      `/projects/${projectId}/tasks?${query}`,
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), cache: 'no-store' }
+    )
+    return result.deleted_task_ids
+  },
+
   /**
    * Create a new project
    * @param data - Project creation data

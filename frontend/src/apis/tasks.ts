@@ -359,7 +359,17 @@ export const taskApis = {
     busy_task_ids?: string[]
     queued_task_ids?: string[]
   }> => {
-    return apiClient.delete('/tasks/bulk', { project_id: projectId, task_ids: taskIds })
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 60_000)
+    try {
+      return await apiClient.delete(
+        '/tasks/bulk',
+        { project_id: projectId, task_ids: taskIds },
+        { signal: controller.signal }
+      )
+    } finally {
+      clearTimeout(timeout)
+    }
   },
 
   deleteAllPersonalTasks: async (): Promise<{ message: string; count: number }> => {

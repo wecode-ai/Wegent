@@ -34,6 +34,7 @@ from app.schemas.project import (
     ProjectResponse,
     ProjectTaskDeletionCount,
     ProjectTaskDeletionScope,
+    ProjectTaskDeletionStatus,
     ProjectTaskResponse,
     ProjectUpdate,
     ProjectWithTasksResponse,
@@ -1547,6 +1548,26 @@ def delete_project(
     # Soft delete the project
     project.is_active = False
     db.commit()
+
+
+def project_task_deletion_status(
+    db: Session, project_id: int, user_id: int, client_origin: str, task_ids: list[int]
+) -> ProjectTaskDeletionStatus:
+    project = _get_active_project(db, project_id, user_id, client_origin)
+    tasks = task_stores.task_store.list_by_ids(
+        db, task_ids=list(dict.fromkeys(task_ids)), owner_user_id=user_id
+    )
+    return ProjectTaskDeletionStatus(
+        deleted_task_ids=[
+            str(task.id)
+            for task in tasks
+            if task.user_id == user_id
+            and task.kind == "Task"
+            and task.project_id == project.id
+            and task.client_origin == project.client_origin
+            and task.is_active == TaskResource.STATE_DELETED
+        ]
+    )
 
 
 def project_task_deletion_scope(

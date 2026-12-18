@@ -117,6 +117,37 @@ def test_deletion_scope_returns_a_bounded_list_for_each_confirmation(
     assert set(next_scope["task_ids"]).isdisjoint(seen)
 
 
+def test_deletion_status_only_confirms_deleted_tasks_in_scope(
+    client: TestClient, test_db: Session, project: Project
+) -> None:
+    deleted = TaskResource.STATE_DELETED
+    confirmed = _task(test_db, project, is_active=deleted)
+    other_tasks = [
+        _task(test_db, project, is_active=TaskResource.STATE_PROJECT_DELETING),
+        _task(test_db, project, is_active=deleted, project_id=None),
+        _task(test_db, project, is_active=deleted, client_origin="wework"),
+        _task(test_db, project, is_active=deleted, user_id=project.user_id + 1),
+        _task(test_db, project, is_active=deleted, kind="Workspace"),
+    ]
+    url = f"/api/projects/{project.id}/tasks"
+    params = {
+        "deletion_scope": "status",
+        "task_id": [confirmed.id, *[task.id for task in other_tasks]],
+    }
+    test_db.commit()
+
+    with _selects(test_db) as statements:
+        response = client.get(url, params=params)
+    assert response.status_code == 200
+    assert response.json() == {"deleted_task_ids": [str(confirmed.id)]}
+    assert sum("FROM tasks" in sql for sql in statements) == 1
+    assert client.get(url, params={"deletion_scope": "status"}).status_code == 422
+    assert (
+        client.get(url, params={**params, "task_id": [confirmed.id] * 51}).status_code
+        == 422
+    )
+
+
 @contextmanager
 def _selects(
     db: Session, *, mysql_statements: list[str] | None = None

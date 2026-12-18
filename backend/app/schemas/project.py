@@ -79,6 +79,10 @@ class ProjectTaskDeletionCount(BaseModel):
     has_pending_cleanup: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class ProjectTaskDeletionStatus(BaseModel):
+    deleted_task_ids: list[str]
+
+
 class ProjectExecutionConfig(BaseModel):
     """Execution target for a workspace project."""
 
