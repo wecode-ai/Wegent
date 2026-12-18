@@ -7,8 +7,8 @@ import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { publicPageUrl, tabDocumentId } from './browser-tab-directory.js'
 import {
   browserCommand,
-  cancelNativeDialog,
   cleanupBrowserCommand,
+  watchNativeDialog,
 } from './browser-debugger-command.js'
 import { withTimeout } from './browser-operation-timeout.js'
 
@@ -142,6 +142,7 @@ export async function browserTrigger(
       const dialog = expect === 'dialog'
       const chooser = expect === 'chooser'
       const openingUrl = page.getURL()
+      const dialogWatch = dialog ? watchNativeDialog(page) : undefined
       let finish!: (result: Observed) => void
       const received = new Promise<Observed>(resolve => {
         finish = resolve
@@ -206,6 +207,7 @@ export async function browserTrigger(
             matches = false
           }
           const accept = matches && options.accept === true
+          dialogWatch?.expect(String(params.type ?? ''), String(params.message ?? ''))
           void browserCommand(
             session,
             'Page.handleJavaScriptDialog',
@@ -219,7 +221,7 @@ export async function browserTrigger(
             Math.max(1, remaining())
           ).then(
             () => {
-              cancelNativeDialog(page)
+              dialogWatch?.handled()
               finish(
                 matches
                   ? {
@@ -238,6 +240,7 @@ export async function browserTrigger(
             () => {
               // CDP did not answer the dialog, so the renderer may still be
               // blocked. Leave the native box for the user to dismiss.
+              dialogWatch?.close()
               finish(failure('dialog_unavailable', 'The browser dialog is no longer available.'))
             }
           )
@@ -351,6 +354,7 @@ export async function browserTrigger(
         page.off('did-start-navigation', start)
         page.off('did-navigate', navigated)
         page.off('did-navigate-in-page', inPage)
+        dialogWatch?.close()
         if (interceptSent && !page.isDestroyed())
           await cleanupBrowserCommand(session, 'Page.setInterceptFileChooserDialog', {
             enabled: false,

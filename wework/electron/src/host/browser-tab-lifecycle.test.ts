@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm'
 import type { WebContents } from 'electron'
 import { expect, test, vi } from 'vitest'
 import { browserTrigger } from './browser-trigger-events.js'
+import { watchNativeDialog } from './browser-debugger-command.js'
 import { BrowserWebTools } from './browser-web-tools.js'
 import { accessibilityTree } from './browser-diagnostics.js'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
@@ -253,6 +254,13 @@ test('accepts a prompt dialog with the requested text', async () => {
     promptText: 'approved prompt value',
   })
   expect(nativeDialogCancel).toHaveBeenCalledOnce()
+  page.emit(
+    '-run-dialog',
+    { dialogType: 'prompt', messageText: 'Approve browser prompt' },
+    () => {}
+  )
+  expect(nativeDialogCancel).toHaveBeenCalledTimes(2)
+  expect(page.listenerCount('-run-dialog')).toBe(0)
 })
 
 test('cancels the native dialog when the dialog does not match the approved text', async () => {
@@ -295,6 +303,11 @@ test('cancels the native dialog when the dialog does not match the approved text
     accept: false,
   })
   expect(nativeDialogCancel).toHaveBeenCalledOnce()
+  page.emit('-run-dialog', { dialogType: 'alert', messageText: 'Other dialog' }, () => {})
+  expect(nativeDialogCancel).toHaveBeenCalledOnce()
+  page.emit('-run-dialog', { dialogType: 'confirm', messageText: 'Unexpected confirm' }, () => {})
+  expect(nativeDialogCancel).toHaveBeenCalledTimes(2)
+  expect(page.listenerCount('-run-dialog')).toBe(0)
 })
 
 test('keeps the native dialog when the protocol dialog command fails', async () => {
@@ -332,6 +345,22 @@ test('keeps the native dialog when the protocol dialog command fails', async () 
   )
   expect(result).toMatchObject({ ok: false, error: { code: 'dialog_unavailable' } })
   expect(nativeDialogCancel).not.toHaveBeenCalled()
+  expect(page.listenerCount('-run-dialog')).toBe(0)
+})
+
+test('still cancels the native dialog when CDP settles after the trigger closed its watch', () => {
+  const page = new FakeWebContents()
+  const nativeDialogCancel = vi.fn()
+  page.on('-cancel-dialogs', nativeDialogCancel)
+  const watch = watchNativeDialog(page)
+  watch.expect('alert', 'Delayed native box')
+  watch.close()
+  expect(page.listenerCount('-run-dialog')).toBe(0)
+  watch.handled()
+  expect(nativeDialogCancel).toHaveBeenCalledOnce()
+  page.emit('-run-dialog', { dialogType: 'alert', messageText: 'Delayed native box' }, () => {})
+  expect(nativeDialogCancel).toHaveBeenCalledTimes(2)
+  expect(page.listenerCount('-run-dialog')).toBe(0)
 })
 
 test('cancels a stalled WebMCP registration without waiting for a late protocol reply', async () => {

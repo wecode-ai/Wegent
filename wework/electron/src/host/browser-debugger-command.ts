@@ -2,6 +2,14 @@ import type { WebContents } from 'electron'
 import type { DebuggerSession } from './debugger-session.js'
 import { withTimeout } from './browser-operation-timeout.js'
 
+type NativeDialogTarget = Pick<WebContents, 'emit' | 'isDestroyed'>
+type PrivateEventTarget = {
+  on(event: string, listener: (...args: unknown[]) => void): unknown
+  off(event: string, listener: (...args: unknown[]) => void): unknown
+}
+type NativeDialogEvent = { dialogType?: unknown; messageText?: unknown }
+const NATIVE_DIALOG_GRACE_MS = 5_000
+
 /** Bound protocol setup and reads. The caller still owns the lease for any page mutation. */
 export async function browserCommand(
   session: DebuggerSession,
@@ -34,10 +42,78 @@ export async function cleanupBrowserCommand(
   }
 }
 
-/** CDP resolves a dialog decision, but Electron's native message box stays open
- * and keeps the owner window disabled until its private cancel event fires.
- * Recheck this internal event when upgrading Electron. */
+/** Emit Electron's private event that aborts an open native dialog. */
 export function cancelNativeDialog(target: Pick<WebContents, 'emit' | 'isDestroyed'>): void {
   if (target.isDestroyed()) return
   target.emit('-cancel-dialogs', { resetState: false })
+}
+
+export interface NativeDialogWatch {
+  expect(type: string, message: string): void
+  handled(): void
+  close(): void
+}
+
+/** CDP resolves a dialog decision before Electron opens its native message box
+ * (~300ms later in Electron 43). Cancel the box now and again when Electron's
+ * private `-run-dialog` event arrives for the same dialog. Recheck these
+ * internal events when upgrading Electron. */
+export function watchNativeDialog(target: NativeDialogTarget): NativeDialogWatch {
+  // `-run-dialog` is an Electron-internal event absent from WebContents typings.
+  const events = target as unknown as PrivateEventTarget
+  let expected: { type: string; message: string } | undefined
+  let runDialogSeen = false
+  let handled = false
+  let listening = false
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+  function startListening() {
+    if (listening) return
+    listening = true
+    events.on('-run-dialog', onRunDialog)
+  }
+  function stop() {
+    if (graceTimer) {
+      clearTimeout(graceTimer)
+      graceTimer = undefined
+    }
+    if (!listening) return
+    listening = false
+    events.off('-run-dialog', onRunDialog)
+  }
+  function onRunDialog(event: unknown) {
+    if (expected) {
+      const candidate = (event ?? {}) as NativeDialogEvent
+      if (
+        candidate.dialogType !== expected.type ||
+        String(candidate.messageText ?? '') !== expected.message
+      )
+        return
+    }
+    runDialogSeen = true
+    if (!handled) return
+    cancelNativeDialog(target)
+    stop()
+  }
+  startListening()
+  return {
+    expect(type, message) {
+      expected = { type, message }
+    },
+    handled() {
+      if (handled) return
+      handled = true
+      cancelNativeDialog(target)
+      if (runDialogSeen) {
+        stop()
+        return
+      }
+      startListening()
+      graceTimer = setTimeout(stop, NATIVE_DIALOG_GRACE_MS)
+      graceTimer.unref?.()
+    },
+    close() {
+      if (!handled) stop()
+    },
+  }
 }
