@@ -111,13 +111,14 @@ class FeedbackService:
             db.query(CloudProject)
             .filter(
                 CloudProject.id == project_id,
+                CloudProject.status == "active",
                 loop_datetime_is_unset(CloudProject.deleted_at),
             )
             .first()
         )
         if project is None:
             raise FeedbackService._channel_error()
-        if reporter is not None:
+        if reporter is not None and project.task_provider == "local":
             return project, reporter
         if project.created_by_user_id is None:
             raise FeedbackService._channel_error()

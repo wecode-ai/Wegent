@@ -388,7 +388,43 @@ def test_submit_feedback_reports_unavailable_channel_when_project_is_missing(
     assert response.json()["detail"] == "反馈通道异常，请联系开发者"
 
 
+def test_archived_feedback_board_rejects_open_submission(
+    test_client: TestClient,
+    test_db: Session,
+    test_token: str,
+    feedback_project: CloudProject,
+    feedback_storage: FeedbackStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    feedback_project.status = "archived"
+    feedback_project.metadata_json = {
+        **feedback_project.metadata_json,
+        "feedback_reporters": {"mode": "authenticated"},
+    }
+    test_db.commit()
+    monkeypatch.setattr(
+        settings, "WEWORK_FEEDBACK_PROJECT_ID", str(feedback_project.id)
+    )
+
+    response = test_client.post(
+        "/api/v1/feedback",
+        headers={"Authorization": f"Bearer {test_token}"},
+        data=_feedback_form("WF-ARCHIVED", "Archived board"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+
+    assert response.status_code == 503
+    assert (
+        not test_db.query(LoopItem)
+        .filter_by(cloud_project_id=feedback_project.id)
+        .first()
+    )
+    assert not feedback_storage.objects
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
 def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
+    signed_in: bool,
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -437,8 +473,17 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
 
     monkeypatch.setattr(external_loop_item_provider, "attach_gitlab_upload", attach)
 
+    headers = {}
+    if signed_in:
+        reporter = User(user_name="reporter", password_hash="unused", is_active=True)
+        test_db.add(reporter)
+        test_db.commit()
+        token = create_access_token(data={"sub": reporter.user_name})
+        headers["Authorization"] = f"Bearer {token}"
+
     response = test_client.post(
         "/api/v1/feedback",
+        headers=headers,
         data=_feedback_form("WF-GITLAB", "GitLab feedback"),
         files={"bundle": ("feedback.zip", b"gitlab diagnostics", "application/zip")},
     )
