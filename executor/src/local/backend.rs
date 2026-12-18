@@ -131,6 +131,9 @@ pub trait DeviceUpgradeHandler: Send + Sync + 'static {
 }
 
 pub trait LocalBackendTransport: Clone + Send + Sync + 'static {
+    fn plugin_auth_account_scope(&self) -> Option<Value> {
+        None
+    }
     fn connect<'a>(&'a self, config: &'a LocalBackendConfig) -> TransportFuture<'a, ()>;
     fn disconnect<'a>(&'a self) -> TransportFuture<'a, ()>;
     fn call<'a>(
@@ -532,6 +535,12 @@ where
                 .transport
                 .on("plugin.auth.changed", self.plugin_auth_changed_handler());
         }
+        if matches!(self.client.config.device_type.as_str(), "local" | "app") {
+            self.client.transport.on(
+                "plugin.auth.source_resync_requested",
+                self.plugin_auth_source_resync_handler(),
+            );
+        }
         self.client.transport.on(
             DEVICE_START_TERMINAL_SESSION_EVENT,
             self.session_start_handler(SessionType::Terminal),
@@ -917,6 +926,7 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     );
     let server = AppIpcServer::new()
         .with_device_id(app_ipc_device_id)
+        .with_device_name(backend_config.device_name)
         .with_runtime_instance_id(runtime_instance_id)
         .with_device_route_id_slot(device_route_id)
         .with_shared_runtime_work_handler(runtime_work_handler, runtime_event_tx, event_hub)

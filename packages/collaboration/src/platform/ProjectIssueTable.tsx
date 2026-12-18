@@ -16,6 +16,7 @@ import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
 import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
+import { Tooltip } from '../controls/Tooltip'
 
 type IssueTableSortKey =
   | 'title'
@@ -53,7 +54,10 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   emptyLabel: string
   issueLabel: string
   statusLabel: string
-  priorityColumn?: { label: string; values: Record<CollaborationPriority, string> }
+  priorityColumn?: {
+    label: string
+    values: Record<CollaborationPriority, string>
+  }
   assignmentsLabel: string
   executionLabel?: string
   updatedLabel: string
@@ -612,7 +616,10 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                 <IssueOpenControl<HTMLTableRowElement>
                   key={issue.id}
                   onOpen={() => onOpen(issue)}
-                  buttonProps={{ title: issue.title, 'aria-current': row?.active || undefined }}
+                  buttonProps={{
+                    'aria-label': issue.title,
+                    'aria-current': row?.active || undefined,
+                  }}
                   testId={row?.buttonTestId ?? `collaboration-issue-table-open-${issue.id}`}
                   renderRow={(button, onRowClick) => (
                     <tr
@@ -641,7 +648,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {row?.statusIcon ? (
                           <span className="collaboration-issue-table-status-cell">
                             {row.statusIcon}
-                            <span className="min-w-0 truncate">{statusName(issue.status)}</span>
+                            <span className="min-w-0 break-words">{statusName(issue.status)}</span>
                           </span>
                         ) : (
                           statusName(issue.status)
@@ -654,7 +661,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                             <span className="collaboration-issue-table-assignee-cell">
                               {row.assigneeAvatar}
                               <span
-                                className="min-w-0 truncate"
+                                className="line-clamp-2 min-w-0 break-words"
                                 data-testid={`cloud-todo-card-assignee-${issue.id}`}
                               >
                                 {assignee}
@@ -679,13 +686,17 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {issue.due_at?.slice(0, 10) || '—'}
                       </td>
                       {executionLabel ? (
-                        <td
-                          className="collaboration-issue-table-secondary"
-                          data-testid={`collaboration-issue-table-execution-${issue.id}`}
-                          title={issue.execution_error || undefined}
+                        <Tooltip
+                          label={(issue.execution_error || undefined) ?? ''}
+                          onlyWhenTruncated="not-full"
                         >
-                          {issue.execution_state || '—'}
-                        </td>
+                          <td
+                            className="collaboration-issue-table-secondary"
+                            data-testid={`collaboration-issue-table-execution-${issue.id}`}
+                          >
+                            {issue.execution_state || '—'}
+                          </td>
+                        </Tooltip>
                       ) : null}
                       <td className="collaboration-issue-table-updated collaboration-issue-table-secondary">
                         <time dateTime={issue.updated_at}>
@@ -701,7 +712,6 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                               className="collaboration-issue-table-delete"
                               data-testid={`collaboration-issue-table-delete-${issue.id}`}
                               onClick={() => onDelete(issue)}
-                              title={deleteLabel}
                               type="button"
                             >
                               <Archive aria-hidden="true" />

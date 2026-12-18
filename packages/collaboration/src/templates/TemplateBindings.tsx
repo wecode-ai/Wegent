@@ -1,6 +1,7 @@
 import { TextField as ControlInput } from '../controls/TextField'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
+import { templateRoles } from './templateLeader'
 import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
@@ -13,9 +14,11 @@ import type { ProjectCreateCollaborationGroupDraft } from '../project-create/typ
 import type { CollaborationTemplate } from './types'
 import { createTemplateBindingsDraft } from './templateBindingsDraft'
 import { templateAgentId, templateModelTargets, templateRoutingResolver } from './agents'
-import { TemplateModelSelection, type TemplateModelConfiguration } from './TemplateModelSelection'
-import { createTemplateModelSources } from './templateModelCatalog'
-import type { RunnerModelIdentity } from '../agent-form/runnerRouting'
+import {
+  createTemplateModelScope,
+  TemplateModelFields,
+  type TemplateModelConfiguration,
+} from './TemplateModelSelection'
 import type { TemplateRoutingResolver } from './types'
 import { templateFailureMessage, templateMessages } from './messages'
 import { TemplateDialog } from './TemplateDialog'
@@ -57,6 +60,13 @@ export function TemplateBindings({
     source.getSnapshot,
     source.getSnapshot
   )
+  const agents = new Map(
+    configured.spec.resources.collaboration.agents?.map(agent => [
+      templateAgentId(agent.key),
+      agent.name,
+    ])
+  )
+  const agentCandidates = candidates.filter(candidate => candidate.kind === 'agent')
   const removeButton = (groupKey: string, roleKey: string, name: string, leader: boolean) => (
     <ControlButton
       variant="unstyled"
@@ -65,7 +75,6 @@ export function TemplateBindings({
       data-testid={`template-remove-role-${groupKey}-${roleKey}`}
       disabled={disabled || leader}
       aria-label={leader ? m.keepLeader : m.removeRole.replace('{name}', name)}
-      title={leader ? m.keepLeader : m.removeRole.replace('{name}', name)}
       onClick={() => source.removeRole(groupKey, roleKey)}
     >
       <X size={16} aria-hidden="true" />
@@ -73,6 +82,7 @@ export function TemplateBindings({
   )
   return (
     <div className="collaboration-template-bindings" data-testid="template-bindings">
+      <strong>{document.spec.displayName}</strong>
       {!!document.spec.resources.collaboration.agents?.length && (
         <p className="collaboration-template-muted" data-testid="template-agents-summary">
           <strong>
@@ -91,64 +101,57 @@ export function TemplateBindings({
           {environmentHint ?? m.environmentHint}
         </p>
       )}
-      {configured.spec.resources.collaboration.groups.map(group => (
-        <section key={group.key}>
-          <label className="collaboration-template-field">
-            <span>{m.groupName}</span>
-            <ControlInput
-              disabled={disabled}
-              data-testid={`template-group-name-${group.key}`}
-              value={group.name}
-              onChange={event => source.rename(group.key, event.target.value)}
-            />
-          </label>
-          {unboundRoles[group.key].size > 0 && (
-            <p
-              id={`${bindingErrorId}-${group.key}`}
-              role="alert"
-              className="collaboration-template-error"
-              data-testid={`template-unbound-${group.key}`}
-            >
-              {m.unbound}
-            </p>
-          )}
-          {group.roles.every(role => !!role.agentKey) &&
-            !customizing[group.key] &&
-            unboundRoles[group.key].size === 0 && (
-              <ul
-                className="collaboration-template-agent-roster"
-                data-testid={`template-roster-${group.key}`}
-              >
-                {group.roles.map(role => (
-                  <li key={role.key}>
-                    <div className="collaboration-template-role-heading">
-                      <strong>{role.name}</strong>
-                      {removeButton(group.key, role.key, role.name, role.key === group.leaderRole)}
-                    </div>
-                    <span>
-                      {bindings[group.key]?.[role.key]?.name !== role.name
-                        ? `${bindings[group.key]?.[role.key]?.name ?? m.choose} · `
-                        : ''}
-                      {role.responsibility}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+      {configured.spec.resources.collaboration.groups.map(group => {
+        const leader = bindings[group.key]?.[group.leaderRole]
+        const agentName = leader?.kind === 'agent' ? agents.get(leader.id) : undefined
+        const roles = templateRoles(group)
+        return (
+          <section key={group.key}>
+            {leader?.kind === 'agent' && agentName === undefined && (
+              <strong>
+                {m.leader} · {leader.name}
+              </strong>
             )}
-          <CollapsibleRoot
-            open={group.roles.every(role => !!role.agentKey) ? !!customizing[group.key] : true}
-            onOpenChange={open => source.customize(group.key, open)}
-          >
-            <CollapsibleTrigger data-testid={`template-customize-${group.key}`}>
-              {m.customizeMembers}
-            </CollapsibleTrigger>
-            <CollapsiblePanel>
-              {(customizing[group.key] || !group.roles.every(role => !!role.agentKey)) &&
-                group.roles.map(role => (
-                  <div className="collaboration-template-binding" key={role.key}>
-                    <div>
+            <label className="collaboration-template-field">
+              <span>{agentName !== undefined ? m.leaderName : m.groupName}</span>
+              <ControlInput
+                disabled={disabled}
+                data-testid={`template-group-name-${group.key}`}
+                value={agentName ?? group.name}
+                onChange={event => source.rename(group.key, event.target.value)}
+              />
+            </label>
+            {unboundRoles[group.key].size > 0 && (
+              <p
+                id={`${bindingErrorId}-${group.key}`}
+                role="alert"
+                className="collaboration-template-error"
+                data-testid={`template-unbound-${group.key}`}
+              >
+                {m.unbound}
+              </p>
+            )}
+            {group.roles.every(role => !!role.agentKey) &&
+              !customizing[group.key] &&
+              unboundRoles[group.key].size === 0 && (
+                <ul
+                  className="collaboration-template-agent-roster"
+                  data-testid={`template-roster-${group.key}`}
+                >
+                  {roles.map(role => (
+                    <li
+                      key={role.key}
+                      className={
+                        role.key === group.leaderRole
+                          ? 'collaboration-template-leader'
+                          : 'collaboration-template-assistant'
+                      }
+                    >
                       <div className="collaboration-template-role-heading">
-                        <strong>{role.name}</strong>
+                        <strong>
+                          {role.key === group.leaderRole ? m.leader + ' · ' : ''}
+                          {role.name}
+                        </strong>
                         {removeButton(
                           group.key,
                           role.key,
@@ -156,65 +159,106 @@ export function TemplateBindings({
                           role.key === group.leaderRole
                         )}
                       </div>
-                      <p>{role.responsibility}</p>
-                    </div>
-                    <label className="collaboration-template-field">
-                      <span className="sr-only">{role.name}</span>
-                      <SelectRoot
-                        disabled={disabled}
-                        value={String(
-                          bindings[group.key]?.[role.key]
-                            ? `${bindings[group.key][role.key].kind}:${bindings[group.key][role.key].id}`
-                            : ''
-                        )}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return source.assign(group.key, role.key, selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          data-testid={`template-role-${group.key}-${role.key}`}
-                          data-value={
+                      <span>
+                        {role.key !== group.leaderRole &&
+                        bindings[group.key]?.[role.key]?.name !== role.name
+                          ? `${bindings[group.key]?.[role.key]?.name ?? m.choose} · `
+                          : ''}
+                        {role.responsibility}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            <CollapsibleRoot
+              open={group.roles.every(role => !!role.agentKey) ? !!customizing[group.key] : true}
+              onOpenChange={open => source.customize(group.key, open)}
+            >
+              <CollapsibleTrigger data-testid={`template-customize-${group.key}`}>
+                {m.customizeMembers}
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                {(customizing[group.key] || !group.roles.every(role => !!role.agentKey)) &&
+                  roles.map(role => (
+                    <div
+                      className={`collaboration-template-binding ${role.key === group.leaderRole ? 'collaboration-template-leader' : 'collaboration-template-assistant'}`}
+                      key={role.key}
+                    >
+                      <div>
+                        <div className="collaboration-template-role-heading">
+                          <strong>
+                            {role.key === group.leaderRole ? m.leader + ' · ' : ''}
+                            {role.name}
+                          </strong>
+                          {removeButton(
+                            group.key,
+                            role.key,
+                            role.name,
+                            role.key === group.leaderRole
+                          )}
+                        </div>
+                        <p>{role.responsibility}</p>
+                      </div>
+                      <label className="collaboration-template-field">
+                        <span className="sr-only">{role.name}</span>
+                        <SelectRoot
+                          disabled={disabled}
+                          value={String(
                             bindings[group.key]?.[role.key]
                               ? `${bindings[group.key][role.key].kind}:${bindings[group.key][role.key].id}`
                               : ''
-                          }
-                          aria-invalid={unboundRoles[group.key].has(role.key) || undefined}
-                          aria-describedby={
-                            unboundRoles[group.key].has(role.key)
-                              ? `${bindingErrorId}-${group.key}`
-                              : undefined
-                          }
-                        />
-                        <SelectContent>
-                          {role.agentKey && (
-                            <SelectItem value={`agent:${templateAgentId(role.agentKey)}`}>
-                              {m.autoCreate} ·{' '}
-                              {
-                                document.spec.resources.collaboration.agents?.find(
-                                  agent => agent.key === role.agentKey
-                                )?.name
-                              }
-                            </SelectItem>
                           )}
-                          <SelectItem value="">{m.choose}</SelectItem>
-                          {candidates.map(candidate => (
-                            <SelectItem
-                              key={`${candidate.kind}:${candidate.id}`}
-                              value={`${candidate.kind}:${candidate.id}`}
-                            >
-                              {candidate.label}
+                          onValueChange={selectedValue => {
+                            if (selectedValue === null) return
+                            return source.assign(group.key, role.key, selectedValue)
+                          }}
+                        >
+                          <SelectTrigger
+                            data-testid={`template-role-${group.key}-${role.key}`}
+                            data-value={
+                              bindings[group.key]?.[role.key]
+                                ? `${bindings[group.key][role.key].kind}:${bindings[group.key][role.key].id}`
+                                : ''
+                            }
+                            aria-invalid={unboundRoles[group.key].has(role.key) || undefined}
+                            aria-describedby={
+                              unboundRoles[group.key].has(role.key)
+                                ? `${bindingErrorId}-${group.key}`
+                                : undefined
+                            }
+                          />
+                          <SelectContent>
+                            {role.agentKey && (
+                              <SelectItem value={`agent:${templateAgentId(role.agentKey)}`}>
+                                {m.autoCreate} · {agents.get(templateAgentId(role.agentKey))}
+                              </SelectItem>
+                            )}
+                            <SelectItem value="">
+                              {role.key === group.leaderRole && role.defaultKind !== 'human'
+                                ? m.chooseLead
+                                : m.choose}
                             </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
-                  </div>
-                ))}
-            </CollapsiblePanel>
-          </CollapsibleRoot>
-        </section>
-      ))}
+                            {(role.key === group.leaderRole && role.defaultKind !== 'human'
+                              ? agentCandidates
+                              : candidates
+                            ).map(candidate => (
+                              <SelectItem
+                                key={`${candidate.kind}:${candidate.id}`}
+                                value={`${candidate.kind}:${candidate.id}`}
+                              >
+                                {candidate.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </SelectRoot>
+                      </label>
+                    </div>
+                  ))}
+              </CollapsiblePanel>
+            </CollapsibleRoot>
+          </section>
+        )
+      })}
       {validation.error === 'leader_executor' && (
         <p role="alert" className="collaboration-template-error">
           {m.bindError}
@@ -266,51 +310,31 @@ export function TemplateBindingsDialog({
   const { host, location, projectId, environmentId } = modelConfiguration ?? {}
   const modelScope = useMemo(() => {
     if (!host || !location) return null
-    const configuration = { host, location, projectId, environmentId }
-    const sources = new Map(
-      (['codex', 'claude_code', 'acp'] as const).map(
-        runtime => [runtime, createTemplateModelSources(runtime, configuration)] as const
-      )
-    )
-    return {
-      configuration,
-      sources,
-      models: new Map<string, RunnerModelIdentity>(),
-    }
+    return createTemplateModelScope({
+      host,
+      location,
+      projectId,
+      environmentId,
+    })
   }, [host, location, projectId, environmentId])
-  let lastAcpTarget: string | undefined
   const targets = selection
-    ? Array.from(templateModelTargets(selection.document, selection.drafts), target => {
-        if (target[1].runtime === 'acp') lastAcpTarget = target[0]
-        return target
-      })
+    ? Array.from(templateModelTargets(selection.document, selection.drafts))
     : []
-  const requiresDeviceModels = Boolean(lastAcpTarget)
+  const requiresDeviceModels = targets.some(([, agent]) => agent.runtime === 'acp')
   const configurationPanel = (requiresDeviceModels || configurationMounted) && (
     <>
       {renderConfiguration?.(busy || failed)}
-      {host?.listTemplateAgentModels &&
-        modelScope &&
-        targets.map(([key, agent]) => (
-          <TemplateModelSelection
-            key={JSON.stringify([key, location, projectId, environmentId])}
-            runtime={agent.runtime}
-            selectionKey={key}
-            agentName={agent.runtime === 'acp' ? agent.name : undefined}
-            showRuntime={targets.length > 1}
-            showRefresh={agent.runtime !== 'acp' || key === lastAcpTarget}
-            configuration={modelScope.configuration}
-            sources={modelScope.sources.get(agent.runtime)}
-            locale={locale}
-            disabled={busy || failed}
-            onChange={model => {
-              if (model) {
-                modelScope.models.set(key, model)
-                setError(current => (current === m.acpModelSelectionRequired ? null : current))
-              } else modelScope.models.delete(key)
-            }}
-          />
-        ))}
+      {host?.listTemplateAgentModels && modelScope && (
+        <TemplateModelFields
+          scope={modelScope}
+          targets={targets}
+          locale={locale}
+          disabled={busy || failed}
+          onSelected={() =>
+            setError(current => (current === m.acpModelSelectionRequired ? null : current))
+          }
+        />
+      )}
     </>
   )
   return (

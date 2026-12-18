@@ -13,6 +13,12 @@ pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + 
 pub type CancelSuspendedTurn =
     Box<dyn FnOnce() -> Option<(String, BoxFuture<'static, bool>)> + Send>;
 
+pub enum PlatformStopResult {
+    Closed,
+    Queued,
+    Failed,
+}
+
 pub trait ShellTurn: Send + Sync {
     fn start(&self) -> BoxFuture<'_, crate::ExecutionOutcome>;
     fn interrupt(&self);
@@ -42,6 +48,9 @@ pub struct CodexRuntimeReadiness {
 }
 /// Native transport guard. It is never carried in a Runtime RPC payload.
 pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Runs a synchronous commit only while the socket and account are still current.
+pub type SocketCommit = std::sync::Arc<dyn Fn(&mut dyn FnMut()) -> bool + Send + Sync>;
 
 pub type DeviceRoleRelay =
     dyn Fn(Value, std::time::Duration) -> BoxFuture<'static, Result<Value, String>> + Send + Sync;
@@ -151,6 +160,19 @@ pub trait RuntimeWorkHandler: Send + Sync {
         self.handle_runtime_rpc(data)
     }
 
+    fn handle_socket_codex_auth(
+        &self,
+        _data: Value,
+        _commit: SocketCommit,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Codex authentication replacement unavailable",
+            ))
+        })
+    }
+
     fn handle_socket_runtime_rpc<'a>(
         &'a self,
         data: Value,
@@ -196,9 +218,10 @@ pub trait RuntimeWorkHandler: Send + Sync {
         _session: String,
         _subtask: Option<String>,
         _remember: bool,
+        _reject_queued: bool,
         _suspended: CancelSuspendedTurn,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async { false })
+    ) -> BoxFuture<'a, PlatformStopResult> {
+        Box::pin(async { PlatformStopResult::Failed })
     }
 
     /// Resolve the authenticated service owner without exposing account credentials to plugins.

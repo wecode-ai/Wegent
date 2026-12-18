@@ -40,7 +40,7 @@ enum ModelPolicy {
     UserSelect,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ModelIdentity {
     runtime: String,
@@ -74,6 +74,41 @@ impl CloudModelReference {
 pub fn cloud_model_reference(value: &Value) -> Option<Value> {
     let reference = CloudModelReference::deserialize(value).ok()?;
     reference.is_valid().then(|| json!(reference))
+}
+
+impl super::LocalTaskStore {
+    /// Only an explicit model selection on this Issue's latest execution may seed a new thread.
+    pub fn comment_model(
+        &self,
+        task: &super::LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        use rusqlite::{params, OptionalExtension};
+        let (Some(id), Some(project), Some(device)) = (
+            task.execution_id,
+            task.cloud_project_id.as_deref(),
+            task.metadata
+                .pointer("/runner_binding/environment_id")
+                .and_then(Value::as_str),
+        ) else {
+            return Ok(None);
+        };
+        if task.assignee_agent_id.as_deref() != Some(agent_id) || device.is_empty() {
+            return Ok(None);
+        }
+        let model = self.connection()?.query_row(
+            "SELECT json_extract(execution_payload, '$.runnerRouting.model')
+             FROM loop_item_executions WHERE id=?1 AND cloud_project_id=?2 AND loop_item_id=?3
+             AND agent_id=?4 AND runtime_device_id=?5 AND status IN ('running','completed')
+             AND json_extract(execution_payload,'$.runnerRouting.model_source')='execution_selection'",
+            params![id, project, task.id, agent_id, device],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten();
+        // Never return account settings or the execution payload to the renderer.
+        Ok(model
+            .and_then(|raw| serde_json::from_str::<ModelIdentity>(&raw).ok())
+            .map(|identity| json!(identity)))
+    }
 }
 
 fn invalid(message: &str) -> TaskRuntimeError {
@@ -300,6 +335,15 @@ pub fn resolve_pending(
 ) -> Result<(), TaskRuntimeError> {
     use serde_json::json;
     if payload.get("runnerRouting").is_none() {
+        // A policy-free local member gets its device from the queue claim.
+        let member_model = &payload["human_coordination_member"]["model_override"];
+        if payload.get("runnerPolicy").is_none() && member_model.is_object() {
+            payload["runnerPolicy"] = json!({
+                "runtime": payload["runtime"],
+                "execution_policy": {"mode":"fixed","environment_id":device},
+                "model_policy": {"mode":"fixed","model":member_model}
+            });
+        }
         let Some(config) = payload.get("runnerPolicy") else {
             if payload["teamRef"].is_string()
                 && payload["bot"]

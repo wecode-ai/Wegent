@@ -571,8 +571,10 @@ export function createCollaborationWorkspaceControllerCommands(
           throw new Error(messages.loadFailed)
         }
         dispatch({ type: 'issue-detail-loaded', issue })
-      } catch {
-        if (isCurrent()) dispatch({ type: 'issue-load-failed', issueId })
+      } catch (error) {
+        if (!isCurrent()) return null
+        const status = error && typeof error === 'object' && 'status' in error ? error.status : null
+        dispatch({ type: 'issue-load-failed', issueId, unavailable: status === 403 || status === 404 })
         return null
       }
 
@@ -734,13 +736,16 @@ export function createCollaborationWorkspaceControllerCommands(
         reportError(messages.loadFailed, 'load')
       }
     },
-    async refreshProjectAgents(projectId) {
+    async refreshProjectAgents(projectId, roster) {
       if (!ownerIsCurrent()) return
       try {
         dispatch({
           type: 'replace-project-agents',
           projectId,
-          agents: await api.agents.list(projectId),
+          // The management list includes archived agents. Only active rows can be assigned.
+          agents: roster
+            ? roster.filter(agent => agent.status === 'active' || agent.status == null)
+            : await api.agents.list(projectId),
         })
       } catch {
         reportError(messages.loadFailed, 'load')

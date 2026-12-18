@@ -74,6 +74,7 @@ import { createStreamingGuidanceOrderChecks } from '../modules/streaming-text-gu
 import { createInteractiveVisualizationChecks } from '../modules/streaming-interactive-visualization.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { createVisualizationScrollChecks } from '../modules/streaming-visualization-scroll.mjs'
+import { createRuntimeTokenMetricsChecks } from '../modules/runtime-token-metrics.mjs'
 
 export function createDesktopScenario({
   checkpoint,
@@ -88,7 +89,10 @@ export function createDesktopScenario({
   beforeSubagentOutput,
   verifyInterruptedSubagent,
   subagentTextRelease,
+  subagentToolRelease,
   cloud,
+  electronUserDataDirectory,
+  restartDesktopApp,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
   const oversizedEvent = createOversizedEventChecks({ resultDir, uiTimeoutMs })
@@ -111,6 +115,11 @@ export function createDesktopScenario({
     captureScreenshot,
   })
   const visualizationScroll = createVisualizationScrollChecks({ workspacePath, uiTimeoutMs })
+  const runtimeTokenMetrics = createRuntimeTokenMetricsChecks({
+    uiTimeoutMs,
+    electronUserDataDirectory,
+    restartDesktopApp,
+  })
   const capture = (control, name) => captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
   const captureSubagent = (control, name) => captureScreenshot(control, name, 'body')
   const subagentToolRenderTimeoutMs =
@@ -281,10 +290,12 @@ export function createDesktopScenario({
       if (await guidanceOrder.handleModelRequest(body, response, responseId)) return true
       if (await interactiveVisualization.handleModelRequest(body, response, responseId)) return true
       if (await visualizationScroll.handleModelRequest(body, response, responseId)) return true
+      if (await runtimeTokenMetrics.handleModelRequest(body, response, responseId)) return true
       const latestInput = latestModelInputText(body)
       if (isCollaborationSubagentRequest(request.headers)) {
         resolveSubagentChildRequestStarted()
         if (subagentChildStage === 'initial') {
+          await subagentToolRelease
           const commentary = streamingEvents(
             `${responseId}-commentary`,
             SUBAGENT_CHILD_COMMENTARY,
@@ -306,7 +317,7 @@ export function createDesktopScenario({
               ...textDeltaEvents(commentary.itemId, SUBAGENT_CHILD_COMMENTARY),
               ...commentary.finish.slice(0, -1),
               ...selectedToolCall(SUBAGENT_CHILD_TOOL_CALL_ID, tool),
-              responseCompleted(responseId),
+              responseCompleted(responseId, undefined, 64_000),
             ])
           )
           return true
@@ -378,7 +389,7 @@ export function createDesktopScenario({
               SUBAGENT_WAIT_CALL_ID,
               selectTool(body, 'wait_agent', { timeout_ms: 60_000 })
             ),
-            responseCompleted(responseId),
+            responseCompleted(responseId, undefined, 32_000),
           ])
         )
         return true
@@ -433,7 +444,7 @@ export function createDesktopScenario({
                 agent_type: 'explorer',
               })
             ),
-            responseCompleted(responseId),
+            responseCompleted(responseId, undefined, 32_000),
           ])
         )
         return true
@@ -636,6 +647,7 @@ export function createDesktopScenario({
             await transcriptIdentity.verify(control)
             await guidanceOrder.verify(control)
             await commandCancellation.verify(control)
+            await runtimeTokenMetrics.verify(control)
           },
         ],
         [

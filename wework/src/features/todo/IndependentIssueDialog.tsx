@@ -1,7 +1,12 @@
+import { useMemo, useState } from 'react'
+import { IssueRunSettings } from './IssueRunSettings'
+import { createIssueRunSession, selectedIssueRun, type IssueRunDraft } from './issueRunDraft'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import {
   IndependentIssueDialog as SharedIndependentIssueDialog,
   PersonalIssueTranslation,
+  issueAgentBinding,
+  useIssueBindings,
   type IndependentIssueDialogProps,
 } from '@wegent/collaboration/platform'
 import { DefaultRunnerSetting } from '@/components/settings/DefaultRunnerSetting'
@@ -36,11 +41,30 @@ export function IndependentIssueDialog(
   )
   const { api, collaborationApi } = props
   const workbench = useWorkbench()
-  const taskActions = useIndependentIssueTaskActions(api)
+  const { bindings, bind, clear } = useIssueBindings(props.issueId)
+  const [choice, setChoice] = useState<{ issueId: string | null; draft: IssueRunDraft }>()
+  const run = choice?.issueId === props.issueId ? choice?.draft : undefined
+  const session = useMemo(
+    () => createIssueRunSession(workbench.services, api),
+    [workbench.services, api]
+  )
+  const resetRun = () => {
+    setChoice(undefined)
+    clear()
+  }
+  const taskActions = useIndependentIssueTaskActions(api, session, run, resetRun)
   return (
     <PersonalIssueTranslation.Provider value={(key, options) => t(key, options)}>
       <SharedIndependentIssueDialog
         {...props}
+        bindings={bindings}
+        clearBindings={resetRun}
+        onSaved={issue => {
+          clear()
+          if (!props.issueId && run && issue) setChoice({ issueId: issue.id, draft: run })
+          props.onSaved(issue)
+        }}
+        locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
         ShareFiles={TaskIssueShareFiles}
         translateIssueDetail={translateDetail}
         attachments={
@@ -60,13 +84,44 @@ export function IndependentIssueDialog(
             disabled={!context.editable}
           />
         )}
-        renderExecutionSettings={(projectId, busy) =>
+        renderExecutionSettings={(projectId, busy, resource, fixedRouting, bindingIssueId) =>
           projectId && collaborationApi ? (
             <IssueProjectEnvironmentPicker
               key={projectId}
               api={collaborationApi}
               projectId={projectId}
               disabled={busy}
+            />
+          ) : resource ? (
+            <IssueRunSettings
+              key={resource.kind + resource.id}
+              issueId={bindingIssueId}
+              session={session}
+              busy={busy}
+              resource={resource}
+              fixedRouting={fixedRouting}
+              draft={
+                !selectedIssueRun(run, resource) &&
+                resource.kind === 'agent' &&
+                resource.team_id &&
+                bindings?.has(resource.team_id)
+                  ? {
+                      resource,
+                      settings: {
+                        enabled: true,
+                        prompt: '',
+                        version: 0,
+                        ...bindings.get(resource.team_id)!,
+                      },
+                    }
+                  : run
+              }
+              reset={resetRun}
+              onChange={draft => {
+                setChoice({ issueId: props.issueId, draft })
+                if (resource.kind === 'agent' && resource.team_id)
+                  bind(resource.team_id, issueAgentBinding(draft.settings))
+              }}
             />
           ) : (
             <DefaultRunnerSetting compact confirmChanges />

@@ -699,6 +699,13 @@ impl RuntimeTurnScheduler {
         self.queued_turns.local_position(task).is_some()
     }
 
+    pub(super) fn has_queued_platform_task(&self, task: &str) -> bool {
+        self.queued_turns
+            .tasks
+            .get(task)
+            .is_some_and(|entry| entry.visibility.len() > entry.local_positions.len())
+    }
+
     pub(super) fn remove_queued_at(&mut self, position: usize) -> Option<SpawnTurnRequest> {
         self.queued_turns.remove(position)
     }

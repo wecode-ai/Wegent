@@ -11,8 +11,6 @@ import {
 } from './shared.mjs'
 import {
   assistantMessage,
-  functionCall,
-  requestContainsToolOutput,
   responseCompleted,
   responseCreated,
   selectMcpTool,
@@ -24,6 +22,7 @@ import {
 } from './response-protocol.mjs'
 
 export const CONCURRENT_CASES = ['accept', 'cancel', 'ordinary_first', 'timeout']
+export const CONCURRENT_REQUESTS_PER_CASE = 5
 export const CONCURRENT_SCENARIO = 'mcp_concurrent'
 export const CONCURRENT_QUESTION_ID = 'concurrent_direction'
 export const CONCURRENT_EVIDENCE_FILENAME = 'mcp-elicitation-result.jsonl.concurrent'
@@ -57,33 +56,26 @@ export async function respondToConcurrentMcpInput(
   modelRequest
 ) {
   const count = (control.scenarioRequests.get(CONCURRENT_SCENARIO)?.length ?? 0) + 1
-  assert.ok(count <= CONCURRENT_CASES.length * 5, 'Unexpected concurrent elicitation model request')
-  const action = CONCURRENT_CASES[Math.floor((count - 1) / 5)]
-  const stage = (count - 1) % 5
+  const action = CONCURRENT_CASES[Math.floor((count - 1) / CONCURRENT_REQUESTS_PER_CASE)]
+  assert.ok(action, 'Unexpected concurrent elicitation model request')
+  const stage = (count - 1) % CONCURRENT_REQUESTS_PER_CASE
   const scenario = `concurrent_${action}`
   const questionId = `ordinary-${scenario}`
   const mcpId = `mcp-${scenario}`
+  const signal = control.concurrentMcpSignal
   assert.ok(JSON.stringify(body).includes(concurrentPrompt(action)))
-  const waitCount = control.concurrentOrdinaryWaitCount ?? 0
-  const ordinaryOutputId = waitCount ? `wait-${questionId}-${waitCount}` : questionId
-  const ordinaryAnswer = toolOutputText(body, ordinaryOutputId)
-  const ordinaryCell = ordinaryAnswer?.match(/^Script running with cell ID (\S+)/)?.[1]
-  if (stage === 3 && ordinaryCell) {
-    // Answer persistence can precede cell completion. Follow the latest wait
-    // result without advancing the scenario until the answer is available.
-    await control.concurrentMcpReady
-    const wait = selectTool(body, 'wait', { cell_id: ordinaryCell, yield_time_ms: 1000 })
-    control.concurrentOrdinaryWaitCount = waitCount + 1
-    const waitId = `wait-${questionId}-${control.concurrentOrdinaryWaitCount}`
+  const send = (id, tool) =>
     control.writeSse(response, [
       responseCreated(responseId),
-      ...selectedToolCall(waitId, wait),
+      ...selectedToolCall(id, tool),
       responseCompleted(responseId),
     ])
-    return
-  }
-  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
+  // A yielded wait is still part of the fourth request. Count only the verified
+  // terminal result as the fifth, which releases the UI's waiting-state checks.
+  if (stage < 4) control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   if (stage === 0) {
+    // Discover only MCP. The executor must expose message_user directly
+    // without a deferred-tool search for the ordinary question.
     const search = selectToolSearch(body, MCP_ELICITATION_TOOL_NAME)
     control.writeSse(response, [
       responseCreated(responseId),
@@ -99,16 +91,12 @@ export async function respondToConcurrentMcpInput(
     const toolName = mcp.codeMode?.targetName ?? `${mcp.namespace}__${mcp.name}`
     // The real MCP call stays open behind a fixture gate while the native cell
     // yields. A subsequent step can then ask an ordinary blocking question.
-    control.writeSse(response, [
-      responseCreated(responseId),
-      ...selectedToolCall(mcpId, {
-        codeMode: selectProgrammaticExec(
-          body,
-          `// @exec: {"yield_time_ms": 1}\ntext(await tools[${JSON.stringify(toolName)}](${JSON.stringify(mcp.arguments)}))`
-        ),
-      }),
-      responseCompleted(responseId),
-    ])
+    send(mcpId, {
+      codeMode: selectProgrammaticExec(
+        body,
+        `// @exec: {"yield_time_ms": 1}\ntext(await tools[${JSON.stringify(toolName)}](${JSON.stringify(mcp.arguments)}))`
+      ),
+    })
     return
   }
   if (stage === 2) {
@@ -116,16 +104,9 @@ export async function respondToConcurrentMcpInput(
     const cell = output?.match(/Script running with cell ID (\S+)/)?.[1]
     assert.ok(cell, `The native MCP cell did not yield: ${output}`)
     control.concurrentMcpCell = cell
-    control.concurrentOrdinaryWaitCount = 0
-    if (action === 'ordinary_first') {
-      await control.concurrentOrdinaryReady
-    } else {
-      // Wait for Codex to finish Guardian AI review and enter the real MCP
-      // tools/call before returning the concurrent ordinary request_user_input
-      // call, avoiding an overlapping approval-review race inside Codex.
-      await waitForConcurrentMcpEntered(scenario, control.concurrentMcpSignal)
-    }
-    if (control.concurrentMcpSignal?.aborted) {
+    await waitForConcurrentMcpEntered(scenario, signal)
+    if (action === 'ordinary_first') await control.concurrentOrdinaryReady
+    if (signal?.aborted) {
       response.end()
       return
     }
@@ -142,43 +123,57 @@ export async function respondToConcurrentMcpInput(
         },
       ],
     })
-    control.writeSse(response, [
-      responseCreated(responseId),
-      ...selectedToolCall(questionId, ordinary),
-      responseCompleted(responseId),
-    ])
+    assert.ok(
+      !ordinary.codeMode,
+      'The ordinary question must be a direct tool while MCP is pending'
+    )
+    send(questionId, ordinary)
     return
   }
   assert.deepEqual(
-    JSON.parse(ordinaryAnswer),
+    JSON.parse(toolOutputText(body, questionId)),
     {
       answers: { [CONCURRENT_QUESTION_ID]: { answers: ['Continue'] } },
     },
     'The native ordinary question did not receive the explicit answer'
   )
-  if (stage === 3) {
-    // Keep only the model response held while the UI verifies the remaining
-    // MCP request. Reading the cell earlier would legitimately yield again.
-    if (action === 'ordinary_first') await control.concurrentMcpReady
-    const wait = selectTool(body, 'wait', {
-      cell_id: control.concurrentMcpCell,
-      yield_time_ms: 1000,
-    })
-    control.writeSse(response, [
-      responseCreated(responseId),
-      ...selectedToolCall(`wait-${scenario}`, wait),
-      responseCompleted(responseId),
-    ])
+  if (stage === 3 && action === 'ordinary_first') await control.concurrentMcpReady
+  if (!signal || signal.aborted) {
+    response.end()
     return
   }
+  if (stage === 3) {
+    control.concurrentMcpWait = {
+      deadline: performance.now() + DEFAULT_STEP_TIMEOUT_MS,
+      sequence: 0,
+    }
+  }
+  const pending = control.concurrentMcpWait
+  const remaining = Math.floor(pending.deadline - performance.now())
   assert.ok(
-    requestContainsToolOutput(body, `wait-${scenario}`),
-    'The real MCP output never reached Codex'
+    remaining > 0,
+    `Timed out waiting for ${scenario} MCP cell ${control.concurrentMcpCell}`
   )
+  const output = stage === 4 ? toolOutputText(body, `wait-${scenario}-${pending.sequence}`) : null
+  const running = output?.match(/^Script running with cell ID (\S+)/)?.[1]
+  if (stage === 3 || running) {
+    if (running) {
+      assert.equal(running, control.concurrentMcpCell, 'MCP wait returned a different cell')
+    }
+    const wait = selectTool(body, 'wait', {
+      cell_id: control.concurrentMcpCell,
+      yield_time_ms: Math.min(1000, remaining),
+    })
+    send(`wait-${scenario}-${++pending.sequence}`, wait)
+    return
+  }
+  assert.ok(output, 'The real MCP output never reached Codex')
   const expected = ['cancel', 'timeout'].includes(action) ? 'cancel' : 'accept'
-  assert.ok(JSON.stringify(body).includes(`E2E_MCP_ELICITATION_CONCURRENT:${scenario}:${expected}`))
+  const marker = `E2E_MCP_ELICITATION_CONCURRENT:${scenario}:${expected}`
+  assert.ok(output.includes(marker), `Missing concurrent MCP result ${marker}`)
   const held = control.heldScenarioResponses.get(CONCURRENT_SCENARIO)
   assert.ok(held, 'Final model response must stay held while checking cleared waiting state')
+  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   await held.promise
   control.writeSse(response, [
     responseCreated(responseId),

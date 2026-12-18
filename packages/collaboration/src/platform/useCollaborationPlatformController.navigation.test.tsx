@@ -53,6 +53,7 @@ function Harness(props: {
   navigationApis: SharedWorkspaceApi[]
   location: CollaborationPlatformLocation
   refreshKey?: string
+  delegationOpen?: boolean
 }) {
   const controller = useCollaborationPlatformController({
     ...props,
@@ -65,7 +66,8 @@ function Harness(props: {
 async function render(
   navigationApis: SharedWorkspaceApi[],
   nextLocation = location,
-  refreshKey?: string
+  refreshKey?: string,
+  delegationOpen = false
 ) {
   if (!root) {
     container = document.createElement('div')
@@ -79,6 +81,7 @@ async function render(
         navigationApis={navigationApis}
         location={nextLocation}
         refreshKey={refreshKey}
+        delegationOpen={delegationOpen}
       />
     )
   )
@@ -90,6 +93,191 @@ afterEach(() => {
   root = undefined
   container?.remove()
   vi.unstubAllGlobals()
+})
+
+it('updates offered resources on return from delegation without reloading navigation', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const market = { ...location, rootView: 'agents' as const, workspaceId: null, projectId: null }
+  const before = { id: 'agent', hasFixedModel: true, hasFixedDevice: false }
+  const after = { id: 'agent', hasFixedModel: false, hasFixedDevice: true }
+  const list = vi.fn()
+    .mockResolvedValueOnce({ agents: [before], execution_environments: [] })
+    .mockResolvedValue({ agents: [after], execution_environments: [] })
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  await render([api], market)
+  await render([api], market, undefined, true)
+  expect(currentState().resources.agents).toEqual([before])
+  await render([api], market)
+  await render([api], market)
+  expect(currentState().resources.agents).toEqual([after])
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(api.projects.list).toHaveBeenCalledTimes(1)
+  expect(api.workspaces!.list).toHaveBeenCalledTimes(1)
+})
+
+it('retries management in place when neither agent scope has loaded yet', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const list = vi.fn().mockRejectedValue(new Error('offline'))
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
+  await act(async () => commands.selectAgentScope('mine'))
+  expect(currentState()).toMatchObject({ agentScope: 'mine', error: 'Failed' })
+  const local = { id: 'local', location: 'local' }
+  list.mockImplementationOnce(async ({ discovery }) => ({
+    agents: discovery ? [] : [local],
+    execution_environments: [],
+  }))
+  await act(async () => commands.retryMarket())
+  expect(currentState()).toMatchObject({
+    agentScope: 'mine',
+    resources: { agents: [local] },
+    error: null,
+  })
+})
+
+it('keeps discovery selected when a slower management request finishes', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const empty = { agents: [], execution_environments: [] }
+  const list = vi.fn().mockResolvedValue(empty)
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
+  let finish!: () => void
+  list.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ ...empty, agents: [{ id: 'local', location: 'local' }] })
+  }))
+  await act(async () => commands.selectAgentScope('mine'))
+  expect(currentState()).toMatchObject({ agentScope: 'mine', marketPending: true, loading: false })
+  await act(async () => commands.selectAgentScope('all'))
+  await act(async () => finish())
+  expect(currentState()).toMatchObject({ agentScope: 'all', marketPending: false, resources: empty })
+})
+
+it('shows the market before navigation settles and keeps its cards on a failed refresh', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const cards = { agents: [{ id: 'agent' }], execution_environments: [] }
+  const list = vi.fn().mockResolvedValueOnce(cards).mockRejectedValue(new Error('offline'))
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  let reject!: () => void
+  vi.mocked(api.projects.list)
+    .mockRejectedValue(new Error('offline'))
+    .mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = () => fail(new Error('offline'))
+      })
+    )
+  vi.mocked(api.workspaces!.list).mockRejectedValue(new Error('offline'))
+  await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
+  expect(currentState()).toMatchObject({
+    resources: cards,
+    loading: false,
+    error: null,
+    projectLists: { cloud: 'loading' },
+  })
+  await act(async () => reject())
+  expect(currentState()).toMatchObject({
+    resources: cards,
+    projectLists: { cloud: 'error' },
+    navigationIncomplete: true,
+    error: null,
+  })
+  vi.mocked(api.projects.list).mockResolvedValueOnce([])
+  await act(async () => commands.reload())
+  expect(currentState()).toMatchObject({
+    resources: cards,
+    loading: false,
+    error: 'Failed',
+    projectLists: { cloud: 'ready' },
+    navigationIncomplete: true,
+  })
+
+  const local = { id: 'local', location: 'local' }
+  const partial = { agents: [local], execution_environments: [], unavailableSource: 'cloud' }
+  list.mockResolvedValueOnce(partial)
+  await act(async () => commands.reload())
+  expect(currentState().resources).toEqual({ ...partial, agents: [local, ...cards.agents] })
+
+  const cloud = { id: 'replacement', location: 'cloud' }
+  list.mockResolvedValueOnce({ ...partial, agents: [cloud], unavailableSource: 'local' })
+  await act(async () => commands.reload())
+  expect(currentState().resources.agents).toEqual([local, cloud])
+
+  list.mockResolvedValueOnce(cards)
+  await act(async () => commands.reload())
+  expect(currentState().resources).toEqual(cards)
+})
+
+it('retries only the failed project list while other navigation requests are pending', async () => {
+  const archived = {
+    ...project,
+    id: 'archived',
+    project_store: 'local' as const,
+    workspace_id: localWorkspace.id,
+  }
+  const local = apiFor({ ...localWorkspace, project_count: 1 }, [archived])
+  local.projects.location = 'local'
+  local.projects.archive = vi.fn().mockResolvedValue(undefined)
+  const cloud = apiFor(cloudWorkspace, [project])
+  const list = vi.fn().mockResolvedValue({ agents: [], execution_environments: [] })
+  local.resources = { list, devices: {} }
+  let finish!: () => void
+  vi.mocked(local.workspaces!.list).mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = () => resolve([{ ...localWorkspace, project_count: 1 }])
+    })
+  )
+  vi.mocked(cloud.projects.list)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'))
+  await render([local, cloud], {
+    ...location,
+    rootView: 'agents',
+    projectId: null,
+    workspaceId: null,
+  })
+  expect(currentState()).toMatchObject({
+    projectLists: { local: 'ready', cloud: 'error' },
+    navigationIncomplete: true,
+  })
+
+  await act(async () => {
+    await Promise.all([commands.retryProjects('cloud'), commands.retryProjects('cloud')])
+    finish()
+  })
+  await act(async () => commands.archiveProject(archived))
+  expect(currentState().navigationProjects).toEqual([])
+  await act(async () => commands.retryProjects('cloud'))
+  expect(currentState().workspaces).toContainEqual(localWorkspace)
+  expect(currentState()).toMatchObject({
+    projectLists: { local: 'ready', cloud: 'ready' },
+    navigationIncomplete: false,
+    navigationProjects: [project],
+  })
+  expect(cloud.projects.list).toHaveBeenCalledTimes(3)
+  for (const request of [local.projects.list, local.workspaces!.list, cloud.workspaces!.list, list])
+    expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a failed Agent directory visible when cold navigation completes later', async () => {
+  let deliver!: (projects: CollaborationProject[]) => void
+  const api = apiFor(cloudWorkspace, [])
+  vi.mocked(api.projects.list).mockReturnValueOnce(
+    new Promise(resolve => {
+      deliver = resolve
+    })
+  )
+  api.resources = {
+    list: async () => {
+      throw new Error('Agent directory unavailable')
+    },
+  } as NonNullable<SharedWorkspaceApi['resources']>
+  const home = { ...location, workspaceId: null, projectId: null }
+  await render([api], home)
+  await render([api], { ...home, rootView: 'agents' })
+  await act(async () => deliver([project]))
+
+  expect(currentState().navigationProjects).toEqual([project])
+  expect(currentState().loading).toBe(false)
+  expect(currentState().error).toBe('Failed')
 })
 
 it.each([

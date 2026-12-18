@@ -15,7 +15,7 @@ interface AutocompleteSnapshot {
   editorValue: string
   activeMenu: ActiveComposerMenu | null
   selectedIndex: number
-  modelMenuOpen: boolean
+  modelMenu: 'all' | 'persistent' | null
   modelQuery: string
   modelSelectedIndex: number
   cloudProjectsOpen: boolean
@@ -29,7 +29,7 @@ export function createComposerAutocompleteState(initialValue: string) {
     editorValue: initialValue,
     activeMenu: null,
     selectedIndex: 0,
-    modelMenuOpen: false,
+    modelMenu: null,
     modelQuery: '',
     modelSelectedIndex: 0,
     cloudProjectsOpen: false,
@@ -89,7 +89,8 @@ export function createComposerAutocompleteState(initialValue: string) {
       update({
         selectedIndex: typeof index === 'function' ? index(snapshot.selectedIndex) : index,
       }),
-    setModelMenuOpen: (modelMenuOpen: boolean) => update({ modelMenuOpen }),
+    setModelMenu: (modelMenu: AutocompleteSnapshot['modelMenu']) =>
+      update({ modelMenu, modelQuery: '', modelSelectedIndex: 0 }),
     setModelQuery: (modelQuery: string) => update({ modelQuery }),
     setModelSelectedIndex: (modelSelectedIndex: number) => update({ modelSelectedIndex }),
     setCloudProjectsOpen: (cloudProjectsOpen: boolean) => update({ cloudProjectsOpen }),

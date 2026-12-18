@@ -50,7 +50,12 @@ pub(crate) fn stand_in_result_completion(child: &RuntimeTaskLink) -> Option<(&st
     } else {
         (child.status.as_str(), child.completed_at?)
     };
-    matches!(status, "done" | "failed" | "cancelled").then_some((status, completed))
+    // Reporting a stopped connection task would start a new assistant turn.
+    match (status, child.runtime_handle["origin"]["type"].as_str()) {
+        ("cancelled", Some("connection_work" | "dingtalk_work")) => None,
+        ("done" | "failed" | "cancelled", _) => Some((status, completed)),
+        _ => None,
+    }
 }
 
 pub(super) fn has_result_recipient(link: &RuntimeTaskLink) -> bool {

@@ -139,7 +139,11 @@ describe('Issue assignment suggestions', () => {
   })
 
   it('invalidates a return shortcut after intermediate transfers while allowing same-person redelivery', () => {
-    const initial = { ...baseIssue, assignee_user_id: 2, assignment_history: history(1, 2) }
+    const initial = {
+      ...baseIssue,
+      assignee_user_id: 2,
+      assignment_history: history(1, 2),
+    }
     const returnShortcut = issueAssignmentShortcuts(
       initial,
       candidates,
@@ -156,9 +160,21 @@ describe('Issue assignment suggestions', () => {
     ).toBe(true)
     for (const stale of [
       { ...initial, assignee_user_id: 3, assignment_history: history(1, 2, 3) },
-      { ...initial, assignee_user_id: 2, assignment_history: history(1, 2, 3, 2) },
-      { ...initial, assignee_user_id: 2, assignment_history: history(1, 2, 1, 2) },
-      { ...initial, assignee_user_id: null, assignment_history: history(1, 2, null) },
+      {
+        ...initial,
+        assignee_user_id: 2,
+        assignment_history: history(1, 2, 3, 2),
+      },
+      {
+        ...initial,
+        assignee_user_id: 2,
+        assignment_history: history(1, 2, 1, 2),
+      },
+      {
+        ...initial,
+        assignee_user_id: null,
+        assignment_history: history(1, 2, null),
+      },
     ]) {
       expect(isValidIssueAssignmentShortcut(stale, returnShortcut)).toBe(false)
     }
@@ -181,12 +197,12 @@ describe('SearchableSelect', () => {
     container.remove()
   })
 
-  async function renderSelect() {
+  async function renderSelect(value = '', onChange = vi.fn(), groupSize = 7) {
     await act(async () => {
       root.render(
         <CollaborationTheme mode="light">
           <SearchableSelect
-            value=""
+            value={value}
             testId="assignee"
             accessibleLabel="负责人"
             className="trigger"
@@ -197,14 +213,14 @@ describe('SearchableSelect', () => {
             showAllLabel={(_group, count) => `查看全部 ${count} 个`}
             options={[
               { value: '', label: '未指派' },
-              ...Array.from({ length: 7 }, (_, index) => ({
+              ...Array.from({ length: groupSize }, (_, index) => ({
                 value: `group:${index + 1}`,
                 label: `协作小组 ${index + 1}`,
                 group: '协作小组',
               })),
               { value: 'user:1', label: '我', group: '成员' },
             ]}
-            onChange={vi.fn()}
+            onChange={onChange}
           />
         </CollaborationTheme>
       )
@@ -233,7 +249,7 @@ describe('SearchableSelect', () => {
     await renderSelect()
     const trigger = container.querySelector('[data-testid="assignee"]')!
     expect(trigger.textContent?.trim()).toBe('未指派')
-    expect(trigger.getAttribute('title')).toBe('未指派')
+    expect(trigger.getAttribute('data-tooltip-label')).toBe('未指派')
   })
 
   it('limits large groups and expands them without hiding other sections', async () => {
@@ -262,13 +278,46 @@ describe('SearchableSelect', () => {
     expect(portalByTestId('assignee-show-all-协作小组')).toBeNull()
   })
 
+  it('limits matching groups, keeps the selection and lets the keyboard reach expanded results', async () => {
+    const onChange = vi.fn()
+    await renderSelect('group:6', onChange, 67)
+    await click(container.querySelector('[data-testid="assignee"]')!)
+    const input = portalByTestId('assignee-search') as HTMLInputElement
+    await change(input, '作小组')
+    expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
+    expect(portalByTestId('assignee-option-group:4')).toBeNull()
+    expect(portalByTestId('assignee-option-group:6')).not.toBeNull()
+    expect(portalByTestId('assignee-option-user:1')).toBeNull()
+    const expand = portalByTestId('assignee-show-all-协作小组')!
+    expect(expand.textContent).toContain('67')
+    await click(expand)
+    expect(document.activeElement).toBe(input)
+    expect(portalByTestId('assignee-option-group:67')).not.toBeNull()
+    for (const key of ['ArrowUp', 'Enter']) {
+      await act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      })
+    }
+    expect(onChange).toHaveBeenCalledWith('group:67')
+  })
+
   it('supports option arrows and boundaries while preserving search caret keys and preventing submission', async () => {
     await renderSelect()
     await click(container.querySelector('[data-testid="assignee"]')!)
     const search = portalByTestId('assignee-search')!
     expect(document.activeElement).toBe(search)
     const press = async (target: Element, key: string) => {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
       await act(async () => {
         target.dispatchEvent(event)
       })

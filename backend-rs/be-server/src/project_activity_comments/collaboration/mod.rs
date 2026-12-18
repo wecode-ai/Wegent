@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Native collaboration public replies. Persist the reply and its Issue effects atomically.
+mod author;
+mod authority;
+mod publication;
+
+use super::{
+    ActivityCommentCreate, Saved,
+    automation::{CommentScope, authorize_scope_on},
+    automation_journal, bounded, finish_publication, internal_detail, mentions,
+    repository::{
+        DEDUP_COLUMNS, advance_content_revision, mysql_literal as lit, protect_runner_binding,
+        update_item,
+    },
+    validation_error,
+    write::WriteError,
+};
+use crate::{http_compat::FastApiError, issue_notification::Notification, state::AppState};
+use brz_http_server::StatusCode;
+use brz_mysql::{FromMysqlRow, Json, MysqlTransaction, MysqlTransactionService};
+use serde::Deserialize;
+use serde_json::Value;
+
+use wegent_identity::flexible_auth::DeferredFlexibleUser;
+use wegent_project_coordination::{
+    cloud_projects::parse_project_id, loop_item_executions::CommentExecution,
+    loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
+};
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Start,
+    Output,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    device_id: String,
+    task_id: String,
+    dispatch_id: String,
+    message_id: String,
+    trigger_comment_id: Option<String>,
+    execution_trigger_comment_id: Option<String>,
+    turn_id: Option<String>,
+    phase: Option<Phase>,
+}
+
+impl Identity {
+    fn decode(value: &Value) -> Result<Self, FastApiError> {
+        let who: Self = serde_json::from_value(value.clone())
+            .map_err(|e| validation_error("collaboration", &e.to_string()))?;
+        for (field, id, limit) in [
+            ("device_id", Some(&who.device_id), 255),
+            ("task_id", Some(&who.task_id), 255),
+            ("dispatch_id", Some(&who.dispatch_id), 255),
+            ("message_id", Some(&who.message_id), 64),
+            ("trigger_comment_id", who.trigger_comment_id.as_ref(), 64),
+            (
+                "execution_trigger_comment_id",
+                who.execution_trigger_comment_id.as_ref(),
+                64,
+            ),
+            ("turn_id", who.turn_id.as_ref(), 64),
+        ] {
+            if let Some(id) = id {
+                bounded(id, 1, limit, &format!("collaboration.{field}"))?
+            }
+        }
+        Ok(who)
+    }
+}
+
+fn invalid(detail: &'static str) -> FastApiError {
+    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+}
+fn conflict(detail: &'static str) -> FastApiError {
+    FastApiError::detail(StatusCode::CONFLICT, detail)
+}
+fn too_early(detail: &'static str) -> FastApiError {
+    FastApiError::detail(StatusCode::TOO_EARLY, detail)
+}
+
+const LIVE: &str = "(project_chat_messages.deleted_at IS NULL OR project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
+fn messages(filter: &str) -> String {
+    format!("SELECT {DEDUP_COLUMNS} FROM project_chat_messages WHERE {filter}")
+}
+
+#[derive(Default, FromMysqlRow)]
+struct Message {
+    #[mysql(rename = "project_chat_messages_id")]
+    id: i64,
+    #[mysql(rename = "project_chat_messages_message_id")]
+    message_id: String,
+    #[mysql(rename = "project_chat_messages_metadata")]
+    metadata: Option<Json<Value>>,
+    #[mysql(rename = "project_chat_messages_agent_id")]
+    agent: String,
+    #[mysql(rename = "project_chat_messages_runtime_device_id")]
+    device: String,
+    #[mysql(rename = "project_chat_messages_runtime_task_id")]
+    task: String,
+    #[mysql(rename = "project_chat_messages_content")]
+    content: String,
+    #[mysql(rename = "project_chat_messages_reply_to_message_id")]
+    reply: String,
+}
+impl Message {
+    fn meta(&self) -> &Value {
+        self.metadata.as_ref().map(|v| &v.0).unwrap_or(&Value::Null)
+    }
+}
+
+pub(super) async fn publish(
+    state: &AppState,
+    http: &brz_http::RequestHttp<'_>,
+    project_id: &str,
+    item_id: &str,
+    principal: DeferredFlexibleUser,
+    input: &ActivityCommentCreate,
+) -> Result<Value, FastApiError> {
+    let who = Identity::decode(input.collaboration.as_ref().ok_or_else(internal_detail)?)?;
+    let scope = CommentScope {
+        project_id,
+        item_id,
+        project_number: parse_project_id(project_id)?,
+    };
+    let (saved, notifications) =
+        super::write::persist!(&state.mysql, principal, async |tx, user| {
+            write_on(tx, (state, http), &scope, user, input, &who).await
+        })
+        .await?;
+    crate::issue_notification::deliver(state, notifications);
+    finish_publication(state, item_id, saved).await
+}
+
+async fn write_on(
+    tx: &mut MysqlTransactionService,
+    provider: (&AppState, &brz_http::RequestHttp<'_>),
+    scope: &CommentScope<'_>,
+    user: &wegent_identity::auth::UserRow,
+    input: &ActivityCommentCreate,
+    who: &Identity,
+) -> Result<(Saved, Vec<Notification>), WriteError> {
+    let state = provider.0;
+    let project = scope.project_id;
+    let item_id = scope.item_id;
+    let access = authorize_scope_on(tx, scope, user, provider).await??;
+    // Refresh and lock the task even when scope came from a remote provider.
+    let locked = format!(
+        "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND \
+             loop_items.cloud_project_id = {} AND loop_items.resource_type = 'task' AND \
+             (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', \
+             '1970-01-01 00:00:01')) AND loop_items.resource_type IN ('task') FOR UPDATE",
+        lit(item_id),
+        lit(project)
+    );
+    let row: brz_mysql::MysqlRow = tx
+        .fetch_optional(locked, ())
+        .await?
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found"))?;
+    let name = row.get("loop_items_name")?;
+    let priority = row.get("loop_items_priority")?;
+    let title = row.get("loop_items_title")?;
+    let due_at = row.get("loop_items_due_at")?;
+    let item = super::repository::TaskNodeRow::from_mysql_row(row)?;
+    let issue = mentions::Issue {
+        name,
+        priority,
+        title,
+        due_at,
+        status: item.status.clone(),
+        metadata: item.metadata.clone(),
+        assignee: item.assignee_user_id,
+    };
+    let mut metadata = item
+        .metadata
+        .as_ref()
+        .and_then(|v| v.0.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let runs = CommentExecution::for_issue(tx, project, item_id).await?;
+    let dispatch = authority::dispatch(
+        state,
+        tx,
+        &runs,
+        who,
+        user.id,
+        item.metadata.as_ref().map(|m| &m.0).unwrap_or(&Value::Null),
+    )
+    .await?;
+    let filter = format!(
+        "project_chat_messages.project_id = {} AND project_chat_messages.task_id = {}",
+        lit(project),
+        lit(item_id)
+    );
+    let author = author::resolve(state, tx, &runs, dispatch, who, &filter).await?;
+    let mentions = &input.mentions;
+    if who.trigger_comment_id.is_some() && input.reply_to_comment_id.is_some() {
+        return Err(invalid("Choose one Issue reply target").into());
+    }
+    let publication = publication::Publication {
+        dispatch,
+        identity: who,
+        author: &author,
+        scope: &filter,
+        body: &input.body,
+        mentions,
+        target: who
+            .trigger_comment_id
+            .as_deref()
+            .or(input.reply_to_comment_id.as_deref()),
+    };
+    let key = publication.key(&who.message_id);
+    let mirror = publication.mirror(tx, &runs).await?;
+    let reply = publication.reply(tx).await?;
+    if let Some(id) = publication.previous(tx, &key, &reply).await? {
+        return Ok((Saved::Existing { id }, Vec::new()));
+    }
+    let message_id = crate::wework_auth_tokens::uuid4_hex()?;
+    mentions::validate_agents(tx, project, item_id, user.id, mentions, access.external).await??;
+    let reply_meta = publication.metadata(mirror);
+    publication.close_guidance(tx, &reply).await?;
+    automation_journal::enqueue_on(tx, project, item_id, &message_id, true).await?;
+    let external = access.external.then_some(super::external::ExternalIssue {
+        state,
+        http: provider.1,
+        project_id: project,
+        item_id,
+    });
+    let pending = mentions::stage_as(
+        tx,
+        project,
+        item_id,
+        user,
+        &author.name,
+        &input.body,
+        mentions,
+        reply.preview.as_deref(),
+        &message_id,
+        Some(&issue),
+        access.project.as_ref(),
+        external.as_ref(),
+    )
+    .await??;
+    advance_content_revision(&mut metadata);
+    protect_runner_binding(tx, item_id, &mut metadata).await?;
+    update_item(tx, &item, item_id, &metadata, false, None, None).await?;
+    pending.advance(tx).await?;
+    let saved = tx
+        .execute(
+            publication.insert(&message_id, &key, &reply, &reply_meta),
+            (),
+        )
+        .await?;
+    let notices = pending.flush(tx).await?;
+    Ok((
+        Saved::Inserted {
+            id: saved.last_insert_id as i64,
+        },
+        notices,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn identity_requires_bounded_device_dispatch_and_turn_fields() {
+        let mut identity = json!({"device_id":"d","dispatch_id":"g","task_id":"t","message_id":"m","phase":"start"});
+        assert!(Identity::decode(&identity).is_ok());
+        identity["phase"] = json!("bogus");
+        assert!(Identity::decode(&identity).is_err());
+        identity["phase"] = json!("output");
+        identity["turn_id"] = json!("");
+        assert!(Identity::decode(&identity).is_err());
+        identity["turn_id"] = json!("ok");
+        identity["task_id"] = json!("x".repeat(256));
+        assert!(Identity::decode(&identity).is_err());
+    }
+}

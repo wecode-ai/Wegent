@@ -121,8 +121,10 @@ impl StandInPermissionAdmission {
                 role_attempt,
                 role_result,
             } => match owner.filter(|_| direct) {
-                Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply => OwnerTurn,
-                Some(OwnerMessage::Direct) => SavedTask,
+                Some(
+                    OwnerMessage::Direct | OwnerMessage::IssueWakeup | OwnerMessage::Interrupt,
+                ) if !reply => OwnerTurn,
+                Some(OwnerMessage::Direct | OwnerMessage::IssueWakeup) => SavedTask,
                 _ if role_attempt || role_result => SavedTask,
                 _ if direct && !turn.request.extra.contains_key("resource_event_keys") => {
                     control_target_scope
@@ -1899,6 +1901,15 @@ mod tests {
                 .code,
             "permission_denied"
         );
+        let notification = json!({"taskId":"issue-chat","includeTaskPermissions":false});
+        let snapshot = handler
+            .get_task_with_active_provider(&notification)
+            .await
+            .unwrap();
+        let handle = &snapshot["task"]["runtimeHandle"];
+        assert_eq!(handle["origin"]["loopItemId"], "issue");
+        assert!(handle.get(TASK_PERMISSIONS).is_none());
+        assert!(handle.get("taskPermissionsError").is_none());
         let mut workspace_override = update(7);
         workspace_override[TASK_PERMISSIONS] = json!({"permissionMode":"workspace-write"});
         *handler.verified_connection_owner.lock().unwrap() = Some((
@@ -1925,6 +1936,22 @@ mod tests {
         assert_eq!(
             updated[TASK_PERMISSIONS],
             json!({"permissionMode":"read-only"})
+        );
+
+        let snapshot = handler
+            .get_task_with_active_provider(&notification)
+            .await
+            .unwrap();
+        assert!(snapshot["task"]["runtimeHandle"]
+            .get(TASK_PERMISSIONS)
+            .is_none());
+        let opened = handler
+            .get_task_with_active_provider(&json!({"taskId":"issue-chat"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            opened["task"]["runtimeHandle"][TASK_PERMISSIONS],
+            updated[TASK_PERMISSIONS]
         );
 
         let current_task = handler.local_task_link("issue-chat").unwrap();

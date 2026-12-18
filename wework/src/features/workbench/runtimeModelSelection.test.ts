@@ -1,17 +1,55 @@
 // @vitest-environment node
 
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  conversationToolSetup,
+  modelForNewChatToolSwitch,
   defaultNewChatModelSelection,
   requiresNewConversationForModelSwitch,
   selectedModelExecutionFields,
 } from './runtimeModelSelection'
 
 describe('runtimeModelSelection', () => {
+  test('restores only a selectable model from the same owner and tool after a round trip', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: values.get.bind(values),
+      setItem: values.set.bind(values),
+    })
+    try {
+      const codex: UnifiedModel = {
+        name: 'default',
+        type: 'runtime',
+        config: { weworkModelKind: 'codex-official' },
+        runtime: { family: 'openai.openai-responses' },
+      }
+      const chosen = { ...codex, name: 'chosen' }
+      const claude: UnifiedModel = {
+        name: 'claude',
+        type: 'runtime',
+        runtime: { family: 'claude_code' },
+      }
+      const tools = conversationExecutionTools([codex, chosen, claude], [])
+      expect(modelForNewChatToolSwitch('a', chosen, tools.get('claude_code')!)).toBe(claude)
+      const refreshed = { ...chosen }
+      const target = conversationExecutionTools([codex, refreshed], [], true).get('codex')!
+      expect(modelForNewChatToolSwitch('a', claude, target)).toBe(refreshed)
+      expect(modelForNewChatToolSwitch('b', claude, target)).toBe(codex)
+      const disabled = conversationExecutionTools(
+        [codex, { ...chosen, compatibilityDisabled: true }],
+        [],
+        true
+      ).get('codex')!
+      expect(modelForNewChatToolSwitch('a', claude, disabled)).toBe(codex)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   test('labels a bound Claude conversation before its tool inventory loads', () => {
     const sharedModel = conversationExecutionTool({
       name: 'shared-responses-model',
@@ -23,6 +61,46 @@ describe('runtimeModelSelection', () => {
     expect(conversationExecutionToolLabel('claude_code', undefined, sharedModel)).toBe(
       'Claude Code'
     )
+  })
+
+  test('distinguishes missing presets from incomplete inventory and managed model access', () => {
+    const noSetup = { antigravity: false, openCode: false, claudeCode: false }
+    expect(conversationToolSetup(new Map())).toEqual(noSetup)
+    const tools = conversationExecutionTools(
+      [
+        {
+          name: 'managed',
+          type: 'runtime',
+          runtime: { family: 'acp' },
+          config: { providerInstanceId: 'antigravity', weworkAntigravityModel: 'managed' },
+        },
+      ],
+      [
+        {
+          id: 'antigravity',
+          label: 'Antigravity',
+          runtime: 'acp',
+          available: false,
+          managed_model_available: true,
+        },
+        { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: false },
+      ]
+    )
+    expect(tools.get('acp:antigravity')?.preferredModel?.name).toBe('managed')
+    expect(conversationToolSetup(tools)).toEqual({
+      antigravity: true,
+      openCode: true,
+      claudeCode: true,
+    })
+    const connected = conversationExecutionTools(
+      [],
+      [
+        { id: 'antigravity', label: 'Antigravity', runtime: 'acp', available: true },
+        { id: 'acp-opencode', label: 'OpenCode', runtime: 'acp', available: true },
+        { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
+      ]
+    )
+    expect(conversationToolSetup(connected)).toEqual(noSetup)
   })
 
   test('groups every Antigravity model by its stable instance without including other tools', () => {

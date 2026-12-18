@@ -1,3 +1,4 @@
+import { RuntimeTaskSnapshotIndex } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import { isPersonalStandInTask } from '@/features/workbench/runtimeTaskNotificationContent'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
@@ -24,7 +25,7 @@ interface Retry {
 export function createUnlistedStandInTasksSource(
   reader: Pick<StandInExecutorApi, 'readTask'> | undefined
 ) {
-  let loaded = new Map<string, RuntimeTaskReminderItem>()
+  let loaded = new RuntimeTaskSnapshotIndex<RuntimeTaskReminderItem>()
   const attempted = new Map<string, string>()
   const ordinary = new Set<string>()
   const listeners = new Set<() => void>()
@@ -58,12 +59,13 @@ export function createUnlistedStandInTasksSource(
   const read = async (candidate: UnlistedTaskCandidate, attempt: number, owner: number) => {
     if (!reader || !current(candidate, owner)) return
     try {
-      const result = await reader.readTask(candidate.address.deviceId, candidate.address.taskId)
+      // Reminders use status and origin. Opening the task fetches current permissions separately.
+      const result = await reader.readTask(candidate.address.deviceId, candidate.address.taskId, {
+        includeTaskPermissions: false,
+      })
       if (!current(candidate, owner)) return
       if (!result.success || !result.task) {
-        const next = new Map(loaded)
-        next.delete(candidate.key)
-        publish(next)
+        publish(loaded.remove(candidate.key))
         return
       }
       const task = result.task
@@ -83,7 +85,7 @@ export function createUnlistedStandInTasksSource(
         },
         projectName: '',
       }
-      publish(new Map(loaded).set(candidate.key, item))
+      publish(loaded.set(candidate.key, item))
     } catch (error) {
       if (!current(candidate, owner)) return
       console.warn('[Wework] Failed to read unlisted execution for collaboration notifications', {

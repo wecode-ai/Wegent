@@ -1,8 +1,10 @@
+import { leaveWorkbench } from '../project-workbench/leave'
 import { Button as ControlButton } from '../markdown/Button'
 import { DialogSurface } from '../controls/DialogSurface'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
+import { IssueWorkbenchLinks } from '../project-workbench/IssueWorkbenchLinks'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
 import {
@@ -22,6 +24,7 @@ import type { IssueDetailModel } from './useSharedIssueDetailModel'
 import { createIssueDetailProperties } from './issueDetailProperties'
 import { IssueDetailExecutionRail } from './IssueDetailExecutionRail'
 import { IssueDetailDocumentView } from './IssueDetailDocumentView'
+import { Tooltip } from '../controls/Tooltip'
 
 function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) {
   const { copyText } = useMarkdownServices()
@@ -55,7 +58,6 @@ function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) 
       type="button"
       data-testid="issue-copy-id"
       aria-label={label}
-      title={label}
       onClick={() => void copy()}
       className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
     >
@@ -78,7 +80,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
   const viewModel = { ...model, ...createIssueDetailProperties(model) }
   const {
     props,
-    onClose,
+    onClose: closeDetail,
     extensions,
     t,
     createProps,
@@ -109,7 +111,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     setStatusHistoryOpen,
     statusHistoryAnchor,
     detailScrollRef,
-    personalTaskActionPinned,
     titleRef,
     propertiesTriggerRef,
     hasDraftContent,
@@ -125,11 +126,14 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     statusValue,
     fullScreenReadingColumn,
     fullScreenSectionPadding,
-    personalTaskAction,
     parentItem,
   } = viewModel
+  const guardClose = (close: () => void) => {
+    if (!item?.cloud_project_id) return close()
+    leaveWorkbench(String(item.cloud_project_id), close, item.id)
+  }
+  const onClose = () => guardClose(closeDetail)
   const draftForm = createProps?.draftForm
-  const desktopIssueLayout = workspacePanel && props.desktopIssueLayout
   const embedded = props.presentation === 'embedded'
   const issueActions = [...(props.issueActions ?? [])]
   if (editable && props.onDelete) {
@@ -145,7 +149,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     <DialogSurface
       {...createProps?.dialogOptions}
       active={createModal}
-      onClose={props.onEscape ?? onClose}
+      onClose={() => guardClose(props.onEscape ?? closeDetail)}
       initialFocus={() => titleRef.current}
       render={
         <div
@@ -188,9 +192,8 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
         aria-busy={fieldSaves.pending || undefined}
         className={cn(
           'flex flex-col overflow-hidden rounded-2xl bg-background shadow-2xl',
-          desktopIssueLayout && 'desktop-issue-detail',
           workspacePanel
-            ? 'todo-floating-panel-surface h-full w-full max-w-none'
+            ? 'desktop-issue-detail todo-floating-panel-surface h-full w-full max-w-none'
             : embedded
               ? 'h-full min-h-0 w-full rounded-none shadow-none'
               : fullScreen
@@ -234,12 +237,14 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             titleRef={titleRef}
           >
             <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-              {!desktopIssueLayout && <Folder className="h-3.5 w-3.5" />}
-              {desktopIssueLayout && item ? (
+              {!workspacePanel && <Folder className="h-3.5 w-3.5" />}
+              {workspacePanel && item ? (
                 <>
-                  <span className="truncate">
-                    {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
-                  </span>
+                  <Tooltip label={editProps?.project?.name ?? ''} onlyWhenTruncated="not-full">
+                    <span className="truncate">
+                      {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
+                    </span>
+                  </Tooltip>
                   <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                   {parentItem &&
                   parentItem.can_view_detail !== false &&
@@ -254,32 +259,43 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                         onClick={() =>
                           (props.onOpenRelatedIssue ?? props.onOpenChildTask)?.(parentItem)
                         }
-                        title={parentItem.title}
+                        tooltip={parentItem.title}
                       >
                         {parentItem.id}
                       </ControlButton>
                       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                     </>
                   ) : null}
-                  <span className="truncate font-mono" title={item.id}>
-                    {item.id}
-                  </span>
+                  <Tooltip label={item.id ?? ''} onlyWhenTruncated="not-full">
+                    <span
+                      className={
+                        item.sequence_number > 0 ? 'shrink-0 font-mono' : 'truncate font-mono'
+                      }
+                    >
+                      {item.sequence_number > 0 ? `#${item.sequence_number}` : item.id}
+                    </span>
+                  </Tooltip>
                 </>
               ) : (
-                <span className="truncate">
-                  {item
-                    ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.id}`
-                    : (draftForm?.heading ??
-                      `${createProps?.project?.name ?? ''} · ${
-                        createProps?.initialParent
-                          ? t('todo.new_sub_issue', '新建子任务')
-                          : t('todo.new_issue', '新建任务')
-                      }`)}
-                </span>
+                <Tooltip label={item?.id ?? ''} onlyWhenTruncated="not-full">
+                  <span className="truncate">
+                    {item
+                      ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.cloud_project_id ? item.id : item.title}`
+                      : (draftForm?.heading ??
+                        `${createProps?.project?.name ?? ''} · ${
+                          createProps?.initialParent
+                            ? t('todo.new_sub_issue', '新建子任务')
+                            : t('todo.new_issue', '新建任务')
+                        }`)}
+                  </span>
+                </Tooltip>
               )}
             </span>
           </IssueHeaderContext>
-          {desktopIssueLayout && <span className="flex-1" />}
+          {workspacePanel && <span className="flex-1" />}
+          {item?.cloud_project_id && item.can_view_detail !== false && !item.invited_only && (
+            <IssueWorkbenchLinks issueId={item.id} projectId={String(item.cloud_project_id)} />
+          )}
           {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&
           (issueDirty || fieldSaves.pending || fieldSaves.saved || fieldSaves.error) ? (
@@ -296,14 +312,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                     ? t('todo.unsaved_changes')
                     : t('todo.saved')}
             </span>
-          ) : null}
-          {personalTaskAction && personalTaskActionPinned && !desktopIssueLayout ? (
-            <div
-              className="task-detail-persistent-action shrink-0"
-              data-testid="issue-persistent-task-action"
-            >
-              {personalTaskAction}
-            </div>
           ) : null}
           {props.headerActions}
           {workspacePanel && item && issueActions.length ? (

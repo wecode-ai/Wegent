@@ -1,4 +1,4 @@
-import { BetaBadge } from '@/components/common/BetaBadge'
+import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { memo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
@@ -41,7 +41,7 @@ import {
   DesktopSidebarSectionHeader,
 } from './DesktopSidebarPrimitives'
 import { DesktopSidebarPrioritySection } from './DesktopSidebarPrioritySection'
-import { DesktopSidebarTaskViewControl } from './DesktopSidebarTaskViewControl'
+import { DesktopSidebarTaskViewControlWithAttention } from './DesktopSidebarTaskViewControl'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import { SidebarSortableList } from './SidebarSortableList'
@@ -78,7 +78,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     onToggleMyWork,
     taskView,
     priorityFilterActive,
-    priorityNeedsAttention,
+    priorityAttentionIndex,
     priorityFilterShortcut,
     collapseReadShortcut,
     collapsedReadTaskKeys,
@@ -244,12 +244,13 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     </ControlButton>
                   </Tooltip>
                 )}
-                <DesktopSidebarTaskViewControl
+                <DesktopSidebarTaskViewControlWithAttention
                   action={selectedTaskViewAction}
                   boardAvailable={Boolean(onToggleMyWork)}
                   boardActive={taskView === 'default-work-items'}
                   priorityActive={priorityFilterActive}
-                  priorityNeedsAttention={priorityNeedsAttention}
+                  attentionIndex={priorityAttentionIndex}
+                  unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                   priorityShortcut={priorityFilterShortcut}
                   collapseReadShortcut={collapseReadShortcut}
                   hasCollapsedReadConversations={collapsedReadTaskKeys.size > 0}
@@ -279,18 +280,12 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                 label={t('standIn.title')}
                 testId="personal-stand-in-button"
                 badge={
-                  <>
-                    <BetaBadge testId="personal-stand-in-beta" />
-                    {standInUnreadCount > 0 && (
-                      <span
-                        data-testid="personal-stand-in-unread-count"
-                        aria-label={t('notifications.total_unread', { count: standInUnreadCount })}
-                        className="ml-auto min-w-5 rounded-full bg-text-primary px-1.5 text-center text-xs tabular-nums text-background"
-                      >
-                        {standInUnreadCount > 99 ? '99+' : standInUnreadCount}
-                      </span>
-                    )}
-                  </>
+                  standInUnreadCount > 0 && (
+                    <StandInUnreadBadge
+                      count={standInUnreadCount}
+                      testId="personal-stand-in-unread-count"
+                    />
+                  )
                 }
                 selected={activeItem === 'stand-in'}
                 onClick={onOpenStandIn ?? (() => navigateTo('/stand-in'))}

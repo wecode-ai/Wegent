@@ -45,6 +45,29 @@ export async function updateIssueAssistantDefinitions(request, roles, removed = 
   return request(ACCOUNT_PATH, desired)
 }
 
+export async function waitForCompletionReport(callRpc, reportText, reportTaskId, label, until) {
+  await until(
+    async () => {
+      // Task summaries omit execution profiles and delivery receipts. Observe
+      // the actual completed report in the owning assistant's conversation.
+      const state = await callRpc('runtime.tasks.get', {
+        taskId: reportTaskId,
+        resolveIdentityConversation: true,
+      })
+      if (state.task?.status !== 'done' || state.task.running) return false
+      const transcript = await callRpc('runtime.tasks.transcript', {
+        taskId: state.task.taskId,
+        limit: 30,
+      })
+      return transcript.messages?.some(
+        message => message.role === 'assistant' && message.content?.includes(reportText)
+      )
+    },
+    Boolean,
+    `${label} completion report turn must settle before cleanup`
+  )
+}
+
 /** Reuse the suite's real App/cloud Executors, backend and scripted model. */
 export async function verifyStandInRoleDeviceChange({
   control,
@@ -87,33 +110,6 @@ export async function verifyStandInRoleDeviceChange({
   const readCloudGrant = () => request(`${ACCOUNT_PATH}?roleId=${encodeURIComponent(roleId)}`)
   assert.deepEqual(await readCloudGrant(), { roleId, taskPermissions: FULL_ACCESS_AI })
 
-  const waitForCompletionReport = async (callRpc, childTaskId, label) => {
-    const child = await until(
-      () => callRpc('runtime.tasks.get', { taskId: childTaskId }),
-      value =>
-        !value.task?.runtimeHandle?.executionRequest?.standInReportTo ||
-        Boolean(value.task.runtimeHandle?.standInResultReceipt),
-      `${label} must deliver its completion report before cleanup`
-    )
-    const reportTaskId = child.task?.runtimeHandle?.executionRequest?.standInReportTo?.taskId
-    if (!reportTaskId) return
-    await until(
-      async () => {
-        const state = await callRpc('runtime.tasks.get', { taskId: reportTaskId })
-        if (!state.task || state.task.running || ['queued', 'running'].includes(state.task.status))
-          return false
-        const transcript = await callRpc('runtime.tasks.transcript', {
-          taskId: reportTaskId,
-          limit: 30,
-        })
-        return transcript.messages?.some(
-          message => message.role === 'assistant' && message.content?.includes(childTaskId)
-        )
-      },
-      Boolean,
-      `${label} completion report turn must settle before cleanup`
-    )
-  }
   const openRole = async device => {
     await control.command('navigate', 'body', {
       value: `/stand-in?${new URLSearchParams({
@@ -219,7 +215,9 @@ export async function verifyStandInRoleDeviceChange({
     await waitForCompletionReport(
       (method, params) => remoteRpc(method, params, target.device_id),
       targetTaskId,
-      'Remote role task'
+      `stand-in-chat-${user.id}-role-${roleId}`,
+      'Remote role task',
+      until
     )
 
     await openRole(target.device_id)
@@ -273,7 +271,13 @@ export async function verifyStandInRoleDeviceChange({
       0,
       { threadId: newTask.task.threadId }
     )
-    await waitForCompletionReport(rpc, newBinding.task_id, 'Returned role task')
+    await waitForCompletionReport(
+      rpc,
+      newBinding.task_id,
+      `stand-in-chat-${user.id}-role-${roleId}`,
+      'Returned role task',
+      until
+    )
 
     // Address the old receiver directly because its role now redirects to the original device.
     const targetSettings = await readTarget()

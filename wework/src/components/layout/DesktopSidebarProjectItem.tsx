@@ -455,15 +455,16 @@ export function ProjectItem({
                   {project.name}
                 </span>
                 {!expanded && projectActiveTaskCount > 0 && (
-                  <span
-                    data-testid={`project-running-status-${project.id}`}
-                    role="status"
-                    aria-label={projectRunningLabel}
-                    title={projectRunningLabel}
-                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                  >
-                    <SteppedDotSpinner className="h-4 w-4" />
-                  </span>
+                  <Tooltip label={projectRunningLabel ?? ''} onlyWhenTruncated="not-full">
+                    <span
+                      data-testid={`project-running-status-${project.id}`}
+                      role="status"
+                      aria-label={projectRunningLabel}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                    >
+                      <SteppedDotSpinner className="h-4 w-4" />
+                    </span>
+                  </Tooltip>
                 )}
                 <ChevronRight
                   data-testid={`project-collapsed-hover-indicator-${project.id}`}
@@ -487,6 +488,7 @@ export function ProjectItem({
           {showProjectDeviceStatus && (
             <ProjectDeviceInlineStatus
               deviceState={projectDeviceState}
+              workspaceDeviceName={runtimeWorkspaces?.[0]?.deviceName}
               testId={`project-device-status-${project.id}`}
               className="pointer-events-auto absolute right-2 top-1/2 max-w-[124px] -translate-y-1/2 justify-end text-right transition-opacity group-hover/project:opacity-0 group-focus-within/project:opacity-0"
             />

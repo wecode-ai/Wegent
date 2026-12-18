@@ -49,11 +49,12 @@ export function createWeworkProjectAgentConfigurationHost(
     projectDefinition && agentResourceApi
       ? {
           api: createProjectAgentEditorApi(projectDefinition.agents, agentResourceApi),
+          local: false,
           modelApi: projectDefinition.modelApi,
           ownerLabel: projectDefinition.name,
         }
       : localAgentApi && localModelApi
-        ? { api: localAgentApi, modelApi: localModelApi, ownerLabel: undefined }
+        ? { api: localAgentApi, local: true, modelApi: localModelApi, ownerLabel: undefined }
         : undefined
   return {
     ...weworkProjectAgentConfigurationHost,
@@ -131,7 +132,12 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!current) throw new Error('template_environment_unavailable')
             return { models: current.models.filter(model => model.runtime === runtime) }
           },
-          async listTemplateCloudAgentModels(runtime) {
+          async listTemplateCloudAgentModels(runtime, projectId, location) {
+            if (location === 'cloud' && projectId && agentResourceApi) {
+              return cloudRunnerModels(await agentResourceApi.listModels()).filter(
+                model => model.runtime === runtime
+              )
+            }
             const [environments, models] = await Promise.all([
               localAgentApi.listRunnerEnvironments(),
               localAgentApi.listModels(),
@@ -235,6 +241,7 @@ export function createWeworkProjectAgentConfigurationHost(
             return (
               <ProjectChatAgentEditor
                 api={localAgentApi}
+                local
                 deviceApi={deviceApi}
                 modelApi={localModelApi}
                 pluginApi={pluginApi}
@@ -253,6 +260,7 @@ export function createWeworkProjectAgentConfigurationHost(
             return (
               <ProjectChatAgentEditor
                 api={editor.api}
+                local={editor.local}
                 deviceApi={deviceApi}
                 editingAgentId={resourceId}
                 key={resourceId}

@@ -75,6 +75,7 @@ async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
                 tracing::info!(
                     execution_id = row.id,
                     item_id = row.loop_item_id,
+                    reason = preparation_reason(&error),
                     "Queued assignment configuration unavailable"
                 );
                 state::fail_preparation(app, &row, &error.to_string()).await?;
@@ -83,6 +84,22 @@ async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
         prepared += 1;
     }
     Ok(prepared)
+}
+
+fn preparation_reason(error: &anyhow::Error) -> &'static str {
+    match error.to_string().split(':').next().unwrap_or_default() {
+        "RUNNER_MODEL_REQUIRED" => "model_required",
+        "RUNNER_MODEL_UNAVAILABLE" => "model_unavailable",
+        "RUNNER_ENVIRONMENT_UNAVAILABLE" => "environment_unavailable",
+        "RUNNER_POLICY_FIXED" => "fixed_policy",
+        "RUNNER_MODEL_FIXED" => "fixed_model",
+        "ISSUE_RUNNER_CONFLICT" => "issue_binding_conflict",
+        "Original environment unavailable" => "missing_session_device",
+        "The original execution configuration is unavailable" => "missing_session_profile",
+        "Project Agent authorization changed" => "agent_authorization_changed",
+        "Execution device not found" => "device_not_found",
+        _ => "configuration_unavailable",
+    }
 }
 
 struct Plan {
@@ -96,11 +113,15 @@ struct Plan {
 }
 
 async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
-    let selection = row.selection();
-    let request = &selection["assignment_request"];
     let issue = store::get(&app.mysql, "task", &row.loop_item_id)
         .await?
         .context("Issue unavailable")?;
+    plan_for_issue(app, row, &issue).await
+}
+
+async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result<Option<Plan>> {
+    let selection = row.selection();
+    let request = &selection["assignment_request"];
     let agent = grants::agent(
         &app.mysql,
         &row.cloud_project_id,
@@ -137,8 +158,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
     let continuation = if managed_continuation || request["continuation"].is_null() {
         None
     } else {
-        let Some(source) =
-            continuation(app, row, &agent, &request["continuation"], &mut context).await?
+        let Some(source) = continuation(app, row, &request["continuation"], &mut context).await?
         else {
             return Ok(None);
         };
@@ -150,14 +170,14 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
         .to_owned();
     let mut plan = assignments::agent_admission(
         app,
-        &issue,
+        issue,
         &agent,
         row.assigner_user_id,
         context,
         &instruction,
         continuation
             .as_ref()
-            .map(|source| source.environment_id.as_str()),
+            .map(|source| (source.environment_id.as_str(), &source.model)),
     )
     .await?;
     if let Some(source) = &continuation {
@@ -179,7 +199,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
             plan.environment = environment.to_owned();
         }
     }
-    queue::prepare(app, &issue, &mut plan).await?;
+    queue::prepare(app, issue, &mut plan).await?;
     if !plan.device_id.is_empty()
         && let Some(identity) = crate::device_identity::resolve_runtime_route_identity(
             &app.mysql,
@@ -198,7 +218,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
             super::super::project::groups::runner_requirements(
                 app,
                 &row.cloud_project_id,
-                &issue,
+                issue,
                 &plan.context["collaboration_group"],
                 row.assigner_user_id,
                 &plan.context["runner_selection"],
@@ -219,7 +239,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
     if let Some(mut source) = continuation {
         runtime_device = Some(source.device.clone());
         if source.compile_member_profile {
-            source.request = profile::build(&app.mysql, &issue, row.id, &plan).await?;
+            source.request = profile::build(&app.mysql, issue, row.id, &plan).await?;
         }
         payload["runtime_request"] = continued_request(row.id, &source, &plan.context)?;
     } else if !plan.device_id.is_empty() {
@@ -228,7 +248,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
             if existing.is_object() && !existing.as_object().unwrap().is_empty() {
                 existing
             } else {
-                profile::build(&app.mysql, &issue, row.id, &plan).await?
+                profile::build(&app.mysql, issue, row.id, &plan).await?
             };
     }
     Ok(Some(Plan {
@@ -246,6 +266,7 @@ struct Continuation {
     owner: i64,
     device: String,
     environment_id: String,
+    model: Value,
     task: String,
     request: Value,
     compile_member_profile: bool,
@@ -254,7 +275,6 @@ struct Continuation {
 async fn continuation(
     app: &AppState,
     row: &Execution,
-    agent: &Node,
     source: &Value,
     context: &mut Value,
 ) -> Result<Option<Continuation>> {
@@ -303,22 +323,6 @@ async fn continuation(
         bail!("The original execution configuration is unavailable")
     }
     context["runtime_subject_user_id"] = json!(owner);
-    if !context["runner_selection"].is_object() {
-        context["runner_selection"] = json!({});
-    }
-    let config = &agent.metadata.0;
-    if config["execution_policy"]["mode"] == "user_select"
-        && context["runner_selection"]["execution_policy"].is_null()
-    {
-        context["runner_selection"]["execution_policy"] =
-            json!({"mode":"fixed","environment_id":binding});
-    }
-    if config["model_policy"]["mode"] == "user_select"
-        && context["runner_selection"]["model"].is_null()
-    {
-        context["runner_selection"]["model"] =
-            source["runtime_selection"]["runner_routing"]["model"].clone();
-    }
     if context["dispatch_kind"] == "collaboration_group"
         && context["dispatch_protocol_version"] != 2
     {
@@ -347,6 +351,7 @@ async fn continuation(
         owner,
         device: device.to_owned(),
         environment_id: binding,
+        model: source["runtime_selection"]["runner_routing"]["model"].clone(),
         task: source["runtime_task_id"]
             .as_str()
             .context("Original session identity unavailable")?
@@ -388,6 +393,7 @@ mod tests {
         let source = Continuation {
             owner: 7,
             environment_id: "17".into(),
+            model: Value::Null,
             device: "original-device".into(),
             task: "original-task".into(),
             compile_member_profile: false,

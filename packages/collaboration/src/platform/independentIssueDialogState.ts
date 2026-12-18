@@ -60,7 +60,7 @@ interface DialogSnapshot {
   comments: ProjectChatMessage[]
   loading: boolean
   error: string
-  errorKind: 'default' | 'conflict' | 'unconfirmed' | 'saved-detail'
+  errorKind: 'default' | 'conflict' | 'unconfirmed' | 'saved-detail' | 'missing-project'
   commentError: string
   editing: boolean
   busy: boolean
@@ -112,6 +112,7 @@ export function createIndependentIssueDialogState(
   }
   let loadId = issueId
   let savedIssueToOpen: string | null = null
+  let pendingBindings: ((id: string) => Promise<void>) | undefined
   let started = false
   let lifetime = 0
   let issueReadVersion = 0
@@ -155,6 +156,11 @@ export function createIndependentIssueDialogState(
   async function readIssue(id: string, current: () => boolean) {
     if (!current()) return
     try {
+      if (savedIssueToOpen === id && pendingBindings) {
+        await pendingBindings(id)
+        if (!current()) return
+        pendingBindings = undefined
+      }
       const detail = await api.issueDetail(id)
       if (!current()) return
       const projectId = detailProjectId(detail)
@@ -206,7 +212,7 @@ export function createIndependentIssueDialogState(
     void readIssue(loadId, () => owned(generation) && issueVersion === issueReadVersion)
     void readComments(loadId, () => owned(generation) && commentVersion === commentReadVersion)
   }
-  async function run(operation: (current: () => boolean) => Promise<void>) {
+  async function run(operation: (current: () => boolean) => Promise<void>, projectId?: string) {
     if (!owned() || snapshot.busy) return false
     const generation = lifetime
     const wasEditing = snapshot.editing
@@ -227,7 +233,9 @@ export function createIndependentIssueDialogState(
           ? 'unconfirmed'
           : wasEditing && apiStatus(reason) === 409
             ? 'conflict'
-            : 'default',
+            : projectId && message(reason) === 'Cloud project not found'
+              ? 'missing-project'
+              : 'default',
       })
       return false
     } finally {
@@ -307,12 +315,26 @@ export function createIndependentIssueDialogState(
     cancelEdit() {
       if (owned()) publish({ editing: false })
     },
+    projectChanged() {
+      if (owned() && snapshot.errorKind === 'missing-project')
+        publish({ error: '', errorKind: 'default' })
+    },
     clearActionError() {
       if (owned()) publish({ error: '' })
     },
     save(values: IssueCreationInput, createShared?: CreateSharedIssue) {
       if (savedIssueToOpen) return Promise.resolve()
-      const { project_id, project_status, ...input } = values
+      const { project_id, project_status, bindings, ...input } = values
+      const saveBinding = async (id: string) => {
+        if (!bindings?.size || project_id) return
+        const changes: Record<number, import('./issueResources').IssueAgentBinding> = {}
+        for (const resource of input.resource_participants ?? []) {
+          if (resource.kind !== 'agent') continue
+          const settings = bindings.get(resource.id)
+          if (settings) changes[resource.id] = settings
+        }
+        if (Object.keys(changes).length) await api.saveAgentBindings(id, changes)
+      }
       return run(async current => {
         if (createShared) {
           const target = await createShared(input, project_id, project_status)
@@ -328,6 +350,7 @@ export function createIndependentIssueDialogState(
             )
             return
           }
+          pendingBindings = bindings?.size ? saveBinding : undefined
           loadId = savedIssueToOpen = target.id
           publish({ loading: true, editing: false })
           await readIssue(target.id, current)
@@ -355,8 +378,10 @@ export function createIndependentIssueDialogState(
           openProjectIssue(target, current)
           return
         }
-        publish({ editing: false })
         loadId = row.id
+        await saveBinding(row.id)
+        if (!current()) return
+        publish({ editing: false })
         if (!row.detail) {
           if (!existing) savedIssueToOpen = row.id
           publish({ loading: true })
@@ -366,7 +391,7 @@ export function createIndependentIssueDialogState(
         } else {
           notify(observer => observer.onSaved(row))
         }
-      }).then(() => undefined)
+      }, project_id).then(() => undefined)
     },
     updateDetail(id: string, input: SharedIssueDetailUpdateInput) {
       return saveIssueUpdate(

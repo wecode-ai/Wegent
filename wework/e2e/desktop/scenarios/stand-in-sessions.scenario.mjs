@@ -65,6 +65,8 @@ const SEGMENT_STORAGE_PRESSURE = 'STAND_IN_SEGMENT_STORAGE_PRESSURE'
 const SEGMENT_SEARCH_TERM = '三个订单'
 const SEGMENT_DECISION = '先核对三个订单再提交'
 const SEGMENT_MEMORY = '接单前核对仓库库存'
+const SEGMENT_QUESTION = '继续处理这笔订单吗？'
+const SEGMENT_CONFIRMED = '已确认继续处理订单'
 const SEGMENT_CONTINUED = '已继续这一段并保留原对话'
 const SEGMENT_CLEANUP_REPLY = '清理后仍在原对话回复'
 const SEGMENT_PRESSURE_REPLY = '容量回收后继续原对话'
@@ -215,10 +217,26 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
+    // Startup RPCs can defer the background upgrade. Observe its completion
+    // before the one explicit install check, which rejects a deferred update.
+    const name = 'wework-runtime'
+    const deadline = Date.now() + workbenchReadyTimeoutMs
+    await storyUntil(
+      async () =>
+        JSON.parse(await control.command('getBundledPluginUpdates', 'body')).states?.[name],
+      state => {
+        assert.notEqual(state?.status, 'failed', state?.error ?? 'Runtime plugin update failed')
+        return state?.status === 'ready'
+      },
+      workbenchReadyTimeoutMs,
+      'The wework-runtime plugin did not reach ready during startup'
+    )
+    const remainingMs = deadline - Date.now()
+    assert.ok(remainingMs > 0, 'Runtime plugin readiness exceeded the startup deadline')
     const result = JSON.parse(
       await control.command('ensureBundledPluginUpdated', 'body', {
-        value: 'wework-runtime',
-        timeoutMs: workbenchReadyTimeoutMs,
+        value: name,
+        timeoutMs: remainingMs,
       })
     )
     assert.equal(result.state?.status, 'ready', 'The default runtime plugin must be ready')
@@ -368,7 +386,24 @@ export function createDesktopScenario({
             'The tool must read the same logical conversation'
           )
           if (history.messages.some(message => message.content?.includes(SEGMENT_DECISION))) {
-            events = [assistantMessage(SEGMENT_CONTINUED)]
+            const answer = toolOutputText(body, 'continued-question')
+            if (answer === null) {
+              events = selectedToolCall(
+                'continued-question',
+                selectTool(body, 'request_user_input_async', {
+                  questions: [{ title: SEGMENT_QUESTION }],
+                })
+              )
+            } else {
+              assert.deepEqual(JSON.parse(answer), { accepted: true })
+              events = [
+                assistantMessage(
+                  modelRequestTexts(body, 'user').includes('确认继续处理')
+                    ? SEGMENT_CONFIRMED
+                    : SEGMENT_CONTINUED
+                ),
+              ]
+            }
             break
           }
           beforeCursor = history.beforeCursor
@@ -1120,7 +1155,8 @@ export function createDesktopScenario({
           async () => {
             const task = await readTask()
             // The task API omits the observations used by the retention scheduler.
-            const persisted = task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
+            const persisted =
+              task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
             const observed = persisted?.runtime_handle?.conversationRolloutObservation
             return { task, observedThreadId: observed?.threadId }
           },
@@ -1201,6 +1237,56 @@ export function createDesktopScenario({
       // A delayed obsolete snapshot can still carry a higher cloud sequence.
       const beforePrune = await exportRetentionSnapshot(rpc, first.taskId, retentionThread, 2)
       await send(SEGMENT_CONTINUE, SEGMENT_CONTINUED)
+      const pending = await waitForMeasuredSegment(
+        active,
+        'The new turn must finish with its question pending'
+      )
+      assert.equal(pending.interactionStatus, 'awaitingUserReply')
+      const card = CHAT + ' [data-testid="request-user-input-card"]'
+      await control.command('waitFor', card, {
+        text: SEGMENT_QUESTION,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const scrollArea = CHAT + ' [data-testid="right-workspace-chat-scroll-area"]'
+      await control.command('scrollToRatioAsUser', scrollArea, { value: '0' })
+      await control.command('waitFor', CHAT + ' [data-testid="message-assistant"]', {
+        text: ASYNC_RESULT,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('scrollToRatioAsUser', scrollArea, { value: '1' })
+      for (const [role, text] of [
+        ['user', SEGMENT_CONTINUE],
+        ['assistant', SEGMENT_CONTINUED],
+      ]) {
+        await control.command('waitFor', CHAT + ' [data-testid="message-' + role + '"]', {
+          text,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      const historyText = await control.command('getText', scrollArea)
+      const previousReply = historyText.lastIndexOf(ASYNC_RESULT)
+      const question = historyText.lastIndexOf(SEGMENT_CONTINUE)
+      const currentReply = historyText.lastIndexOf(SEGMENT_CONTINUED)
+      assert.ok(
+        previousReply >= 0 && previousReply < question && question < currentReply,
+        'The newest question and reply must follow the previous response: ' +
+          historyText.slice(-800)
+      )
+      await control.command(
+        'fill',
+        card + ' [data-testid="request-user-input-custom-question_1"]',
+        { value: '确认继续处理' }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        card + ' [data-testid="request-user-input-submit-button"]'
+      )
+      await control.command('waitFor', CHAT + ' [data-testid="message-assistant"]', {
+        text: SEGMENT_CONFIRMED,
+        timeoutMs: modelResponseTimeoutMs,
+      })
       const current = await active()
       assert.equal(current.taskId, first.taskId)
       assert.notEqual(current.threadId, retentionThread)

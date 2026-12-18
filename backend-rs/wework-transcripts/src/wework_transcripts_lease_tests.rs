@@ -47,11 +47,10 @@ fn expired_lease_increments_the_fencing_token_and_writes_three_columns() {
     let plan = apply_lease_rules(&stored(), &request(), "", 0, now()).unwrap();
     assert_eq!(
         plan.set_clause,
-        "writer_fencing_token=?, writer_lease_expires_at=?, updated_at=?"
+        "writer_fencing_token=13297, \
+         writer_lease_expires_at='2026-10-10 06:03:00.000000', \
+         updated_at='2026-10-10 05:58:00.000000'"
     );
-    assert!(matches!(plan.binds[0], LeaseBind::Int(13297)));
-    assert!(matches!(&plan.binds[1], LeaseBind::Text(v) if v == "2026-10-10 06:03:00.000000"));
-    assert!(matches!(&plan.binds[2], LeaseBind::Text(v) if v == "2026-10-10 05:58:00.000000"));
     assert_eq!(plan.row_id, 307);
 }
 
@@ -60,8 +59,11 @@ fn active_lease_for_the_same_client_writes_only_the_audit_columns() {
     let mut stored = stored();
     stored.writer_lease_expires_at = datetime(2026, 10, 10, 6, 11, 5);
     let plan = apply_lease_rules(&stored, &request(), "", 0, now()).unwrap();
-    assert_eq!(plan.set_clause, "writer_lease_expires_at=?, updated_at=?");
-    assert_eq!(plan.binds.len(), 2);
+    assert_eq!(
+        plan.set_clause,
+        "writer_lease_expires_at='2026-10-10 06:03:00.000000', \
+         updated_at='2026-10-10 05:58:00.000000'"
+    );
 }
 
 #[test]
@@ -74,11 +76,12 @@ fn changed_client_and_title_are_written_in_mapper_order() {
     let plan = apply_lease_rules(&stored, &request, "", 0, now()).unwrap();
     assert_eq!(
         plan.set_clause,
-        "title=?, writer_client_id=?, writer_fencing_token=?, \
-         writer_lease_expires_at=?, updated_at=?"
+        "title='new', \
+         writer_client_id='electron-716693d1-7392-4770-9212-bfc8bb04e2ea', \
+         writer_fencing_token=13297, \
+         writer_lease_expires_at='2026-10-10 06:03:00.000000', \
+         updated_at='2026-10-10 05:58:00.000000'"
     );
-    assert!(matches!(&plan.binds[0], LeaseBind::Text(v) if v == "new"));
-    assert!(matches!(&plan.binds[2], LeaseBind::Int(13297)));
 }
 
 #[test]
@@ -114,8 +117,9 @@ fn min_parent_sequence_limits_the_requested_fork_point() {
     let plan = apply_lease_rules(&stored, &request, "parent-a", 4, now()).unwrap();
     assert_eq!(
         plan.set_clause,
-        "writer_fencing_token=?, \
-         writer_lease_expires_at=?, updated_at=?"
+        "writer_fencing_token=13297, \
+         writer_lease_expires_at='2026-10-10 06:03:00.000000', \
+         updated_at='2026-10-10 05:58:00.000000'"
     );
 }
 
@@ -123,7 +127,10 @@ fn min_parent_sequence_limits_the_requested_fork_point() {
 fn missing_client_id_renders_the_pydantic_422_body() {
     let error = parse_lease_request(&json!({"ttlSeconds": 300})).unwrap_err();
     assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let detail: Value = serde_json::from_str(&error.validation_detail()).unwrap();
+    let body = error.body_json();
+    assert_eq!(body["error_code"], json!(422));
+    assert_eq!(body["detail"], json!("Request parameter validation failed"));
+    let detail = &body["errors"];
     assert_eq!(detail[0]["type"], "missing");
     assert_eq!(detail[0]["loc"], json!(["body", "clientId"]));
     assert_eq!(detail[0]["msg"], "Field required");
@@ -153,9 +160,10 @@ fn explicit_null_fork_fields_stay_absent() {
 fn ttl_out_of_range_renders_a_422() {
     let error = parse_lease_request(&json!({"clientId": "device", "ttlSeconds": 10})).unwrap_err();
     assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let detail: Value = serde_json::from_str(&error.validation_detail()).unwrap();
-    assert_eq!(detail[0]["type"], "greater_than_equal");
-    assert_eq!(detail[0]["loc"], json!(["body", "ttlSeconds"]));
+    let body = error.body_json();
+    assert_eq!(body["detail"], json!("Request parameter validation failed"));
+    assert_eq!(body["errors"][0]["type"], "greater_than_equal");
+    assert_eq!(body["errors"][0]["loc"], json!(["body", "ttlSeconds"]));
 }
 
 #[test]
@@ -177,8 +185,10 @@ fn response_renders_camel_case_with_the_source_field_order() {
 
 #[test]
 fn lock_query_appends_for_update_to_the_shared_lookup() {
-    let lock_query = format!("{TRANSCRIPT_BY_ID_QUERY} FOR UPDATE");
+    let lock_query =
+        crate::text_protocol::transcript_by_id_for_update_text_statement(7, "runtime-1");
     assert!(lock_query.ends_with("LIMIT 1 FOR UPDATE"));
+    assert!(!lock_query.contains('?'));
 }
 
 /// The locked lookup, the insert, and the dirty flush run on one writer
@@ -203,7 +213,7 @@ fn locking_read_and_flush_run_on_the_writer_transaction() {
         !handler.contains("FOR_UPDATE"),
         "a pool-level FOR UPDATE read is rejected before reaching MySQL"
     );
-    assert!(handler.contains("REFRESH_TRANSCRIPT_QUERY"));
+    assert!(handler.contains("transcript_refresh_text_statement"));
     // The source endpoint and `get_current_user` share one
     // `Depends(get_db)` session, so the user read is the transaction's
     // first statement, before the row lock.
@@ -224,8 +234,8 @@ fn locking_read_and_flush_run_on_the_writer_transaction() {
         .split("fn apply_lease_rules")
         .next()
         .unwrap();
-    assert!(worker.contains("TRANSCRIPT_BY_ID_QUERY} FOR UPDATE"));
-    assert!(worker.contains("INSERT_TRANSCRIPT_QUERY"));
+    assert!(worker.contains("transcript_by_id_for_update_text_statement"));
+    assert!(worker.contains("transcript_insert_text_statement"));
 }
 
 #[test]
@@ -236,8 +246,20 @@ fn refresh_query_selects_the_unaliased_row_by_primary_key() {
 
 #[test]
 fn insert_query_uses_the_model_defaults() {
-    assert!(INSERT_TRANSCRIPT_QUERY.contains("'active', 0, 0, '', 0,"));
-    assert!(INSERT_TRANSCRIPT_QUERY.ends_with(", ?, ?)"));
+    let sql = text_protocol::transcript_insert_text_statement(
+        42,
+        "runtime-1",
+        "",
+        0,
+        "Bob's ?",
+        "2026-01-01 00:00:01.123456",
+        "2026-01-01 00:00:01.123457",
+    );
+    assert!(sql.ends_with(
+        "VALUES (42, 'runtime-1', '', 0, 'Bob\\'s ?', 'active', 0, 0, '', 0, \
+         '1970-01-01 00:00:00', '1970-01-01 00:00:00', \
+         '2026-01-01 00:00:01.123456', '2026-01-01 00:00:01.123457')"
+    ));
 }
 
 fn response_bytes(response: &Response) -> &[u8] {
@@ -313,4 +335,17 @@ fn rendered_lease_response_keeps_the_model_bytes() {
         String::from_utf8_lossy(response_bytes(&rendered)).as_ref(),
         "{\"transcriptId\":\"runtime-645857292\",\"clientId\":\"b51d310d-0c53-4d7d-86c6-5d5b0e0f2ea1\",\"fencingToken\":13296,\"expiresAt\":\"2026-11-11T05:03:18.000000\",\"currentSequence\":7}"
     );
+}
+
+#[test]
+fn snake_case_fork_is_preserved_and_alias_wins() {
+    let request = parse_lease_request(&json!({
+        "clientId": "device", "client_id": "other",
+        "ttl_seconds": "120", "parent_transcript_id": "parent", "forked_at_sequence": 2.0
+    }))
+    .unwrap();
+    assert_eq!(request.client_id, "device");
+    assert_eq!(request.ttl_seconds, 120);
+    assert_eq!(request.parent_transcript_id.as_deref(), Some("parent"));
+    assert_eq!(request.forked_at_sequence, Some(2));
 }

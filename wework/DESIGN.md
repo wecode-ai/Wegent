@@ -588,10 +588,23 @@ The active-conversation capture is also normative:
   are quiet and subordinate.
 - Personal assistant conversations use blue user bubbles and neutral gray
   assistant bubbles, with separate light and dark values.
-  Both sides cap text bubbles at `456px`. Assistant acknowledgements and replies
-  appear as independent bubbles. While awaiting a reply, the thread shows a
-  compact thinking indicator. Tool timelines and elapsed time stay in task
-  conversations. On send, submitted text travels from the composer to its
+  The transcript and composer share the same `min(48rem, calc(100% - 2rem))`
+  column so left and right edges stay aligned at every width, and both sides
+  scale text bubbles to `min(88%, calc(100% - 72px))` of that column (`16px`
+  horizontal padding) to keep clear opposite-edge separation. Assistant
+  acknowledgements and replies appear as independent bubbles. While awaiting a
+  reply, the thread shows a compact thinking indicator. In the default
+  assistant, a live start or progress update shows one icon and three dots for
+  up to six seconds. Select the icon locally from the latest activity. Use a
+  brain for thinking, a magnifying glass for search, a file for reading, a bot
+  for delegation, and an hourglass while waiting for results. Keep the dots
+  mounted when the icon changes. The first visible text replaces the indicator.
+  Replies use the same conversation cache and Markdown buffering as other
+  desktop chats. A new progress update can bring back the dots after an
+  acknowledgement.
+  Recent tasks remain in Assistant details. Tool timelines and elapsed time
+  stay in task conversations.
+  On send, submitted text travels from the composer to its
   user bubble with a short transition that respects reduced motion.
 - Conversation prose and tool-process rows inherit the primary UI `445` weight; chat
   headings, strong text, and table headings use `500`. Keep document-preview
@@ -720,7 +733,8 @@ recipe closely:
   is a virtual row; prefix and footer geometry are counted exactly once.
   Reading pauses end-follow immediately, including upward movement within the
   bottom tolerance. Text anchoring corrects only residual reflow after actual
-  virtualizer compensation. Streaming and bottom-button motion share one spring.
+  virtualizer compensation. Keep streaming follow separate from an explicit
+  jump to the bottom.
 - While the scrollbar is held, its pointer owns the viewport and measured height
   changes keep the grabbed thumb point under that pointer. Disable both row and
   text compensation during the drag; release samples the new reading position.
@@ -767,25 +781,26 @@ for unmounted content. Cached heights must not absolutely position visible rows
 or fix the entire list height: wrapping after a column resize can cross stale
 coordinates, overlap messages and put the composer inside the transcript.
 
-跟随动画从实际滚动位置开始，持有连续位置计算下一帧；浏览器取整后的显示位置
-不能覆盖未完成的亚像素进度。内容缩短时将连续位置限制到新的实际底部，弹簧收敛后
-精确写入底部。用户输入、导航、暂停或会话切换均清除位置、速度和时钟。
-Streaming follow starts from the actual scroll position and retains a continuous
-position between frames. Browser quantization affects presentation, not the next
-spring step. Content shrink clamps the retained position to the new DOM end;
-settling writes that exact end. Input, navigation, suspension and conversation
-changes clear the position, velocity and clock.
+流式回复使用原生平滑滚动。点击「下拉到底」时，若距离超过两屏且下方仍有虚拟占位，
+直接跳到最新内容。其他情况使用 260 毫秒的三次缓出，距离底部 24 像素以内直接贴底。
+内容增高时将新增距离分摊到剩余时间内。开启「减少动态效果」时直接贴底。
+用户滚动、导航、暂停或切换会话时立即取消动画。
+
+Streaming uses native smooth scrolling. The bottom button jumps immediately
+when more than two viewport heights remain and rows below are virtualized.
+Otherwise, use a 260 ms cubic ease-out and snap within 24 px of the live end.
+Absorb content growth within the remaining time. Reduced motion skips animation.
+Reader input, navigation, suspension and conversation changes cancel motion.
 
 ```mermaid
 flowchart LR
-    Start[Start from actual scrollTop] --> Position[Retain continuous position]
-    Position --> Clamp[Clamp to current DOM end]
-    Clamp --> Step[Advance spring toward end]
-    Step --> Position
-    Step --> DOM[Write position; browser may quantize]
-    Step --> Settle[On settle write exact end]
-    Settle --> Reset[Clear position, velocity and clock]
-    Cancel[Input, navigation, suspension or conversation change] --> Reset
+    Start[Bottom button] --> Skip{Reduced motion or distant virtual rows?}
+    Skip -->|Yes| End[Align to live bottom]
+    Skip -->|No| Frame[Measure remaining distance and time]
+    Frame -->|Within 24 px or out of time| End
+    Frame -->|Continue| Ease[Advance cubic ease-out]
+    Ease --> Frame
+    Frame -->|Interrupted| Cancel[Cancel pending frame]
 ```
 
 The Composer is not a green brand block, a thick outlined form, or a card with
@@ -963,7 +978,8 @@ guards. Embedded panes have no backdrop of their own.
 
 ### 6.7 Cards and empty states
 
-项目看板卡片按短编号/标签、两行标题、进展摘要、负责人/日期排列。
+项目看板卡片按短编号/标签、标题、进展摘要、负责人/日期排列。
+协作工作台的项目卡片和拖动预览最多显示三行标题，其他看板保留两行。
 只突出高和紧急优先级，完整编号和标签通过提示保留；卡片日期固定展示创建时间，
 不随更新时间或截止日期变化，提示明确标注“创建时间”。
 点击卡片打开 Issue 详情与动态，点击“查看进展”打开可回复的
@@ -971,10 +987,12 @@ guards. Embedded panes have no backdrop of their own.
 桌面端还保留未关闭 PR/MR 的任务入口。无绑定或无详情权限时隐藏，拖拽或已打开
 Issue 侧栏时禁用预览。已完成且无活动任务、未关闭 PR/MR 的卡片不显示入口。
 
-Project-board cards order short reference/tags, a two-line title, progress summary,
-and an assignee/date row. Highlight only high and urgent priorities; retain
-full references and tags in tooltips. Always show the creation date with a Created
-tooltip and accessible label; updates and deadlines must not change that date.
+Project-board cards show a short reference and tags, title, progress summary,
+then assignee and date. Titles can span three lines on Collaboration project
+cards and their drag previews, and two lines on other boards.
+Highlight only high and urgent priorities. Keep full references and tags in
+tooltips. Show the creation date with a Created tooltip and accessible label.
+Updates and deadlines must not change that date.
 Card clicks open Issue details and activity; View progress
 opens the existing task conversation with its reply composer. The progress action
 requires a bound task that is running, an active execution, or an Issue in review;

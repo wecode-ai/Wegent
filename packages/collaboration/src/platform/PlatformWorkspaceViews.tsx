@@ -466,13 +466,11 @@ function WorkItemRow({
 
 export function FirstWorkStarter({
   messages,
-  supportsLocalImport,
   onCreate,
   onCreateIssue,
 }: {
   messages: PlatformMessages
-  supportsLocalImport: boolean
-  onCreate(mode: 'blank' | 'folder' | 'existing'): void
+  onCreate(opener: HTMLButtonElement): void
   onCreateIssue?(): void
 }) {
   const title = onCreateIssue ? messages.firstIssueHomeTitle : messages.firstProjectHomeTitle
@@ -521,8 +519,7 @@ export function FirstWorkStarter({
         <ProjectCreationAction
           className="collaboration-primary-button collaboration-first-project-create"
           messages={messages}
-          onSelect={mode => onCreate(mode)}
-          supportsLocalImport={supportsLocalImport}
+          onSelect={onCreate}
           testId="collaboration-first-project-create"
         />
       )}
@@ -591,8 +588,7 @@ export function WorkspaceSettings({
   const [description, setDescription] = useState(workspace.description)
   const [saving, setSaving] = useState(false)
   return (
-    <section className="collaboration-platform-panel collaboration-workspace-settings">
-      <h2>{messages.settings}</h2>
+    <section aria-label={messages.basicInformation} className="collaboration-workspace-settings">
       <p>{messages.workspaceSettingsHint}</p>
       <label>
         {messages.name}

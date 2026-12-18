@@ -123,12 +123,6 @@ impl OidcService {
     /// with the same transport policy, per the platform HTTP capability's
     /// client-ownership contract.
     ///
-    /// The source's `httpx` clients resolve against the system trust store and
-    /// therefore accept intercepted provider HTTPS dependencies; the shared
-    /// `brz-http` transport validates against the bundled webpki roots only,
-    /// so the deployment's mounted Replay CA is added when one exists and a
-    /// normal host keeps the built-in roots.
-    ///
     /// # Errors
     ///
     /// Returns an error when the discovery endpoint URL is invalid.
@@ -137,10 +131,6 @@ impl OidcService {
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(REQUEST_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
-            .configure(|builder| match crate::http_trust::trust_anchor() {
-                Some(anchor) => builder.add_root_certificate(anchor),
-                None => builder,
-            })
             .build()?;
         let discovery =
             client.endpoint_named(config.discovery_url.clone(), config.discovery_url.clone())?;

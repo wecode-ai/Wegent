@@ -84,12 +84,14 @@ from app.services.loop_items.access import visible_item_filter
 from app.services.loop_items.service import loop_item_service
 from app.services.project_chat.push import push_project_chat_message
 from app.services.project_chat.service import project_chat_service
+from app.services.runner_cloud_models import batch_cloud_catalogs
 from app.services.runtime_profiles import runtime_profile_service
 from app.services.workspaces.storage import workspace_id_for_project
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
 def _require_project_agent(
@@ -324,7 +326,8 @@ def select_execution_runtime(
     return _execution_view(db, selected, viewer_user_id=current_user.id)
 
 
-@router.get(
+# @router.get('/{project_id}/executions')  # Public route handled by Rust.
+@reference_router.get(
     "/{project_id}/executions",
     response_model=LoopItemExecutionListResponse,
 )
@@ -425,6 +428,7 @@ def enqueue_execution_batch(
     )
 
 
+@batch_cloud_catalogs()
 def admit_collaboration_batch(
     db: Session,
     project_id: int,
@@ -470,6 +474,26 @@ def admit_collaboration_batch(
     root = None
     turn_scope = None
     manager = manager_execution = None
+    source_batch = None
+    round_key = [str(project_id), item.id, values.dispatch_id, values.round_id]
+    message_id = hashlib.sha256(
+        b"manager_assignment\0" + json.dumps(round_key, separators=(",", ":")).encode()
+    ).hexdigest()
+    previous = (
+        db.query(ProjectChatMessage).filter_by(message_id=message_id).one_or_none()
+    )
+    if previous and task_id == 0 and subtask_id:
+        # Lock existing receipts by primary key. A missing unique-key lookup
+        # with FOR UPDATE would gap-lock unrelated first submissions in MySQL.
+        previous = db.get(
+            ProjectChatMessage,
+            previous.id,
+            populate_existing=True,
+            with_for_update=True,
+        )
+        if not previous or previous.message_id != message_id:
+            raise HTTPException(409, "Manager receipt is no longer available")
+    runner_selection = None
     if values.manager_agent_id:
         manager = _require_project_agent(
             db, project_id=project_id, agent_id=values.manager_agent_id
@@ -484,51 +508,52 @@ def admit_collaboration_batch(
         group = collaboration_group_snapshot_for_dispatch(
             item=item, execution=manager_execution
         )
-        if task_id is not None or manager_execution.execution_environment == "wegent":
-            from app.services.issue_coordination import require_machine_task_scope
+        from app.services.issue_coordination import authorize_manager_turn
 
-            require_machine_task_scope(
-                task_id, manager_execution, device_manager_execution_id
-            )
+        server_dispatch = (
+            manager_execution.runtime_origin_context.get("dispatch_protocol_version")
+            == 2
+        )
+        if server_dispatch:
+            root = coordination_activity(db, item, values.dispatch_id, group)
+        source_batch = authorize_manager_turn(
+            db,
+            root,
+            item,
+            manager_execution,
+            user_id=current_user.id,
+            task_id=task_id,
+            subtask_id=subtask_id,
+            device_execution_id=device_manager_execution_id,
+            runtime_task=values.manager_runtime_task_id,
+            turn=values.manager_turn_id,
+            batch_receipt=previous,
+        )
         if manager_execution.execution_environment == "wegent":
             from app.services.issue_coordination import managed_turn_scope
 
             turn_scope = managed_turn_scope(db, manager_execution, task_id, subtask_id)
             values.manager_runtime_task_id = str(subtask_id)
         sender_id, sender_name = manager.id, manager.title or manager.name
-        server_dispatch = (
-            manager_execution.runtime_origin_context.get("dispatch_protocol_version")
-            == 2
-        )
-        if (
-            server_dispatch
-            and manager_execution.executor_owner_user_id != current_user.id
-        ):
-            raise HTTPException(
-                403, "Collaboration manager execution is owned by another user"
-            )
+        manager_intent = manager_execution.execution_intent
     else:
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
+        if values.runner_selection is not None:
+            runner_selection = values.runner_selection.model_dump(exclude_none=True)
         sender_id, sender_name = str(current_user.id), current_user.user_name
         server_dispatch = True
-    round_key = [str(project_id), item.id, values.dispatch_id, values.round_id]
-    message_id = hashlib.sha256(
-        b"manager_assignment\0" + json.dumps(round_key, separators=(",", ":")).encode()
-    ).hexdigest()
     request_digest = hashlib.sha256(
         json.dumps(
             [
                 current_user.id,
                 sender_id,
                 [c.model_dump(mode="json") for c in values.items],
+                *([runner_selection] if not manager and runner_selection else []),
             ],
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-    previous = (
-        db.query(ProjectChatMessage).filter_by(message_id=message_id).one_or_none()
-    )
     if turn_scope is not None:
         from app.services.issue_coordination import require_manager_turn
 
@@ -537,6 +562,10 @@ def admit_collaboration_batch(
         )
     if previous is not None:
         metadata = previous.metadata_json
+        if metadata.get("manager_batch_id") != (
+            source_batch.id if source_batch else None
+        ):
+            raise HTTPException(403, "Round was submitted from another manager turn")
         if metadata["request_digest"] != request_digest:
             raise HTTPException(
                 409, "Round already submitted with different assignments"
@@ -545,7 +574,6 @@ def admit_collaboration_batch(
     if len({c.assignment_id for c in values.items}) != len(values.items):
         raise HTTPException(422, "Duplicate assignment ID in collaboration round")
     if server_dispatch and manager:
-        root = coordination_activity(db, item, values.dispatch_id, group)
         if not values.manager_runtime_task_id:
             raise HTTPException(422, "Manager run identity is required")
         if (
@@ -690,6 +718,7 @@ def admit_collaboration_batch(
                     environment="local",
                     execution_device_id=None,
                     priority=item.priority,
+                    manager_intent=manager_intent if manager else None,
                     instruction=f"任务标题：{command.title}\n\n执行要求：{command.instructions}",
                     automation_context={
                         "dispatch_kind": "collaboration_group",
@@ -701,6 +730,8 @@ def admit_collaboration_batch(
                             else {}
                         ),
                         "dispatch_role": "member",
+                        "automatic": manager is not None,
+                        "runner_selection": runner_selection,
                         "dispatch_task_id": item.id,
                         "manager_agent_id": manager.id if manager else None,
                         "dispatch_protocol_version": 2,
@@ -793,11 +824,21 @@ def admit_collaboration_batch(
         content="",
         metadata_json={
             "request_digest": request_digest,
+            **({"manager_batch_id": source_batch.id} if source_batch else {}),
             "submission_result": response,
             "dispatch_role": "manager",
             "activity_type": "manager_assignment",
             "dispatch_id": values.dispatch_id,
             "manager_runtime_task_id": values.manager_runtime_task_id,
+            **(
+                {
+                    "manager_reply_execution_id": root.metadata_json[
+                        "manager_reply_execution_id"
+                    ]
+                }
+                if root and root.metadata_json.get("manager_reply_execution_id")
+                else {}
+            ),
             "coordination_round_id": values.round_id,
             "dispatch_assignments": assignment_activity,
         },
@@ -828,15 +869,26 @@ def admit_collaboration_batch(
             db, dispatch=manager_execution, activity=assignment_message, item=item
         )
     if root is not None:
+        metadata = dict(root.metadata_json)
+        metadata.pop("progress_decision", None)
         root.metadata_json = {
-            **root.metadata_json,
+            **metadata,
             "round": root.metadata_json["round"] + 1,
             "last_batch": message_id,
             "last_manager_run": values.manager_runtime_task_id,
             **({"last_manager_turn": turn_scope[1]} if turn_scope else {}),
         }
+    planning = None
+    if source_batch:
+        from app.services.collaboration_manager_activity import finish_manager_planning
+
+        planning = finish_manager_planning(db, source_batch)
     db.flush()
     db.commit()
+    if planning:
+        push_project_chat_message(
+            project_chat_service.to_view(planning, db=db).model_dump(by_alias=True)
+        )
     db.refresh(assignment_message)
     push_project_chat_message(
         project_chat_service.to_view(assignment_message, db=db).model_dump(

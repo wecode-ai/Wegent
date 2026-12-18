@@ -150,7 +150,6 @@ export function CloudConnectionSidebarButton({
                     type="button"
                     data-testid="sidebar-cloud-error-button"
                     onClick={event => event.stopPropagation()}
-                    title={t('workbench.cloud_work_error_details', '查看错误详情')}
                     aria-label={t('workbench.cloud_work_error_details', '查看错误详情')}
                     aria-expanded={detailsOpen}
                     aria-controls={detailsOpen ? 'sidebar-cloud-error-popover' : undefined}
@@ -194,7 +193,7 @@ export function CloudConnectionSidebarButton({
               }
               setOpen(true)
             }}
-            title={statusTitle}
+            tooltip={statusTitle}
             className={cn(
               'flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[10px] py-0 pl-0 pr-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))]',
               (needsAttention || cloudWorkUnavailable) && 'text-red-500'
@@ -226,7 +225,6 @@ export function CloudConnectionSidebarButton({
                 event.stopPropagation()
                 onOpenSettings()
               }}
-              title={t('workbench.cloud_connection_manage', '管理云端连接')}
               aria-label={t('workbench.cloud_connection_manage', '管理云端连接')}
               className={cn(
                 'pointer-events-none absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] opacity-0 transition-opacity hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] focus:pointer-events-auto focus:opacity-100 group-hover/cloud:pointer-events-auto group-hover/cloud:opacity-100 group-focus-within/cloud:pointer-events-auto group-focus-within/cloud:opacity-100',

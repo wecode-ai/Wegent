@@ -104,10 +104,13 @@ describe('shared autocomplete controller in a browser host', () => {
     }
   )
 
-  it('keeps native Escape inside a real autocomplete menu before the host can dismiss', async () => {
+  it.each([
+    ['$gmail', 'local-skill-autocomplete'],
+    ['/gmail', 'slash-command-menu'],
+  ])('keeps %s closed after native Escape without dismissing the host', async (draft, menu) => {
     await mount({ onListLocalSkills: listSkills })
-    await type('$gmail')
-    expect(element('local-skill-option-gmail')).not.toBeNull()
+    await type(draft)
+    expect(element(menu)).not.toBeNull()
     const listener = vi.fn()
     document.addEventListener('keydown', listener)
     try {
@@ -117,11 +120,17 @@ describe('shared autocomplete controller in a browser host', () => {
         bubbles: true,
         cancelable: true,
       })
-      act(() => element('editor').dispatchEvent(event))
-      expect(element('local-skill-autocomplete')).toBeNull()
+      await act(async () => {
+        element('editor').dispatchEvent(event)
+      })
+      expect(element(menu)).toBeNull()
       expect(event.defaultPrevented).toBe(true)
       expect(listener).not.toHaveBeenCalled()
-      expect(input.current!.getValue()).toBe('$gmail')
+      await act(async () => {
+        element('editor').dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }))
+      })
+      expect(element(menu)).toBeNull()
+      expect(input.current!.getValue()).toBe(draft)
     } finally {
       document.removeEventListener('keydown', listener)
     }
@@ -516,6 +525,34 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(accepted).not.toHaveBeenCalled()
     expect(input.current!.getValue()).toBe('')
   })
+  it('lets /goal pick a compatible persistent model without silently switching providers', async () => {
+    const selectedModel = { name: 'regular', type: 'user' as const }
+    const supported = {
+      name: 'astra',
+      type: 'runtime' as const,
+      config: { ui: { supportsPersistentMode: true, reasoningEfforts: ['low', 'high'] } },
+    }
+    const blocked = { ...supported, name: 'blocked', compatibilityDisabled: true }
+    const onSelectPersistentModel = vi.fn()
+    const onSetGoal = vi.fn()
+    await mount({
+      models: [selectedModel, supported, blocked],
+      selectedModel,
+      onSetGoal,
+      onSelectPersistentModel,
+    })
+    await type('/goal')
+    await click('slash-command-option-goal')
+    expect(onSetGoal).not.toHaveBeenCalled()
+    expect(onSelectPersistentModel).not.toHaveBeenCalled()
+    expect(element('slash-model-option-regular')).toBeNull()
+    expect(element('slash-model-option-blocked')).toBeNull()
+    await click('slash-model-option-astra')
+    expect(onSelectPersistentModel).toHaveBeenCalledWith(supported)
+    expect(element('slash-model-menu')).toBeNull()
+    expect(input.current!.getValue()).toBe('')
+  })
+
   it('opens the host model selector without rendering a second model menu', async () => {
     const onOpenModelSelector = vi.fn()
     await mount({ onOpenModelSelector })

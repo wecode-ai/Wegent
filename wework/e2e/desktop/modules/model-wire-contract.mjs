@@ -20,6 +20,13 @@ export function wireDeclarations(body, protocol) {
   )
 }
 
+// Responses Lite retains the namespace. Compatibility transports flatten it.
+export function nativeQuestionName({ name, namespace }) {
+  if (namespace && namespace !== 'functions' && namespace !== 'message_user') return
+  const local = namespace ? name : name?.replace(/^(?:functions|message_user)__/, '')
+  if (local === 'request_user_input' || local === 'request_user_input_async') return local
+}
+
 export function assertCodeModeRequest(body, { protocol, lite }) {
   const tools = wireDeclarations(body, protocol)
   const exec = tools.filter(tool => ['exec', 'functions__exec'].includes(tool.name))

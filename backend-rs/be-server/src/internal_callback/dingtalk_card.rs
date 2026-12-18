@@ -69,8 +69,7 @@ pub(crate) fn from_process(mysql: &MysqlService) -> DingTalkCardTransport<Channe
     DingTalkCardTransport::new(ChannelCredentials(mysql), http_client())
 }
 
-/// The process-lifetime card HTTP client. The deployment trust anchor joins the
-/// built-in roots so an intercepted HTTPS endpoint validates.
+/// The process-lifetime card HTTP client.
 fn http_client() -> Option<brz_http::Client> {
     static CLIENT: OnceLock<Option<brz_http::Client>> = OnceLock::new();
     CLIENT
@@ -78,11 +77,7 @@ fn http_client() -> Option<brz_http::Client> {
             let builder = brz_http::Client::builder()
                 .timeout(CARD_REQUEST_TIMEOUT)
                 .connect_timeout(CONNECT_TIMEOUT)
-                .read_timeout(CARD_REQUEST_TIMEOUT)
-                .configure(|inner| match crate::http_trust::trust_anchor() {
-                    Some(anchor) => inner.add_root_certificate(anchor),
-                    None => inner,
-                });
+                .read_timeout(CARD_REQUEST_TIMEOUT);
             match builder.build() {
                 Ok(client) => Some(client),
                 Err(error) => {
@@ -92,4 +87,27 @@ fn http_client() -> Option<brz_http::Client> {
             }
         })
         .clone()
+}
+
+/// A numeric execution callback uses the same registered card and stale-round
+/// guard as a local runtime callback. Completion is delivered by the event bus.
+pub(crate) async fn forward_execution_event(
+    mysql: &MysqlService,
+    redis: &brz_redis::RedisService,
+    event: &super::event::ExecutionEvent,
+) {
+    let delivery = super::channel::RuntimeChannelDelivery {
+        telegram: &ChannelCredentials(mysql),
+        redis,
+        card: &from_process(mysql),
+        source_message_id: None,
+    };
+    super::channel::forward_event_to_channel_callbacks_for_key(
+        redis,
+        &delivery,
+        &event.task_id.to_string(),
+        event.subtask_id,
+        event,
+    )
+    .await;
 }

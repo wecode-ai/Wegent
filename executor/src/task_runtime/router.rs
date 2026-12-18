@@ -85,10 +85,11 @@ impl TaskRuntime {
         local_store: &LocalTaskStore,
     ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         use wegent_runtime_logging::project_index_diagnostics::trace;
+        let projects = trace("projects_list.read", || local_store.list_projects())?;
         let duplicate_keys = trace("projects_list.sync", || {
-            crate::runtime_work::sync_local_collaboration_projects(local_store)
-        })?;
-        Ok(trace("projects_list.read", || local_store.list_projects())?
+            crate::runtime_work::duplicate_collaboration_project_keys(&projects)
+        });
+        Ok(projects
             .into_iter()
             .map(mask_project)
             .filter(|project| {
@@ -519,6 +520,14 @@ impl TaskRuntime {
             }
         }
         Ok(matches)
+    }
+
+    pub(crate) fn comment_model(
+        &self,
+        task: &LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.local_store.comment_model(task, agent_id)
     }
 
     pub async fn get_task(

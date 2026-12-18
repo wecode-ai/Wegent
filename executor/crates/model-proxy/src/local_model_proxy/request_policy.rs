@@ -175,19 +175,26 @@ pub(super) async fn prepare(
     } else {
         prepare_model_switch_request(upstream, body, model_switched)?
     };
-    let conversation_id = super::request_thread_identity(&body).map(|identity| identity.thread_id);
-    let body =
+    let body = if vision_sidecar.is_some() {
+        let conversation_id =
+            super::request_thread_identity(&body).map(|identity| identity.thread_id);
         vision::replace_images_with_descriptions(vision_sidecar, conversation_id.as_deref(), &body)
-            .await?;
+            .await?
+    } else {
+        body
+    };
     // Fork cleanup needs the native item types before Responses normalization.
-    let (body, stripped_encrypted_content) =
-        prepare_fork_request(body, forked && upstream.api_format == "openai-responses")?;
+    let mut request = super::request_preparation::parse_request(&body)?;
+    let stripped_encrypted_content = prepare_fork_request(
+        &mut request,
+        forked && upstream.api_format == "openai-responses",
+    );
     let (body, conversion, expanded_browser_tools) = prepare_request_with_history(
         &upstream.api_format,
         upstream.responses_tool_capabilities(),
         upstream.max_output_tokens,
         upstream.routing_model_id.as_deref(),
-        &body,
+        request,
         history,
     )
     .await?;

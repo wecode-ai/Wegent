@@ -132,6 +132,7 @@ interface MentionOptions {
   membershipMode: 'inherit' | 'restricted'
   issueSecurity: 'open' | 'related'
   taskProvider: 'local' | ExternalIssueProvider
+  providerIssueCount: 1 | 2
   localIssueIndex: boolean
   assignedUnavailableAgent: boolean
 }
@@ -147,6 +148,7 @@ export const test = base.extend<MentionOptions & { mentions: MentionFixture }>({
   membershipMode: ['inherit', { option: true }],
   issueSecurity: ['open', { option: true }],
   taskProvider: ['local', { option: true }],
+  providerIssueCount: [1, { option: true }],
   localIssueIndex: [false, { option: true }],
   assignedUnavailableAgent: [false, { option: true }],
   mentions: async (
@@ -156,6 +158,7 @@ export const test = base.extend<MentionOptions & { mentions: MentionFixture }>({
       membershipMode,
       issueSecurity,
       taskProvider,
+      providerIssueCount,
       localIssueIndex,
       assignedUnavailableAgent,
     },
@@ -248,7 +251,12 @@ export const test = base.extend<MentionOptions & { mentions: MentionFixture }>({
       const workspaceId = workspace.id
       const recipientId = recipient.id
       if (taskProvider !== 'local')
-        provider = await createExternalIssueHttpFixture(taskProvider, actor.id, issueSecurity)
+        provider = await createExternalIssueHttpFixture(
+          taskProvider,
+          actor.id,
+          issueSecurity,
+          providerIssueCount
+        )
       const createProject = async () => {
         const project = await apiData(
           api.post<Project>('/api/v1/cloud-projects', {

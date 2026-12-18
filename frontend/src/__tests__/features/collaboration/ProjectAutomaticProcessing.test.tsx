@@ -203,7 +203,7 @@ describe('ProjectAutomaticProcessing loading', () => {
     expect(screen.getByTestId('automatic-processing-save')).toBeDisabled()
     await act(async () => hooks.reject(new Error('接入服务不可用')))
     expect(screen.getAllByRole('alert')[0]).toHaveTextContent('读取事件来源失败，请重试。')
-    expect(screen.getAllByRole('alert')[0]).toHaveAttribute('title', '接入服务不可用')
+    expect(screen.getAllByRole('alert')[0]).toHaveAttribute('data-tooltip-label', '接入服务不可用')
     expect(screen.getByTestId('automatic-processing-hooks-retry')).toBeEnabled()
     expect(screen.getByText('自动分配')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('automatic-processing-trigger-created'))
@@ -524,7 +524,7 @@ describe('ProjectAutomaticProcessing status triggers', () => {
 
 describe('ProjectAutomaticProcessing prompts', () => {
   const prompt = '  请先分析 Issue 的需求。\n再用日本語、English 输出结果 ✅\n保留原文空白。  '
-  const defaultPrompt = '按照目标职责和 Issue 内容完成处理，并记录清晰的执行结果。'
+  const defaultPrompt = '按照目标职责和事项内容完成处理，并记录清晰的执行结果。'
 
   it.each(['created', 'tag_added', 'status_changed', 'external', 'schedule'])(
     'saves the same multiline prompt for the %s trigger',
@@ -539,7 +539,7 @@ describe('ProjectAutomaticProcessing prompts', () => {
       const field = screen.getByLabelText('提示词（可选）')
       expect(field).toHaveValue('')
       expect(field).toHaveAccessibleDescription(
-        '触发时发送给 AI，用于处理当前 Issue；留空按目标职责处理。'
+        '触发时发送给 AI，用于处理当前事项；留空按目标职责处理。'
       )
       fireEvent.change(field, { target: { value: prompt } })
       fireEvent.click(screen.getByTestId(`automatic-processing-trigger-${trigger}`))

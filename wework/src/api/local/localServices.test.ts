@@ -1,3 +1,8 @@
+import { cloudRunnerModels, type RunnerSelection } from '@wegent/collaboration'
+import {
+  registerRunnerSelectionHandler,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'
@@ -247,6 +252,13 @@ describe('createLocalAppServices', () => {
     { prepared: false, source: undefined, pendingModel: false },
     { prepared: true, source: undefined, pendingModel: true },
   ])('snapshots local assignment runtimes with %j', async ({ prepared, source, pendingModel }) => {
+    const removed = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'removed',
+    } as const
+    let previousRuntime: 'codex' | 'claude_code' = removed.runtime
     const assignmentModelName = pendingModel ? 'local-model:assignment-pending' : 'gpt-5.6-sol'
     if (pendingModel) {
       saveLocalModelConfig({
@@ -391,8 +403,23 @@ describe('createLocalAppServices', () => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === 'runtime.codex.catalog.custom.write') return {}
       if (method === 'runtime.codex.app_server.restart') return { restarted: true }
-      if (method === 'projects.list') return [project]
-      if (method === 'todos.get') return task
+      if (method === 'projects.get') return project
+      if (method === 'todos.get')
+        return params?.comment_agent_id
+          ? { ...task, comment_model: { ...removed, runtime: previousRuntime } }
+          : task
+      if (method === 'todos.comment.list')
+        return params?.after_sequence === 0
+          ? [
+              {
+                message_id: 'trigger',
+                sequence_number: 1,
+                content: 'Review',
+                metadata: { mentions: [{ type: 'agent', id: 'reviewer' }] },
+              },
+            ]
+          : []
+      if (method === 'executions.enqueue') return {}
       if (method === 'runtime.runner.catalog') {
         return {
           runtimes: ['codex'],
@@ -410,6 +437,11 @@ describe('createLocalAppServices', () => {
       if (method === 'chat_agents.list') {
         return params?.project_id === 'project-1'
           ? [
+              {
+                ...agent('reviewer', 'Reviewer', 'reviewer-mcp'),
+                execution_policy: { mode: 'fixed', environment_id: 'local-device' },
+                model_policy: { mode: 'user_select' },
+              },
               agent('worker', 'Worker', 'worker-mcp', 'project-1', [
                 { name: assignmentModelName, type: 'runtime', namespace: 'default' },
                 { name: 'gpt-5.6-luna', type: 'runtime', namespace: 'default' },
@@ -440,6 +472,10 @@ describe('createLocalAppServices', () => {
       subscribe: vi.fn().mockResolvedValue(vi.fn()),
       user: AUTHENTICATED_CLOUD_USER,
       listCloudModels,
+      cloudModelGateway: {
+        baseUrl: 'https://cloud.example/api/runtime-work/llm-responses-proxy',
+        apiKey: 'test-token',
+      },
     })
 
     await services.deliveryApi!.assignLoopItem('project-1', 'LOCAL-1', {
@@ -589,6 +625,81 @@ describe('createLocalAppServices', () => {
         runnerSelection: { recovery_from_environment_id: 'local-device' },
       },
     })
+    if (source === 'native') {
+      const choose = vi.fn(
+        async ({ cloud_models }: RunnerSelectionRequest): Promise<RunnerSelection> => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Cloud unavailable')
+          return { model: { ...removed, model_id: assignmentModelName } }
+        }
+      )
+      const unregister = registerRunnerSelectionHandler(choose)
+      try {
+        const input = {
+          projectId: 'project-1',
+          taskId: 'LOCAL-1',
+          triggerMessageId: 'trigger',
+          attachmentIds: [],
+        }
+        const execute = services.localProjectChatClient!.executeTaskComment!
+        await expect(execute({ ...input, runnerSelection: { model: removed } })).rejects.toThrow(
+          'RUNNER_MODEL_UNAVAILABLE'
+        )
+        expect(choose).not.toHaveBeenCalled()
+        await execute(input)
+        expect(choose).toHaveBeenCalledOnce()
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({ model_id: assignmentModelName }),
+              }),
+            }),
+          })
+        )
+        expect(listCloudModels).toHaveBeenCalledOnce()
+        const cloud = {
+          name: 'replacement',
+          type: 'public',
+          namespace: 'default',
+          resourceUserId: 0,
+          config: { protocol: 'openai', apiFormat: 'chat/completions' },
+        } as const
+        const [replacement] = cloudRunnerModels([cloud])
+        previousRuntime = 'claude_code'
+        const mismatch = { ...removed, runtime: 'claude_code' } as const
+        await expect(execute({ ...input, runnerSelection: { model: mismatch } })).rejects.toThrow(
+          'RUNNER_RUNTIME_MISMATCH'
+        )
+        expect(choose).toHaveBeenCalledOnce()
+        listCloudModels.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce([cloud])
+        choose.mockImplementationOnce(async ({ cloud_models }) => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Offline')
+          await expect(cloud_models()).resolves.toEqual([cloud])
+          return { model: replacement }
+        })
+        await execute(input)
+        expect(choose).toHaveBeenCalledTimes(2)
+        expect(listCloudModels).toHaveBeenCalledTimes(3)
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({
+                  wework_model_kind: 'cloud',
+                  model_id: cloud.name,
+                }),
+              }),
+            }),
+          })
+        )
+      } finally {
+        unregister()
+      }
+    }
   })
 
   test('resolves a hidden cloud assignment model for its execution fields', async () => {
@@ -672,7 +783,7 @@ describe('createLocalAppServices', () => {
     }
     const updates: Array<Record<string, unknown>> = []
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'projects.list') return [project]
+      if (method === 'projects.get') return project
       if (method === 'todos.get') return task
       if (method === 'runtime.runner.catalog') {
         return { runtimes: ['codex'], models: [] }

@@ -25,28 +25,35 @@
 //! The executor response is large; the recorded acknowledgement uses the
 //! `gzip+base64+json` envelope, which the shared RPC helper decodes.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use brz_http_server::StatusCode;
+use brz_http_server::{Context, ContextBinding, StatusCode};
+use brz_mysql::RequestMysql;
+use brz_redis::RequestRedis;
 use chrono::{SecondsFormat, Timelike, Utc};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
+use tokio::time::timeout;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::RuntimeWorkState;
-use crate::auth::SessionUser;
-use crate::device_identity::{
-    DeviceType as RouteDeviceType, resolve_owned_device_alias, resolve_runtime_route_identity,
-};
+use crate::auth::ReadOnlyRuntimeAccount;
+use crate::device_identity::{resolve_owned_device_alias, resolve_runtime_route_identity};
 use crate::device_online_state::read_online_state;
 use crate::http_compat::FastApiError;
 use crate::runtime_work::{
-    RuntimeCallError, call_runtime_method, remote_control_is_enabled, runtime_instance_matches,
+    RuntimeCallError, call_runtime_method_envelope, runtime_instance_matches,
 };
 use crate::runtime_work_transcript_access::{ProjectScope, resolve_owned_project_transcript};
 use crate::runtime_work_transcript_request::{
-    NormalizedAddress, TranscriptRequest, normalized_address, transcript_payload,
+    NormalizedAddress, TranscriptRequest, TranscriptTransferRequest, normalized_address,
+    transcript_payload,
 };
 use crate::runtime_work_transcript_response::RuntimeTranscriptResponse;
+use crate::runtime_work_transcript_transfer::{
+    MAX_TRANSCRIPT_BYTES, TranscriptPacket, decode_chunk, transcript_packet_from_value,
+    unpack_transcript,
+};
 
 /// `RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS`.
 const RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS: u64 = 30;
@@ -55,29 +62,242 @@ const RUNTIME_TASKS_TRANSCRIPT_METHOD: &str = "runtime.tasks.transcript";
 /// `REMOTE_CONTROL_DISABLED_MESSAGE`.
 const REMOTE_CONTROL_DISABLED_MESSAGE: &str = "Remote control is disabled for this app device";
 
+struct TranscriptServices<'a> {
+    state: &'a RuntimeWorkState,
+    mysql: RequestMysql<'a>,
+    redis: Option<RequestRedis<'a>>,
+}
+
+impl<'a> ContextBinding<'a, RuntimeWorkState> for TranscriptServices<'a> {
+    fn bind(state: &'a RuntimeWorkState, context: &'a Context) -> Self {
+        TranscriptServices {
+            state,
+            mysql: state.devices.mysql.with_ctx(context),
+            redis: state
+                .devices
+                .redis
+                .as_ref()
+                .map(|redis| redis.with_ctx(context)),
+        }
+    }
+}
+
+/// A device key alone does not authorize history. Only a signed personal
+/// execution for the same user can request identity-only packets.
+fn require_personal_control(
+    config: &wegent_identity::config::AuthConfig,
+    user_id: i32,
+    via_device_key: bool,
+    token: Option<&str>,
+) -> Result<bool, FastApiError> {
+    if !via_device_key {
+        return Ok(false);
+    }
+    let claims = token.and_then(|token| {
+        wegent_identity::jwt_compat::decode_task::<Value>(
+            token,
+            [&config.jwt_key],
+            crate::auth::algorithm(config)?,
+        )
+    });
+    if claims.is_some_and(|claims| {
+        claims["user_id"] == user_id
+            && claims["personal_runtime_control"] == true
+            && claims["task_id"] == 0
+            && claims["subtask_id"] == 0
+            && !claims["exp"].is_null()
+            && claims["project_group_execution"] != true
+            && [
+                "device_manager_execution_id",
+                "dispatch_id",
+                "dispatch_role",
+                "manager_agent_id",
+            ]
+            .iter()
+            .all(|key| claims[*key].is_null())
+    }) {
+        return Ok(true);
+    }
+    Err(FastApiError::detail(
+        StatusCode::FORBIDDEN,
+        "A personal execution for the connected account is required",
+    ))
+}
+
+/// Read an owned task for IM using the same authorized device route, chunk
+/// assembly, digest and size checks as the transcript endpoint. No project
+/// session or cross-account address is accepted here.
+pub async fn owned_transcript(
+    state: &RuntimeWorkState,
+    user_id: i32,
+    device_id: &str,
+    task_id: &str,
+    identity_only: bool,
+) -> Result<crate::OwnedTranscript, FastApiError> {
+    let context = Context::default();
+    let services = TranscriptServices::bind(state, &context);
+    let mut request =
+        TranscriptRequest::validated(&serde_json::json!({"deviceId":device_id,"taskId":task_id}))?;
+    if identity_only {
+        request.limit = Some(1);
+        request.conversation_context_only = true;
+    }
+    let packet = get_runtime_transcript(&services, user_id, &request, identity_only).await?;
+    let TranscriptPacket::Canonical(history) = packet else {
+        return Err(invalid_transcript_transfer("incomplete_snapshot"));
+    };
+    let history = crate::OwnedTranscript::from(*history);
+    if history.task_id != task_id {
+        return Err(invalid_transcript_transfer("mismatched_task"));
+    }
+    Ok(history)
+}
+
 /// POST /api/runtime-work/transcript.
 #[brz_http_server::post("/api/runtime-work/transcript")]
 async fn get_runtime_transcript_endpoint(
-    #[inject(state)] state: &RuntimeWorkState,
+    #[inject(state)] services: TranscriptServices<'_>,
     body: Value,
-    #[auth] user: SessionUser,
-) -> Result<RuntimeTranscriptResponse, FastApiError> {
+    #[auth] user: ReadOnlyRuntimeAccount,
+    #[header("x-wework-control-task")] execution_token: Option<&str>,
+) -> Result<TranscriptPacket, FastApiError> {
+    let identity_only = require_personal_control(
+        &services.state.auth,
+        user.id,
+        user.via_device_key(),
+        execution_token,
+    )?;
     let request = TranscriptRequest::validated(&body)?;
-    get_runtime_transcript(state, user.id, &request).await
+    get_runtime_transcript(&services, user.id, &request, identity_only).await
 }
 
-/// `runtime_work_service.get_runtime_transcript`.
+/// `runtime_work_service.get_runtime_transcript`: a protocol-2 caller receives
+/// the device packet unchanged; a legacy caller receives one assembled snapshot.
 async fn get_runtime_transcript(
-    state: &RuntimeWorkState,
+    services: &TranscriptServices<'_>,
     user_id: i32,
     request: &TranscriptRequest,
-) -> Result<RuntimeTranscriptResponse, FastApiError> {
+    identity_only: bool,
+) -> Result<TranscriptPacket, FastApiError> {
+    if request.transcript_protocol_version == Some(2) {
+        return read_packet(services, user_id, request, identity_only).await;
+    }
+    let assembly = timeout(
+        Duration::from_secs(RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS),
+        read_complete_transcript(services, user_id, request, identity_only),
+    )
+    .await;
+    match assembly {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!(
+                user_id,
+                device_id = request.device_id,
+                "runtime transcript transfer timed out"
+            );
+            Err(FastApiError::detail(
+                StatusCode::BAD_GATEWAY,
+                "Runtime transcript transfer timed out",
+            ))
+        }
+    }
+}
+
+/// `read_complete_transcript`: request v2 chunks from the executor and assemble
+/// the verified canonical snapshot.
+async fn read_complete_transcript(
+    services: &TranscriptServices<'_>,
+    user_id: i32,
+    request: &TranscriptRequest,
+    identity_only: bool,
+) -> Result<TranscriptPacket, FastApiError> {
+    let mut read_request = request.clone();
+    read_request.transcript_protocol_version = Some(2);
+    read_request.transcript_transfer = None;
+    let mut packet = read_packet(services, user_id, &read_request, identity_only).await?;
+    let mut chunk = match packet {
+        // A pre-v2 executor returns its canonical response directly.
+        TranscriptPacket::Canonical(canonical) => {
+            return Ok(TranscriptPacket::Canonical(canonical));
+        }
+        TranscriptPacket::Chunk(chunk) => chunk,
+    };
+    let snapshot = chunk.transfer().snapshot_id.clone();
+    let total = chunk.transfer().total_bytes;
+    if total <= 0 || total as usize > MAX_TRANSCRIPT_BYTES {
+        return Err(invalid_transcript_transfer("encoded_size_limit"));
+    }
+    let mut data: Vec<u8> = Vec::new();
+    loop {
+        let transfer = chunk.transfer();
+        if transfer.snapshot_id != snapshot
+            || transfer.total_bytes != total
+            || transfer.offset != data.len() as i64
+        {
+            return Err(invalid_transcript_transfer("inconsistent_snapshot"));
+        }
+        let piece = decode_chunk(transfer.payload()).map_err(invalid_transcript_transfer)?;
+        data.extend_from_slice(&piece);
+        if data.len() > total as usize {
+            return Err(invalid_transcript_transfer("invalid_chunk_size"));
+        }
+        match transfer.next_offset {
+            None => {
+                if data.len() != total as usize {
+                    return Err(invalid_transcript_transfer("incomplete_snapshot"));
+                }
+                break;
+            }
+            Some(next) => {
+                if next != data.len() as i64 {
+                    return Err(invalid_transcript_transfer("invalid_chunk_offset"));
+                }
+                read_request.transcript_transfer = Some(TranscriptTransferRequest {
+                    snapshot_id: snapshot.clone(),
+                    offset: data.len() as i64,
+                });
+                packet = read_packet(services, user_id, &read_request, identity_only).await?;
+                chunk = match packet {
+                    TranscriptPacket::Chunk(chunk) => chunk,
+                    TranscriptPacket::Canonical(_) => {
+                        return Err(invalid_transcript_transfer("invalid_continuation"));
+                    }
+                };
+            }
+        }
+    }
+    let snapshot_for_unpack = snapshot.clone();
+    let unpacked =
+        tokio::task::spawn_blocking(move || unpack_transcript(&data, &snapshot_for_unpack))
+            .await
+            .map_err(|_| invalid_transcript_transfer("invalid_snapshot_encoding"))?
+            .map_err(invalid_transcript_transfer)?;
+    Ok(TranscriptPacket::Canonical(Box::new(unpacked)))
+}
+
+/// `HTTPException(502, "Runtime returned an invalid conversation response")`.
+fn invalid_transcript_transfer(reason: &'static str) -> FastApiError {
+    tracing::warn!(reason, "runtime transcript transfer rejected");
+    FastApiError::detail(
+        StatusCode::BAD_GATEWAY,
+        "Runtime returned an invalid conversation response",
+    )
+}
+
+/// One authorized packet read: address resolution, the owned device RPC, and
+/// the model validation of the device's response.
+async fn read_packet(
+    services: &TranscriptServices<'_>,
+    user_id: i32,
+    request: &TranscriptRequest,
+    identity_only: bool,
+) -> Result<TranscriptPacket, FastApiError> {
     let started_at = Instant::now();
     let numeric_user_id = i64::from(user_id);
     let (rpc_user_id, address) = match &request.project_session {
         Some(scope) => {
             let resolved = resolve_owned_project_transcript(
-                &state.devices.mysql,
+                &services.mysql,
                 numeric_user_id,
                 &request.device_id,
                 &request.local_task_id,
@@ -99,15 +319,18 @@ async fn get_runtime_transcript(
         }
         None => {
             let address = normalized_address(request);
-            ensure_owned_device(state, numeric_user_id, &address.device_id).await?;
-            touch_workspace_mapping(state, numeric_user_id, &address).await?;
+            ensure_owned_device(services.state, numeric_user_id, &address.device_id).await?;
+            touch_workspace_mapping(services.state, numeric_user_id, &address).await?;
             (numeric_user_id, address)
         }
     };
-    let payload = transcript_payload(request, &address);
+    let mut payload = transcript_payload(request, &address);
+    if identity_only {
+        payload["identityOnly"] = Value::Bool(true);
+    }
     let allow_app_device_task_reading = request.project_session.is_some();
     let result = call_transcript_rpc(
-        state,
+        services,
         rpc_user_id,
         &address.device_id,
         payload,
@@ -122,23 +345,39 @@ async fn get_runtime_transcript(
         "runtime transcript RPC completed"
     );
     raise_runtime_rpc_failure(&result)?;
+    if result.get("transcriptProtocolVersion").is_some() {
+        return transcript_packet_from_value(&result).map_err(|()| {
+            tracing::error!(
+                device_id = address.device_id,
+                local_task_id = address.task_id,
+                "invalid runtime transcript chunk response"
+            );
+            FastApiError::detail(
+                StatusCode::BAD_GATEWAY,
+                "Runtime returned an invalid conversation response",
+            )
+        });
+    }
     if !matches!(result.get("turns"), Some(Value::Array(_))) {
         return Err(FastApiError::detail(
             StatusCode::BAD_GATEWAY,
             "Runtime transcript response is missing canonical turns",
         ));
     }
-    RuntimeTranscriptResponse::from_value(&result).map_err(|()| {
-        tracing::error!(
-            device_id = address.device_id,
-            local_task_id = address.task_id,
-            "invalid runtime transcript response"
-        );
-        FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
-            "Runtime returned an invalid conversation response",
-        )
-    })
+    RuntimeTranscriptResponse::from_value(&result)
+        .map(Box::new)
+        .map(TranscriptPacket::Canonical)
+        .map_err(|()| {
+            tracing::error!(
+                device_id = address.device_id,
+                local_task_id = address.task_id,
+                "invalid runtime transcript response"
+            );
+            FastApiError::detail(
+                StatusCode::BAD_GATEWAY,
+                "Runtime returned an invalid conversation response",
+            )
+        })
 }
 
 /// `_ensure_owned_device`: `device_service.get_device_by_device_id` (an
@@ -162,8 +401,48 @@ pub(crate) async fn ensure_owned_device(
     }
 }
 
+/// The `DeviceWorkspace` Kind row read by `touch_device_workspace_kind`.
+#[derive(Debug, brz_mysql::FromMysqlRow)]
+struct WorkspaceMappingRow {
+    #[mysql(rename = "kinds_id")]
+    id: i64,
+    #[mysql(rename = "kinds_json")]
+    json: Value,
+}
+
+const WORKSPACE_MAPPING_SELECT: &str =
+    "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n";
+
+/// `_get_device_workspace_kind`'s `db.query(Kind).filter(...).first()`, rendered
+/// as the Source's PyMySQL text statement with inlined literals.
+fn workspace_mapping_select(user_id: i64, kind_name: &str) -> String {
+    format!(
+        "{WORKSPACE_MAPPING_SELECT}WHERE kinds.user_id = {user_id} AND kinds.kind = 'DeviceWorkspace' \
+         AND kinds.namespace = 'runtime-work' AND kinds.name = {name} \
+         AND kinds.is_active = 1 \n LIMIT 1",
+        name = quote_sql_literal(kind_name),
+    )
+}
+
+/// `row.json = resource` on the loaded entity: `json` plus the model's
+/// `onupdate=func.now()` clock, keyed by primary key.
+fn workspace_mapping_update(kind_id: i64, document: &Value) -> String {
+    format!(
+        "UPDATE kinds SET json={json}, updated_at=now() WHERE kinds.id = {kind_id}",
+        json = quote_sql_literal(&crate::json_compat::python_json_value(document)),
+    )
+}
+
+/// `db.refresh(row)`: reload the updated entity by primary key.
+fn workspace_mapping_refresh(kind_id: i64) -> String {
+    format!("{WORKSPACE_MAPPING_SELECT}WHERE kinds.id = {kind_id}")
+}
+
 /// `_touch_workspace_mapping` -> `touch_device_workspace_kind`: update the
 /// `DeviceWorkspace` Kind's `lastSeenAt` when the mapping exists.
+///
+/// The Source sends PyMySQL text statements with every value inlined, so the
+/// lookup and update render their literals instead of binding parameters.
 pub(crate) async fn touch_workspace_mapping(
     state: &RuntimeWorkState,
     user_id: i64,
@@ -174,25 +453,19 @@ pub(crate) async fn touch_workspace_mapping(
     };
     let path_hash = hex_sha256(workspace_path.as_bytes());
     let kind_name = device_workspace_kind_name(&address.device_id, &path_hash);
-    let row: Option<(i64, Value)> = state
+    let row: Option<WorkspaceMappingRow> = state
         .devices
         .mysql
-        .fetch_optional(
-            "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n\
-             WHERE kinds.user_id = ? AND kinds.kind = 'DeviceWorkspace' \
-             AND kinds.namespace = 'runtime-work' AND kinds.name = ? \
-             AND kinds.is_active IS true \n LIMIT 1",
-            (i32::try_from(user_id).unwrap_or(i32::MAX), kind_name),
-        )
+        .fetch_optional(workspace_mapping_select(user_id, &kind_name), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, user_id, "device workspace mapping read failed");
             FastApiError::unhandled()
         })?;
-    let Some((kind_id, resource)) = row else {
+    let Some(WorkspaceMappingRow { id: kind_id, json }) = row else {
         return Ok(());
     };
-    let mut resource = match resource {
+    let mut resource = match json {
         Value::Object(object) => object,
         _ => Map::new(),
     };
@@ -210,17 +483,24 @@ pub(crate) async fn touch_workspace_mapping(
         ),
     );
     resource.insert("status".to_string(), Value::Object(status));
-    let encoded = Value::Object(resource).to_string();
+    let update = workspace_mapping_update(kind_id, &Value::Object(resource));
     state
         .devices
         .mysql
-        .execute(
-            "UPDATE kinds SET kinds.json = ? WHERE kinds.id = ?",
-            (encoded, kind_id),
-        )
+        .execute(update, ())
         .await
         .map_err(|error| {
             tracing::error!(%error, user_id, "device workspace mapping update failed");
+            FastApiError::unhandled()
+        })?;
+    // `db.refresh(row)` reloads the updated entity before the response.
+    let _: Option<WorkspaceMappingRow> = state
+        .devices
+        .mysql
+        .fetch_optional(workspace_mapping_refresh(kind_id), ())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, user_id, "device workspace mapping refresh failed");
             FastApiError::unhandled()
         })?;
     Ok(())
@@ -241,13 +521,13 @@ fn hex_sha256(bytes: &[u8]) -> String {
 
 /// `runtime_rpc_service.call` plus `RuntimeRouteResolver.resolve`.
 async fn call_transcript_rpc(
-    state: &RuntimeWorkState,
+    services: &TranscriptServices<'_>,
     user_id: i64,
     device_id: &str,
     payload: Value,
     allow_app_device_task_reading: bool,
 ) -> Result<Value, FastApiError> {
-    let identity = resolve_runtime_route_identity(&state.devices.mysql, user_id, device_id)
+    let identity = resolve_runtime_route_identity(&services.mysql, user_id, device_id)
         .await
         .map_err(|error| {
             tracing::error!(%error, user_id, device_id, "runtime route identity read failed");
@@ -260,7 +540,7 @@ async fn call_transcript_rpc(
         ));
     };
     let online: Option<Value> = read_online_state(
-        state.devices.redis.as_ref(),
+        services.redis.as_ref(),
         user_id,
         &identity.runtime_device_id,
     )
@@ -289,20 +569,39 @@ async fn call_transcript_rpc(
             identity.logical_device_id
         )));
     }
-    // `allow_app_device_task_reading` only admits App devices for the
-    // `runtime.tasks.transcript` method, which this endpoint always calls.
-    let app_reading_allowed =
-        allow_app_device_task_reading && identity.device_type == RouteDeviceType::App;
-    if !remote_control_is_enabled(identity.device_type) && !app_reading_allowed {
-        return Err(rpc_failure(REMOTE_CONTROL_DISABLED_MESSAGE));
-    }
+    // `runtime_rpc_service.call` admits an App device through the validated
+    // project-transcript grant or through the installation-reported personal
+    // task consent (`runtime_features.remoteTaskAccess`), not only through the
+    // remote-control policy. Reuse the shared authorization so this branch
+    // stays identical to every other owned-device RPC.
+    let grant = crate::runtime_rpc_policy::authorize(
+        &crate::runtime_rpc::Route {
+            logical_device_id: identity.logical_device_id.clone(),
+            runtime_device_id: identity.runtime_device_id.clone(),
+            app_device_id: identity.app_device_id.clone(),
+            device_type: identity.device_type,
+            socket_id: socket_id.to_string(),
+            online: online.clone(),
+        },
+        RUNTIME_TASKS_TRANSCRIPT_METHOD,
+        allow_app_device_task_reading,
+    )
+    .ok_or_else(|| rpc_failure(REMOTE_CONTROL_DISABLED_MESSAGE))?;
 
-    let result = call_runtime_method(
-        state.devices.as_ref().into(),
+    let mut request = serde_json::json!({
+        "method": RUNTIME_TASKS_TRANSCRIPT_METHOD,
+        "payload": payload,
+    });
+    // `runtime_rpc_service.call` adds the project-session task scope when an
+    // App device is granted transcript reading.
+    if grant == crate::runtime_rpc_policy::TaskGrant::ProjectRead {
+        request["appTaskAccessScope"] = Value::String("project-session".to_string());
+    }
+    let result = call_runtime_method_envelope(
+        services.state.devices.as_ref().into(),
         user_id,
         socket_id,
-        RUNTIME_TASKS_TRANSCRIPT_METHOD,
-        payload,
+        request,
         RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
     )
     .await
@@ -367,6 +666,55 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn device_key_requires_a_signed_personal_execution_for_this_user() {
+        let config = wegent_identity::config::AuthConfig {
+            jwt_key: "test-only".to_owned(),
+            legacy_jwt_keys: vec![],
+            algorithm: "HS256".to_owned(),
+        };
+        let sign = |claims| {
+            wegent_identity::wework_auth_tokens::create_token(
+                &config.jwt_key,
+                &config.algorithm,
+                claims,
+            )
+            .unwrap()
+        };
+        let claims = json!({"type":"task_token","user_id":7,"user_name":"test","task_id":0,
+            "subtask_id":0,"personal_runtime_control":true,"exp":Utc::now().timestamp()+60});
+        let token = sign(claims.clone());
+        assert!(!require_personal_control(&config, 7, false, None).unwrap());
+        assert!(require_personal_control(&config, 7, true, Some(&token)).unwrap());
+        for rejected in [None, Some("invalid"), Some(token.as_str())] {
+            assert_eq!(
+                require_personal_control(&config, 8, true, rejected)
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        for (key, value) in [
+            ("exp", Value::Null),
+            ("exp", json!(1)),
+            ("personal_runtime_control", json!(false)),
+            ("task_id", json!(2)),
+            ("subtask_id", json!(3)),
+            ("project_group_execution", json!(true)),
+            ("dispatch_id", json!("managed")),
+            ("dispatch_role", json!("member")),
+            ("device_manager_execution_id", json!(1)),
+            ("manager_agent_id", json!(1)),
+        ] {
+            let mut modified = claims.clone();
+            modified[key] = value;
+            assert!(
+                require_personal_control(&config, 7, true, Some(&sign(modified))).is_err(),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn rpc_failure_only_accepts_the_literal_false_sentinel() {
         assert!(raise_runtime_rpc_failure(&json!({"success": true})).is_ok());
         assert!(raise_runtime_rpc_failure(&json!({"success": 0})).is_ok());
@@ -377,9 +725,65 @@ mod tests {
     }
 
     #[test]
+    fn transcript_timeout_renders_the_recorded_source_detail() {
+        // Recorded Source 502 for device app-record-266878: the call waits the
+        // full 30s budget plus the 5s ack grace before reporting the timeout.
+        let timeout = transcript_rpc_error(RuntimeCallError::Timeout, "app-record-266878");
+        assert_eq!(timeout.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            timeout.detail_message(),
+            Some(
+                "Runtime RPC 'runtime.tasks.transcript' timed out after 35 seconds waiting \
+                 for device 'app-record-266878'."
+            )
+        );
+        let closed = transcript_rpc_error(RuntimeCallError::Closed, "app-record-266878");
+        assert_eq!(closed.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            closed.detail_message(),
+            Some(
+                "Runtime RPC 'runtime.tasks.transcript' failed because device \
+                 'app-record-266878' disconnected before acknowledging the request."
+            )
+        );
+    }
+
+    #[test]
     fn workspace_kind_name_matches_the_source_hash_shape() {
         let name = device_workspace_kind_name(" device-1 ", "ab".repeat(32).as_str());
         assert!(name.starts_with("device-workspace-"));
         assert_eq!(name.len(), "device-workspace-".len() + 32);
+    }
+
+    #[test]
+    fn workspace_mapping_statements_render_the_source_text_protocol() {
+        let select = workspace_mapping_select(86, "device-workspace-ab");
+        assert!(
+            select.starts_with(
+                "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n"
+            )
+        );
+        assert!(select.ends_with(
+            "WHERE kinds.user_id = 86 AND kinds.kind = 'DeviceWorkspace' \
+             AND kinds.namespace = 'runtime-work' AND kinds.name = 'device-workspace-ab' \
+             AND kinds.is_active = 1 \n LIMIT 1"
+        ));
+        assert!(!select.contains('?'));
+
+        // `row.json = resource` plus the model's `onupdate=func.now()`.
+        let update = workspace_mapping_update(42, &json!({"status": {"lastSeenAt": null}}));
+        assert_eq!(
+            update,
+            "UPDATE kinds SET json='{\"status\": {\"lastSeenAt\": null}}', \
+             updated_at=now() WHERE kinds.id = 42"
+        );
+
+        // `db.refresh(row)` reloads the entity by primary key.
+        let refresh = workspace_mapping_refresh(42);
+        assert_eq!(
+            refresh,
+            "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \nWHERE kinds.id = 42"
+        );
+        assert!(!refresh.contains("LIMIT"));
     }
 }

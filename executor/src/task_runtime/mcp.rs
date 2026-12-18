@@ -25,6 +25,7 @@ use crate::protocol::ExecutionRequest;
 
 mod assignment_notifications;
 mod batch;
+mod collaborators;
 #[cfg(test)]
 mod issue_access_tests;
 
@@ -44,6 +45,7 @@ mod parent_issue;
 mod stand_in;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
+mod tool_list;
 pub(crate) use context::is_independent_issue_origin;
 #[cfg(test)]
 use context::role_categories;
@@ -55,6 +57,7 @@ pub(crate) use stand_in::{
     begin_stand_in_turn_witness, bind_stand_in_turn_context, observe_stand_in_turn_boundary,
     stand_in_turn_versions,
 };
+pub(crate) use tool_list::visible_tools;
 
 pub const SPACE_MCP_SERVER_NAME: &str = "wework_space";
 pub const NOTIFICATIONS_MCP_SERVER_NAME: &str = "wework_notifications";
@@ -665,7 +668,7 @@ pub(crate) async fn handle_request_with_context(
     runtime: &TaskRuntime,
     request: &Value,
     context: &SpaceMcpRequestContext,
-) -> Option<Value> {
+) -> Option<McpResponse> {
     let id = request.get("id").cloned();
     match request
         .get("method")
@@ -715,33 +718,7 @@ pub(crate) async fn handle_request_with_context(
                 None => error_response(id, -32602, "Unknown Wework control resource"),
             }
         }),
-        "tools/list" => id.map(|id| {
-            let tools = visible_tools(runtime, context);
-            let names = tools
-                .iter()
-                .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join(",");
-            write_space_mcp_log(&format!(
-                "[wework-space-mcp] stage=tools_list manager_mode={} tool_count={} tools={}",
-                is_manager_context(context.grant()),
-                tools.len(),
-                names,
-            ));
-            if context
-                .stand_in
-                .as_ref()
-                .is_some_and(|identity| identity.coordinator_batch.is_some())
-            {
-                write_space_mcp_log(&format!(
-                    "[wework-space-mcp] stage=coordinator_tool_contracts contracts={}",
-                    stand_in::tool_contract_diagnostics(&tools),
-                ));
-            }
-            let mut result = json!({});
-            result["tools"] = Value::Array(tools);
-            result_response(id, result)
-        }),
+        "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;
             let name = request.pointer("/params/name").and_then(Value::as_str)?;
@@ -1175,13 +1152,7 @@ async fn call_individual_tool(
     if context.managed_manager && matches!(name, "submit_workflow_plan" | "update_issue_status") {
         if name == "update_issue_status" {
             arguments = match normalize_issue_status_decision(&arguments, grant) {
-                Ok(mut decision) => {
-                    // The MCP signature defaults an omitted comment to an empty string.
-                    if decision["comment"].is_null() {
-                        decision.as_object_mut().unwrap().remove("comment");
-                    }
-                    decision
-                }
+                Ok(decision) => decision,
                 Err(error) => return text_result(error, true),
             };
         }
@@ -1236,6 +1207,16 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if matches!(
+        name,
+        collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE
+    ) && !should_use_backend
+    {
+        return text_result(
+            "Issue participants require a connected cloud project".into(),
+            true,
+        );
+    }
     if name == "update_space"
         && arguments
             .get("project")
@@ -1257,6 +1238,23 @@ async fn call_individual_tool(
         }
     }
     if should_use_backend {
+        // The personal assignment endpoint accepts a user session. A device
+        // manager instead carries the signed task binding required by MCP.
+        if name == "assign_board_item"
+            && arguments["assignee_type"] == "agent"
+            && !context.managed_manager
+            && is_manager_context(grant)
+            && grant.is_some_and(|g| {
+                g.automation_run_id.is_none()
+                    && g.dispatch_id.is_some()
+                    && g.item_id.as_deref() == arguments["item_id"].as_str()
+            })
+        {
+            return match batch::cloud(context, name, arguments).await {
+                Ok(item) => text_result(item.to_string(), false),
+                Err(error) => text_result(error, true),
+            };
+        }
         let project_id = requested_project_id.as_deref().unwrap_or_default();
         let backend_context = BackendToolContext {
             backend_url: backend_url.unwrap_or_default(),
@@ -2088,12 +2086,7 @@ async fn local_update_issue_status(
 }
 
 fn is_locally_routed_project(runtime: &TaskRuntime, project_id: &str, tool_name: &str) -> bool {
-    let project = runtime
-        .list_projects()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|project| project.id == project_id);
-    project.is_some_and(|project| {
+    runtime.get_project(project_id).is_ok_and(|project| {
         project.metadata["project_store"].as_str() == Some("local")
             || (project.metadata["task_provider"].as_str() == Some("dingtalk_aitable")
                 && is_dingtalk_read_tool(tool_name))
@@ -2189,19 +2182,23 @@ fn normalize_issue_status_decision(
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "reason is required".to_owned())?;
-    Ok(json!({
+    let mut decision = json!({
         "idempotency_key": arguments
             .get("idempotency_key")
             .cloned()
             .unwrap_or_else(|| json!(grant.map(|value| value.task_id.as_str()).unwrap_or_default())),
         "target_status": status,
         "reason": reason,
-        "comment": arguments
-            .get("comment")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty()),
-    }))
+    });
+    if let Some(comment) = arguments
+        .get("comment")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        decision["comment"] = json!(comment);
+    }
+    Ok(decision)
 }
 
 struct BackendToolContext<'a> {
@@ -2237,23 +2234,18 @@ async fn call_backend_tool(
             .as_deref()
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "Collaboration manager agent identity is missing".to_owned())?;
-        let decision = normalize_issue_status_decision(arguments, Some(grant))?;
+        let mut decision = normalize_issue_status_decision(arguments, Some(grant))?;
+        decision["loop_item_id"] = json!(item_id);
+        decision["dispatch_id"] = json!(dispatch_id);
+        decision["manager_agent_id"] = json!(manager_agent_id);
+        decision["manager_runtime_task_id"] = json!(grant.task_id);
+        decision["manager_turn_id"] = json!(grant.manager_turn_id);
         let response = client
             .post(format!(
                 "{base}/cloud-projects/{project_id}/executions/manager-decision"
             ))
             .bearer_auth(context.auth_token)
-            .json(&json!({
-                "loop_item_id": item_id,
-                "dispatch_id": dispatch_id,
-                "manager_agent_id": manager_agent_id,
-                "idempotency_key": decision.get("idempotency_key"),
-                "manager_runtime_task_id": grant.task_id,
-                "manager_turn_id": grant.manager_turn_id,
-                "target_status": decision.get("target_status"),
-                "reason": decision.get("reason"),
-                "comment": decision.get("comment"),
-            }))
+            .json(&decision)
             .send()
             .await
             .map_err(|error| error.to_string())?;
@@ -2561,6 +2553,9 @@ async fn call_backend_tool(
         "list_human_requests" => client.get(format!("{base}/loop-items/{}/human-requests",encode_segment(task_id()?))),
         "set_human_request_blocking" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"operation":"set_blocking","version":arguments["version"],"blocks_progress":arguments["blocks_progress"],"runtime_device_id":arguments["runtime_device_id"],"runtime_task_id":human_request_runtime_task_id(grant)?})),
         "assign_human_request" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"version":arguments["version"],"recipient_user_id":arguments["recipient_user_id"],"blocks_progress":arguments["blocks_progress"]})),
+        collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE => {
+            collaborators::request(&client, &base, context, name, task_id()?, arguments)?
+        }
         "list_board_item_comments" => client
             .get(format!(
                 "{base}/cloud-projects/{}/loop-items/{}/activity-comments",
@@ -3792,40 +3787,9 @@ fn build_tools() -> Vec<Value> {
             }),
         ),
     ];
+    tools.extend(collaborators::tools());
     tools.extend(batch::tools());
     tools
-}
-
-pub(crate) fn visible_tools(runtime: &TaskRuntime, context: &SpaceMcpRequestContext) -> Vec<Value> {
-    if context.surface == WeworkMcpSurface::StandIn {
-        return stand_in::tools(context);
-    }
-    if context.surface == WeworkMcpSurface::Control {
-        return crate::workbench_control::tools();
-    }
-    if context.surface == WeworkMcpSurface::Notifications {
-        return tools()
-            .iter()
-            .filter(|tool| tool["name"] == "send_notification")
-            .cloned()
-            .collect();
-    }
-    if is_role_bound(context.grant()) {
-        return tools()
-            .iter()
-            .filter(|tool| {
-                tool["name"]
-                    .as_str()
-                    .and_then(board_tool_category)
-                    .is_some_and(|category| grant_allows(context.grant(), category))
-            })
-            .cloned()
-            .collect();
-    }
-    tools_for_bound_project(
-        runtime,
-        context.grant().and_then(|grant| grant.space_id.as_deref()),
-    )
 }
 
 fn is_role_bound(grant: Option<&SpaceContextGrant>) -> bool {
@@ -3851,7 +3815,11 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         return Some(BoardToolCategory::Execution);
     }
     match name {
-        "list_space_members"
+        collaborators::SEARCH
+        | collaborators::LIST
+        | collaborators::ADD
+        | collaborators::REMOVE
+        | "list_space_members"
         | "search_space_member_candidates"
         | "add_space_member"
         | "update_space_member"
@@ -3908,11 +3876,6 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "delete_table_field" => Some(BoardToolCategory::Execution),
         _ => None,
     }
-}
-
-fn tools_for_bound_project(runtime: &TaskRuntime, project_id: Option<&str>) -> Vec<Value> {
-    let _ = (runtime, project_id);
-    tools().to_vec()
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
@@ -4031,14 +3994,34 @@ fn text_result(text: String, is_error: bool) -> Value {
     })
 }
 
-fn result_response(id: Value, result: Value) -> Value {
-    let mut response = json!({"jsonrpc": "2.0", "id": id});
-    response["result"] = result;
-    response
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum McpResponse {
+    Json(Value),
+    ToolList {
+        jsonrpc: &'static str,
+        id: Value,
+        result: &'static serde_json::value::RawValue,
+    },
 }
 
-fn error_response(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+#[cfg(test)]
+impl McpResponse {
+    pub(crate) fn into_value(self) -> Value {
+        serde_json::to_value(self).unwrap()
+    }
+}
+
+fn result_response(id: Value, result: Value) -> McpResponse {
+    let mut response = json!({"jsonrpc": "2.0", "id": id});
+    response["result"] = result;
+    McpResponse::Json(response)
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> McpResponse {
+    McpResponse::Json(
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+    )
 }
 
 #[cfg(test)]
@@ -4377,7 +4360,15 @@ mod tests {
             .unwrap();
         let runtime = TaskRuntime::new(store).unwrap();
 
-        let names = tools_for_bound_project(&runtime, Some("cloud-aitable"))
+        let context = SpaceMcpRequestContext::new(
+            Some(SpaceContextGrant {
+                space_id: Some("cloud-aitable".into()),
+                ..SpaceContextGrant::default()
+            }),
+            None,
+            None,
+        );
+        let names = visible_tools(&context)
             .into_iter()
             .filter_map(|tool| tool["name"].as_str().map(ToOwned::to_owned))
             .collect::<Vec<_>>();
@@ -4671,6 +4662,11 @@ mod tests {
             "/api/v1/cloud-projects/12/executions/manager-decision",
             post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert_eq!(headers.get("authorization").unwrap(), "Bearer task-token");
+                if body["idempotency_key"] == "decision-2" {
+                    assert!(body.get("comment").is_none());
+                    assert_eq!(body["target_status"], "completed");
+                    return Json(json!({"item":{"id":"ISSUE-1","status":"completed"}}));
+                }
                 assert_eq!(
                     body,
                     json!({
@@ -4730,6 +4726,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(decision["status"], "in_review");
+        let completed = call_backend_tool(
+            &context,
+            "update_issue_status",
+            &json!({
+                "status": "completed",
+                "reason": "Delivery verified",
+                "idempotency_key": "decision-2",
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(completed["status"], "completed");
         server.abort();
     }
 
@@ -5104,7 +5112,7 @@ mod tests {
             ..role_grant(SpaceContextRole::Executor)
         };
         let context = SpaceMcpRequestContext::new(Some(grant.clone()), None, None);
-        let visible = visible_tools(&runtime, &context);
+        let visible = visible_tools(&context);
         let names = visible
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -5157,6 +5165,7 @@ mod tests {
                     model_namespace: None,
                     allowed_models: Some(Vec::new()),
                     capability_description: None,
+                    category: None,
                     capability_mode: Some("follow_device".to_owned()),
                     system_prompt: None,
                     visibility: Some("creator_admin".to_owned()),
@@ -5280,9 +5289,6 @@ mod tests {
 
     #[test]
     fn collaboration_manager_receives_management_and_execution_tools() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let runtime = TaskRuntime::new(store).unwrap();
         let context = SpaceMcpRequestContext::new(
             Some(SpaceContextGrant {
                 space_id: Some("space-1".to_owned()),
@@ -5293,13 +5299,17 @@ mod tests {
             None,
             None,
         );
-        let visible = visible_tools(&runtime, &context);
+        let visible = visible_tools(&context);
         let names = visible
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect::<Vec<_>>();
 
         let personal = [
+            collaborators::SEARCH,
+            collaborators::LIST,
+            collaborators::ADD,
+            collaborators::REMOVE,
             "list_space_members",
             "search_space_member_candidates",
             "add_space_member",

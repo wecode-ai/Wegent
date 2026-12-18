@@ -198,7 +198,7 @@ pub(super) async fn try_run(
     if !broker::is_available() {
         return None;
     }
-    match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug) {
+    match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
         Ok(Some(installed_plugin_id)) => Some(
             run_dingtalk_account_auth_with(
                 root,
@@ -666,6 +666,21 @@ fn is_auth_required_error(error: AuthError) -> bool {
             | "plugin_auth_disconnected"
             | "plugin_auth_reconnect_required"
             | "plugin_auth_connection_not_found"
+            | "plugin_auth_recovery_expired"
+            | "plugin_auth_recovery_not_completed"
+            | "plugin_auth_recovery_mismatch"
+    )
+}
+
+fn is_auth_status_pending_error(error: AuthError) -> bool {
+    matches!(
+        error.0,
+        "plugin_auth_recovery_pending"
+            | "plugin_auth_source_unavailable"
+            | "plugin_auth_source_retry_pending"
+            | "plugin_auth_refresh_required"
+            | "plugin_auth_refresh_in_progress"
+            | "plugin_auth_owner_unavailable"
     )
 }
 
@@ -674,7 +689,9 @@ fn handle_dingtalk_account_auth_error(
     error: AuthError,
     connector_slug: &str,
 ) -> Result<Value, AppIpcError> {
-    if is_auth_required_error(error) {
+    if is_auth_required_error(error)
+        || (command == DingTalkCommand::AuthStatus && is_auth_status_pending_error(error))
+    {
         return match command {
             DingTalkCommand::AuthStatus => Ok(json!({
                 "success": true,
@@ -723,7 +740,11 @@ fn map_plugin_auth_error(error: AuthError, plugin_key: &str, connector_slug: &st
         | "plugin_auth_broker_unavailable"
         | "plugin_auth_broker_busy"
         | "plugin_auth_owner_unavailable"
+        | "plugin_auth_refresh_required"
         | "plugin_auth_refresh_in_progress"
+        | "plugin_auth_recovery_pending"
+        | "plugin_auth_source_unavailable"
+        | "plugin_auth_source_retry_pending"
         | "plugin_auth_busy_retry_later"
         | "plugin_auth_exchange_failed"
         | "plugin_auth_transport_unavailable"

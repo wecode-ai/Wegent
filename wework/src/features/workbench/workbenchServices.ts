@@ -120,11 +120,6 @@ export type LocalProjectSpaceApi = DeliveryApi & {
     fingerprint: string,
     target: string
   ): Promise<void>
-  importLocalCodeProject?(input: {
-    runtimeProjectKey: string
-    name: string
-    roots: string[]
-  }): Promise<import('@/api/deliveries').CloudProject>
 }
 export type ExternalIssueApi = ReturnType<typeof createExternalIssueApi>
 
@@ -242,6 +237,7 @@ export interface WorkbenchServices {
     >['createDockerRemoteDeviceCommand']
   }
   deliveryApi?: DeliveryApi
+  projectWorkbenchRequest?: <T>(path: string, init?: RequestInit) => Promise<T>
   sharedWorkspaceApi?: SharedWorkspaceApi
   workspaceRuntimePort?: WeworkWorkspaceRuntimePort
   aitableApi?: AITableApi

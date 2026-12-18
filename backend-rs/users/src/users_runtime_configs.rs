@@ -182,6 +182,17 @@ pub struct KindDocumentRow {
 
 /// Decode a saved auth file for a device sync. A decryption fallback that
 /// returns the input is never sent to the device.
+pub async fn saved_codex_auth<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+) -> Result<Option<String>, FastApiError> {
+    let row = fetch_kind(mysql, RUNTIME_CONFIG_KIND, "codex", user_id).await?;
+    row.as_ref()
+        .map(auth_file_for_sync)
+        .transpose()
+        .map(Option::flatten)
+}
+
 pub fn auth_file_for_sync(row: &KindDocumentRow) -> Result<Option<String>, FastApiError> {
     let Some(LooseJson::String(encrypted)) = spec_of(Some(row))
         .and_then(|spec| spec.auth)

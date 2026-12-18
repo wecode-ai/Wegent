@@ -13,6 +13,8 @@ use super::*;
 
 #[path = "acp_providers/model_index.rs"]
 pub(super) mod model_index;
+#[path = "acp_providers/stale_models.rs"]
+mod stale_models;
 #[path = "../antigravity/verification.rs"]
 mod verification;
 
@@ -21,6 +23,7 @@ pub(super) use super::providers::antigravity::{antigravity_profile_root, ANTIGRA
 const OPENCODE_ID: &str = "acp-opencode";
 const OPENCODE_KIND: &str = "opencode";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct AcpProvider {
@@ -43,7 +46,7 @@ pub(super) struct Discovery {
 }
 
 impl Discovery {
-    fn authentication_required() -> Self {
+    pub(in crate::runtime_work::handler) fn authentication_required() -> Self {
         Self {
             error: Some("authentication_required".into()),
             ..Self::default()
@@ -52,6 +55,19 @@ impl Discovery {
 
     fn sign_in_required(&self) -> bool {
         self.error.as_deref() == Some("authentication_required")
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn available_for_test() -> Self {
+        Self {
+            models: vec![ProviderModel {
+                id: "test-model".into(),
+                label: "Test model".into(),
+                is_default: true,
+                family: None,
+            }],
+            ..Self::default()
+        }
     }
 }
 
@@ -140,6 +156,12 @@ impl AcpProvider {
             descriptor["managed_model_available"] = json!(
                 super::providers::antigravity::catalog::is_installed(&self.executable)
             );
+            descriptor["quota_available"] = json!(
+                discovery.error.is_none()
+                    && super::providers::antigravity::usage::supports_account_quota(
+                        self.profile_directory.as_deref(),
+                    )
+            );
         }
         if include_config {
             descriptor["executable"] = json!(self.executable);
@@ -149,19 +171,38 @@ impl AcpProvider {
     }
 
     fn public_models<'a>(&'a self, discovery: &'a Discovery) -> impl Iterator<Item = Value> + 'a {
+        self.public_models_with_overlay(discovery, None)
+    }
+
+    fn public_models_with_overlay<'a>(
+        &'a self,
+        discovery: &'a Discovery,
+        overlay: Option<&'a stale_models::StaleAntigravityOverlay>,
+    ) -> impl Iterator<Item = Value> + 'a {
+        let supported_command_approvals =
+            supported_command_approvals(&self.kind, &discovery.capabilities);
+        let aliases: &[String] = match overlay {
+            Some(overlay) => overlay.cleaned_aliases(),
+            None => &discovery.provider_model_aliases,
+        };
         discovery
             .models
             .iter()
+            .filter(move |model| overlay.is_none_or(|overlay| !overlay.is_stale(&model.id)))
             .enumerate()
             .map(move |(index, model)| {
+                let is_default = model.is_default
+                    || (index == 0
+                        && overlay.is_some_and(|overlay| overlay.promotes_first_to_default()));
                 let mut entry = json!({
                     "runtime": "acp", "provider": self.id, "provider_instance_id": self.id,
                     "model_id": model.id, "local_model_id": model.id, "label": model.label,
-                    "account_label": self.label, "is_default": model.is_default,
+                    "account_label": self.label, "is_default": is_default,
                     "supported_permission_modes": ["full-access"],
+                    "supported_command_approvals": supported_command_approvals,
                 });
-                if index == 0 && !discovery.provider_model_aliases.is_empty() {
-                    entry["provider_model_aliases"] = json!(discovery.provider_model_aliases);
+                if index == 0 && !aliases.is_empty() {
+                    entry["provider_model_aliases"] = json!(aliases);
                 }
                 if let Some(family) = &model.family {
                     entry["model_family"] = json!(family);
@@ -237,52 +278,70 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn write_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let input = serde_json::from_value::<SaveProvider>(payload)
+        let mut input = serde_json::from_value::<SaveProvider>(payload)
             .map_err(|_| invalid_provider("Invalid ACP provider configuration"))?;
-        let mut provider = provider_to_save(&input)?;
-        let generation = provider_generation(&provider.id)?;
-        if provider.kind == OPENCODE_KIND {
-            let Some(executable) =
-                crate::local::harnesses::resolve_installed_harness(OPENCODE_KIND)
-            else {
-                return Ok(unconfigured_provider(
-                    &provider,
-                    "executable_not_found",
-                    true,
-                ));
-            };
-            provider.executable = executable.to_string_lossy().into_owned();
-        }
-        let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
-            let saved = self.resolve_acp_provider(ANTIGRAVITY_ID).ok();
-            provider.profile_directory = saved
-                .as_ref()
-                .and_then(|saved| saved.profile_directory.clone());
-            saved
-        } else {
-            None
-        };
-        if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
-            return Err(AppIpcError::new(
-                "provider_unavailable",
-                "ACP provider is not configured",
+        let workspace_path = input.workspace_path.take();
+        let handler = self.clone();
+        let (provider, generation, saved_antigravity) =
+            tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
+                let mut provider = provider_to_save(&input)?;
+                let generation = provider_generation(&provider.id)?;
+                if provider.kind == OPENCODE_KIND {
+                    let Some(executable) =
+                        crate::local::harnesses::resolve_installed_harness(OPENCODE_KIND)
+                    else {
+                        return Ok((provider, None, Err(())));
+                    };
+                    provider.executable = executable.to_string_lossy().into_owned();
+                }
+                let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
+                    let saved = handler.resolve_acp_provider(ANTIGRAVITY_ID).ok();
+                    provider.profile_directory = saved
+                        .as_ref()
+                        .and_then(|saved| saved.profile_directory.clone());
+                    saved
+                } else {
+                    None
+                };
+                if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
+                    return Err(AppIpcError::new(
+                        "provider_unavailable",
+                        "ACP provider is not configured",
+                    ));
+                }
+                Ok((provider, generation, Ok(saved_antigravity)))
+            })
+            .await
+            .map_err(store_error)??;
+        let Ok(saved_antigravity) = saved_antigravity else {
+            return Ok(unconfigured_provider(
+                &provider,
+                "executable_not_found",
+                true,
             ));
-        }
-        let cwd = match input.workspace_path {
+        };
+        let cwd = match workspace_path {
             Some(path) if path.is_absolute() && path.is_dir() => path,
             Some(_) => return Err(invalid_provider("ACP workspace path is unavailable")),
             None => crate::config::paths::executor_home().join("runtime-work/acp-discovery"),
         };
         tokio::fs::create_dir_all(&cwd).await.map_err(store_error)?;
         let discovery = discover(&provider.launch(cwd)).await;
-        if discovery.error.is_none() {
-            self.persist_acp_provider(&provider, &discovery, generation.as_deref())?;
-        } else if let Some(saved) = saved_antigravity
-            .filter(|saved| discovery.sign_in_required() && saved.revision() == provider.revision())
-        {
-            self.persist_acp_provider(&saved, &discovery, generation.as_deref())?;
-        }
-        Ok(provider.descriptor(&discovery, true))
+        let descriptor = provider.descriptor(&discovery, true);
+        let handler = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), AppIpcError> {
+            if discovery.error.is_none() {
+                handler.persist_acp_provider(&provider, &discovery, generation.as_deref())?;
+            } else if let Some(saved) = saved_antigravity.filter(|saved| {
+                discovery.sign_in_required() && saved.revision() == provider.revision()
+            }) {
+                handler.persist_acp_provider(&saved, &discovery, generation.as_deref())?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(store_error)??;
+        Ok(descriptor)
     }
 
     pub(super) fn remove_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -298,6 +357,9 @@ impl RuntimeWorkRpcHandler {
         tx.execute("DELETE FROM providers WHERE id = ?1", [id])
             .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
+        if id == ANTIGRAVITY_ID {
+            stale_models::invalidate_cleaned(&provider_db_path());
+        }
         if let Some(provider) = removed.as_ref() {
             self.live_acp_sessions.invalidate(id, &provider.revision());
         }
@@ -310,12 +372,17 @@ impl RuntimeWorkRpcHandler {
         discovery: &Discovery,
         previous_generation: Option<&str>,
     ) -> Result<(), AppIpcError> {
+        let current_revision = provider.revision();
         if let Some(previous) = persist_provider(provider, discovery, previous_generation)? {
             let previous_revision = previous.revision();
-            if previous_revision != provider.revision() {
+            if previous_revision != current_revision {
                 self.live_acp_sessions
                     .invalidate(&provider.id, &previous_revision);
             }
+        }
+        if discovery.sign_in_required() {
+            self.live_acp_sessions
+                .clear_idle(&provider.id, &current_revision);
         }
         Ok(())
     }
@@ -327,18 +394,108 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    pub(in crate::runtime_work::handler) fn mark_antigravity_sign_in_required(
+        &self,
+        expected_revision: &str,
+        expected_generation: &str,
+    ) {
+        if !provider_db_path().try_exists().unwrap_or(false) {
+            return;
+        }
+        let Ok(mut db) = provider_db() else {
+            return;
+        };
+        let needs_update = |conn: &Connection| -> Option<AcpProvider> {
+            let (config, snapshot, generation): (String, String, String) = conn
+                .query_row(
+                    "SELECT config, snapshot, generation FROM providers WHERE id = ?1",
+                    [ANTIGRAVITY_ID],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .ok()??;
+            if generation != expected_generation {
+                return None;
+            }
+            let provider: AcpProvider = serde_json::from_str(&config).ok()?;
+            if provider.revision() != expected_revision {
+                return None;
+            }
+            let existing: Discovery = serde_json::from_str(&snapshot).ok()?;
+            if existing.sign_in_required() && existing.models.is_empty() {
+                self.live_acp_sessions
+                    .clear_idle(ANTIGRAVITY_ID, expected_revision);
+                return None;
+            }
+            Some(provider)
+        };
+        if needs_update(&db).is_none() {
+            return;
+        }
+        let Ok(tx) = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else {
+            return;
+        };
+        let Some(provider) = needs_update(&tx) else {
+            return;
+        };
+        let discovery = Discovery::authentication_required();
+        let Ok(snapshot) = serde_json::to_string(&discovery) else {
+            return;
+        };
+        // Keep `generation` unchanged because only the discovery snapshot changed, not
+        // `config`. An in-progress Antigravity sign-in that captured `expected_generation`
+        // can still persist its newly authorized profile without hitting a conflict, while
+        // any completed sign-in or config save rotates `generation` and rejects stale turns.
+        if matches!(
+            tx.execute(
+                "UPDATE providers SET snapshot = ?2 WHERE id = ?1 AND generation = ?3",
+                params![ANTIGRAVITY_ID, snapshot, expected_generation],
+            ),
+            Ok(1)
+        ) && model_index::replace(&tx, &provider, &discovery).is_ok()
+            && tx.commit().is_ok()
+        {
+            stale_models::record_cleaned(&provider_db_path(), expected_generation.to_owned());
+            self.live_acp_sessions
+                .clear_idle(ANTIGRAVITY_ID, expected_revision);
+        }
+    }
+
     pub(super) fn configured_provider_revision(&self, id: &str) -> Result<String, AppIpcError> {
         self.resolve_acp_provider(id)
             .map(|provider| provider.revision())
     }
 
     pub(super) fn resolve_acp_provider(&self, id: &str) -> Result<AcpProvider, AppIpcError> {
+        self.resolve_acp_provider_with_generation(id)
+            .map(|(provider, _)| provider)
+    }
+
+    pub(super) fn resolve_acp_provider_with_generation(
+        &self,
+        id: &str,
+    ) -> Result<(AcpProvider, String), AppIpcError> {
         if !valid_id(id) {
             return Err(invalid_provider("Invalid ACP provider id"));
         }
-        stored_provider(&provider_db()?, id)?.ok_or_else(|| {
-            AppIpcError::new("provider_unavailable", "ACP provider is not configured")
-        })
+        provider_db()?
+            .query_row(
+                "SELECT config, generation FROM providers WHERE id = ?1",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(store_error)?
+            .map(|(data, generation)| {
+                Ok((
+                    serde_json::from_str(&data).map_err(store_error)?,
+                    generation,
+                ))
+            })
+            .transpose()?
+            .ok_or_else(|| {
+                AppIpcError::new("provider_unavailable", "ACP provider is not configured")
+            })
     }
 }
 
@@ -359,8 +516,7 @@ pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
-        .map_err(store_error)?;
+    db.busy_timeout(DB_BUSY_TIMEOUT).map_err(store_error)?;
     // Removing a configured provider deletes its row.
     db.query_row("SELECT EXISTS(SELECT 1 FROM providers)", [], |row| {
         row.get(0)
@@ -384,21 +540,31 @@ pub(super) fn read_catalog(
             true,
         ));
     }
-    if !provider_db_path().try_exists().map_err(store_error)? {
+    let path = provider_db_path();
+    if !path.try_exists().map_err(store_error)? {
         return Ok((descriptors, Vec::new()));
     }
-    let db = provider_db()?;
+    let mut db = provider_db()?;
+    let stale_antigravity = if include_models {
+        stale_models::ensure_antigravity_clean(&mut db, &path)
+    } else {
+        None
+    };
     let mut query = db
-        .prepare("SELECT config, snapshot FROM providers ORDER BY id")
+        .prepare("SELECT config, snapshot, generation FROM providers ORDER BY id")
         .map_err(store_error)?;
     let rows = query
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(store_error)?;
     let mut models = Vec::new();
     for row in rows {
-        let (config, snapshot) = row.map_err(store_error)?;
+        let (config, snapshot, generation) = row.map_err(store_error)?;
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery = if include_models {
             serde_json::from_str(&snapshot).map_err(store_error)?
@@ -417,7 +583,10 @@ pub(super) fn read_catalog(
             _ => descriptors.push(descriptor),
         }
         if include_models {
-            models.extend(provider.public_models(&discovery));
+            let overlay = stale_antigravity.as_deref().filter(|overlay| {
+                provider.id == ANTIGRAVITY_ID && overlay.generation() == generation
+            });
+            models.extend(provider.public_models_with_overlay(&discovery, overlay));
         }
     }
     Ok((descriptors, models))
@@ -488,7 +657,7 @@ fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-fn provider_db_path() -> PathBuf {
+pub(super) fn provider_db_path() -> PathBuf {
     crate::runtime_work::store::runtime_work_dir().join("acp-providers.sqlite")
 }
 
@@ -496,13 +665,14 @@ fn provider_db() -> Result<Connection, AppIpcError> {
     let root = crate::runtime_work::store::runtime_work_dir();
     std::fs::create_dir_all(&root).map_err(store_error)?;
     let mut db = Connection::open(provider_db_path()).map_err(store_error)?;
-    db.busy_timeout(Duration::from_secs(2))
+    db.busy_timeout(DB_BUSY_TIMEOUT).map_err(store_error)?;
+    if !model_index::table_exists(&db, "providers").map_err(store_error)? {
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL, generation TEXT NOT NULL)",
+            [],
+        )
         .map_err(store_error)?;
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL, generation TEXT NOT NULL)",
-        [],
-    )
-    .map_err(store_error)?;
+    }
     model_index::initialize(&mut db)?;
     Ok(db)
 }
@@ -515,6 +685,17 @@ pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcErro
             |row| row.get(0),
         )
         .optional()
+        .map_err(store_error)
+}
+
+#[cfg(test)]
+pub(super) fn provider_model_revision() -> Result<String, AppIpcError> {
+    provider_db()?
+        .query_row(
+            "SELECT revision FROM provider_model_revision WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
         .map_err(store_error)
 }
 
@@ -554,6 +735,9 @@ fn persist_provider(
     }
     model_index::replace(&tx, provider, discovery)?;
     tx.commit().map_err(store_error)?;
+    if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
+        stale_models::record_cleaned(&provider_db_path(), generation);
+    }
     Ok(previous)
 }
 
@@ -568,12 +752,38 @@ fn store_error(_: impl std::fmt::Display) -> AppIpcError {
     )
 }
 
+pub(super) fn supported_command_approvals(
+    provider_kind: &str,
+    capabilities: &Value,
+) -> Vec<&'static str> {
+    let auto_review = capabilities.get("autoReview").and_then(Value::as_bool);
+    supported_command_approvals_for(provider_kind, auto_review)
+}
+
+pub(super) fn supported_command_approvals_for(
+    provider_kind: &str,
+    auto_review: Option<bool>,
+) -> Vec<&'static str> {
+    if provider_kind == ANTIGRAVITY_ID {
+        if auto_review == Some(false) {
+            vec!["manual", "automatic"]
+        } else {
+            vec!["manual", "ai", "automatic"]
+        }
+    } else if auto_review == Some(true) {
+        vec!["manual", "ai"]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(super) async fn discover(launch: &Launch) -> Discovery {
     match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(launch, None)).await {
         Ok(Ok(session)) => Discovery {
             error: None,
             capabilities: json!({
                 "loadSession": session.can_resume(),
+                "autoReview": session.supports_auto_review(),
                 "promptCapabilities": {
                     "image": session.agent_capabilities()["promptCapabilities"]["image"] == true,
                     "audio": session.agent_capabilities()["promptCapabilities"]["audio"] == true,
@@ -679,6 +889,7 @@ mod tests {
                 "local_model_id": "configured/model", "label": "Configured model",
                 "account_label": "Antigravity", "is_default": true,
                 "supported_permission_modes": ["full-access"],
+                "supported_command_approvals": ["manual", "ai", "automatic"],
                 "provider_model_aliases": ["configured"],
                 "model_family": {
                     "id": "configured",
@@ -686,6 +897,29 @@ mod tests {
                     "effort": {"id": "low", "label": "Lower", "order": 0}
                 },
             })
+        );
+    }
+
+    #[test]
+    fn supported_command_approvals_reflect_provider_auto_review_capability() {
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &json!({"autoReview": true})),
+            vec!["manual", "ai", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &json!({"autoReview": false})),
+            vec!["manual", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &Value::Null),
+            vec!["manual", "ai", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals("acp", &json!({"autoReview": true})),
+            vec!["manual", "ai"]
+        );
+        assert!(
+            supported_command_approvals(OPENCODE_KIND, &json!({"autoReview": false})).is_empty()
         );
     }
 

@@ -45,6 +45,8 @@ export async function startResourceBudget(checkpoint, cloudEnvironment, resultDi
         ),
         budget,
         ...summary,
+        mysqlServerVersion: snapshots.after?.mysql.serverVersion,
+        mysqlPreparedStatementDigests: actual.mysqlPreparedStatementDigests,
         digests: actual.digests,
         commands: actual.commands,
       })

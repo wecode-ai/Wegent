@@ -24,6 +24,25 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use wegent_project_scheduler::AssignmentTarget;
 
+// Team-backed agents inherit policies during compilation, not in the raw project binding.
+fn apply_session_selection(context: &mut Value, config: &Value, environment: &str, model: &Value) {
+    let selection = &mut context["runner_selection"];
+    if !selection.is_object() {
+        *selection = json!({});
+    }
+    if config["execution_policy"]["mode"] == "user_select"
+        && selection["execution_policy"].is_null()
+    {
+        selection["execution_policy"] = json!({"mode":"fixed","environment_id":environment});
+    }
+    if config["model_policy"]["mode"] == "user_select"
+        && selection["model"].is_null()
+        && model.is_object()
+    {
+        selection["model"] = model.clone();
+    }
+}
+
 pub(crate) async fn agent_admission(
     state: &AppState,
     issue: &Node,
@@ -31,7 +50,7 @@ pub(crate) async fn agent_admission(
     assigner: i64,
     mut context: Value,
     instruction: &str,
-    session_environment_id: Option<&str>,
+    session: Option<(&str, &Value)>,
 ) -> Result<Admission> {
     authority::require(&state.mysql, &issue.cloud_project_id, assigner).await?;
     let source = context["runtime_source"]
@@ -54,6 +73,9 @@ pub(crate) async fn agent_admission(
             assigner
         });
     let config = agents::compile(state, agent, subject).await?;
+    if let Some((environment, model)) = session {
+        apply_session_selection(&mut context, &config, environment, model);
+    }
     let profile_id = if source == "agent_default" {
         config["default_runtime_profile_id"].as_str()
     } else {
@@ -125,7 +147,7 @@ pub(crate) async fn agent_admission(
     let mut selection = json!({"runtime_source":source,"runtime_profile_id":profile.as_ref().map(|profile|&profile.id),"runtime_profile_version":profile.as_ref().map(|profile|profile.version),"model":model,"model_type":model_type,"model_options":if options.is_object(){options}else{json!({})},"capability_mode":config["capability_mode"],"workspace_policy":profile_metadata["workspace_policy"].as_str().unwrap_or("project")});
     let mut configured_model = model.as_str().unwrap_or("").to_owned();
     if runtime != "wegent" && config["execution_policy"].is_object() {
-        let route = routing::resolve(
+        let (route, _) = routing::resolve(
             state,
             &config,
             &agent.id,
@@ -134,7 +156,7 @@ pub(crate) async fn agent_admission(
             assigner,
             &context["runner_selection"],
             authority::truthy(&context["run_id"]),
-            session_environment_id,
+            session.map(|(environment, _)| environment),
             false,
         )
         .await?;
@@ -527,7 +549,7 @@ pub(crate) async fn record_manual_human(
     Ok(assignment)
 }
 
-pub(super) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+pub(crate) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
     let mut history = metadata["assignment_history"]
         .as_array()
         .cloned()
@@ -547,8 +569,31 @@ pub(crate) fn has_status(project: &Node, status: &str) -> bool {
         )
 }
 #[cfg(test)]
-mod attribution_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn continued_selection_only_fills_deferred_choices() {
+        let model = json!({"runtime":"codex","provider":"p","model_id":"original"});
+        let config = json!({"execution_policy":{"mode":"user_select"},"model_policy":{"mode":"user_select"}});
+        let mut context = json!({"runner_selection":null});
+        apply_session_selection(&mut context, &config, "7", &model);
+        assert_eq!(
+            context["runner_selection"],
+            json!({"execution_policy":{"mode":"fixed","environment_id":"7"},"model":model})
+        );
+        let original = context.clone();
+        apply_session_selection(&mut context, &config, "9", &json!({"model_id":"other"}));
+        assert_eq!(context, original);
+        let mut fixed = json!({});
+        apply_session_selection(
+            &mut fixed,
+            &json!({"model_policy":{"mode":"fixed"}}),
+            "7",
+            &model,
+        );
+        assert_eq!(fixed["runner_selection"], json!({}));
+    }
 
     #[test]
     fn snapshots_rule_without_changing_authorizing_user_or_older_history() {

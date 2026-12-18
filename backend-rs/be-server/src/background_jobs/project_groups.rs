@@ -43,7 +43,18 @@ pub(crate) async fn runner_requirements(
             continue;
         }
         let agent = resolve_agent(&state.mysql, project_id, &member_id(member)).await?;
-        let config = agents::compile(state, &agent, user).await?;
+        if requirements.contains_key(&agent.id) {
+            continue;
+        }
+        let mut config = agents::compile(state, &agent, user).await?;
+        let member_model =
+            wegent_project_coordination::cloud_projects::project_member_model(group, member);
+        if let Some(model) = member_model {
+            if !config["execution_policy"].is_object() || model["runtime"] != config["runtime"] {
+                bail!("RUNNER_RUNTIME_MISMATCH: Review the collaboration member model")
+            }
+            config["model_policy"] = json!({"mode":"user_select"});
+        }
         if !config["execution_policy"].is_object() {
             continue;
         }
@@ -56,7 +67,10 @@ pub(crate) async fn runner_requirements(
                 choices[key] = selection[key].clone();
             }
         }
-        let route = routing::resolve(
+        if let Some(model) = member_model {
+            choices["model"] = model.clone();
+        }
+        let (route, candidates) = routing::resolve(
             state,
             &config,
             &agent.id,
@@ -69,12 +83,9 @@ pub(crate) async fn runner_requirements(
             true,
         )
         .await?;
-        let candidates =
-            routing::candidates_for_snapshot(state, project_id, &agent.id, &route, user, automatic)
-                .await?;
         intersection = Some(match intersection {
-            None => candidates,
-            Some(current) => current.intersection(&candidates).copied().collect(),
+            None => candidates.collect(),
+            Some(current) => candidates.filter(|id| current.contains(id)).collect(),
         });
         requirements.insert(agent.id, route);
     }
@@ -200,6 +211,14 @@ pub(crate) async fn apply_assignment_on(
         &assignment.automation,
     )
     .await?;
+    record_coordination_on(tx, project, assignment).await
+}
+
+pub(crate) async fn record_coordination_on(
+    tx: &mut impl MysqlTransaction,
+    project: &Node,
+    assignment: &GroupAssignment,
+) -> brz_mysql::MysqlResult<()> {
     let issue = &assignment.issue;
     let dispatch = group_access::current_dispatch_id(&issue.metadata.0)
         .ok_or(brz_mysql::MysqlError::RowNotFound)?;

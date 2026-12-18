@@ -1,7 +1,7 @@
 import { resolveRuntimeProvider } from '@/providers'
 import { runnerModelKey } from '@wegent/collaboration'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { useAgentRouting } from './useAgentRouting'
+import type { useAgentRouting } from '@wegent/collaboration'
 
 export function useAgentRuntimeSettings(routing: ReturnType<typeof useAgentRouting>) {
   const { t } = useTranslation('common')
@@ -34,6 +34,7 @@ export function useAgentRuntimeSettings(routing: ReturnType<typeof useAgentRouti
         : modelName
   const error =
     routing.error ||
+    (!routing.valid && routing.cloudError) ||
     (!routing.activated
       ? null
       : !routing.environmentLoading &&

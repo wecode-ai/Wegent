@@ -63,6 +63,8 @@ test('renderer performance runs for affected inputs and explicit full regression
   const outputPath = workflowOutput(t)
   for (const [path, forceAll, expected] of [
     ['.github/workflows/wework-e2e.yml', false, false],
+    ['wework/src/components/chat/ChatInput.test.tsx', false, false],
+    ['wework/electron/src/host/tray-icon.test.ts', false, false],
     ['wework/src/components/chat/ChatMessage.tsx', false, true],
     ['wework/scripts/profile-renderer.mjs', false, true],
     ['wework/src/desktop/localExecutor.ts', false, true],

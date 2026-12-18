@@ -323,6 +323,7 @@ const PERSONAL_COORDINATION_METHODS: &[&str] = &[
 #[derive(Clone)]
 pub struct AppIpcServer {
     device_id: String,
+    device_name: Option<String>,
     runtime_instance_id: Option<String>,
     device_route_id: Option<Arc<std::sync::Mutex<Option<String>>>>,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
@@ -332,6 +333,7 @@ pub struct AppIpcServer {
     event_hub: ExecutorEventHub,
     bundled_plugin_marketplace: Arc<BlockingSingleFlight<BundledPluginMarketplace>>,
     project_listing: Arc<Mutex<()>>,
+    project_import: Arc<Mutex<()>>,
     task_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
@@ -346,6 +348,7 @@ impl Default for AppIpcServer {
         let event_hub = ExecutorEventHub::new(event_tx.clone());
         Self {
             device_id: DEFAULT_DEVICE_ID.to_owned(),
+            device_name: None,
             runtime_instance_id: None,
             device_route_id: None,
             runtime_work_handler: None,
@@ -355,6 +358,7 @@ impl Default for AppIpcServer {
             event_hub,
             bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
             project_listing: Arc::new(Mutex::new(())),
+            project_import: Arc::new(Mutex::new(())),
             task_store_pool: Arc::default(),
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
@@ -396,6 +400,11 @@ impl AppIpcServer {
         } else {
             device_id
         };
+        self
+    }
+
+    pub fn with_device_name(mut self, device_name: impl Into<String>) -> Self {
+        self.device_name = Some(device_name.into());
         self
     }
 
@@ -1085,6 +1094,9 @@ impl AppIpcServer {
                 .open(&LocalTaskStore::default_path())
                 .map_err(task_runtime_error)?;
             let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
+            if method == "projects.import_code_project" {
+                return project_listing::import(self.project_import.clone(), runtime, params).await;
+            }
             let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
                 if let (Some(handler), Some(device_id), Some(task_id)) = (
@@ -1261,6 +1273,8 @@ impl AppIpcServer {
                 json!(read_requests::cancellable_read_methods()
                     .filter(|method| methods.contains(method))
                     .collect::<Vec<_>>());
+        } else if let Some(device_name) = &self.device_name {
+            description["device_name"] = Value::String(device_name.clone());
         }
         description
     }
@@ -2448,31 +2462,6 @@ async fn handle_task_runtime_request(
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
             serialize_task_value(runtime.create_project(input).map_err(task_runtime_error)?)
         }
-        "projects.import_code_project" => {
-            let project_key = required_task_string(&params, "project_key")?;
-            let name = required_task_string(&params, "name")?;
-            let roots = params
-                .get("roots")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|root| !root.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            if roots.is_empty() {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "roots must contain at least one workspace path",
-                ));
-            }
-            serialize_task_value(
-                runtime
-                    .import_code_project(project_key, name, &roots)
-                    .map_err(task_runtime_error)?,
-            )
-        }
         "milestones.list" => serialize_task_value(
             runtime
                 .list_milestones(required_task_string(&params, "project_id")?)
@@ -2837,12 +2826,18 @@ async fn handle_task_runtime_request(
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
-            serialize_task_value(
-                runtime
-                    .get_task(project_id, task_id)
-                    .await
-                    .map_err(task_runtime_error)?,
-            )
+            let task = runtime
+                .get_task(project_id, task_id)
+                .await
+                .map_err(task_runtime_error)?;
+            let mut value = serialize_task_value(&task)?;
+            if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
+                value["comment_model"] = runtime
+                    .comment_model(&task, agent)
+                    .map_err(task_runtime_error)?
+                    .unwrap_or(Value::Null);
+            }
+            Ok(value)
         }
         "todos.assignment_receipts" => serialize_task_value(
             runtime

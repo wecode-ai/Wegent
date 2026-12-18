@@ -204,6 +204,18 @@ where
     }
 }
 
+pub(crate) async fn discover_authorized_tools<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user: &UserRow,
+) -> Result<(Vec<serde_json::Value>, String), RefreshError> {
+    let (tools, expected_access) = probe_upstream(mysql, app, user)
+        .await
+        .map_err(|_| RefreshError::Provider("tool discovery failed".into()))?;
+    let expected_access = expected_access.ok_or(RefreshError::Unavailable)?;
+    Ok((tool_summaries(app, &tools), expected_access))
+}
+
 /// `_cache_tool_summaries`: the cached surface the settings view renders.
 fn tool_summaries(app: &ConnectorApp, tools: &[mcp::UpstreamTool]) -> Vec<serde_json::Value> {
     let allowlist = &app.tool_allowlist;

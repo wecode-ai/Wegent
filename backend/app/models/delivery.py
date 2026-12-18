@@ -22,6 +22,7 @@ from sqlalchemy import (
     inspect,
     or_,
     select,
+    text,
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -173,6 +174,16 @@ class LoopNode(Base):
 
     __mapper_args__ = {"polymorphic_on": resource_type, "polymorphic_identity": "node"}
     __table_args__ = (
+        Index(
+            "idx_agent_projects",
+            "resource_type",
+            text(
+                "(CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24)))"
+            ),
+            "status",
+            "id",
+            "cloud_project_id",
+        ).ddl_if(dialect="mysql"),
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(
@@ -189,6 +200,55 @@ class LoopNode(Base):
         Index("idx_loop_items_assignee_agent_id", "assignee_agent_id"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
     )
+
+
+# Rust owns these resources. Register their discriminators for LoopNode reads.
+class WorkbenchRelease(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_release"}
+
+
+class WorkbenchAsset(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_asset"}
+
+
+class WorkbenchGrant(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_grant"}
+
+
+class WorkbenchPreference(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_preference"}
+
+
+class WorkbenchInstall(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_install"}
+
+
+class WorkbenchArchive(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_archive"}
+
+
+class WorkbenchSession(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_session"}
+
+
+class WorkbenchData(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_data"}
+
+
+class WorkbenchLink(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_link"}
+
+
+class WorkbenchAudit(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_audit"}
+
+
+class WorkbenchOperation(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_operation"}
+
+
+class WorkbenchAction(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_action"}
 
 
 class ProjectMilestone(LoopNode):

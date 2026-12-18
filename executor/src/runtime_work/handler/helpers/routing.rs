@@ -322,6 +322,7 @@ fn codex_project_workspaces(project_index: &CodexGlobalProjectIndex) -> Vec<Runt
             updated_at: now,
             workspace_source: project.kind.clone(),
             remote_host_id: project.remote_host_id.clone(),
+            remote_account_scope: project.remote_account_scope.clone(),
             project_key: project.key.clone(),
             project_kind: project.kind.clone(),
             project_source: project.source.clone(),
@@ -413,13 +414,7 @@ fn debug_unrouted_codex_notification(message: &Value, reason: &str) {
 }
 
 fn runtime_task_uses_ephemeral_codex_thread(link: &RuntimeTaskLink) -> bool {
-    let mut request = link
-        .runtime_handle
-        .get("executionRequest")
-        .or_else(|| link.runtime_handle.get("execution_request"))
-        .cloned()
-        .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
-        .unwrap_or_default();
+    let mut request = execution_request(&link.runtime_handle).unwrap_or_default();
     request.ephemeral |= link.ephemeral;
     request.uses_ephemeral_codex_thread()
 }
@@ -599,13 +594,7 @@ fn restore_bound_team_home(
 }
 
 fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
-    let mut request = link
-        .runtime_handle
-        .get("executionRequest")
-        .or_else(|| link.runtime_handle.get("execution_request"))
-        .cloned()
-        .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
-        .unwrap_or_default();
+    let mut request = execution_request(&link.runtime_handle).unwrap_or_default();
     request.task_id = link.local_task_id.clone();
     request.subtask_id = format!("{}-context-compact", link.local_task_id);
     request.project_workspace_path = Some(link.workspace_path.clone());
@@ -732,10 +721,12 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "skill_names"
                 | "standaloneChatWorkspace"
                 | "standInDelegation"
+                | "standInIssueCoordinationCommand"
                 | "standInOwnerRequest"
                 | "standInReportTo"
                 | "standInRoleResultRoot"
                 | "standInRoleResultTaskId"
+                | "standInRoleResultAttempt"
                 | "standInSchedule"
                 | "standInSourceBindings"
                 | "team_id"
@@ -754,6 +745,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     if !runtime_handle.is_object() {
         *runtime_handle = json!({});
     }
+    stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
         runtime_handle.insert(
             "executionRequest".to_owned(),

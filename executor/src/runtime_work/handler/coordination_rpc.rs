@@ -215,9 +215,12 @@ impl RuntimeWorkRpcHandler {
                 "Coordination settings changed or are paused",
             ));
         }
-        store
-            .retry_failed_stand_in_routing(user)
-            .map_err(settings_error)?;
+        {
+            let _stage = CoordinationStage::start(user, "retry_failed_stand_in_routing");
+            store
+                .retry_failed_stand_in_routing(user)
+                .map_err(settings_error)?;
+        }
         self.execute_coordinator_actions(store, user, settings)
             .await?;
         let assessment_pending = store
@@ -239,29 +242,26 @@ impl RuntimeWorkRpcHandler {
             || (state["snapshot"].is_object()
                 && !state["error"].is_null()
                 && state["force"] != true);
-        self.observe_stand_in_work(store, user, &mut state)?;
+        let mut changed = self.observe_stand_in_work(store, user, &mut state)?;
         // Native routing is independent; never revoke a live or failed assessment batch.
         if !assessment_blocked {
+            changed |= !state["batchId"].is_null() || !state["snapshot"].is_null();
             state["batchId"] = Value::Null;
             state["snapshot"] = Value::Null;
         }
-        store
-            .split_stand_in_connection_intake(user)
-            .map_err(settings_error)?;
+        {
+            let _stage = CoordinationStage::start(user, "split_stand_in_connection_intake");
+            store
+                .split_stand_in_connection_intake(user)
+                .map_err(settings_error)?;
+        }
         let events = self
             .authorized_coordination_events(store, user, settings)
             .await?;
-        if events.is_empty() {
-            state["routerSnapshot"] = Value::Null;
-            store
-                .save_stand_in_processing_state(user, &state)
-                .map_err(settings_error)?;
-            return Ok(json!({"skip":true,"events":[]}));
-        }
         let mut versions = serde_json::Map::new();
         let mut routed = Vec::new();
         let mut intake = Vec::new();
-        let roles = stand_in_identities(settings);
+        let roles = std::cell::LazyCell::new(|| stand_in_identities(settings));
         for event in &events {
             let id = required(event, "id")?;
             let raw = store.stand_in_event(user, id).map_err(settings_error)?;
@@ -304,10 +304,13 @@ impl RuntimeWorkRpcHandler {
                 "requiresAction":event["kind"]=="work_state" && (event["state"][0]=="failed" || event["state"][3]=="failed")}));
         }
         if routed.is_empty() {
-            state["routerSnapshot"] = Value::Null;
-            store
-                .save_stand_in_processing_state(user, &state)
-                .map_err(settings_error)?;
+            if changed || !state["routerSnapshot"].is_null() {
+                let _stage = CoordinationStage::start(user, "save_idle_snapshot");
+                state["routerSnapshot"] = Value::Null;
+                store
+                    .save_stand_in_processing_state(user, &state)
+                    .map_err(settings_error)?;
+            }
             return Ok(json!({"skip":true,"events":[]}));
         }
         let id = uuid::Uuid::new_v4().to_string();

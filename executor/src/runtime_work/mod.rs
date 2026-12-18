@@ -30,6 +30,7 @@ mod events;
 pub mod fork_transfer;
 pub(crate) mod git_connections;
 mod handler;
+mod issue_wakeups;
 pub(crate) mod lifecycle;
 pub(crate) mod local_connector_auth;
 mod local_execution;
@@ -65,7 +66,7 @@ pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};
 mod worktrees;
 
 pub use codex_global_state::run_project_state_query;
-pub(crate) use collaboration_projects::sync_local_collaboration_projects;
+pub(crate) use collaboration_projects::duplicate_collaboration_project_keys;
 pub(crate) use events::{codex_approval_render_payload, CodexNotificationEventMapper};
 pub use handler::RuntimeWorkRpcHandler;
 pub(crate) use handler::{read_codex_auth_status, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS};

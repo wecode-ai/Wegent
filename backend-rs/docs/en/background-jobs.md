@@ -43,6 +43,12 @@ This table groups execution families. Exact kinds are defined by the public and 
 
 The Python source has no reachable server consumer for managed Team queue entries. This migration preserves that boundary. Managed execution of an existing Task continues through its original task entry point.
 
+## Troubleshooting unclaimed executions
+
+Check the startup event `Runtime queue refresh configuration`. Devices pull work from Redis ready queues. Cross-process enqueue and redispatch require a scheduler and worker running `robot_queue.refresh_ready` or the refresh performed by `app.tasks.robot_queue_tasks.scan_robot_queue`. For explicit job lists, check the instances responsible for refresh.
+
+Correlate `Runtime dispatch ready` and `Queued Runtime execution claimed` by `execution_id`. The first event records a change of target after insertion into the ready queue. Enable DEBUG for the `robot::wake` and `socketio::device_pull` modules to see reasons for repeated dispatch blocks and skipped pulls. Empty pulls can only be correlated by device.
+
 ## Data and failure contracts
 
 Business tables, Task/Subtask JSON, document generations, existing cursors, cancellation markers and complete business lock keys remain compatible. Native Rust job storage uses the separate `wegent:rs:schedule:v1` namespace. Python tasks continue to use their existing Celery queues. Rust workers neither consume those queues nor parse Celery messages, and Celery workers do not consume the native Rust job store.
@@ -65,3 +71,9 @@ Normal polling persists a `ContinueAt` timestamp and payload. Failed attempts ha
 The library runs shared provider contracts, memory and real Redis checks, runtime concurrency/shutdown tests and Cron tests. Wegent business tests run with `cargo test --lib background_jobs`. CI explicitly executes isolated MySQL transaction tests for concurrent claims, generations, rollback, snapshots and project run projections. Internal unit tests run in `backend-rs-intra`.
 
 These checks validate scheduling and persistence contracts. SMTP, IM, video providers, the knowledge runtime, Kubernetes and internal device services still require manual verification with test accounts. This migration does not automatically enable production jobs.
+
+## DingTalk Stream
+
+The Rust gateway starts DingTalk Stream in hybrid deployments. Set `WEGENT_DINGTALK_STREAM_ENABLED=false` and restart the gateway to disable it. An unset value or `true` enables it. Python retains the provider implementation but never starts it, even on an admin restart or when Rust is disabled. This setting is independent of scheduled jobs, notifications and channel AI cards.
+
+Check Redis and MySQL connectivity before startup. The gateway starts enabled DingTalk channels and checks configuration every 30 seconds. A disabled channel should stop reconnecting. Send a private command and check for a single reply. Disable the switch and restart to verify that neither process consumes messages. Python still manages the other IM channels.

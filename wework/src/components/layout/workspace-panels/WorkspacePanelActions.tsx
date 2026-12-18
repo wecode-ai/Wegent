@@ -235,7 +235,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
         <div
           data-testid="local-workspace-titlebar-control"
           className={cn(
-            'group inline-flex h-8 shrink-0 items-center overflow-hidden rounded-[14px] border border-border/60 bg-muted text-text-secondary transition-colors hover:border-border/80 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/70',
+            'group inline-flex h-8 shrink-0 items-center overflow-hidden rounded-full border border-border bg-surface text-text-secondary shadow-sm transition-colors hover:border-text-secondary/40 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/70',
             ideLoading && 'cursor-wait opacity-70'
           )}
         >
@@ -246,13 +246,13 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
             onClick={() => void handleOpenLocalWorkspace()}
             disabled={ideLoading || (openerAvailability !== null && defaultOpener === null)}
             className={cn(
-              'flex h-8 shrink-0 items-center gap-1.5 border-0 bg-transparent pl-2 pr-1.5 text-sm font-medium leading-[18px] text-text-primary transition-colors hover:bg-text-primary/[0.06] active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait',
+              'flex h-8 shrink-0 items-center gap-1.5 border-0 bg-transparent pl-2.5 pr-1 text-sm font-medium leading-[18px] text-text-primary transition-colors hover:bg-text-primary/[0.06] active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait',
               ideLoading && 'cursor-wait opacity-70'
             )}
             aria-label={t('workbench.open_project_ide_with', {
               opener: defaultOpenerLabel,
             })}
-            title={ideTitle}
+            tooltip={ideTitle}
           >
             {ideLoading ? (
               <Loader2 className="animate-spin" />
@@ -280,10 +280,11 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
               optionTestIdPrefix="open-local-workspace-option"
               disabled={ideLoading}
               buttonClassName={cn(
-                'flex h-8 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait [&_svg]:h-4 [&_svg]:w-4 [&_svg]:stroke-[2]',
+                'flex h-8 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:bg-text-primary/[0.10] data-[open]:bg-muted focus-visible:outline-none disabled:cursor-wait [&_svg]:h-4 [&_svg]:w-4 [&_svg]:stroke-[2]',
                 ideLoading && 'cursor-wait opacity-70'
               )}
               catalog={catalog ?? []}
+              currentOpener={defaultOpener}
               onManage={() => navigateTo('/settings/coding/openers')}
               onChooseOther={handleChooseOther}
               onOpen={refreshLocalWorkspaceOpeners}
@@ -331,9 +332,9 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
           data-testid="workspace-opener-load-error"
           className="flex max-w-72 items-center gap-1 text-xs text-destructive"
         >
-          <span className="min-w-0 truncate" title={openerLoadError}>
-            {openerLoadError}
-          </span>
+          <Tooltip label={openerLoadError ?? ''} onlyWhenTruncated="not-full">
+            <span className="min-w-0 truncate">{openerLoadError}</span>
+          </Tooltip>
           <Tooltip
             label={t('workbench.workspace_openers_refresh')}
             side="bottom"

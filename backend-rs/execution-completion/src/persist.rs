@@ -251,7 +251,17 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     let ready_to_commit = std::sync::atomic::AtomicBool::new(false);
     let operation = async |transaction: &mut M::Transaction| {
         // Message edits and pipeline claims lock the task before its subtasks.
-        let Some(task) = lock_task(transaction, &task_table, task_id).await? else {
+        let device_result = matches!(delivery, Some((Delivery::Device(_), _)))
+            && matches!(normalized_status.as_str(), "COMPLETED" | "FAILED");
+        let task = if device_result {
+            let projection = wegent_task_store::task_store_statements::task_projection(&task_table);
+            transaction.fetch_optional(format!(
+                "SELECT {projection} FROM {task_table} WHERE id=? AND kind='Task' AND is_active IN (1,2,4) FOR UPDATE"
+            ), (task_id,)).await?
+        } else {
+            lock_task(transaction, &task_table, task_id).await?
+        };
+        let Some(task) = task else {
             return Ok(None);
         };
         let Some(row) = lock_subtask(transaction, &subtask_table, subtask_id).await? else {
@@ -264,17 +274,26 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         {
             return Ok(None);
         }
-        if let Some((Delivery::Device(stream), _)) = delivery
-            && !task_column::<Json<Value>>(&task, "json").is_some_and(|json| {
-                stream.matches(
-                    &json.0,
-                    subtask_id,
-                    subtask_column::<String>(&row, "executor_namespace").as_deref(),
-                    subtask_column::<String>(&row, "executor_name").as_deref(),
-                )
-            })
-        {
-            return Ok(None);
+        if let Some((Delivery::Device(stream), _)) = delivery {
+            let Some(Json(task_json)) = task_column::<Json<Value>>(&task, "json") else {
+                return Ok(None);
+            };
+            if !stream.matches(
+                &task_json,
+                subtask_id,
+                subtask_column::<String>(&row, "executor_namespace").as_deref(),
+                subtask_column::<String>(&row, "executor_name").as_deref(),
+            ) {
+                return Ok(None);
+            }
+            if device_result && task_column::<i64>(&task, "is_active") == Some(4) {
+                if task_json["_project_deletion_claim"]["token"].is_string() {
+                    return Err(MysqlError::InvalidQuery {
+                        reason: "Device task deletion is pending".into(),
+                    });
+                }
+                return Ok(None);
+            }
         }
         if let Some((delivery, _)) = delivery
             && subtask_column::<String>(&row, "status").as_deref() == Some(&normalized_status)

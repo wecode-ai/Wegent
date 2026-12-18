@@ -35,6 +35,10 @@
   "person": "人员",
   "project": "项目",
   "ordinaryTask": "普通任务",
+  "persistentCommandsHint": "输入 /goal 并在菜单里选择「追求目标」。开关关闭时会出现目标草稿，开启后可切到持续模式。也可以试试「＋ → 目标」。发送只在本页模拟，持续中可继续补充消息。",
+  "goalDraft": "目标草稿",
+  "persistentTask": "持续模式",
+  "followUp": "引导当前回复",
   "recordIssue": "记录事项",
   "createTask": "创建任务",
   "localProject": "本地项目",
@@ -50,5 +54,9 @@
   "contextMenuHint": "右键、长按，或使用 Shift+F10",
   "scrollToEnd": "滚动到底部",
   "reviewSurface": "审查界面",
-  "reviewViewport": "视口宽度"
+  "reviewViewport": "视口宽度",
+  "runtimeTokenMetrics": "运行时 token 指标",
+  "runtimeSpeedAndCache": "速度与缓存命中",
+  "runtimeCacheMiss": "缓存命中为零",
+  "runtimeSettled": "结算后保留"
 }

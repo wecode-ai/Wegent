@@ -59,6 +59,8 @@ export interface RuntimeMessageSequencePolicy {
   readonly showDuringApproval: boolean
 }
 
+export const OPENCODE_ACP_PROVIDER_ID = 'acp-opencode'
+
 export interface ConversationToolInstance {
   id: string
   label: string
@@ -68,7 +70,9 @@ export interface ConversationToolInstance {
 }
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
+  providerAvailable?: boolean
   models: UnifiedModel[]
+  selectableModels?: Map<string, UnifiedModel>
   preferredModel: UnifiedModel | null
 }
 
@@ -85,7 +89,6 @@ export interface RuntimeProviderCapabilities {
   readonly requiresModelCatalogReady: boolean
   readonly usesProxyResolution: boolean
   readonly isInstanceBound: boolean
-  readonly showsAccountSources: boolean
   readonly supportsCloudModels: boolean
   readonly supportsBackgroundReview: boolean
   readonly supportsNativeCliFallback: boolean
@@ -226,8 +229,6 @@ export interface RuntimeProviderRoutingPolicy {
     selectedModel: RunnerModel | null | undefined,
     fallbackName: string
   ): string
-  formatAgentModelOptionPrefix(model: RunnerModel): string
-  filterEnvironmentAccountLabel(model: RunnerModel): string | undefined
 }
 
 export interface HarnessTerminalLaunchInput {
@@ -394,17 +395,30 @@ export interface RuntimeUsageWindowDisplay {
   hideWhenNull?: boolean
 }
 
+export interface RuntimeUsageGroupDisplay {
+  id: string
+  title: string
+  windows: readonly RuntimeUsageWindowDisplay[]
+}
+
 export interface RuntimeUsageDisplay {
   status: 'available' | 'none'
   windows: readonly RuntimeUsageWindowDisplay[]
+  groups?: readonly RuntimeUsageGroupDisplay[]
   trayTitle: string
   tooltip: string
 }
 
+export interface RuntimeUsageAvailability {
+  available: boolean
+  scope: string | null
+}
+
 export interface RuntimeProviderUsageService {
+  getUsageAvailability?(): Promise<RuntimeUsageAvailability>
   getUsageDisplay(): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
-  formatUsageResetTime(resetsAt: number | null, now?: Date): string | null
+  formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null
 }
 
 export interface RuntimeTransportOption {
@@ -515,6 +529,7 @@ export interface ManagedProviderInstance {
   executable?: string
   args?: string[]
   available: boolean
+  quota_available?: boolean
   error?: string
 }
 

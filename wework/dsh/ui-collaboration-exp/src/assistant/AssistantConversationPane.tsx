@@ -16,7 +16,7 @@ import { useAssistantSources } from './useAssistantSources'
 
 export interface AssistantConversationPaneProps {
   active: boolean
-  stoppedRoleIds?: readonly string[]
+  stoppedRoles?: ReadonlyMap<string, React.ReactNode>
   stoppedContent?: ReactNode
   address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
 }
@@ -38,7 +38,7 @@ function AssistantConversationContent({
   active,
   address,
   accountKey,
-  stoppedRoleIds,
+  stoppedRoles,
   stoppedContent,
 }: AssistantConversationPaneProps & { accountKey: string }) {
   const { t } = useTranslation('collaborationExp')
@@ -102,9 +102,9 @@ function AssistantConversationContent({
       conversation={conversation}
       initialMessageMotion={accepted?.motion}
       stoppedContent={stoppedContent}
-      roleStopped={Boolean(
-        conversation.assistantRoleId && stoppedRoleIds?.includes(conversation.assistantRoleId)
-      )}
+      roleStopped={
+        conversation.assistantRoleId ? stoppedRoles?.get(conversation.assistantRoleId) : undefined
+      }
     />
   )
 }
@@ -120,12 +120,11 @@ function VerifiedAssistantConversation({
   active: boolean
   accountKey: string
   conversation: ExperiencePrivateConversation
-  roleStopped: boolean
+  roleStopped: ReactNode
   initialMessageMotion?: AssistantMessageMotion
   stoppedContent?: ReactNode
 }) {
   const { t } = useTranslation('collaborationExp')
-  const { t: common } = useTranslation('common')
   const scopeKey = JSON.stringify([
     'collaboration-exp-assistant-conversation',
     conversation.ownerUserId,
@@ -158,18 +157,13 @@ function VerifiedAssistantConversation({
         sendEphemeral={false}
         nativeConversation
         isAssistantView
-        readOnly={roleStopped || Boolean(stoppedContent)}
+        readOnly={Boolean(roleStopped || stoppedContent)}
         initialAssistantMessageMotion={initialMessageMotion}
         active={active}
         emptyStateText={t('assistant.conversationEmpty')}
         placeholder={t('assistant.placeholder')}
       />
-      {roleStopped && !stoppedContent && (
-        <p role="status" className="px-4 py-3 text-sm text-text-secondary">
-          {common('standIn.errors.stand_in_role_stopped')}
-        </p>
-      )}
-      {stoppedContent}
+      {stoppedContent ?? roleStopped}
     </div>
   )
 }

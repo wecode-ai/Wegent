@@ -38,6 +38,7 @@ import {
 import { EMAIL_PROVIDER, StandInEmailConnections } from './StandInEmailConnections'
 import { GIT_CONNECTION_PREFIX, StandInGitConnections } from './StandInGitConnections'
 import { StandInSourceConnections } from './StandInSourceConnections'
+import { readCachedManagedAuthState } from './sourceConnectionsModel'
 import { effectiveProjectSource } from './standInProjects'
 
 export interface StandInConnectionNavigationHandle extends AutomationNavigationHandle {
@@ -470,6 +471,8 @@ export function StandInConnectionSettings({
                 ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
                 provider.id === EMAIL_PROVIDER ? (
                   <StandInEmailConnections
+                    api={api}
+                    deviceId={deviceId}
                     ownerApi={api}
                     userId={scheduling?.userId}
                     ref={emailRef}
@@ -542,6 +545,8 @@ export function StandInConnectionSettings({
               projects={projects}
               providers={providers}
               pendingOperations={pendingOperations}
+              isRemoteDevice={Boolean(localDeviceId) && deviceId !== localDeviceId}
+              managedAuthStateFor={item => readCachedManagedAuthState(api, deviceId, item)}
               loading={loading}
               disabled={disabled}
               scheduling={Boolean(scheduling)}

@@ -17,7 +17,11 @@ import { SidebarTaskTitle } from './SidebarTaskTitle'
 
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 
-import { getDeviceRouteLabel, getDeviceRouteTitle } from './desktopSidebarHelpers'
+import {
+  getDeviceRouteLabel,
+  getDeviceRouteTitle,
+  getSidebarDeviceStatusLabel,
+} from './desktopSidebarHelpers'
 import type {
   ArchiveConversationsConfirmDialogProps,
   SidebarDeviceState,
@@ -159,16 +163,19 @@ export function SidebarReleaseNotesCard({
 
 export function ProjectDeviceInlineStatus({
   deviceState,
+  workspaceDeviceName,
   testId,
   className,
 }: {
   deviceState: SidebarDeviceState
+  workspaceDeviceName?: string | null
   testId: string
   className?: string
 }) {
   const { t } = useTranslation('common')
-  const label = getDeviceRouteLabel(deviceState)
-  const title = getDeviceRouteTitle(deviceState)
+  const label = getDeviceRouteLabel(deviceState) || workspaceDeviceName?.trim()
+  const title = getDeviceRouteTitle(deviceState) || label
+  const status = getSidebarDeviceStatusLabel(t, deviceState.status)
   const online = deviceState.status === 'online'
   const hasUpdate = online && Boolean(cloudUpgradeReminder(deviceState.device))
   const updateNotice = hasUpdate
@@ -176,31 +183,35 @@ export function ProjectDeviceInlineStatus({
     : undefined
 
   return (
-    <span
-      data-testid={testId}
-      title={updateNotice ? `${title} · ${updateNotice}` : title}
-      className={cn(
-        'ml-auto flex min-w-0 shrink-0 items-center gap-2 text-sm leading-[18px] text-[rgb(var(--color-sidebar-text-muted))]',
-        className
-      )}
+    <Tooltip
+      label={[title, updateNotice ?? status].filter(Boolean).join(' · ') ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      <span className="max-w-[96px] truncate">{label}</span>
-      {updateNotice && <span className="sr-only">{updateNotice}</span>}
       <span
-        data-testid={`${testId}-dot`}
-        aria-hidden="true"
+        data-testid={testId}
         className={cn(
-          'h-2 w-2 shrink-0 rounded-full',
-          hasUpdate && 'bg-warning',
-          !online && 'bg-[rgb(var(--color-sidebar-text-muted))] opacity-55'
+          'ml-auto flex min-w-0 shrink-0 items-center gap-1.5 text-xs leading-4 text-[rgb(var(--color-sidebar-text-secondary))]',
+          className
         )}
-        style={
-          online && !hasUpdate
-            ? { backgroundColor: 'rgb(var(--color-device-online, var(--color-success)))' }
-            : undefined
-        }
-      />
-    </span>
+      >
+        {label && <span className="min-w-0 max-w-24 truncate">{label}</span>}
+        <span className={online && label ? 'sr-only' : 'shrink-0'}>{updateNotice ?? status}</span>
+        <span
+          data-testid={`${testId}-dot`}
+          aria-hidden="true"
+          className={cn(
+            'h-2 w-2 shrink-0 rounded-full',
+            hasUpdate && 'bg-warning',
+            !online && 'bg-[rgb(var(--color-sidebar-text-muted))] opacity-55'
+          )}
+          style={
+            online && !hasUpdate
+              ? { backgroundColor: 'rgb(var(--color-device-online, var(--color-success)))' }
+              : undefined
+          }
+        />
+      </span>
+    </Tooltip>
   )
 }
 

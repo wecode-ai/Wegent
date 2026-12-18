@@ -589,4 +589,17 @@ async fn stand_in_dispatch_does_not_replay_accepted_or_deleted_work() {
         .queue_stand_in_dispatches(&[config], &issue)
         .unwrap()
         .is_empty());
+    let auto_review = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud","enabled":true,"executionDeviceId":"mac"});
+    let fallback = json!({"id":"fallback","userId":7,"projectId":"project","projectStore":"cloud","enabled":true,"executionDeviceId":"mac"});
+    let remote_higher = json!({"id":"remote","userId":7,"projectId":"project","projectStore":"cloud","enabled":true,"executionDeviceId":"other-device"});
+    // A tombstoned or remote-device higher-priority automatic role must not queue a durable
+    // single-role intent for a lower-priority local role before eligibility checks.
+    assert!(handler
+        .queue_stand_in_dispatches(&[auto_review, fallback.clone()], &issue)
+        .unwrap()
+        .is_empty());
+    assert!(handler
+        .queue_stand_in_dispatches(&[remote_higher, fallback], &issue)
+        .unwrap()
+        .is_empty());
 }

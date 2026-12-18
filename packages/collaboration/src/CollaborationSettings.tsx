@@ -17,14 +17,15 @@ import {
   ProjectManageView,
   type ProjectManageHost,
 } from './project-manage'
-import type { CollaborationProject } from './types'
+import type { CollaborationAgent, CollaborationProject } from './types'
+import { Tooltip } from './controls/Tooltip'
 
 interface CollaborationSettingsProps {
   api: SharedWorkspaceApi
   project: CollaborationProject
   onChange(project: CollaborationProject): void
   onError(): void
-  onAgentsChange?(): void
+  onAgentsChange?(agents?: CollaborationAgent[]): void
   agentConfigurationHost?: ProjectAgentConfigurationHost
   agentResourceContext?: {
     name: string
@@ -96,7 +97,11 @@ export function CollaborationSettings({
       confirm: message => requestConfirmation(message),
       trackCompleted: () => undefined,
       trackFailed: onError,
-      renderTooltip: ({ label, children }) => <span title={label}>{children}</span>,
+      renderTooltip: ({ label, children }) => (
+        <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
+          <span>{children}</span>
+        </Tooltip>
+      ),
       renderActionMenu: ({ ariaLabel, testId, triggerClassName, density, items }) => (
         <ActionMenu
           ariaLabel={ariaLabel}
@@ -137,6 +142,7 @@ export function CollaborationSettings({
             project={project}
             resourceContext={agentResourceContext}
             onError={onError}
+            onProjectChanged={onChange}
             onAgentsChange={onAgentsChange}
             openComposerRequestId={
               section === 'agents' && quickAddRequest?.target === 'agents'

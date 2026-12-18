@@ -163,7 +163,6 @@ export function WeworkIssueHomeComposer({
                       type="button"
                       data-testid={`collaboration-issue-${label}`}
                       disabled={disabled}
-                      title={t(`issue_creation.${label}`)}
                       aria-label={t(`issue_creation.${label}`)}
                       onClick={() => insert(symbol)}
                       className="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary disabled:opacity-50 md:h-7 md:w-7"

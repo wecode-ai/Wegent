@@ -55,6 +55,7 @@ export interface RunnerModel extends RunnerModelIdentity {
   default_reasoning_effort?: string | null
   supported_reasoning_efforts?: string[] | null
   supported_permission_modes?: string[]
+  supported_command_approvals?: string[]
 }
 
 export interface RunnerEnvironment {
@@ -246,7 +247,7 @@ function isPersistedCloudReference(
 /** Resolve a local execution using the same rules as the server queue. */
 export function resolveRunnerSelection(input: {
   environments: RunnerEnvironment[]
-  cloudModels?: RunnerModel[]
+  cloudModels?: RunnerModel[] | ReadonlyMap<string, unknown>
   executionPolicy: AgentExecutionPolicy
   modelPolicy: AgentModelPolicy
   runtime: RunnerModelIdentity['runtime']
@@ -264,16 +265,12 @@ export function resolveRunnerSelection(input: {
       source = 'execution_selection'
     } else if (input.automatic) {
       throw new Error('AUTOMATION_RUNNER_REQUIRED: configure the automation environment')
-    } else if (input.boundEnvironmentId || input.defaultEnvironmentId) {
-      policy = {
-        mode: 'fixed',
-        environment_id: input.boundEnvironmentId || input.defaultEnvironmentId!,
-      }
-      source = input.boundEnvironmentId ? 'issue_binding' : 'personal_default'
+    } else if (input.boundEnvironmentId) {
+      policy = { mode: 'fixed', environment_id: input.boundEnvironmentId }
+      source = 'issue_binding'
     } else {
-      throw new Error(
-        'RUNNER_SELECTION_REQUIRED: select an environment or set your personal default'
-      )
+      policy = { mode: 'project_pool' }
+      source = 'project_pool'
     }
   } else if (
     selection.execution_policy &&
@@ -305,32 +302,33 @@ export function resolveRunnerSelection(input: {
     throw new Error('RUNNER_MODEL_FIXED: this agent has a fixed model')
   }
   if (!model && !input.automatic && policy.mode === 'fixed') {
-    const defaults = candidates.map(environment =>
-      environment.models.find(item => item.runtime === input.runtime && item.is_default)
-    )
-    if (defaults.every(Boolean) && new Set(defaults.map(item => runnerModelKey(item!))).size === 1)
-      model = defaults[0]
+    model = candidates[0].models.find(item => item.runtime === input.runtime && item.is_default)
   }
   if (!model) throw new Error('RUNNER_MODEL_REQUIRED: select a model before execution')
   if (model.runtime !== input.runtime)
     throw new Error('RUNNER_RUNTIME_MISMATCH: the model does not support this runtime')
   const selectedModel = runnerModelIdentity(model)
-  if (model.source === 'native' && policy.mode !== 'fixed')
+  if ((model.source === 'native' || model.runtime === 'acp') && policy.mode !== 'fixed')
     throw new Error('RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment')
-  const catalogCloudModel = (input.cloudModels ?? []).some(
-    item => runnerModelKey(item) === runnerModelKey(model!)
-  )
-  if (
-    model.source === 'cloud' &&
-    !catalogCloudModel &&
-    !isPersistedCloudReference(input.modelPolicy, model)
-  )
-    throw new Error(
-      'RUNNER_MODEL_UNAVAILABLE: the cloud model is unavailable or no longer authorized'
-    )
+  if (model.source === 'cloud' && !isPersistedCloudReference(input.modelPolicy, model)) {
+    const key = runnerModelKey(model)
+    const available = Array.isArray(input.cloudModels)
+      ? input.cloudModels.some(item => runnerModelKey(item) === key)
+      : input.cloudModels?.has(key)
+    if (!available)
+      throw new Error(
+        'RUNNER_MODEL_UNAVAILABLE: the cloud model is unavailable or no longer authorized'
+      )
+  }
   candidates = candidates.filter(item => runnerSupportsModel(item, selectedModel))
   if (!candidates.length)
     throw new Error('RUNNER_MODEL_UNAVAILABLE: no authorized environment supports this model')
+  if (policy.mode === 'project_pool' && !input.automatic && input.defaultEnvironmentId) {
+    const preferred = candidates.findIndex(
+      item => item.id === input.defaultEnvironmentId && item.status === 'online'
+    )
+    if (preferred > 0) candidates.unshift(...candidates.splice(preferred, 1))
+  }
   return {
     candidates,
     model: selectedModel,
@@ -344,4 +342,15 @@ export function resolveRunnerSelection(input: {
           : 'environment_default',
     ...(recovery ? { recovery_from_environment_id: input.boundEnvironmentId } : {}),
   }
+}
+
+// A group override only changes the member's execution copy, never its source.
+export function groupAgentModels(group: import('../types').CollaborationGroup) {
+  const members = new Map<string, RunnerModelIdentity | undefined>()
+  if (group.leader.kind === 'agent') members.set(group.leader.id, undefined)
+  for (const member of group.members) {
+    if (member.kind === 'agent' && !members.has(member.id))
+      members.set(member.id, member.model_override)
+  }
+  return members
 }

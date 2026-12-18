@@ -35,6 +35,8 @@ import type {
 } from '@/types/api'
 import type { RuntimeTaskRoute } from '@/lib/navigation'
 import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
+import { reuseListedIssueIndex } from '@/features/notifications/projectIssueMembership'
+import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 
 export const STANDALONE_PROJECT_ID = 0
 export const EMPTY_MESSAGE_TASK_TITLE = '新对话'
@@ -192,7 +194,7 @@ export function removeRuntimeTasks(
   })
   const chats = runtimeWork.chats.map(removeFromWorkspace)
 
-  return {
+  const next = {
     ...runtimeWork,
     projects,
     chats,
@@ -200,6 +202,8 @@ export function removeRuntimeTasks(
       projects.reduce((total, project) => total + (project.totalTasks ?? 0), 0) +
       chats.reduce((total, workspace) => total + workspace.tasks.length, 0),
   }
+  reuseListedIssueIndex(runtimeWork, next, addresses.map(getRuntimeTaskLifecycleKey))
+  return next
 }
 
 export function updateRuntimeWorkTask(
@@ -220,12 +224,19 @@ export function updateRuntimeWorkTask(
   if (!runtimeWork) return null
 
   let trayEntriesUnchanged = true
-  const next = replaceRuntimeTaskSummaries(runtimeWork, address, task => {
+  const changed = new Set<string>()
+  const next = replaceRuntimeTaskSummaries(runtimeWork, address, (task, workspace) => {
     const updated = normalizeRuntimeTaskSummary({ ...task, ...updates })
+    changed.add(getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId }))
+    if (updated.taskId !== task.taskId)
+      changed.add(
+        getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
+      )
     trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
     return updated
   })
   reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
+  reuseListedIssueIndex(runtimeWork, next, changed)
   if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
   return next
 }
@@ -316,7 +327,7 @@ export function updateRuntimeWorkTaskPinned(
     return next
   }
 
-  return {
+  const next = {
     ...runtimeWork,
     projects: runtimeWork.projects.map(projectWork => ({
       ...projectWork,
@@ -326,6 +337,8 @@ export function updateRuntimeWorkTaskPinned(
     })),
     chats: runtimeWork.chats.map(workspace => updateWorkspace(workspace)),
   }
+  reuseListedIssueIndex(runtimeWork, next)
+  return next
 }
 
 export function updateRuntimeWorkTaskTitle(

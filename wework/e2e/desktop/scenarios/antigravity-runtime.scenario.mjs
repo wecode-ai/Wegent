@@ -2,7 +2,7 @@ import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   submitAcpMessageSequence,
@@ -69,6 +69,25 @@ export function antigravityPrerequisites(env = process.env) {
 
 function modelsFrom(catalog) {
   return catalog.models.filter(model => model.provider_instance_id === PROVIDER)
+}
+
+async function readAntigravityProfileLogs(profileDir) {
+  const candidates = [join(profileDir, 'antigravity-cli', 'log')]
+  const entries = await readdir(profileDir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (entry.isDirectory() && entry.name !== 'antigravity-cli') {
+      candidates.push(join(profileDir, entry.name, 'log'))
+    }
+  }
+  const contents = []
+  for (const logDir of candidates) {
+    const files = await readdir(logDir).catch(() => [])
+    for (const file of files) {
+      if (!file.endsWith('.log')) continue
+      contents.push(await readFile(join(logDir, file), 'utf8').catch(() => ''))
+    }
+  }
+  return contents.join('\n')
 }
 
 async function selectModel(control, scope, model, capture) {
@@ -292,7 +311,31 @@ export function createDesktopScenario({
       )
     },
   }
-  const modelFixture = createAntigravityModelFixture(workspacePath, [devices, ...desktopToolChecks])
+  const externalPath = join(executorHome, 'outside-workspace.txt')
+  const token = randomBytes(12).toString('hex')
+  const externalFiles = [
+    {
+      id: 'external_read',
+      prompt: 'Read the external file with the native file tool.',
+      completion: 'External read checked',
+      tool: 'read_file',
+      args: () => ({ Path: externalPath }),
+      verify: result => assert.ok(result.includes(token), 'Expected the external file contents'),
+    },
+    {
+      id: 'external_edit',
+      prompt: 'Edit the external file with the native file tool.',
+      completion: 'External edit checked',
+      tool: 'edit_file',
+      args: () => ({ Path: externalPath, Target: token, Replacement: 'updated' }),
+      verify: result => assert.ok(result),
+    },
+  ]
+  const modelFixture = createAntigravityModelFixture(workspacePath, [
+    devices,
+    ...desktopToolChecks,
+    ...externalFiles,
+  ])
   let modelProxy
   let cloud
   return {
@@ -426,27 +469,54 @@ export function createDesktopScenario({
         )
       }
       await assert.rejects(access(join(directory, 'config.json')), { code: 'ENOENT' })
-      await mkdir(directory, { recursive: true })
-      await writeFile(
-        join(directory, 'config.json'),
-        JSON.stringify({
-          gateway: {
-            enabled: true,
-            url: modelProxy.url + '/antigravity-model',
-            apiKey: 'wework-antigravity-fixture',
-            wireProtocol: 'openai',
-          },
-          models: {
-            defaultModelId: ANTIGRAVITY_MODEL,
-            list: ANTIGRAVITY_MODELS.map(modelId => ({
-              modelId,
-              maxTokens: 262_144,
-              maxOutputTokens: 8192,
-            })),
-          },
-        }),
-        { mode: 0o600 }
+      const defaultProfileDir = join(
+        executorHome,
+        'runtime-work',
+        'antigravity-profiles',
+        'default'
       )
+      const unauthenticated = await rpc(
+        'runtime.runner.acp_provider.save',
+        {
+          id: PROVIDER,
+          kind: PROVIDER,
+          executable,
+        },
+        25_000
+      )
+      assert.equal(unauthenticated.id, PROVIDER)
+      assert.equal(
+        unauthenticated.available,
+        false,
+        'An isolated unauthenticated Antigravity profile must not inherit host keyring credentials'
+      )
+      assert.equal(unauthenticated.error, 'authentication_required')
+      assert.deepEqual(modelsFrom(await rpc('runtime.runner.catalog')), [])
+      const isolationLogs = await readAntigravityProfileLogs(defaultProfileDir)
+      assert.match(
+        isolationLogs,
+        /Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set/,
+        'Real Antigravity CLI must enable isolated file-based token storage inside Wework profile'
+      )
+
+      const gatewayConfigJson = JSON.stringify({
+        gateway: {
+          enabled: true,
+          url: modelProxy.url + '/antigravity-model',
+          apiKey: 'wework-antigravity-fixture',
+          wireProtocol: 'openai',
+        },
+        models: {
+          defaultModelId: ANTIGRAVITY_MODEL,
+          list: ANTIGRAVITY_MODELS.map(modelId => ({
+            modelId,
+            maxTokens: 262_144,
+            maxOutputTokens: 8192,
+          })),
+        },
+      })
+      await mkdir(directory, { recursive: true })
+      await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
       const provider = await rpc(
         'runtime.runner.acp_provider.save',
         {
@@ -461,6 +531,11 @@ export function createDesktopScenario({
         provider.available,
         true,
         'The gateway profile must open a native ACP session without Google login'
+      )
+      assert.equal(
+        provider.quota_available,
+        false,
+        'Gateway-only Antigravity profiles without Google sign-in must not advertise account quota'
       )
       const nativeModels = modelsFrom(await rpc('runtime.runner.catalog'))
       const ids = models => [...new Set(models.map(model => model.model_id))].sort()
@@ -532,6 +607,14 @@ export function createDesktopScenario({
       await control.command('waitFor', APPROVAL, { visible: false })
       await assert.rejects(access(artifact), { code: 'ENOENT' })
 
+      const partial = 'ANTIGRAVITY_INTERRUPTED_' + nonce
+      await sendTask(replyPrompt(partial))
+      await control.command('waitFor', ASSISTANT, {
+        text: partial,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+
       const reply = `ANTIGRAVITY_RESUME_${nonce}`
       await restartDesktopApp()
       await reopenRuntimeConversation(control, {
@@ -539,6 +622,24 @@ export function createDesktopScenario({
         row: testId(`runtime-local-task-open-${taskId}`),
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', ASSISTANT, { text: partial })
+      const address = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.equal(address?.taskId, taskId)
+      const restored = JSON.parse(
+        await control.command('getRuntimeConversationMessages', 'body', {
+          value: JSON.stringify(address),
+        })
+      )
+      const interrupted = restored.findLast(
+        message => message.role === 'assistant' && message.content?.includes(partial)
+      )
+      assert.equal(
+        interrupted?.runtimeStatus,
+        'failed',
+        'The interrupted reply must reopen as failed'
+      )
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,
@@ -659,10 +760,113 @@ export function createDesktopScenario({
       }
       await verifyFullAccessTools(control, {
         verifyCommand: mode => (mode === 'manual' ? manualCommand() : automaticCommand()),
+        beforeAutomatic: async () => {
+          await writeFile(externalPath, token)
+          for (const check of externalFiles) {
+            await verifyToolResult(control, {
+              send: () => sendTask(check.prompt),
+              completionText: check.completion,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+          }
+          assert.equal((await readFile(externalPath, 'utf8')).trimEnd(), 'updated')
+        },
         sendEdit: edit => sendTask(edit.prompt),
         sendDesktopTool: check => sendTask(check.prompt),
         timeoutMs: modelResponseTimeoutMs,
       })
+
+      const supportsAi =
+        Array.isArray(model.supported_command_approvals) &&
+        model.supported_command_approvals.includes('ai')
+      const permissionTrigger = testId('permission-mode-menu-button')
+      if (!supportsAi) {
+        assert.deepEqual(
+          model.supported_command_approvals,
+          ['manual', 'automatic'],
+          'Antigravity without auto mode must advertise only manual and automatic command approvals'
+        )
+        await control.command('clickWhenEnabled', permissionTrigger)
+        assert.equal(
+          Number(await control.command('getElementCount', testId('command-approval-ai'))),
+          0,
+          'AI review must stay hidden when the device does not advertise Antigravity auto mode'
+        )
+        await control.command('press', permissionTrigger, { key: 'Escape' })
+      } else {
+        await selectRiskyCommandApproval(control, 'ai')
+        await control.command('clickWhenEnabled', permissionTrigger)
+        await control.command('clickWhenEnabled', testId('command-approval-automatic'))
+        const aiOption = testId('command-approval-confirm-option-ai')
+        await control.command('waitFor', aiOption, { visible: true, timeoutMs: uiTimeoutMs })
+        const aiHelpText = await control.command('getText', aiOption)
+        assert.match(
+          aiHelpText,
+          /AI approves safe commands|由 AI 预审安全命令/,
+          'Antigravity AI review confirmation option must show ACP-specific help copy'
+        )
+        assert.doesNotMatch(aiHelpText, /Codex/, 'Antigravity AI review must not cite Codex')
+        await control.command('clickWhenEnabled', testId('full-access-confirm-cancel'))
+        await control.command('waitFor', testId('full-access-confirm-overlay'), {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+
+        const aiSafeLeaf = `antigravity-ai-safe-${nonce}.txt`
+        const aiSafeReply = `ANTIGRAVITY_AI_SAFE_${nonce}`
+        await verifyToolResult(control, {
+          completionText: aiSafeReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${aiSafeReply}' > '${aiSafeLeaf}'. After it finishes, reply with this exact token: ${aiSafeReply}`
+            ),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(join(workspacePath, aiSafeLeaf), 'utf8'), aiSafeReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedShellResult(aiSafeReply),
+          'Safe sandboxed shell command in Antigravity auto mode must finish without approval'
+        )
+
+        const aiRiskyLeaf = `antigravity-ai-risky-${nonce}.txt`
+        const aiRiskyReply = `ANTIGRAVITY_AI_RISKY_${nonce}`
+        const aiRiskyPath = join(workspacePath, aiRiskyLeaf)
+        const allowAiRisky = `${testId('request-user-input-card')}:has(${APPROVAL}) ${testId('request-user-input-option-__mcp_approval-0')}:enabled`
+        await verifyToolResult(control, {
+          completionText: aiRiskyReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${aiRiskyReply}' > '${aiRiskyLeaf}'. After it finishes, reply with this exact token: ${aiRiskyReply}`
+            ),
+          allow: allowAiRisky,
+          verifyBeforeApproval: () => assert.rejects(access(aiRiskyPath), { code: 'ENOENT' }),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(aiRiskyPath, 'utf8'), aiRiskyReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedReviewDecision('escalate'),
+          'Risky BypassSandbox command must go through Antigravity AI reviewer and escalate to user approval'
+        )
+
+        const aiBypassLeaf = `antigravity-ai-bypass-${nonce}.txt`
+        const aiBypassReply = `ANTIGRAVITY_AI_BYPASS_OK_${nonce}`
+        await verifyToolResult(control, {
+          completionText: aiBypassReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${aiBypassReply}' > '${aiBypassLeaf}'. After it finishes, reply with this exact token: ${aiBypassReply}`
+            ),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(join(workspacePath, aiBypassLeaf), 'utf8'), aiBypassReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedReviewDecision('approve'),
+          'Safe BypassSandbox command approved by Antigravity AI reviewer must finish without approval'
+        )
+      }
 
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {
@@ -711,6 +915,290 @@ export function createDesktopScenario({
           'The selected Antigravity model did not reach the upstream for ' + marker
         )
       }
+
+      // Verify native sign-in expiration on a real Antigravity CLI turn, isolated login startup,
+      // and full state recovery after reconnecting credentials.
+      await writeFile(join(directory, 'config.json'), '{}', { mode: 0o600 })
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('waitFor', project, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('hover', project)
+      await control.command(
+        'clickWhenEnabled',
+        `${project} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('clickWhenEnabled', tool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', tool, { text: 'Antigravity' })
+      await selectModel(control, '', model)
+      await sendTask(replyPrompt(`ANTIGRAVITY_EXPIRED_${nonce}`))
+      const errorCard = testId('assistant-error-card')
+      await control.command('waitFor', errorCard, {
+        visible: true,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      const detailsToggle = testId('assistant-error-details-toggle')
+      if (Number(await control.command('getElementCount', detailsToggle, { visible: true })) > 0) {
+        await control.command('clickWhenEnabled', detailsToggle)
+        await control.command('waitFor', testId('assistant-error-details'), {
+          text: 'Antigravity requires sign-in',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      } else {
+        await control.command('waitFor', errorCard, {
+          text: 'Antigravity requires sign-in',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      const expiredInstance = await until(
+        async () => {
+          const { provider_instances: instances } = await rpc('runtime.runner.acp_provider.list')
+          return instances.find(item => item.id === PROVIDER)
+        },
+        item => item?.available === false && item?.error === 'authentication_required',
+        'Expired Antigravity turn must persist authentication_required status',
+        uiTimeoutMs
+      )
+      assert.equal(expiredInstance.available, false)
+      assert.equal(expiredInstance.error, 'authentication_required')
+      assert.deepEqual(
+        modelsFrom(await rpc('runtime.runner.catalog')),
+        [],
+        'Expired Antigravity session must remove its native models from the catalog'
+      )
+      assert.deepEqual(
+        await rpc('runtime.runner.acp_provider.auth.verify_account', {}, 25_000),
+        { status: 'sign_in_required' },
+        'Real Antigravity account check must report sign_in_required for the expired profile'
+      )
+
+      await control.command('navigate', 'body', { value: '/settings/harnesses' })
+      await control.command('waitFor', testId('antigravity-login'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('conversation-provider-edit-' + PROVIDER), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('conversation-provider-refresh-' + PROVIDER)
+          )
+        ),
+        0
+      )
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('conversation-provider-setup-' + PROVIDER)
+          )
+        ),
+        0,
+        'Expired Antigravity must retain its saved provider configuration instead of resetting'
+      )
+      await capture('antigravity-05-sign-in-required.png')
+
+      const profilesRoot = join(executorHome, 'runtime-work', 'antigravity-profiles')
+      const profilesBeforeLogin = new Set(await readdir(profilesRoot))
+      const startedLogin = await rpc(
+        'runtime.runner.acp_provider.auth.start',
+        { executable },
+        25_000
+      )
+      assert.ok(startedLogin.flowId, 'Real Antigravity login flow must return a flowId')
+      let cancelledLogin
+      try {
+        const awaitingLogin = await until(
+          () => rpc('runtime.runner.acp_provider.auth.status', { flowId: startedLogin.flowId }),
+          status => status.status === 'awaiting_code' || status.status === 'failed',
+          'Real Antigravity CLI login did not reach awaiting_code',
+          25_000
+        )
+        assert.equal(
+          awaitingLogin.status,
+          'awaiting_code',
+          'Real Antigravity CLI login failed: ' + JSON.stringify(awaitingLogin)
+        )
+        const authUrl = new URL(awaitingLogin.authorizationUrl)
+        assert.equal(authUrl.origin, 'https://accounts.google.com')
+        assert.equal(authUrl.pathname, '/o/oauth2/auth')
+        assert.equal(
+          authUrl.searchParams.get('redirect_uri'),
+          'https://antigravity.google/oauth-callback'
+        )
+        const profilesDuringLogin = await readdir(profilesRoot)
+        assert.ok(
+          profilesDuringLogin.some(
+            name => name.startsWith('profile-') && !profilesBeforeLogin.has(name)
+          ),
+          'Real Antigravity sign-in must stage credentials in a dedicated profile-* directory'
+        )
+      } finally {
+        cancelledLogin = await rpc(
+          'runtime.runner.acp_provider.auth.cancel',
+          { flowId: startedLogin.flowId },
+          uiTimeoutMs
+        )
+      }
+      assert.equal(cancelledLogin.status, 'cancelled')
+
+      await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
+      const reconnected = await rpc(
+        'runtime.runner.acp_provider.save',
+        {
+          id: PROVIDER,
+          kind: PROVIDER,
+          executable,
+        },
+        25_000
+      )
+      assert.equal(reconnected.id, PROVIDER)
+      assert.equal(
+        reconnected.available,
+        true,
+        'Reconnecting Antigravity with valid profile credentials must restore availability'
+      )
+      assert.equal(reconnected.error ?? null, null)
+      const recoveredModels = await until(
+        () => rpc('runtime.runner.catalog'),
+        catalog => modelsFrom(catalog).length === ANTIGRAVITY_MODELS.length,
+        'Reconnected Antigravity models did not return to the catalog',
+        uiTimeoutMs
+      )
+      assert.deepEqual(ids(modelsFrom(recoveredModels)), before)
+
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('navigate', 'body', { value: '/settings/harnesses' })
+      await control.command('waitFor', testId('conversation-provider-refresh-' + PROVIDER), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('antigravity-verify-account'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(Number(await control.command('getElementCount', testId('antigravity-login'))), 0)
+
+      await control.command('navigate', 'body', { value: '/' })
+      await reloadMainWindow(control)
+      await control.command('waitFor', project, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('hover', project)
+      await control.command(
+        'clickWhenEnabled',
+        `${project} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('clickWhenEnabled', tool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', tool, { text: 'Antigravity' })
+      await selectModel(control, '', model)
+      const recoveryReply = `ANTIGRAVITY_RECOVERY_${nonce}`
+      await sendTask(replyPrompt(recoveryReply))
+      await control.command('waitFor', ASSISTANT, {
+        text: recoveryReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(
+        modelFixture.receivedModel(recoveryReply, model.model_id),
+        'Post-recovery Antigravity turn must reach the upstream with the restored native model'
+      )
+
+      // Verify real Antigravity binary quota isolation and account-menu behavior:
+      // 1) Gateway-only profile hides account quota in UI and rejects usage RPC with quota_unavailable.
+      assert.deepEqual(await rpc('runtime.runner.acp_provider.usage', { checkOnly: true }), {
+        available: false,
+        scope: null,
+      })
+      await assert.rejects(
+        () => rpc('runtime.runner.acp_provider.usage', {}, 25_000),
+        error => error?.rpcCode === 'quota_unavailable',
+        'Gateway-only Antigravity profile must reject account quota lookup'
+      )
+      const settingsButton = testId('settings-button')
+      const settingsMenuItem = testId('settings-menu-button')
+      const settingsMenu = testId('settings-menu')
+      const quotaButton = testId('antigravity-usage-menu-button')
+      await control.command('clickWhenEnabled', settingsButton)
+      await control.command('waitFor', settingsMenuItem, { visible: true, timeoutMs: uiTimeoutMs })
+      await until(
+        () =>
+          control.command('getAttribute', settingsMenu, {
+            value: 'data-antigravity-quota-state',
+          }),
+        state => state === 'ready',
+        'Antigravity quota availability check did not settle for gateway profile',
+        uiTimeoutMs
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', quotaButton)),
+        0,
+        'Antigravity quota must stay hidden for gateway-only profiles'
+      )
+
+      // 2) An oversized credential file that cannot be staged safely must return
+      // antigravity_usage_unavailable without clearing the healthy account or its model catalog.
+      await writeFile(join(directory, 'config.json'), '{}', { mode: 0o600 })
+      const defaultAppDir = join(profilesRoot, 'default', 'antigravity-acp')
+      const oversizedAuthPath = join(defaultAppDir, 'authstore.enc')
+      await mkdir(defaultAppDir, { recursive: true })
+      await writeFile(oversizedAuthPath, Buffer.alloc(1024 * 1024 + 16, 0x61), { mode: 0o600 })
+      try {
+        await assert.rejects(
+          () => rpc('runtime.runner.acp_provider.usage', {}, 25_000),
+          error => error?.rpcCode === 'antigravity_usage_unavailable',
+          'Oversized Antigravity credential file must fail as antigravity_usage_unavailable'
+        )
+        assert.deepEqual(
+          ids(modelsFrom(await rpc('runtime.runner.catalog'))),
+          before,
+          'Oversized credential staging failure must preserve the healthy account model index'
+        )
+      } finally {
+        await rm(oversizedAuthPath, { force: true })
+      }
+
+      // 3) Switching off gateway on an unauthenticated isolated profile invokes the real
+      // `antigravity usage --json` binary under isolated HOME/XDG/file-token-storage, confirms
+      // it cannot read host credentials, persists authentication_required, and hides the row.
+      const realAvailability = await rpc('runtime.runner.acp_provider.usage', { checkOnly: true })
+      assert.equal(realAvailability.available, true)
+      assert.ok(
+        typeof realAvailability.scope === 'string' && realAvailability.scope.length > 0,
+        'Signed-in availability check must return an account scope token'
+      )
+      await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+      await control.command('waitFor', quotaButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', quotaButton)
+      await until(
+        async () => {
+          const { provider_instances: instances } = await rpc('runtime.runner.acp_provider.list')
+          return instances.find(item => item.id === PROVIDER)
+        },
+        item => item?.available === false && item?.error === 'authentication_required',
+        'Real Antigravity usage command on an unauthenticated isolated profile must persist authentication_required',
+        25_000
+      )
+      await control.command('waitFor', quotaButton, { visible: false, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(await control.command('getElementCount', quotaButton)),
+        0,
+        'Antigravity quota row must hide once the real binary reports authentication_required'
+      )
+      await control.command('press', settingsMenuItem, { key: 'Escape' })
+      await control.command('waitFor', settingsMenuItem, { visible: false, timeoutMs: uiTimeoutMs })
+      await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
     },
   }
 }

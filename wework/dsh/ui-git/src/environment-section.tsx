@@ -529,17 +529,14 @@ function ChangeRequestRow({
   const prefix = changeRequest.provider === 'gitlab' ? '!' : '#'
   const status = changeRequestVisualStatus(changeRequest)
   const statusLabel = t(`workbench.change_request_status_${status}`, status)
-  const checksStatus =
-    changeRequest.checks === 'success'
-      ? 'checks_passed'
-      : changeRequest.checks === 'failure'
-        ? 'checks_failed'
-        : changeRequest.checks === 'pending'
-          ? 'checks_pending'
-          : null
-  const checksLabel = checksStatus
-    ? t(`workbench.change_request_status_${checksStatus}`, checksStatus)
-    : ''
+
+  const statusTestId = status.startsWith('checks_')
+    ? 'change-request-checks'
+    : status === 'merge_conflict'
+      ? 'change-request-conflict'
+      : status.startsWith('merge_queue_')
+        ? 'change-request-merge-queue'
+        : undefined
 
   return (
     <div className="flex h-9 w-full items-center gap-2 rounded-md hover:bg-hover">
@@ -558,44 +555,24 @@ function ChangeRequestRow({
         onClick={() => {
           if (changeRequest.url) void openExternalUrl(changeRequest.url)
         }}
-        title={`${changeRequest.title} · ${statusLabel}`}
-        aria-label={`${prefix}${changeRequest.number} ${changeRequest.title}，${statusLabel}`}
-        className="flex h-9 min-w-0 flex-1 items-center text-left text-sm text-text-primary"
+        tooltip={`${changeRequest.title} · ${statusLabel}`}
+        className="flex h-9 min-w-0 flex-1 items-center gap-1.5 text-left text-sm text-text-primary"
       >
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span data-testid="change-request-number" className="shrink-0 font-medium">
-            {prefix}
-            {changeRequest.number}
-          </span>
-          <span
-            data-testid="change-request-title"
-            className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
-          >
-            {changeRequest.title}
-          </span>
-          <span
-            data-testid="change-request-state"
-            className="shrink-0 text-xs text-text-secondary"
-            aria-hidden="true"
-          >
-            {statusLabel}
-          </span>
-          {checksStatus && (status.startsWith('checks_') || status === 'merged') ? (
-            <span data-testid="change-request-checks" className="sr-only">
-              {checksLabel}
-            </span>
-          ) : null}
-          {status === 'merge_conflict' ? (
-            <span data-testid="change-request-conflict" className="sr-only">
-              {statusLabel}
-            </span>
-          ) : null}
-          {status.startsWith('merge_queue_') ? (
-            <span data-testid="change-request-merge-queue" className="sr-only">
-              {statusLabel}
-            </span>
-          ) : null}
+        <span data-testid="change-request-number" className="shrink-0 font-medium">
+          {prefix}
+          {changeRequest.number}
         </span>
+        <span data-testid="change-request-title" className="min-w-0 flex-1 truncate">
+          {changeRequest.title}
+        </span>
+        <span data-testid="change-request-state" className="sr-only">
+          <span data-testid={statusTestId}>{statusLabel}</span>
+        </span>
+        {status === 'merged' && changeRequest.checks !== 'unknown' && (
+          <span data-testid="change-request-checks" className="sr-only">
+            {t(`workbench.environment_change_request_checks_${changeRequest.checks}`)}
+          </span>
+        )}
       </ControlButton>
     </div>
   )

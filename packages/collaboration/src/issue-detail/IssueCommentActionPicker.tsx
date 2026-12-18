@@ -2,6 +2,7 @@ import { X, type LucideIcon } from 'lucide-react'
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
 import { ComposerContextButton } from '../composer/ComposerContextButton'
 import { composerIconActionDensity } from '../controls/recipes'
+import { Tooltip } from '../controls/Tooltip'
 
 /** Selected chips describe pending changes; selection never persists an Issue. */
 export function IssueCommentActionPicker({
@@ -64,16 +65,19 @@ export function IssueCommentActionPicker({
             {name ? (
               <>
                 {valuePrefix ? (
-                  <span aria-hidden="true" className="shrink-0 text-text-muted">
+                  <span
+                    aria-hidden="true"
+                    className="task-detail-comment-action-prefix shrink-0 text-text-muted"
+                  >
                     {valuePrefix}
                   </span>
                 ) : null}
-                <span
-                  className="task-detail-comment-action-value min-w-0 truncate"
-                  title={valuePrefix ? `${valuePrefix}${name}` : name}
+                <Tooltip
+                  label={(valuePrefix ? `${valuePrefix}${name}` : name) ?? ''}
+                  onlyWhenTruncated
                 >
-                  {name}
-                </span>
+                  <span className="task-detail-comment-action-value min-w-0 truncate">{name}</span>
+                </Tooltip>
               </>
             ) : (
               <span className="task-detail-comment-action-label min-w-0 truncate">
@@ -89,7 +93,6 @@ export function IssueCommentActionPicker({
           className={`${composerIconActionDensity} justify-center`}
           data-testid={`${testId}-clear`}
           aria-label={clearLabel}
-          title={clearLabel}
           disabled={disabled}
           onClick={() => onChange('')}
         >

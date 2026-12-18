@@ -1,9 +1,11 @@
 export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
+import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
-import { isModelPickerDefault } from '@/lib/model-ui'
+import { isModelPickerDefault, modelSelectionKey } from '@/lib/model-ui'
 import {
+  OPENCODE_ACP_PROVIDER_ID,
   findRuntimeProvider,
   getDefaultRuntimeProvider,
   getRuntimeProvider,
@@ -48,12 +50,19 @@ export function conversationExecutionTool(
 
 export function conversationExecutionTools(
   models: UnifiedModel[],
-  instances: ConversationToolInstance[]
+  instances: ConversationToolInstance[],
+  forNewChat = false
 ) {
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
     const id = getRuntimeProvider(instance.runtime).modelPolicy.resolveToolIdForInstance(instance)
-    tools.set(id, { ...instance, id, models: [], preferredModel: null })
+    tools.set(id, {
+      ...instance,
+      id,
+      providerAvailable: instance.available,
+      models: [],
+      preferredModel: null,
+    })
   }
   for (const model of models) {
     const instance = conversationExecutionTool(model)
@@ -72,15 +81,52 @@ export function conversationExecutionTools(
       tool.available = true
     }
     tool.models.push(model)
-    if (
-      tool.available !== false &&
-      !model.compatibilityDisabled &&
-      (!tool.preferredModel || isModelPickerDefault(model))
-    ) {
+    if (tool.available === false || model.compatibilityDisabled) continue
+    if (forNewChat) {
+      if (model.isActive === false) continue
+      tool.selectableModels ??= new Map()
+      tool.selectableModels.set(modelSelectionKey(model), model)
+    }
+    if (!tool.preferredModel || isModelPickerDefault(model)) {
       tool.preferredModel = model
     }
   }
   return tools
+}
+
+export function conversationToolSetup(tools: ReadonlyMap<string, ConversationExecutionTool>) {
+  // Managed models can make Antigravity selectable without a signed-in account.
+  const antigravity = tools.get(providerExecutionToolId('antigravity'))?.providerAvailable
+  // A successful ACP inventory always includes Antigravity, but omits unconfigured OpenCode.
+  const openCode = tools.get(providerExecutionToolId(OPENCODE_ACP_PROVIDER_ID))
+  return {
+    antigravity: antigravity === false,
+    openCode: antigravity !== undefined && !openCode?.providerAvailable,
+    claudeCode: tools.get('claude_code')?.providerAvailable === false,
+  }
+}
+
+export function modelForNewChatToolSwitch(
+  ownershipKey: string,
+  current: UnifiedModel | null,
+  target: ConversationExecutionTool
+) {
+  const storageKey = (id: string) => `wework.newChatModel.${ownershipKey}.${id}`
+  const source = conversationExecutionTool(current)
+  if (current && source && !current.compatibilityDisabled && current.isActive !== false) {
+    try {
+      globalThis.localStorage?.setItem(storageKey(source.id), modelSelectionKey(current))
+    } catch {
+      // A failed preference write must not block switching tools.
+    }
+  }
+  try {
+    const key = globalThis.localStorage?.getItem(storageKey(target.id))
+    if (key) return target.selectableModels?.get(key) ?? target.preferredModel
+  } catch {
+    // Storage can be unavailable even when the catalog is ready.
+  }
+  return target.preferredModel
 }
 
 export function savedConversationProvider(

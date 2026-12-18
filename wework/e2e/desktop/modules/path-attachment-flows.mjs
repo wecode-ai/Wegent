@@ -43,7 +43,8 @@ import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './wor
 
 const TERMINAL_DRAG_TEXT = 'WEWORK_TERMINAL_DRAG_E2E'
 const SELECTED_TEXT_FILE_NAME = 'selected-text-drag.ts'
-const SELECTED_TEXT_FILE_CONTENT = 'export const selectedTextDrag = true\n'
+const SELECTED_TEXT_CODE = '    export const selectedTextDrag = true  '
+const SELECTED_TEXT_FILE_CONTENT = `${SELECTED_TEXT_CODE}\n`
 const MARKUP_INSTRUCTIONS = 'Compare the highlighted regions before editing'
 const ORIGINAL_IMAGE_BYTES = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
 const PNG_SIGNATURE_HEX = '89504e470d0a1a0a'
@@ -163,6 +164,13 @@ async function verifyComposerEditorScroll({ composerSelector, control }) {
     `The autocomplete menu must open outside the clipped content: ${popup.bottom} vs ${viewport.top}`
   )
   await control.command('press', composerSelector, { key: 'Escape' })
+  await control.command('waitFor', popupSelector, {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), '@')
+  await control.command('pasteText', composerSelector, { value: ' draft' })
+  assert.equal(await control.command('getValue', composerSelector), '@ draft')
   await control.command('fill', composerSelector, { value: '' })
 }
 
@@ -233,7 +241,7 @@ async function verifyPastedZipAttachment({ composerSelector, control, prepareCon
   assert.equal(
     await control.command(
       'getText',
-      `[data-testid="attachment-badge-list"] > [data-testid="attachment-badge"]:first-child [title=${JSON.stringify(PASTED_ZIP_FILENAME)}]`
+      `[data-testid="attachment-badge-list"] > [data-testid="attachment-badge"]:first-child [data-tooltip-label=${JSON.stringify(PASTED_ZIP_FILENAME)}]`
     ),
     PASTED_ZIP_FILENAME,
     'A file added after pasted text must appear before the pasted-text card'
@@ -346,6 +354,10 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', thumbnail, { visible: false })
 
   await control.command('click', '[data-testid="add-context-button"]')
+  assert.match(
+    await control.command('getText', '[data-testid="draw-attachment-button"]'),
+    /绘制草图|Sketch an idea/
+  )
   await control.command('click', '[data-testid="draw-attachment-button"]')
   await control.command('waitFor', canvas, { visible: true })
   await draw()
@@ -372,7 +384,7 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', dialog, { visible: false })
   control.setScenario('checkpoint_task')
   await control.command('fill', composerSelector, { value: CHECKPOINT_TASK_PROMPT })
-  const modelRequest = control.awaitNextScenarioRequest('checkpoint_task')
+  const modelRequest = control.awaitNextScenarioRequest('checkpoint_task', MODEL_REQUEST_TIMEOUT_MS)
   await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
   readSingleModelImage((await modelRequest).body, 'Sent drawing')
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -450,7 +462,7 @@ async function verifyImageEditSubmissions(control, composerSelector) {
   assert.equal(await control.command('getValue', composerSelector), draft)
   await control.command('waitFor', thumbnail, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   control.setScenario('image_erase')
-  const eraseRequest = control.awaitNextScenarioRequest('image_erase')
+  const eraseRequest = control.awaitNextScenarioRequest('image_erase', MODEL_REQUEST_TIMEOUT_MS)
   await control.command('click', thumbnail)
   await control.command('click', '[data-testid="attachment-image-tool-erase"]')
   await control.command('waitFor', '[data-testid="attachment-image-edit-surface"]', {
@@ -526,7 +538,10 @@ async function verifyImageEditSubmissions(control, composerSelector) {
     draft,
     'Saving an image comment must leave the conversation draft untouched'
   )
-  const commentRequest = control.awaitNextScenarioRequest('image_preview_comment')
+  const commentRequest = control.awaitNextScenarioRequest(
+    'image_preview_comment',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
   await control.command('click', `${panel} [data-testid="attachment-image-edit-send"]`)
   await commentRequest
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -690,7 +705,10 @@ async function verifyMarkupInstructionsSubmission(control, sideChatSelector) {
   await control.command('fill', '[data-testid="attachment-image-markup-instructions"]', {
     value: MARKUP_INSTRUCTIONS,
   })
-  const request = control.awaitNextScenarioRequest('image_preview_markup_instructions')
+  const request = control.awaitNextScenarioRequest(
+    'image_preview_markup_instructions',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
   await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-send"]', {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1175,8 +1193,8 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   await control.command('click', '[data-testid="add-workspace-selection-to-conversation-button"]')
   assert.equal(
     await control.command('getValue', composerSelector),
-    SELECTED_TEXT_FILE_CONTENT.trim(),
-    'The Pierre selection action did not insert text into the composer'
+    SELECTED_TEXT_CODE,
+    'Adding the entire file must preserve code spacing and omit only the final line break'
   )
   await control.command('fill', composerSelector, { value: '' })
   await control.command('press', '[data-testid="workspace-file-editor-content"]', {
@@ -1675,7 +1693,7 @@ async function verifySideChatAttachmentIsolation(options) {
   await control.command('click', '[data-testid="attachment-image-tool-resize"]')
   control.setScenario('side_chat_image_preview_resize')
   await Promise.all([
-    control.awaitNextScenarioRequest('side_chat_image_preview_resize'),
+    control.awaitNextScenarioRequest('side_chat_image_preview_resize', MODEL_REQUEST_TIMEOUT_MS),
     control.command('click', '[data-testid="attachment-image-resize-16:9"]'),
   ])
   await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
@@ -1727,7 +1745,10 @@ async function verifySideChatAttachmentIsolation(options) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   control.setScenario('image_preview_comment')
-  const commentRequest = control.awaitNextScenarioRequest('image_preview_comment')
+  const commentRequest = control.awaitNextScenarioRequest(
+    'image_preview_comment',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
   await control.command('click', '[data-testid="attachment-image-edit-send"]')
   await commentRequest
   await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {

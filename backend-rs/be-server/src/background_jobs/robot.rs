@@ -28,6 +28,7 @@ pub(crate) use projection::tests::verify_managed_activity;
 pub(crate) use activity::{
     finish as finish_runtime_activity, project_runtime_completion, start_runtime_activity,
 };
+pub(crate) use state::ProjectCancellations;
 pub(crate) use state::fail_preparation;
 pub(crate) use state::{cancel, defer_workday};
 
@@ -101,6 +102,15 @@ static DEPTH: AtomicU64 = AtomicU64::new(0);
 static RUNNING: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>) -> Result<()> {
+    let jobs = app.background_jobs.configuration();
+    tracing::info!(
+        scheduler = jobs.scheduler_enabled,
+        worker = jobs.worker_enabled,
+        refresh_ready = jobs.allows(REFRESH_READY),
+        scan_queue = jobs.allows(JOB),
+        redis = app.redis.is_some(),
+        "Runtime queue refresh configuration"
+    );
     let interval = crate::config::env_or_dotenv("ROBOT_QUEUE_SCAN_INTERVAL_SECONDS")
         .map(|value| value.parse::<f64>())
         .transpose()?

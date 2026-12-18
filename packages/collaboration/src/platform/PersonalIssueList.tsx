@@ -31,6 +31,7 @@ import { useClock } from '../clock'
 import { personalHomeAssignmentAt, personalHomeAssignmentDuration } from './personalHomeAssignment'
 import type { PersonalHomeIssueOrder, usePersonalHomeIssues } from './usePersonalHomeIssues'
 import { issueNeedsUser, pendingIssueHumanRequests } from '../issueParticipation'
+import { Tooltip } from '../controls/Tooltip'
 
 type IssueActivityProps = {
   summary: ReactNode
@@ -244,7 +245,7 @@ function getCachedIssueSummary(
   return summary
 }
 
-function PersonalIssueStatusIcon({ status }: { status: string }) {
+export function PersonalIssueStatusIcon({ status }: { status: string }) {
   const Icon =
     status === 'completed'
       ? CheckCircle2
@@ -395,7 +396,9 @@ function PersonalIssueListContent({
                         data-testid={toggleTestId}
                         aria-expanded={!collapsed}
                         aria-controls={panelId}
-                        aria-label={t('personalHome.toggleGroup', { name: groupName })}
+                        aria-label={t('personalHome.toggleGroup', {
+                          name: groupName,
+                        })}
                         onClick={() => onToggleGroup(groupKey)}
                         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary md:h-7 md:w-7"
                       >
@@ -576,17 +579,25 @@ function PersonalIssueListContent({
                       }
                       if (assignedAt) {
                         metaItems.push(
-                          <time
+                          <Tooltip
                             key="assigned"
-                            dateTime={assignedAt}
-                            data-testid={`personal-home-assignment-age-${item.id}`}
-                            title={new Date(assignedAt).toLocaleString(language)}
-                            className="text-xs text-text-secondary"
+                            label={new Date(assignedAt).toLocaleString(language) ?? ''}
+                            onlyWhenTruncated="not-full"
                           >
-                            {t('personalHome.assignedFor', {
-                              duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
-                            })}
-                          </time>
+                            <time
+                              dateTime={assignedAt}
+                              data-testid={`personal-home-assignment-age-${item.id}`}
+                              className="text-xs text-text-secondary"
+                            >
+                              {t('personalHome.assignedFor', {
+                                duration: personalHomeAssignmentDuration(
+                                  assignedAt,
+                                  language,
+                                  nowMs
+                                ),
+                              })}
+                            </time>
+                          </Tooltip>
                         )
                       }
                       if (item.created_at) {

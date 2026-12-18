@@ -2127,7 +2127,8 @@ function installApplicationMenu(): void {
     },
     dispatch: (action: ApplicationMenuAction, window: BrowserWindow) => {
       if (
-        action === APPLICATION_MENU_ACTIONS.closeTab &&
+        (action === APPLICATION_MENU_ACTIONS.closeTab ||
+          action === APPLICATION_MENU_ACTIONS.closeCurrent) &&
         BrowserWindow.getFocusedWindow() === processExplorerWindow
       ) {
         processExplorerWindow?.close()
@@ -3350,10 +3351,22 @@ async function configureDesktopRuntime(): Promise<void> {
           },
           trayActivate: activation => trayManager?.activate(activation) ?? false,
           traySetState: state => {
+            const previous = pendingTrayState
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            void trayNativeStatus?.refresh()
+            // Notification bursts update the badge without polling both quota providers.
+            // The native controller also tracks running tasks directly from executor events.
+            if (
+              !previous ||
+              previous.unreadCount === state.unreadCount ||
+              previous.language !== state.language ||
+              previous.showRunningStatus !== state.showRunningStatus ||
+              previous.usageTitle !== state.usageTitle ||
+              previous.usageTooltip !== state.usageTooltip
+            ) {
+              void trayNativeStatus?.refresh()
+            }
           },
           traySnapshot: () => {
             const snapshot = trayManager?.snapshot()

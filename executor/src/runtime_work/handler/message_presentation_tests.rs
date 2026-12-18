@@ -6,7 +6,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     let mut payload = json!({
         "message":internal,"clientUserMessageId":"activity-1",
         "executionRequest":{"prompt":internal,"origin":{"type":"stand_in_identity","userId":7}},
-        "userMessagePresentation":{"content":"每日简报已完成","source":{"type":"stand_in_activity"}}
+        "userMessagePresentation":{"content":"    每日简报已完成  \n","source":{"type":"stand_in_activity"}}
     });
     let execution = payload["executionRequest"].clone();
     normalize_user_message_presentation(&mut payload).unwrap();
@@ -15,7 +15,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     let request = ExecutionRequest::default();
     assert_eq!(
         cached_user_message("chat", &request, &payload).unwrap()["content"],
-        "每日简报已完成"
+        "    每日简报已完成  \n"
     );
     let mut handle = json!({});
     append_runtime_handle_user_message_presentation(
@@ -41,7 +41,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["content"], "请整理简报");
     assert_eq!(messages[1]["clientUserMessageId"], "activity-1");
-    assert_eq!(messages[1]["content"], "每日简报已完成");
+    assert_eq!(messages[1]["content"], "    每日简报已完成  \n");
     assert_eq!(messages[1]["source"]["type"], "stand_in_activity");
     assert_eq!(messages[2]["content"], "今天最重要的三件事……");
     assert!(!serde_json::to_string(&messages).unwrap().contains(internal));
@@ -80,7 +80,7 @@ fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
     let payload = json!({
         "message": "Wrapped correction prompt",
         "clientUserMessageId": "correction-1",
-        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": "Revised guidance"}
+        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": "    Revised guidance  \n"}
     });
     apply_guidance_correction_presentation(&mut handle, &payload);
     let presentations = user_message_presentations(&RuntimeTaskLink {
@@ -91,7 +91,7 @@ fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
         .iter()
         .find(|presentation| presentation["clientUserMessageId"] == "guidance-1")
         .expect("guidance presentation");
-    assert_eq!(guidance["content"], "Revised guidance");
+    assert_eq!(guidance["content"], "    Revised guidance  \n");
     assert_eq!(guidance["turnId"], "turn-1");
     assert_eq!(guidance["runtimeGuidance"], true);
 

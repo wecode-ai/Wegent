@@ -370,6 +370,8 @@ jobs:
           set -o pipefail
           bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::members::roster_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-roster-mysql.log
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::workbenches::catalog::mysql_tests \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-workbench-mysql.log
           bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::agent_deletion_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-deletion-mysql.log
           cargo test --locked --lib cloud_projects::collaboration_metrics::mysql_tests -- --ignored \
@@ -965,7 +967,7 @@ jobs:
 
       - name: Verify immutable upgrade artifact consumption
         if: matrix.shard == 1
-        run: node --test wework/scripts/published-desktop-release.test.mjs wework/scripts/portable-desktop-release.test.mjs wework/scripts/lib/packaged-component-assets.test.mjs wework/e2e/desktop/modules/inspect-before-start.test.mjs wework/e2e/desktop/modules/macos-status-item.test.mjs wework/e2e/desktop/modules/desktop-build-flows.test.mjs wework/e2e/desktop/modules/failure-followup.test.mjs wework/e2e/desktop/modules/voice-toolbar-flow.test.mjs wework/e2e/desktop/modules/electron-launch-arguments.test.mjs wework/e2e/desktop/checkpoint-watcher.test.mjs wework/e2e/desktop/run-checkpoints.test.mjs wework/scripts/subagent-request.test.mjs
+        run: node --test wework/scripts/published-desktop-release.test.mjs wework/scripts/portable-desktop-release.test.mjs wework/scripts/lib/packaged-component-assets.test.mjs wework/e2e/desktop/modules/inspect-before-start.test.mjs wework/e2e/desktop/modules/macos-status-item.test.mjs wework/e2e/desktop/modules/desktop-build-flows.test.mjs wework/e2e/desktop/modules/failure-followup.test.mjs wework/e2e/desktop/modules/voice-toolbar-flow.test.mjs wework/e2e/desktop/modules/electron-launch-arguments.test.mjs wework/e2e/desktop/checkpoint-watcher.test.mjs wework/e2e/desktop/run-checkpoints.test.mjs wework/scripts/subagent-request.test.mjs wework/scripts/zip-fixtures.test.mjs
 
       - name: Verify startup theme evidence
         if: matrix.shard == 1

@@ -44,6 +44,33 @@ fn reply_prediction_does_not_resume_legacy_in_memory_chats() {
 }
 
 #[test]
+fn reply_prediction_skips_completed_personal_issue_agent_runs() {
+    crate::test_env::run_with_executor_home(async {
+        let handler = RuntimeWorkRpcHandler::new("device-1", "unused-codex-binary");
+        let mut task = RuntimeTaskLink::new_pending(
+            "shared-issue".into(),
+            "/tmp/project".into(),
+            "Issue".into(),
+        );
+        task.thread_id = Some("persisted-thread".into());
+        task.status = "completed".into();
+        task.running = false;
+        task.runtime_handle["origin"] = json!({"type":"personal_issue_agent_run"});
+        task.runtime_handle["lastTurnId"] = json!("completed-turn");
+        handler.upsert_local_task(task);
+        let result = handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.text.predict_reply",
+                "payload":{"taskId":"shared-issue","requestId":"after-completion"}
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"suggestion":null}));
+        assert!(handler.active_text_generations.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
 fn reply_prediction_requires_public_task_and_thread_addresses() {
     crate::test_env::run_with_executor_home(async {
         const PRIVATE_THREAD: &str = "12345678-0000-0000-0000-000000000001";

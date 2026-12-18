@@ -97,12 +97,11 @@ export function createIssueAssigneeResources(
       }
       return existing.id;
     }
-    const input = createResourceAgentBindingInput(resource);
-    const created = await api.agents.create!(project.id, {
-      ...input,
-      // Bind an existing grant; never restore a grant revoked after the read.
-      ...(resource.team_id ? { shareWithWorkspace: false } : {}),
-    });
+    // Bind an existing grant; never restore a grant revoked after the read.
+    const created = await api.agents.create!(
+      project.id,
+      createResourceAgentBindingInput(resource, "existing"),
+    );
     return created.id;
   }
 

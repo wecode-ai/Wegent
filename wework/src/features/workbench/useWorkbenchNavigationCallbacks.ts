@@ -139,10 +139,14 @@ export function useGetRemoteProjectRegistrations({
   removedRemoteProjectsRef,
   getRuntimeWorkSnapshot,
   sidebarDevicesRef,
+  getRemoteAccountScope,
+  getAuthorizedRemoteHostIds,
 }: {
   removedRemoteProjectsRef: RefObject<RuntimeProjectSyncTarget[]>
   getRuntimeWorkSnapshot: () => RuntimeWorkListResponse | null
   sidebarDevicesRef: RefObject<DeviceInfo[]>
+  getRemoteAccountScope?: () => string | undefined
+  getAuthorizedRemoteHostIds?: () => ReadonlySet<string> | undefined
 }) {
   return useCallback(
     (identity: LocalRuntimeSidebarIdentity) => {
@@ -159,9 +163,17 @@ export function useGetRemoteProjectRegistrations({
         localSidebarIdentity: identity,
         devices: sidebarDevicesRef.current,
         excludedTargets: removedRemoteProjectsRef.current,
+        accountScope: getRemoteAccountScope?.(),
+        authorizedRemoteHostIds: getAuthorizedRemoteHostIds?.(),
       })
     },
-    [getRuntimeWorkSnapshot, removedRemoteProjectsRef, sidebarDevicesRef]
+    [
+      getAuthorizedRemoteHostIds,
+      getRemoteAccountScope,
+      getRuntimeWorkSnapshot,
+      removedRemoteProjectsRef,
+      sidebarDevicesRef,
+    ]
   )
 }
 
@@ -515,7 +527,10 @@ export function useStartNewChat({
           normalizeRuntimeWorkspacePath(workspace.path)
       )
       const project =
-        !options?.localDeviceId && state.currentProject && (!workspace || sameProjectWorkspace)
+        !options?.standalone &&
+        !options?.localDeviceId &&
+        state.currentProject &&
+        (!workspace || sameProjectWorkspace)
           ? findFirstSelectableProject(state.projects, state.runtimeWork, [state.currentProject.id])
           : null
       const modelSelection = options?.modelSelection
@@ -552,7 +567,9 @@ export function useStartNewChat({
         standaloneDeviceId:
           workspace?.deviceId ??
           options?.localDeviceId ??
-          getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
+          (options?.standalone
+            ? state.standaloneDeviceId
+            : getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId)),
         standaloneWorkspacePath: workspace?.path ?? null,
         startFreshChat,
       })

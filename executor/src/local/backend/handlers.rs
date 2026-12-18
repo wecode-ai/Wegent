@@ -24,6 +24,19 @@ where
         })
     }
 
+    pub(super) fn plugin_auth_source_resync_handler(&self) -> EventHandler {
+        let connected = self.connection_status.clone();
+        Arc::new(move |payload| {
+            let connected = connected.clone();
+            Box::pin(async move {
+                if connected.load(Ordering::Acquire) {
+                    crate::plugin_account_auth::broker::request_source_recovery(payload);
+                }
+                None
+            })
+        })
+    }
+
     pub(super) fn connection_closed_handler(&self) -> ConnectionClosedHandler {
         let connection_status = Arc::clone(&self.connection_status);
         let connection_epoch = Arc::clone(&self.connection_epoch);
@@ -160,6 +173,28 @@ where
                 let Some(task_id) = id_field(&payload, "task_id") else {
                     return Some(json!({"success": false, "error": "task_id is required"}));
                 };
+                if payload["require_close_confirmation"] == true {
+                    if payload["project_task_close"] == true {
+                        use wegent_execution_contracts::ipc::PlatformStopResult;
+                        let result = match task_controller {
+                            Some(controller) => {
+                                controller.close_project_task_session(task_id).await
+                            }
+                            None => PlatformStopResult::Failed,
+                        };
+                        let closed = matches!(&result, PlatformStopResult::Closed);
+                        return Some(json!({
+                            "success": closed,
+                            "closed": closed,
+                            "queued": matches!(&result, PlatformStopResult::Queued),
+                        }));
+                    }
+                    let closed = match task_controller {
+                        Some(controller) => controller.close_task_session(task_id).await,
+                        None => false,
+                    };
+                    return Some(json!({"success": closed, "closed": closed}));
+                }
                 if let Some(controller) = task_controller {
                     let _ = controller.close_task_session(task_id).await;
                 }
@@ -337,6 +372,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || method == "runtime.codex.auth.replace"
                         || control
                         || compiled
                         || payload.get("modelBinding").is_some()
@@ -349,32 +385,42 @@ where
                         match binding {
                             Some(socket) => {
                                 let backend_url = config.backend_url.clone();
-                                let binding = Arc::new(move || {
-                                    socket()
-                                        && connection_snapshot.lock().ok().is_some_and(|snapshot| {
-                                            snapshot.as_ref().is_some_and(|current| {
-                                                current.backend_url == config.backend_url
-                                                    && super::config::normalize_token(
-                                                        &current.auth_token,
-                                                    ) == config.auth_token
-                                                    && config.authenticated_user_id.is_none_or(
-                                                        |owner| {
-                                                            current.authenticated_user_id
-                                                                == Some(owner)
-                                                        },
-                                                    )
-                                            })
+                                let commit: wegent_execution_contracts::ipc::SocketCommit =
+                                    Arc::new(move |action| {
+                                        let Ok(snapshot) = connection_snapshot.lock() else {
+                                            return false;
+                                        };
+                                        snapshot.as_ref().is_some_and(|current| {
+                                            current.backend_url == config.backend_url
+                                                && super::config::normalize_token(
+                                                    &current.auth_token,
+                                                ) == config.auth_token
+                                                && config.authenticated_user_id.is_none_or(
+                                                    |owner| {
+                                                        current.authenticated_user_id == Some(owner)
+                                                    },
+                                                )
+                                                && socket(action)
                                         })
-                                });
-                                if role_result {
-                                    handler.handle_socket_role_result_ready(
-                                        payload["payload"].clone(),
-                                        binding,
-                                    )
+                                    });
+                                if method == "runtime.codex.auth.replace" {
+                                    handler.handle_socket_codex_auth(payload, commit).await
                                 } else {
-                                    handler
-                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
-                                        .await
+                                    let binding = Arc::new(move || commit(&mut || {}));
+                                    if role_result {
+                                        handler.handle_socket_role_result_ready(
+                                            payload["payload"].clone(),
+                                            binding,
+                                        )
+                                    } else {
+                                        handler
+                                            .handle_socket_runtime_rpc(
+                                                payload,
+                                                backend_url,
+                                                binding,
+                                            )
+                                            .await
+                                    }
                                 }
                             }
                             None => Err(AppIpcError::new(

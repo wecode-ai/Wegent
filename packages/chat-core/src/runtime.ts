@@ -142,6 +142,8 @@ export interface RuntimeTranscriptResponse {
 }
 
 export interface RuntimeTranscriptTurn {
+  /** Zero for the active session, negative for preceding sessions. */
+  sessionOffset?: number;
   /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
   orderOnly?: boolean;
   id: string;

@@ -2,6 +2,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   AtSign,
+  Bot,
   Check,
   ChevronDown,
   CircleCheck,
@@ -35,7 +36,7 @@ import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { IssueCommentComposer } from './IssueActivityPresentation'
 import { IssueCommentActionPicker } from './IssueCommentActionPicker'
-import { issueAssignmentOptions } from './issueAssignmentShortcuts'
+import { isAgentAssignee, issueAssignmentOptions } from './issueAssignmentShortcuts'
 import type { CommentIssueActions } from './issueCommentActions'
 import type { IssueMentionOption } from './issueCommentMentions'
 import { useCommentAssignment, type CommentAssignment } from './useCommentAssignment'
@@ -193,7 +194,6 @@ export function IssueMainCommentComposer({
           ? 'issue-composer-overflow-control inline-flex min-w-0'
           : 'inline-flex min-w-0'
       }
-      title={modeLabel}
     >
       <SelectRoot
         value={normalizeSelectValue(transfer.mode)}
@@ -210,7 +210,7 @@ export function IssueMainCommentComposer({
           className="task-detail-comment-mode max-w-full"
         >
           <ModeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate text-xs">{modeShortLabel}</span>
+          <span className="task-detail-comment-mode-label truncate text-xs">{modeShortLabel}</span>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="current" disabled={assignment.canAssignCurrent === false}>
@@ -223,6 +223,10 @@ export function IssueMainCommentComposer({
       </SelectRoot>
     </span>
   ) : null
+  const assigneeTarget =
+    selectedShortcut?.target ||
+    transfer.target ||
+    (transfer.mode === 'current' ? assignment?.currentTarget : undefined)
   const pendingControls = (
     <>
       {assignment ? (
@@ -231,11 +235,19 @@ export function IssueMainCommentComposer({
           {issueActions ? (
             <IssueCommentActionPicker
               testId={`${testIds.form}-assignee`}
-              icon={assignment.createChild ? UserRound : GitBranch}
+              icon={isAgentAssignee(assigneeTarget) ? Bot : UserRound}
               label={translate('todo.comment_assign_action')}
-              valuePrefix={translate('todo.comment_assign_prefix')}
+              valuePrefix={
+                transfer.mode === 'child' && !transfer.target
+                  ? undefined
+                  : translate('todo.comment_assign_prefix')
+              }
               placeholder={translate('todo.comment_assign_placeholder')}
-              currentLabel={transfer.mode === 'current' ? assignment.currentAssignee : undefined}
+              currentLabel={
+                transfer.mode === 'current'
+                  ? assignment.currentAssignee
+                  : translate('todo.unassigned')
+              }
               unavailableLabel={transfer.invalidTarget ? reselectLabel : undefined}
               value={transfer.target}
               options={assigneeOptions}
@@ -404,7 +416,11 @@ export function IssueMainCommentComposer({
             onSubmit={nextValue => submit(nextValue ?? value)}
             canSend={canSend}
             disabled={blocked}
-            placeholder={labels.placeholder}
+            placeholder={
+              transfer.mode === 'child'
+                ? translate('todo.child_issue_title_placeholder')
+                : labels.placeholder
+            }
             testId={testIds.input}
             translate={translate}
             className="task-detail-comment-editor"
@@ -427,7 +443,6 @@ export function IssueMainCommentComposer({
               data-testid={testIds.settings}
               className={hasSendOptions ? 'issue-composer-overflow-control' : undefined}
               aria-label={labels.settings}
-              title={labels.settings}
               disabled={blocked}
               aria-expanded={settingsOpen}
               aria-controls={settingsId}
@@ -455,7 +470,6 @@ export function IssueMainCommentComposer({
               type="button"
               data-testid={testIds.attach}
               aria-label={labels.attach}
-              title={labels.attach}
               disabled={blocked}
               onClick={() => fileInput.current?.click()}
             >
@@ -468,7 +482,6 @@ export function IssueMainCommentComposer({
               type="button"
               data-testid={`${testIds.form}-mention`}
               aria-label={translate('todo.comment_mention')}
-              title={translate('todo.comment_mention')}
               disabled={blocked}
               onClick={() => {
                 const insertion = composerRef.current?.captureInsertion?.()
@@ -501,7 +514,6 @@ export function IssueMainCommentComposer({
                 type="button"
                 data-testid={`${testIds.form}-assignee-confirm`}
                 aria-label={translate('todo.confirm_assignment')}
-                title={translate('todo.confirm_assignment')}
                 disabled={blocked || uploading}
                 onClick={transfer.acceptSuggestion}
                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-primary hover:bg-background disabled:opacity-50"
@@ -513,7 +525,6 @@ export function IssueMainCommentComposer({
                 type="button"
                 data-testid={`${testIds.form}-assignee-dismiss`}
                 aria-label={translate('todo.dismiss_assignment_suggestion')}
-                title={translate('todo.dismiss_assignment_suggestion')}
                 disabled={blocked}
                 onClick={transfer.dismissSuggestion}
                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-muted hover:bg-background disabled:opacity-50"

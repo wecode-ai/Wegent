@@ -762,6 +762,7 @@ fn chat_agent_persists_creator_id() {
                 model_namespace: None,
                 allowed_models: Some(Vec::new()),
                 capability_description: None,
+                category: None,
                 capability_mode: Some("manual".to_owned()),
                 system_prompt: None,
                 visibility: None,

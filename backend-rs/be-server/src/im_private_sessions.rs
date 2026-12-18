@@ -76,6 +76,11 @@ struct StoredSession {
     state: String,
     #[serde(default)]
     active_task_id: Option<i64>,
+    #[allow(
+        dead_code,
+        reason = "the current stored chat continuation does not change the route's public schema"
+    )]
+    chat_task_id: Option<i64>,
     // `from_dict` rewrites these four keys through `_parse_datetime`; a
     // non-empty string must be a parseable ISO 8601 datetime or the session is
     // dropped. They are read as opaque JSON so an absent key or a non-string

@@ -10,20 +10,6 @@ fn metadata(value: serde_json::Value) -> ItemMetadata {
 }
 
 #[test]
-fn history_actions_use_the_server_resolved_user_name() {
-    let mut rows = vec![json!({"by_user_id":7,"to_type":"user","to_id":"8"})];
-    enrich_history_names(
-        &mut rows,
-        &std::collections::HashMap::from([
-            (7, "jiangyang7".to_string()),
-            (8, "target-user".to_string()),
-        ]),
-    );
-    assert_eq!(rows[0]["by_user_name"], "jiangyang7");
-    assert_eq!(rows[0]["to_name"], "target-user");
-}
-
-#[test]
 fn owner_permissions_match_the_source_hierarchy() {
     let permissions = issue_permissions("Owner", false);
     assert!(permissions.edit_content);
@@ -63,6 +49,41 @@ fn issue_invitation_grants_management_without_execution() {
     assert!(permissions.comment);
     assert!(permissions.assign);
     assert!(!permissions.execute);
+}
+
+#[test]
+fn resource_participants_reserialize_to_the_schema_fields() {
+    let item = metadata(json!({
+        "resource_participants": [
+            {
+                "kind": "agent",
+                "id": 5,
+                "name": "Reviewer",
+                "instructions": "Private configuration",
+                "team_id": 7
+            },
+            {"kind": "group", "id": "9", "name": "Reviewers"},
+            "text"
+        ]
+    }));
+    // The response field is `list[IssueResourceParticipant]`, so only the
+    // declared `kind`/`id`/`name` members survive serialization.
+    assert_eq!(
+        resource_participants(&item, true),
+        vec![
+            json!({"kind": "agent", "id": 5, "name": "Reviewer"}),
+            json!({"kind": "group", "id": 9, "name": "Reviewers"}),
+        ]
+    );
+    // A viewer who cannot see the detail gets no invitation list.
+    assert!(resource_participants(&item, false).is_empty());
+    assert!(
+        resource_participants(
+            &metadata(json!({"resource_participants": {"kind": "agent"}})),
+            true
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -135,10 +156,17 @@ fn executor_type_follows_the_persisted_intent() {
     assert_eq!(row.executor_type(), "wegent_team");
     row.agent_id = Some("agent-1".to_string());
     assert_eq!(row.executor_type(), "project_robot");
-    row.execution_payload = Some(brz_mysql::Json(json!({
-        "runtime_selection": {"executor_kind": "collaboration_group_dispatch"}
-    })));
+    row.execution_payload = Some(
+        json!({
+            "runtime_selection": {"executor_kind": "collaboration_group_dispatch"}
+        })
+        .to_string(),
+    );
     assert_eq!(row.executor_type(), "collaboration_group_dispatch");
+    // A truncated or otherwise malformed Text payload must fall back to the
+    // agent-derived role instead of failing the row decode.
+    row.execution_payload = Some("{\"runtime_selection\":{\"executor_kind\":".to_string());
+    assert_eq!(row.executor_type(), "project_robot");
 }
 
 #[test]
@@ -249,6 +277,60 @@ fn display_state_follows_the_execution_truth() {
     assert_eq!(display_state(&execution("queued", None, None)), "queued");
 }
 
+#[tokio::test]
+async fn page_execution_state_uses_the_batch_team_lookup() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let repository = LoopItemRepository::new(&mysql);
+    let mut row = execution("running", None, None);
+    row.team_id = Some(12);
+    let mut context = SharedContext::default();
+    context.teams.insert(12, "Release team".into());
+
+    let state = execution_ai_state(&repository, None, Some(&context), &row, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state["agent_name"], "Release team");
+
+    row.team_id = Some(13);
+    let state = execution_ai_state(&repository, None, Some(&context), &row, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(state["agent_name"].is_null());
+    assert!(mysql.queries().is_empty());
+}
+
+/// Recording 20261203073332, seq 48500: `execution_ai_state_from_resources`
+/// renders an empty stored `runtime_device_id`/`runtime_task_id` as null
+/// (`execution.runtime_device_id or None`,
+/// `app/services/loop_item_executions/service.py:370-371`), so the page
+/// response must not carry an empty string there.
+#[tokio::test]
+async fn execution_state_renders_empty_runtime_ids_as_null() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let repository = LoopItemRepository::new(&mysql);
+    let mut row = execution("running", None, None);
+    row.runtime_device_id = Some(String::new());
+    row.runtime_task_id = Some(String::new());
+
+    let state = execution_ai_state(&repository, None, None, &row, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(state["runtime_device_id"].is_null());
+    assert!(state["runtime_task_id"].is_null());
+
+    row.runtime_device_id = Some("local-device".to_string());
+    row.runtime_task_id = Some("runtime-1".to_string());
+    let state = execution_ai_state(&repository, None, None, &row, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state["runtime_device_id"], json!("local-device"));
+    assert_eq!(state["runtime_task_id"], json!("runtime-1"));
+}
+
 #[test]
 fn approval_view_sets_only_the_active_status_fields() {
     let mut row = execution("running", None, None);
@@ -286,10 +368,12 @@ fn response_fixture() -> LoopItemResponse {
         assignee_agent_name: None,
         assignee_team_id: None,
         assignee_team_name: None,
+        resource_participants: Vec::new(),
         ai_state: None,
         processing_actor: None,
         human_waiting_since: None,
         human_requests: Vec::new(),
+        personal_task_assignment_at: None,
         execution_id: None,
         execution_state: None,
         execution_control_state: None,
@@ -351,12 +435,49 @@ fn response_serializes_all_fields_with_nulls() {
     assert_eq!(value["processing_actor"], Value::Null);
     assert_eq!(value["human_waiting_since"], Value::Null);
     assert_eq!(value["human_requests"], json!([]));
+    assert_eq!(value["resource_participants"], json!([]));
+    assert_eq!(value["personal_task_assignment_at"], Value::Null);
     assert_eq!(value["badges"], json!([]));
     assert!(value.get("human_work").is_none());
     // The shared Issue schema includes the project milestone reference plus
-    // the human-intervention and badge projections.
+    // the human-intervention, coordination, and badge projections.
     assert_eq!(value["invited_only"], false);
-    assert_eq!(value.as_object().expect("object").len(), 60);
+    assert_eq!(value["coordination"], Value::Null);
+    assert_eq!(value.as_object().expect("object").len(), 63);
+}
+
+/// `app.schemas.delivery.LoopItemResponse` declares `coordination` between
+/// `assignee_group_id` and `assignee_group_name`; the recorded board-snapshot
+/// body keeps that order. The typed struct serializes in declaration order,
+/// so the field must not drift to the later coordination/human-binding block.
+#[test]
+fn response_serializes_coordination_in_schema_position() {
+    let serialized = serde_json::to_string(&response_fixture()).expect("serializes");
+    let group = serialized.find("\"assignee_group_id\"").expect("field");
+    let coordination = serialized.find("\"coordination\"").expect("field");
+    let group_name = serialized.find("\"assignee_group_name\"").expect("field");
+    assert!(
+        group < coordination && coordination < group_name,
+        "coordination must sit between assignee_group_id and assignee_group_name"
+    );
+}
+
+#[test]
+fn detail_response_appends_the_schema_defaults() {
+    // Recording 20261203073332: `LoopItemDetailResponse` emits the 63
+    // `LoopItemResponse` fields followed by `edit_context: null` and
+    // `related_issues: []`.
+    let value = serde_json::to_value(LoopItemDetailResponse {
+        item: response_fixture(),
+        edit_context: None,
+        related_issues: Vec::new(),
+    })
+    .expect("serializes");
+    let object = value.as_object().expect("object");
+    assert_eq!(object.len(), 65);
+    assert_eq!(value["edit_context"], Value::Null);
+    assert_eq!(value["related_issues"], json!([]));
+    assert_eq!(value["id"], "REMOTEHI2E7B57-2");
 }
 
 #[test]
@@ -409,6 +530,28 @@ fn workflow_view_aliases_workspace_binding_and_defaults_execution_error() {
 }
 
 #[test]
+fn workflow_view_materializes_defaults_for_sparse_execution_configuration() {
+    let view = workflow_view(&json!({
+        "execution_config": {"system_prompt": "saved prompt"},
+        "nodes": [{"id": "step-1", "execution_config": {}}]
+    }));
+    for config in [
+        &view["execution_config"],
+        &view["nodes"][0]["execution_config"],
+    ] {
+        assert_eq!(config.as_object().unwrap().len(), 20);
+        assert_eq!(config["model_options"], json!({}));
+        assert_eq!(config.get("runtime"), Some(&Value::Null));
+        assert_eq!(config.get("mcp_servers"), Some(&Value::Null));
+    }
+    assert_eq!(view["execution_config"]["system_prompt"], "saved prompt");
+    assert_eq!(
+        view["nodes"][0]["execution_config"].get("system_prompt"),
+        Some(&Value::Null)
+    );
+}
+
+#[test]
 fn workflow_view_preserves_alias_keys_and_stored_execution_error() {
     let workflow = json!({
         "execution_config": {
@@ -432,6 +575,104 @@ fn workflow_view_preserves_alias_keys_and_stored_execution_error() {
         json!("d")
     );
     assert_eq!(view["nodes"][0]["execution_error"], json!("boom"));
+}
+
+#[test]
+fn batch_user_ids_render_the_cpython_set_order() {
+    // Recording 20261126105452, dependency 3188: the page's first item
+    // assigns 554 and the second assigns 218, so the Source's `set[int]`
+    // (`read_context.py:63-65`) inserts 554 then 218 and Python iterates
+    // `users.id IN (218, 554)`.
+    let items = [user_id_item(554, 554), user_id_item(218, 218)];
+    assert_eq!(batch_user_ids(&items), vec![218, 554]);
+}
+
+#[test]
+fn batch_agent_ids_render_the_cpython_set_order() {
+    // Recording 20261204032859, admission 79658: the Source's `set[str]`
+    // (`read_context.py:67-71`) renders
+    // `loop_items.id IN ('7186...', '4758...', '1958...')`.
+    let agents = [
+        "7186182149807537445",
+        "4758071190315184120",
+        "1958673411797241651",
+    ];
+    let mut items = Vec::new();
+    for agent_id in agents {
+        let mut item = user_id_item(0, 0);
+        item.assignee_agent_id = Some(agent_id.to_string());
+        items.push(item);
+    }
+    let executions = agents
+        .iter()
+        .map(|agent_id| {
+            let mut row = execution("completed", None, None);
+            row.agent_id = Some((*agent_id).to_string());
+            row
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(batch_agent_ids(&items, &executions), agents.to_vec());
+}
+
+fn user_id_item(assignee: i32, created_by: i32) -> TaskItemFullRow {
+    TaskItemFullRow {
+        id: String::new(),
+        cloud_project_id: String::new(),
+        parent_id: None,
+        title: None,
+        description: None,
+        sequence_number: None,
+        status: None,
+        priority: None,
+        start_at: None,
+        due_at: None,
+        sort_order: 0,
+        created_by_user_id: Some(created_by),
+        assignee_user_id: Some(assignee),
+        assignee_agent_id: None,
+        assignee_team_id: None,
+        current_delivery_id: None,
+        version: 0,
+        created_at: None,
+        updated_at: None,
+        completed_at: None,
+        metadata: None,
+    }
+}
+
+fn security_item(id: &str, project: &str, security_level: Option<&str>) -> TaskItemFullRow {
+    let mut item = user_id_item(0, 0);
+    item.id = id.to_string();
+    item.cloud_project_id = project.to_string();
+    item.metadata = security_level.map(|level| {
+        brz_mysql::Json(brz_json::JsonProjection::from(
+            json!({ "security_level": level }),
+        ))
+    });
+    item
+}
+
+#[test]
+fn open_items_need_no_related_item_read() {
+    // Recording 20261126105452, board-snapshot at 2823: every page item is
+    // `open`, so the Source's `restricted_ids` is empty and `_visible_ids`
+    // issues no related-item read.
+    let items = [
+        security_item("AI2DFED7-12", "620986051711810164", Some("open")),
+        security_item("AI2DFED7-5", "620986051711810164", None),
+        security_item("AI2DFED7-10", "620986051711810164", Some("related")),
+    ];
+    assert_eq!(
+        restricted_item_ids(&items, "Viewer", "open"),
+        vec!["AI2DFED7-10".to_string()]
+    );
+    assert_eq!(
+        restricted_item_ids(&items, "Viewer", "related"),
+        vec!["AI2DFED7-10".to_string(), "AI2DFED7-5".to_string()]
+    );
+    // Maintainers see every item; non-project items are never restricted.
+    assert!(restricted_item_ids(&items, "Maintainer", "related").is_empty());
+    assert!(restricted_item_ids(&[security_item("X", "", None)], "Viewer", "related").is_empty());
 }
 
 #[test]

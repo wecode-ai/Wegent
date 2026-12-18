@@ -969,6 +969,7 @@ class RuntimeTaskArchiveResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     accepted: bool
+    cleaned: Optional[bool] = None
     local_task_id: str = Field(..., alias="taskId")
     workspace_path: Optional[str] = Field(default=None, alias="workspacePath")
     cleanup_error: Optional[str] = Field(default=None, alias="cleanupError")

@@ -30,6 +30,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+mod builtin;
+mod text;
+pub(crate) use builtin::BuiltinCardRef;
+mod quotes;
+mod template;
+pub use quotes::route_quote;
+pub use template::{
+    DeliveredTemplateCard, TemplateCardConfig, TemplateCardDelivery, accept_card_follow_up,
+};
+
 /// `CARD_REQUEST_TIMEOUT`: the deadline for one card request.
 pub const CARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// `httpx.Timeout(10, connect=5)`.
@@ -47,17 +57,27 @@ pub struct CardRef<'a> {
     pub channel_id: i64,
     pub out_track_id: &'a str,
     pub content_key: &'a str,
+    pub(crate) builtin: Option<BuiltinCardRef<'a>>,
 }
 
 /// One channel's effective access token.
 #[derive(Clone)]
 struct CardChannelConfig {
+    client_id: String,
     access_token: String,
 }
 
 /// The card transport used by the DingTalk writer chain.
 #[allow(async_fn_in_trait)]
 pub trait CardStream {
+    async fn send_text(
+        &self,
+        _channel_id: i64,
+        _address: &Value,
+        _text: &str,
+    ) -> Result<(), String> {
+        Err("DingTalk text transport unavailable".to_owned())
+    }
     async fn update(&self, card: &CardRef<'_>, content: &str) -> Result<(), String>;
     async fn finish(&self, card: &CardRef<'_>, content: &str) -> Result<(), String>;
     async fn fail(&self, card: &CardRef<'_>, content: &str) -> Result<(), String>;
@@ -90,6 +110,8 @@ pub trait CardAuthorization: Send + Sync {
 pub struct DingTalkCardTransport<A> {
     authorization: A,
     http: Option<brz_http::Client>,
+    #[cfg(test)]
+    api_base: Option<String>,
 }
 
 impl<A: CardAuthorization> DingTalkCardTransport<A> {
@@ -98,6 +120,8 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
         Self {
             authorization,
             http,
+            #[cfg(test)]
+            api_base: None,
         }
     }
 
@@ -109,9 +133,11 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
     /// token, reusing the channel's still-valid token when one is cached.
     async fn channel_config(&self, channel_id: i64) -> Result<CardChannelConfig, String> {
         let credentials = self.authorization.active_credentials(channel_id).await?;
-        let client_id = credentials.client_id.as_str();
-        if let Some(access_token) = cached_token(channel_id, client_id) {
-            return Ok(CardChannelConfig { access_token });
+        if let Some(access_token) = cached_token(channel_id, &credentials.client_id) {
+            return Ok(CardChannelConfig {
+                client_id: credentials.client_id,
+                access_token,
+            });
         }
         let Some(http) = self.http.as_ref() else {
             return Err("DingTalk card HTTP client unavailable".to_string());
@@ -123,8 +149,9 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
         .await
         .map_err(|_| format!("DingTalk channel {channel_id}: access token deadline exceeded"))?
         .map_err(|error| format!("DingTalk channel {channel_id}: {error}"))?;
-        store_token(channel_id, client_id, &access);
+        store_token(channel_id, &credentials.client_id, &access);
         Ok(CardChannelConfig {
+            client_id: credentials.client_id,
             access_token: access.token,
         })
     }
@@ -136,10 +163,22 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
         path: &str,
         body: &Value,
         channel_id: i64,
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
+        self.request_with_success(method, path, body, channel_id, true)
+            .await
+    }
+
+    async fn request_with_success(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        channel_id: i64,
+        require_success: bool,
+    ) -> Result<Value, String> {
         match tokio::time::timeout(
             CARD_REQUEST_TIMEOUT,
-            self.request_before_deadline(method, path, body, channel_id),
+            self.request_before_deadline(method, path, body, channel_id, require_success),
         )
         .await
         {
@@ -154,14 +193,30 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
         path: &str,
         body: &Value,
         channel_id: i64,
-    ) -> Result<(), String> {
+        require_success: bool,
+    ) -> Result<Value, String> {
         let config = self.channel_config(channel_id).await?;
+        self.request_for_channel(method, path, body, &config, require_success)
+            .await
+    }
+
+    async fn request_for_channel(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        config: &CardChannelConfig,
+        require_success: bool,
+    ) -> Result<Value, String> {
         let attempts = if method == "PUT" { PUT_ATTEMPTS } else { 1 };
         let started = Instant::now();
         let mut last_error = String::new();
         for attempt in 1..=attempts {
-            match self.send_once(method, path, body, &config).await {
-                Ok(()) => return Ok(()),
+            match self
+                .send_once(method, path, body, config, require_success)
+                .await
+            {
+                Ok(data) => return Ok(data),
                 Err(AttemptError::Fatal(message)) => return Err(message),
                 Err(AttemptError::Retryable(message)) => {
                     last_error = message;
@@ -186,13 +241,20 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
         path: &str,
         body: &Value,
         config: &CardChannelConfig,
-    ) -> Result<(), AttemptError> {
+        require_success: bool,
+    ) -> Result<Value, AttemptError> {
         let Some(http) = self.http.as_ref() else {
             return Err(AttemptError::Fatal(
                 "DingTalk card HTTP client unavailable".to_string(),
             ));
         };
-        let url = format!("{CARD_API_BASE}/v1.0/card/{path}");
+        let base = CARD_API_BASE;
+        #[cfg(test)]
+        let base = self.api_base.as_deref().unwrap_or(base);
+        let url = match path {
+            "oToMessages/batchSend" | "groupMessages/send" => format!("{base}/v1.0/robot/{path}"),
+            _ => format!("{base}/v1.0/card/{path}"),
+        };
         let builder = match method {
             "PUT" => http.put(&url),
             "POST" => http.post(&url),
@@ -227,28 +289,44 @@ impl<A: CardAuthorization> DingTalkCardTransport<A> {
                 status.as_u16()
             )));
         }
-        let data: Value = response.json().await.unwrap_or_else(|_| json!({}));
-        if data.get("success") != Some(&Value::Bool(true)) {
+        let data: Value = response.json().await.unwrap_or(Value::Null);
+        if !data.is_object()
+            || data.get("success") == Some(&Value::Bool(false))
+            || (require_success && data.get("success") != Some(&Value::Bool(true)))
+        {
             return Err(AttemptError::Fatal(format!(
                 "DingTalk card {path}: request was not accepted"
             )));
         }
-        Ok(())
+        Ok(data)
     }
 }
 
 impl<A: CardAuthorization> CardStream for DingTalkCardTransport<A> {
+    async fn send_text(&self, channel_id: i64, address: &Value, text: &str) -> Result<(), String> {
+        self.robot_text(channel_id, address, text).await
+    }
     async fn update(&self, card: &CardRef<'_>, content: &str) -> Result<(), String> {
-        self.request(
+        if let Some(builtin) = &card.builtin
+            && !builtin.input_started
+        {
+            self.builtin_status(card, builtin, "", "2").await?;
+        }
+        self.request_with_success(
             "PUT",
             "streaming",
             &stream_body(card, content, false, false),
             card.channel_id,
+            card.builtin.is_none(),
         )
         .await
+        .map(|_| ())
     }
 
     async fn finish(&self, card: &CardRef<'_>, content: &str) -> Result<(), String> {
+        if let Some(builtin) = &card.builtin {
+            return self.builtin_status(card, builtin, content, "3").await;
+        }
         self.request(
             "PUT",
             "streaming",
@@ -256,9 +334,13 @@ impl<A: CardAuthorization> CardStream for DingTalkCardTransport<A> {
             card.channel_id,
         )
         .await
+        .map(|_| ())
     }
 
     async fn fail(&self, card: &CardRef<'_>, content: &str) -> Result<(), String> {
+        if let Some(builtin) = &card.builtin {
+            return self.builtin_status(card, builtin, content, "5").await;
+        }
         self.request(
             "PUT",
             "streaming",
@@ -266,6 +348,7 @@ impl<A: CardAuthorization> CardStream for DingTalkCardTransport<A> {
             card.channel_id,
         )
         .await
+        .map(|_| ())
     }
 }
 
@@ -379,6 +462,7 @@ mod tests {
             channel_id: 1000,
             out_track_id: "card-out-track-1",
             content_key: "content",
+            builtin: None,
         }
     }
 

@@ -100,7 +100,6 @@ export function useIssueOutsideAssignee(
   )
   return {
     nativeIssueProvider,
-    searchIssueUsers,
     assigneeQuery,
     setAssigneeQuery,
     assigneeSearch,

@@ -235,3 +235,62 @@ it('uses an explicit fallback selector only when the original opener is gone', a
     fallback.remove()
   }
 })
+
+it('marks document.body while any active modal DialogSurface is open and releases when suspended or closed', async () => {
+  const modalFlag = 'data-collaboration-modal-open'
+  expect(document.body.hasAttribute(modalFlag)).toBe(false)
+
+  await act(async () =>
+    root.render(
+      <DialogSurface active={false} onClose={() => {}} render={<div />}>
+        <button>Embedded</button>
+      </DialogSurface>
+    )
+  )
+  expect(document.body.hasAttribute(modalFlag)).toBe(false)
+
+  await act(async () =>
+    root.render(
+      <DialogSurface modal={false} onClose={() => {}} render={<div />}>
+        <button>Non-modal</button>
+      </DialogSurface>
+    )
+  )
+  expect(document.body.hasAttribute(modalFlag)).toBe(false)
+
+  await act(async () => root.render(<Dialog onClose={() => {}} nestedChild />))
+  expect(document.body.hasAttribute(modalFlag)).toBe(true)
+
+  await act(async () => root.render(<Dialog onClose={() => {}} nestedChild={false} />))
+  expect(document.body.hasAttribute(modalFlag)).toBe(true)
+
+  await act(async () =>
+    root.render(
+      <DialogSurface suspended onClose={() => {}} render={<div />}>
+        <button>Suspended</button>
+      </DialogSurface>
+    )
+  )
+  expect(document.body.hasAttribute(modalFlag)).toBe(false)
+
+  await act(async () =>
+    root.render(
+      <DialogSurface suspended={false} onClose={() => {}} render={<div />}>
+        <button>Resumed</button>
+      </DialogSurface>
+    )
+  )
+  expect(document.body.hasAttribute(modalFlag)).toBe(true)
+
+  await act(async () =>
+    root.render(
+      <DialogSurface kind="alertdialog" modal={false} onClose={() => {}} render={<div />}>
+        <button>Alert</button>
+      </DialogSurface>
+    )
+  )
+  expect(document.body.hasAttribute(modalFlag)).toBe(true)
+
+  await act(async () => root.render(null))
+  expect(document.body.hasAttribute(modalFlag)).toBe(false)
+})

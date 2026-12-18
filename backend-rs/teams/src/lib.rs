@@ -29,6 +29,11 @@ mod admin_public_teams;
 mod bots;
 mod teams;
 
+pub use bots::conversion::{ExecutionPolicy, ModelPolicy};
+pub use teams::{
+    NamespaceContext, resolve_namespace_context,
+    teams_repository::{AccessibleTeamsQuery, TeamRow, accessible_teams},
+};
 pub use teams::{auth::TeamsUser, auth_error::AuthError};
 
 pub struct TeamsState {
@@ -37,6 +42,9 @@ pub struct TeamsState {
     pub erp: Arc<dyn ErpProvider + Send + Sync>,
     pub entity_resolvers: EntityResolvers,
     pub task_store: Arc<dyn TaskStore>,
+    /// Deployment `userView` extension: the private preference fields a
+    /// `UserInDB` response renders next to the public ones.
+    pub user_profile: Arc<dyn wegent_backend_users::user_profile::UserViewExtension>,
 }
 
 brz_http_server::registry!(

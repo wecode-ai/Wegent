@@ -77,23 +77,33 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
         (row, dispatch) = prepared;
     }
     let execution = row.execution();
+    let selection = execution.selection();
+    let pending = selection["assignment_request"].is_object();
     let protocol = execution.context()["dispatch_protocol_version"]
         .as_u64()
         .unwrap_or(1);
-    let target = if protocol <= 2 && !execution.assignment_pending() {
-        select_target(app, &row, &execution, dispatch.dispatch_device_id).await?
+    let decision = if pending {
+        Decision::Blocked("assignment_pending", None)
+    } else if protocol > 2 {
+        Decision::Blocked("dispatch_protocol", None)
     } else {
-        None
+        select_target(
+            app,
+            &row,
+            &execution,
+            dispatch.dispatch_device_id,
+            &selection,
+        )
+        .await?
     };
-    let device = target.as_ref().map_or(0, |target| target.device_id);
+    let device = match &decision {
+        Decision::Selected(target) => target.device_id,
+        Decision::Blocked(..) => 0,
+    };
     let changed = dispatch.dispatch_device_id != device;
     // Retry shortly when preparation was skipped due to a transient Issue lock.
     let delay = if device == 0 {
-        if execution.assignment_pending() {
-            1
-        } else {
-            15
-        }
+        if pending { 1 } else { 15 }
     } else {
         60
     };
@@ -116,7 +126,35 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
     if updated.rows_affected == 0 {
         return Ok(());
     }
-    if let Some(target) = target {
+    if let Decision::Blocked(reason, candidate) = &decision {
+        let route = &selection["runner_routing"];
+        let fixed_device =
+            super::super::project::authority::integer(&route["execution_policy"]["environment_id"]);
+        let source = route["source"]
+            .as_str()
+            .filter(|value| {
+                matches!(
+                    *value,
+                    "fixed"
+                        | "project_pool"
+                        | "project_agent"
+                        | "execution_selection"
+                        | "issue_binding"
+                        | "personal_default"
+                )
+            })
+            .unwrap_or("unspecified");
+
+        tracing::debug!(
+            execution_id = id,
+            reason,
+            candidate,
+            fixed_device,
+            source,
+            "Runtime dispatch blocked"
+        );
+    }
+    if let Decision::Selected(target) = decision {
         let version = row.version + i64::from(changed);
         let members = [member(
             &row,
@@ -127,6 +165,11 @@ pub(super) async fn enqueue(app: &AppState, id: i64) -> Result<()> {
         )];
         ready::insert(redis, target.device_id, &members).await?;
         if changed {
+            tracing::info!(
+                execution_id = id,
+                device_id = device,
+                "Runtime dispatch ready"
+            );
             notify(app, target.owner, &target.route).await?;
         }
     }
@@ -196,20 +239,30 @@ struct Target {
     environment: &'static str,
 }
 
+enum Decision {
+    Selected(Target),
+    Blocked(&'static str, Option<i64>),
+}
+
 async fn select_target(
     app: &AppState,
     row: &claim::QueueExecutionRow,
     execution: &Execution,
     previous: i64,
-) -> Result<Option<Target>> {
+    selection: &Value,
+) -> Result<Decision> {
     if !row.execution_scope.is_empty()
         && !claim::occupied_execution_scopes(app, std::slice::from_ref(&row.execution_scope))
             .await?
             .is_empty()
     {
-        return Ok(None);
+        return Ok(Decision::Blocked("scope_busy", None));
     }
-    let mut devices = candidate_devices(app, execution).await?;
+    let mut devices = candidate_devices(app, execution, selection).await?;
+    if devices.is_empty() {
+        return Ok(Decision::Blocked("no_candidates", None));
+    }
+    let mut blocked = Decision::Blocked("no_matching_online_device", None);
     // Give another eligible device a turn when a delivery goes unclaimed.
     // Fixed routing and a live Issue binding are still checked below.
     devices.sort_unstable_by_key(|device| (device.id == previous, device.id));
@@ -245,35 +298,40 @@ async fn select_target(
         {
             continue;
         }
-        if !claim::claimable_by_device(
+        if let Some(reason) = claim::claim_blocker(
             app,
             device.user_id,
             &identity.runtime_device_id,
             &kind,
-            row,
+            execution,
             &reads,
             claim::CandidateSource::Queue,
         )
         .await?
         {
+            blocked = Decision::Blocked(reason, Some(kind.id));
             continue;
         }
         if !workday::eligible(app, execution).await? {
-            return Ok(None);
+            return Ok(Decision::Blocked("workday", Some(kind.id)));
         }
-        return Ok(Some(Target {
+        return Ok(Decision::Selected(Target {
             device_id: device.id,
             owner: device.user_id,
             route: identity.runtime_device_id,
             environment,
         }));
     }
-    Ok(None)
+    Ok(blocked)
 }
 
-async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<Device>> {
+async fn candidate_devices(
+    app: &AppState,
+    execution: &Execution,
+    selection: &Value,
+) -> Result<Vec<Device>> {
     const DEVICES: &str = "SELECT id,user_id,name,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true";
-    if !execution.routed() {
+    if !selection["runner_routing"].is_object() {
         let devices = app
             .mysql
             .fetch_all(
@@ -286,7 +344,7 @@ async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<
     if !authority::authorized(app, execution).await? {
         return Ok(Vec::new());
     }
-    let ids = match routed_candidates(app, execution).await {
+    let ids = match routed_candidates(app, execution, selection).await {
         Ok(ids) => ids,
         Err(error) if authority::infrastructure(&error) => return Err(error),
         Err(_) => return Ok(Vec::new()),
@@ -305,10 +363,11 @@ async fn candidate_devices(app: &AppState, execution: &Execution) -> Result<Vec<
         .await?)
 }
 
-async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
+pub(super) async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
     let redis = app
-        .redis
+        .socketio_redis
         .as_ref()
+        .or(app.redis.as_ref())
         .context("Robot queue notification requires Redis")?;
     let room = format!("execution-target:{owner}:{device}");
     crate::socketio::runtime::deliver_local_emit(
@@ -333,13 +392,18 @@ async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
 
 // Narrow the devices before the shared eligibility check. A manually fixed
 // personal device can be eligible without an explicit sharing grant.
-async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i64>> {
-    let selection = row.selection();
+async fn routed_candidates(
+    app: &AppState,
+    row: &Execution,
+    selection: &Value,
+) -> Result<BTreeSet<i64>> {
     let mut result: Option<BTreeSet<i64>> = None;
-    for (agent, route) in runner_routes(&row.agent_id, &selection) {
+    for (agent, route) in runner_routes(&row.agent_id, selection) {
         let policy = &route["execution_policy"];
         let fixed = super::super::project::authority::integer(&policy["environment_id"]);
-        let mut allowed = routing::allowed_devices(app, &row.cloud_project_id, agent).await?;
+        let mut allowed =
+            routing::allowed_for_route_on(&mut &app.mysql, &row.cloud_project_id, agent, route)
+                .await?;
         if policy["mode"] == "fixed" {
             allowed.retain(|id| Some(*id) == fixed);
             if !row.automatic() {
@@ -354,41 +418,89 @@ async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i
     Ok(result.unwrap_or_default())
 }
 
-pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
-    for row in rows {
-        let target = if row.execution_device_id.is_empty() {
-            &row.runtime_device_id
+#[derive(Default)]
+struct CancellationTargets<'a>(std::collections::HashSet<(i64, &'a str, &'a str)>);
+
+impl<'a> CancellationTargets<'a> {
+    fn insert(
+        &mut self,
+        owner: i64,
+        device: &'a str,
+        runtime_device: &'a str,
+        task: &'a str,
+    ) -> Option<&'a str> {
+        let target = if device.is_empty() {
+            runtime_device
         } else {
-            &row.execution_device_id
+            device
         };
-        if row.runtime_task_id.is_empty() || target.is_empty() || row.executor_owner_user_id == 0 {
-            continue;
+        if owner == 0 || task.is_empty() || target.is_empty() {
+            return None;
         }
-        let result = runtime_rpc::call(
-            app,
+        self.0.insert((owner, target, task)).then_some(target)
+    }
+}
+
+pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
+    let mut seen = CancellationTargets::default();
+    for row in rows {
+        let Some(target) = seen.insert(
             row.executor_owner_user_id,
-            target,
-            "runtime.tasks.cancel",
-            json!({"taskId":row.runtime_task_id,"deviceId":row.runtime_device_id}),
-            Duration::from_secs(15),
+            &row.execution_device_id,
+            &row.runtime_device_id,
+            &row.runtime_task_id,
+        ) else {
+            continue;
+        };
+        // The caller's deadline is shorter than the RPC acknowledgement window.
+        // A timeout leaves the durable cancellation request for the next sweep.
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            runtime_rpc::call(
+                app,
+                row.executor_owner_user_id,
+                target,
+                "runtime.tasks.cancel",
+                json!({"taskId":row.runtime_task_id,"deviceId":row.runtime_device_id}),
+                Duration::from_secs(15),
+            ),
         )
         .await;
         match result {
-            Ok(value) if value["accepted"] == true || value["success"] == true => {
+            Ok(Ok(value)) if value["accepted"] == true || value["success"] == true => {
                 // An ACK accepts the request; it is not proof the process ended.
                 tracing::info!(
                     execution_id = row.id,
                     "Robot cancellation request accepted by Runtime"
                 );
             }
-            Ok(_) => tracing::warn!(
+            Ok(Ok(_)) => tracing::warn!(
                 execution_id = row.id,
                 "Robot cancellation request was not accepted"
             ),
-            Err(_) => tracing::warn!(
+            Err(_) | Ok(Err(_)) => tracing::warn!(
                 execution_id = row.id,
                 "Robot cancellation transport failed; durable intent retained"
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::CancellationTargets;
+
+    #[test]
+    fn cancellation_deduplicates_before_lookup_by_owner_transport_and_task() {
+        let mut seen = CancellationTargets::default();
+        assert_eq!(seen.insert(1, "route", "runtime", "task"), Some("route"));
+        assert_eq!(seen.insert(1, "route", "other", "task"), None);
+        assert_eq!(seen.insert(1, "", "route", "task"), None);
+        assert_eq!(seen.insert(1, "", "runtime", "task"), Some("runtime"));
+        assert_eq!(seen.insert(2, "route", "runtime", "task"), Some("route"));
+        assert_eq!(seen.insert(1, "route", "runtime", "other"), Some("route"));
+        assert_eq!(seen.insert(0, "route", "runtime", "task"), None);
+        assert_eq!(seen.insert(1, "", "", "task"), None);
+        assert_eq!(seen.insert(1, "route", "runtime", ""), None);
     }
 }

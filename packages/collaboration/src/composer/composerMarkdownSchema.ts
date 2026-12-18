@@ -21,7 +21,7 @@ export const composerMarkdownNodes: Record<string, NodeSpec> = {
     parseDOM: [{ tag: "blockquote" }],
   },
   code_block: {
-    attrs: { language: { default: "" } },
+    attrs: { language: { default: '' }, fenced: { default: true } },
     content: "text*",
     marks: "",
     group: "block",
@@ -29,6 +29,7 @@ export const composerMarkdownNodes: Record<string, NodeSpec> = {
     defining: true,
     toDOM: (node) => [
       "pre",
+      node.attrs.fenced ? {} : { 'data-composer-indented': '' },
       [
         "code",
         node.attrs.language ? { class: `language-${node.attrs.language}` } : {},
@@ -40,6 +41,7 @@ export const composerMarkdownNodes: Record<string, NodeSpec> = {
         tag: "pre",
         preserveWhitespace: "full",
         getAttrs: (element) => ({
+          fenced: !element.hasAttribute('data-composer-indented'),
           language:
             element
               .querySelector("code")

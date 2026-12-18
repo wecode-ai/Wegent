@@ -477,7 +477,7 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
     expect(leader.wegentTeamId).not.toBe(team.id)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await selectCollaborationProjectView(page, 'manage')
-    const group = await createCollaborationGroup(page, 'Release review', {
+    const group = await createCollaborationGroup(page, projectId, 'Release review', {
       agentIds: [String(leader.wegentTeamId), String(team.id)],
       humanId: '',
       leader: { id: String(leader.wegentTeamId), type: 'agent' },

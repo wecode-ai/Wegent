@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, open, writeFile, readFile, realpath, rename, rm } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
-import { fstatSync, statSync } from 'node:fs'
+import { fstatSync, statSync, writeFileSync } from 'node:fs'
 import chokidar from 'chokidar'
 import { test, expect, vi, onTestFinished } from 'vitest'
 import { watchDevelopmentBuild, watchDevelopmentDirectory } from './lib/development-build-watch.mjs'
@@ -216,6 +216,35 @@ test.each(checkouts.flatMap(checkout => ['directory', 'file'].map(input => [chec
   // Several real file operations and rebuilds share this test's deadline.
   20_000
 )
+
+test('captures files written after the only parent rename but before recursive subscription', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'build-watch-parent-'))
+  const nested = path.join(root, 'source', 'nested')
+  const source = path.join(nested, 'entry.js')
+  let notify
+  const snapshots = []
+  const watcher = await watchDevelopmentBuild({
+    directories: [root],
+    files: [],
+    debounceMs: 0,
+    watchDirectory: (_root, _options, callback) => {
+      notify = callback
+      return { on: vi.fn(), close: vi.fn() }
+    },
+    build: async () => snapshots.push(statSync(source, { throwIfNoEntry: false })?.size),
+    onError: error => {
+      throw error
+    },
+  })
+  onTestFinished(async () => {
+    await watcher.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  await mkdir(nested, { recursive: true })
+  notify('rename', 'source')
+  writeFileSync(source, 'one')
+  await expect.poll(() => snapshots).toEqual([undefined, 3])
+})
 
 test('observes new nested directories and their recreation', async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'build-watch-directories-')))

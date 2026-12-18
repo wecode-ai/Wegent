@@ -51,6 +51,7 @@ export interface ComposerAutocompleteInputProps<
   predictionStatusTarget?: HTMLElement | null
   skillMenuClassName?: string
   slashMenuClassName?: string
+  alignSlashMenuToComposer?: boolean
   disableAutocomplete?: boolean
   hidden?: boolean
   onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, position: ComposerPosition) => void
@@ -84,6 +85,7 @@ export interface ComposerAutocompleteInputProps<
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onSetGoal?: () => void
+  onSelectPersistentModel?: (model: UnifiedModel) => void
   onDraw?: () => void
   onSelectModel?: (model: UnifiedModel | null) => void
   onOpenModelSelector?: () => void

@@ -7,24 +7,18 @@ use super::store::{self, COLUMNS, LIVE, Node, iso};
 use super::{Scheduler, dispatch};
 use anyhow::Result;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
-use chrono::{Datelike, NaiveDateTime, TimeZone, Utc};
-use serde_json::{Value, json};
+use chrono::{NaiveDateTime, Utc};
+use serde_json::json;
 
 #[derive(FromMysqlRow)]
 struct Id {
     id: String,
 }
 
-#[derive(Debug)]
-struct WorkdayCalendarUnavailable(String);
-
-impl std::fmt::Display for WorkdayCalendarUnavailable {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for WorkdayCalendarUnavailable {}
+pub use wegent_project_coordination::automation_schedule::permits_scheduled_run;
+use wegent_project_coordination::automation_schedule::{
+    WorkdayCalendarUnavailable, next_occurrence, workday_only,
+};
 
 fn next_at(rule: &Node, now: NaiveDateTime) -> Result<NaiveDateTime> {
     let expression = rule.metadata.0["cron_expression"].as_str().unwrap_or("");
@@ -35,76 +29,15 @@ fn next_at(rule: &Node, now: NaiveDateTime) -> Result<NaiveDateTime> {
     next_occurrence(expression, timezone, now, workday_only(&rule.metadata.0)?)
 }
 
-fn workday_only(metadata: &Value) -> Result<bool> {
-    match metadata.get("workday_only") {
-        None => Ok(false),
-        Some(Value::Bool(value)) => Ok(*value),
-        _ => anyhow::bail!("workday_only must be a boolean"),
-    }
-}
-
-pub fn permits_scheduled_run(metadata: &Value, trigger: &str, now: NaiveDateTime) -> Result<bool> {
-    if trigger != "scheduled" || !workday_only(metadata)? {
-        return Ok(true);
-    }
-    let china_date = now.and_utc().with_timezone(&chrono_tz::Asia::Shanghai);
-    wegent_protocol::workday_calendar::is_china_workday(
-        &china_date.format("%Y-%m-%d").to_string(),
-        china_date.weekday().num_days_from_monday(),
-    )
-    .map_err(|error| anyhow::Error::new(WorkdayCalendarUnavailable(error)))
-}
-
-fn next_occurrence(
-    expression: &str,
-    timezone: &str,
-    now: NaiveDateTime,
-    workday_only: bool,
-) -> Result<NaiveDateTime> {
-    // croniter places optional seconds after weekday; croner places them first.
-    let fields: Vec<_> = expression.split_whitespace().collect();
-    let expression = match fields.len() {
-        6 => format!("{} {}", fields[5], fields[..5].join(" ")),
-        7 => format!("{} {} {}", fields[5], fields[..5].join(" "), fields[6]),
-        _ => expression.to_owned(),
-    };
-    let _: chrono_tz::Tz = timezone
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Unknown timezone"))?;
-    let trigger = brz_schedule::Trigger::Cron {
-        expression,
-        timezone: timezone.into(),
-        day_match: brz_schedule::DayMatch::Or,
-    };
-    let mut reference = now.and_utc().timestamp_millis();
-    loop {
-        let next = trigger
-            .next_after(reference)
-            .map_err(|_| anyhow::anyhow!("Invalid cron expression"))?
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .ok_or_else(|| anyhow::anyhow!("Cron occurrence is out of range"))?;
-        if !workday_only
-            || permits_scheduled_run(
-                &json!({"workday_only": true}),
-                "scheduled",
-                next.naive_utc(),
-            )?
-        {
-            return Ok(next.naive_utc());
-        }
-        let next_day = next
-            .with_timezone(&chrono_tz::Asia::Shanghai)
-            .date_naive()
-            .succ_opt()
-            .and_then(|date| date.and_hms_opt(0, 0, 0))
-            .and_then(|date| {
-                chrono_tz::Asia::Shanghai
-                    .from_local_datetime(&date)
-                    .single()
-            })
-            .ok_or_else(|| anyhow::anyhow!("Cron occurrence is out of range"))?;
-        reference = next_day.timestamp_millis() - 1;
-    }
+// Read the new row on the writer before commit. Dispatch must never race replication.
+async fn insert_run(
+    tx: &mut impl MysqlTransaction,
+    values: serde_json::Value,
+) -> brz_mysql::MysqlResult<Node> {
+    let id = store::insert(tx, "automation_run", values).await?;
+    store::locked(tx, "automation_run", &id)
+        .await?
+        .ok_or(brz_mysql::MysqlError::RowNotFound)
 }
 
 pub async fn check(state: &Scheduler<'_>) -> Result<usize> {
@@ -128,18 +61,15 @@ pub async fn check(state: &Scheduler<'_>) -> Result<usize> {
                 }
             };
             let mut metadata=rule.meta();
-            let run_id=if can_dispatch {
-                let id=store::insert(tx,"automation_run",store::new_run(&rule,"scheduled",scheduled_for,None)).await?;
-                metadata["last_run_at"]=json!(iso(scheduled_for));Some(id)
+            let run=if can_dispatch {
+                let run=insert_run(tx,store::new_run(&rule,"scheduled",scheduled_for,None)).await?;
+                metadata["last_run_at"]=json!(iso(scheduled_for));Some(run)
             }else{None};
             metadata.as_object_mut().unwrap().remove("schedule_error");
             tx.execute("UPDATE loop_items SET due_at=?,metadata=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(next,Json(metadata),rule.id.as_str())).await?;
-            Ok(run_id.map(|run_id|(rule,run_id)))
+            Ok(run.map(|run|(rule,run)))
         }).await?;
-        if let Some((rule, run_id)) = claimed {
-            let run = store::get(state.mysql, "automation_run", &run_id)
-                .await?
-                .expect("committed automation run");
+        if let Some((rule, run)) = claimed {
             dispatch::run(state, &rule, &run).await?;
             count += 1;
         }

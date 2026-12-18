@@ -3,6 +3,8 @@
 
 """Catalog discovery must not resolve execution graphs or deployment credentials."""
 
+import json
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -12,16 +14,25 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
+from app.models.loop_item_execution import LoopItemExecution
+from app.models.namespace import Namespace
+from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.execution import team_readiness
 from app.services.project_chat.service import compiled_bot_config
+from app.services.workspaces import agent_market
+from app.services.workspaces.agent_access import project_agent_resources
+from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.personal_resources import WorkspacePersonalResourceService
 from tests.api.test_personal_resources_queries import _catalog, _kind
 from tests.api.test_workspace_collaboration_api import (
     _auth,
     _workspace_project_with_maintainer,
 )
-from tests.api.test_workspace_shared_agents import _native_team
+from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
+from tests.utils.devices import create_app_device
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 @pytest.mark.parametrize("size", [2, 86])
@@ -74,6 +85,68 @@ async def test_light_catalog_does_not_read_execution_dependencies(
     assert not any("resource_members" in sql for sql, _ in statements)
     record_property("agent_count", size)
     record_property("catalog_selects", len(statements))
+
+
+def test_market_work_is_independent_of_unrelated_resources(
+    test_db: Session, test_user: User, test_admin_user: User
+) -> None:
+    if test_db.get_bind().dialect.name != "sqlite":
+        return
+    owner, other = test_user.id, test_admin_user.id
+    _catalog(test_db, owner, other, 2)
+    dbapi = test_db.connection().connection.driver_connection
+
+    def measure(start, count):
+        test_db.add_all(
+            _kind(other, kind, f"unrelated-{i}", {})
+            for i in range(start, start + count)
+            for kind in ("CollaborationWorkspace", "Team", "Bot")
+        )
+        test_db.add_all(
+            _kind(owner, "Bot", f"unbound-{i}", {}) for i in range(start, start + count)
+        )
+        test_db.flush()
+        steps = 0
+
+        def count_steps():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        dbapi.set_progress_handler(count_steps, 1)
+        try:
+            result = list_agent_market(test_db, owner)
+        finally:
+            dbapi.set_progress_handler(None, 0)
+        return result, steps
+
+    before, small = measure(0, 10)
+    after, large = measure(10, 200)
+    assert before == after
+    assert large <= small + 100, (small, large)
+
+
+@pytest.mark.parametrize("size", [2, 86])
+def test_market_reads_only_three_projections_at_any_catalog_size(
+    test_db: Session, test_user: User, test_admin_user: User, size: int
+) -> None:
+    _catalog(test_db, test_user.id, test_admin_user.id, size)
+    owner = test_user.id
+    connection = test_db.get_bind()
+    queries = []
+
+    def observe(_connection, _cursor, statement, _parameters, *_):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append(statement)
+
+    event.listen(connection, "before_cursor_execute", observe)
+    try:
+        agents = list_agent_market(test_db, owner)
+    finally:
+        event.remove(connection, "before_cursor_execute", observe)
+    assert len(agents) == size
+    assert len(queries) == 3
+    assert not any("kinds.json AS kinds_json" in query for query in queries)
 
 
 @pytest.mark.parametrize(
@@ -160,7 +233,7 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
     monkeypatch.setattr(
         "app.core.cache.cache_manager.mget_or_raise", AsyncMock(return_value={})
     )
-    workspace, project, _, _ = _workspace_project_with_maintainer(
+    workspace, project, maintainer, _ = _workspace_project_with_maintainer(
         test_client, test_db, test_token
     )
     team = _native_team(test_db, test_user)
@@ -183,6 +256,62 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
         ]
         == team.id
     )
+    picker = f"/api/v1/resources?catalog=agents&project_id={project['id']}"
+
+    def candidates():
+        response = test_client.get(picker, headers=_auth(test_token))
+        assert response.status_code == 200, response.text
+        return [row["team_id"] for row in response.json()["agents"]]
+
+    assert candidates() == [team.id]
+    # The same bound Team may be offered to several projects. Only the exact
+    # active project grant can supply the device in this picker.
+    device = create_app_device(test_db, user_id=test_user.id)
+    offer = _agent_grant(team, "project", "different-project")
+    test_db.add(offer)
+    test_db.flush()
+    test_db.add(
+        ResourceMember.create(
+            resource_type="CollaborationAgentDevice",
+            resource_id=device.id,
+            entity_type="agent_grant",
+            entity_id=str(offer.id),
+            invited_by_user_id=test_user.id,
+            role="Developer",
+            status="approved",
+        )
+    )
+    test_db.commit()
+
+    def project_device():
+        response = test_client.get(picker, headers=_auth(test_token))
+        assert response.status_code == 200, response.text
+        [agent] = response.json()["agents"]
+        return agent["has_fixed_device"]
+
+    assert not project_device()
+    offer.entity_id = str(project["id"])
+    test_db.commit()
+    assert project_device()
+    [shared] = list_agent_market(test_db, maintainer.id, str(project["id"]))
+    assert shared["has_fixed_device"] and shared["can_delegate"]
+    assert not list_agent_market(test_db, maintainer.id)
+    offer.status = "rejected"
+    test_db.commit()
+    assert not project_device()
+    assert not list_agent_market(test_db, maintainer.id, str(project["id"]))
+    removed = test_client.delete(
+        f"/api/v1/workspaces/{workspace['id']}/agents/{team.id}",
+        headers=_auth(test_token),
+    )
+    assert removed.status_code == 204, removed.text
+    assert candidates() == []
+    restored = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/agents",
+        headers=_auth(test_token),
+        json={"team_id": team.id},
+    )
+    assert restored.status_code == 201, restored.text
     team.json = {**team.json, "spec": {}}
     test_db.commit()
     catalog = test_client.get(
@@ -201,3 +330,149 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
         rejected.value.detail
         == f"Wegent Team is not runnable: Team '{team.name}' configuration is invalid"
     )
+
+
+@pytest.mark.parametrize("audience", ["user", "everyone"])
+def test_catalog_rechecks_group_resource_authority(
+    audience: str, test_db: Session, test_user: User, test_admin_user: User
+) -> None:
+    grantor, recipient = test_user.id, test_admin_user.id
+    group = Namespace(name="source-group", owner_user_id=recipient)
+    team = _kind(grantor, "Team", "review", {}, group.name)
+    model = _kind(recipient, "Model", "other-author", {}, group.name)
+    device = _kind(grantor, "Device", "personal", {})
+    test_db.add_all([group, team, model, device])
+    test_db.flush()
+    membership = ResourceMember.create(
+        resource_type="Namespace",
+        resource_id=group.id,
+        entity_type="user",
+        entity_id=str(grantor),
+        role="Maintainer",
+        status="approved",
+    )
+    offer = _agent_grant(team, audience, recipient if audience == "user" else "all")
+    test_db.add_all([membership, offer])
+    test_db.flush()
+    for resource in (model, device):
+        test_db.add(
+            ResourceMember.create(
+                resource_type=f"CollaborationAgent{resource.kind}",
+                resource_id=resource.id,
+                entity_type="agent_grant",
+                entity_id=str(offer.id),
+                invited_by_user_id=grantor,
+                role="Developer",
+                status="approved",
+            )
+        )
+
+    def model_provided() -> bool:
+        test_db.flush()
+        [agent] = list_agent_market(test_db, recipient)
+        assert agent["has_fixed_device"]
+        return agent["has_fixed_model"]
+
+    assert not model_provided()
+    membership.role = "Owner"
+    assert model_provided()
+    assert not test_db.execute(project_agent_resources(test_db, "21")).first()
+    project_offer = _agent_grant(team, "project", "21")
+    test_db.add(project_offer)
+    test_db.flush()
+    test_db.add(
+        ResourceMember.create(
+            resource_type="CollaborationAgentModel",
+            resource_id=model.id,
+            entity_type="agent_grant",
+            entity_id=str(project_offer.id),
+            invited_by_user_id=grantor,
+            role="Developer",
+            status="approved",
+        )
+    )
+    test_db.flush()
+    project_resources = project_agent_resources(test_db, "21")
+    scoped = test_db.execute(project_resources).one()
+    assert scoped.model and not scoped.device
+    membership.status = "rejected"
+    assert not model_provided()
+    assert not test_db.execute(project_resources).one().model
+    group.owner_user_id = grantor
+    assert model_provided()
+    group.is_active = False
+    assert not model_provided()
+    group.is_active = True
+    for namespace in ("default", "other-group", "source-group/child"):
+        model.namespace = namespace
+        assert not model_provided()
+    model.namespace = group.name
+    model.json = {"spec": {"workspaceOwnerId": group.id}}
+    assert not model_provided()
+
+
+def test_market_counts_distinct_recent_successful_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+    test_db: Session,
+    test_user: User,
+    test_admin_user: User,
+) -> None:
+    _catalog(test_db, test_user.id, test_admin_user.id, 2)
+    first, _ = list_agent_market(test_db, test_user.id)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for item, days, status in [
+        ("a", 1, "completed"),
+        ("a", 2, "completed"),
+        ("b", 29, "completed"),
+        ("c", 31, "completed"),
+        ("d", 1, "failed"),
+    ]:
+        test_db.add(
+            LoopItemExecution(
+                team_id=first["team_id"],
+                loop_item_id=item,
+                status=status,
+                completed_at=now - timedelta(days=days),
+            )
+        )
+    selection = {"team_ref": first["team_id"]}
+    for item, payload in [
+        ("a", json.dumps({"runtime_selection": selection})),
+        ("native", json.dumps({"runtime_selection": selection})),
+        ("legacy", json.dumps(selection)),
+        ("invalid", "malformed"),
+    ]:
+        test_db.add(
+            LoopItemExecution(
+                team_id=0,
+                loop_item_id=item,
+                execution_payload=payload,
+                status="completed",
+                completed_at=now,
+            )
+        )
+    test_db.flush()
+    monkeypatch.setattr(agent_market, "_activity", agent_market._MarketActivity())
+    clock = Mock(return_value=0)
+    monkeypatch.setattr(agent_market, "monotonic", clock)
+    rows = list_agent_market(test_db, test_user.id, include_activity=True)
+    assert [row["completed_tasks_30d"] for row in rows] == [4, 0]
+    test_db.add(_kind(test_user.id, "Team", "new-team", {}))
+    test_db.flush()
+    statements = []
+    connection = test_db.get_bind()
+
+    def observe(_connection, _cursor, statement, _parameters, *_):
+        if "loop_item_executions" in statement:
+            statements.append(statement)
+
+    event.listen(connection, "before_cursor_execute", observe)
+    try:
+        cached = list_agent_market(test_db, test_user.id, include_activity=True)
+        assert sorted(row["completed_tasks_30d"] for row in cached) == [0, 0, 4]
+        assert not statements
+        clock.return_value = 3600
+        list_agent_market(test_db, test_user.id, include_activity=True)
+        assert len(statements) == 1
+    finally:
+        event.remove(connection, "before_cursor_execute", observe)

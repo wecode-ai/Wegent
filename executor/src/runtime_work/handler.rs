@@ -285,7 +285,7 @@ use super::{
         reorder_codex_global_projects, set_codex_global_project_appearance,
         set_codex_global_project_pinned, set_codex_global_thread_pinned,
         sync_codex_global_remote_projects, upsert_codex_global_local_project,
-        CodexGlobalProjectIndex, CodexGlobalRemoteProject,
+        CodexGlobalProjectIndex, CodexGlobalRemoteProject, RemoteProjectsSyncOptions,
     },
     codex_notifications::{codex_notification, is_root_codex_turn_event},
     codex_rollout::rollout_context_usage,
@@ -630,6 +630,7 @@ pub struct RuntimeWorkRpcHandler {
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
+    local_role_dispatch_wakeup: Arc<tokio::sync::Notify>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
     turn_scheduler: Arc<Mutex<RuntimeTurnScheduler>>,
@@ -1268,6 +1269,7 @@ impl RuntimeWorkRpcHandler {
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
+            local_role_dispatch_wakeup: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
             turn_scheduler: Arc::new(Mutex::new({
@@ -1702,6 +1704,7 @@ impl RuntimeWorkRpcHandler {
                     | "runtime.connections.catalog"
                     | "runtime.connections.readiness"
                     | "runtime.connections.resources"
+                    | "runtime.connections.email.accounts"
                     | "runtime.connections.mcp"
                     | "runtime.connections.cli"
             )

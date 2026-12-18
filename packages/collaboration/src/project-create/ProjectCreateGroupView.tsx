@@ -23,6 +23,7 @@ import type {
   ProjectCreateResourceSetup,
 } from './types'
 import type { useProjectCreateController } from './useProjectCreateController'
+import { Tooltip } from '../controls/Tooltip'
 
 type Controller = ReturnType<typeof useProjectCreateController>
 
@@ -62,7 +63,9 @@ interface ProjectCreateGroupViewProps {
   groupGenerationElapsedSeconds: number
   assignedAgentIds: Set<string>
   visibleGroupParticipants: Array<
-    CollaborationGroupRosterParticipant & { draftParticipant: CollaborationGroupMember | undefined }
+    CollaborationGroupRosterParticipant & {
+      draftParticipant: CollaborationGroupMember | undefined
+    }
   >
   setGroupLeader: (participant: { kind: 'human' | 'agent'; id: string }) => void
   updateGroupParticipant: (
@@ -173,7 +176,10 @@ export function ProjectCreateGroupView({
               : ''}
         </p>
         {generationModelsLoading ? (
-          <p role={announceGeneration ? 'status' : undefined} className="text-sm text-text-secondary">
+          <p
+            role={announceGeneration ? 'status' : undefined}
+            className="text-sm text-text-secondary"
+          >
             {labels.loadingGenerationModels}
           </p>
         ) : null}
@@ -235,12 +241,11 @@ export function ProjectCreateGroupView({
                       <Bot className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <span className="flex min-w-0 flex-col text-left">
-                      <strong
-                        className="truncate text-sm font-medium text-text-primary"
-                        title={agent.name}
-                      >
-                        {agent.name}
-                      </strong>
+                      <Tooltip label={agent.name ?? ''} onlyWhenTruncated="not-full">
+                        <strong className="truncate text-sm font-medium text-text-primary">
+                          {agent.name}
+                        </strong>
+                      </Tooltip>
                       <small className="sr-only">{labels.agentAttachment}</small>
                     </span>
                   </span>
@@ -254,12 +259,11 @@ export function ProjectCreateGroupView({
                       <UserRound className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <span className="flex min-w-0 flex-col text-left">
-                      <strong
-                        className="truncate text-sm font-medium text-text-primary"
-                        title={member.name}
-                      >
-                        {member.name}
-                      </strong>
+                      <Tooltip label={member.name ?? ''} onlyWhenTruncated="not-full">
+                        <strong className="truncate text-sm font-medium text-text-primary">
+                          {member.name}
+                        </strong>
+                      </Tooltip>
                       <small className="sr-only">{labels.memberAttachment}</small>
                     </span>
                   </span>

@@ -32,6 +32,8 @@ export function IssueDetailCollaboratorPicker({
   confirmLabel,
   cancelLabel,
   emptyLabel,
+  alreadyAddedLabel,
+  failedLabel,
   retryLabel,
   projectMemberIds,
   excludedUserIds,
@@ -51,6 +53,8 @@ export function IssueDetailCollaboratorPicker({
   confirmLabel: string
   cancelLabel: string
   emptyLabel: string
+  alreadyAddedLabel: string
+  failedLabel: string
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   useFocusRequest(inputRef, 'initial-collaborator-focus')
@@ -61,7 +65,7 @@ export function IssueDetailCollaboratorPicker({
   const search = useIssuePeopleSearch(query, searchUsers)
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const directoryIds = new Set(search.users.map(user => user.id))
-  const users = [
+  const matches = [
     ...members
       .filter(
         member =>
@@ -71,7 +75,8 @@ export function IssueDetailCollaboratorPicker({
       )
       .map(member => ({ id: member.user_id, user_name: member.user_name })),
     ...search.users.filter(user => !memberIds.has(user.id)),
-  ].filter(user => !excludedUserIds?.has(user.id))
+  ]
+  const users = matches.filter(user => !excludedUserIds?.has(user.id))
   return (
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${className ?? ''}`}>
       <MemberSearchPicker
@@ -92,7 +97,7 @@ export function IssueDetailCollaboratorPicker({
         selectedUserIds={new Set(selected.map(user => user.id))}
         userDescription={user => (memberIds.has(user.id) ? undefined : outsideLabel)}
         placeholder={label}
-        emptyLabel={emptyLabel}
+        emptyLabel={matches.length ? alreadyAddedLabel : emptyLabel}
         addLabel={addLabel}
         addingLabel={addLabel}
         inputTestId="cloud-todo-collaborator-select"
@@ -112,7 +117,7 @@ export function IssueDetailCollaboratorPicker({
           </ControlButton>
         )}
         {selected.length > 0 && (
-          <div className="mt-1.5 flex shrink-0 flex-wrap gap-1">
+          <div className="mt-1.5 flex max-h-24 shrink-0 flex-wrap gap-1 overflow-y-auto">
             {selected.map(user => (
               <ControlButton
                 variant="unstyled"
@@ -121,11 +126,11 @@ export function IssueDetailCollaboratorPicker({
                 data-testid={`cloud-todo-selected-collaborator-${user.id}`}
                 disabled={busy}
                 aria-label={`${cancelLabel} ${user.user_name}`}
-                className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border/70 bg-muted/70 px-2 text-xs text-text-primary transition-colors hover:bg-muted md:min-h-6"
+                className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-border/70 bg-muted/70 px-2 text-xs text-text-primary transition-colors hover:bg-muted md:min-h-6"
                 onClick={() => setSelected(current => current.filter(entry => entry.id !== user.id))}
               >
-                {user.user_name}
-                <X className="h-3 w-3 text-text-muted" aria-hidden="true" />
+                <span className="truncate">{user.user_name}</span>
+                <X className="h-3 w-3 shrink-0 text-text-muted" aria-hidden="true" />
               </ControlButton>
             ))}
           </div>
@@ -160,7 +165,7 @@ export function IssueDetailCollaboratorPicker({
             cancel: cancelLabel,
             confirm: confirmLabel,
             pending: addLabel,
-            failed: emptyLabel,
+            failed: failedLabel,
           }}
           testIdPrefix="issue-outside-collaborator"
           onClose={() => setConfirming(false)}

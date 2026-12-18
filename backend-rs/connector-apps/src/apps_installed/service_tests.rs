@@ -427,8 +427,20 @@ async fn connected_apps_batches_authorization_reads() {
     assert_eq!(connected.len(), 1);
     assert_eq!(connected[0].slug, "a");
     assert_eq!(mysql.queries().len(), 1);
-    assert!(mysql.queries()[0].sql.contains("ConnectorConnection"));
-    assert_eq!(mysql.queries()[0].args, 3);
+    let query = &mysql.queries()[0];
+    assert!(query.sql.contains("ConnectorConnection"));
+    assert!(
+        query.sql.contains("kinds.name IN ('b', 'c')")
+            || query.sql.contains("kinds.name IN ('c', 'b')")
+    );
+    assert!(
+        query
+            .sql
+            .contains(&format!("kinds.user_id = {}", user().users_id))
+    );
+    // The source session renders the lookup values inline, so the statement
+    // keeps the text protocol instead of binding arguments.
+    assert_eq!(query.args, 0);
 }
 
 #[tokio::test]

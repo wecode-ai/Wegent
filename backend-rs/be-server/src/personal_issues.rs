@@ -23,6 +23,7 @@ use crate::{
     state::AppState,
 };
 
+pub(crate) mod agent_runs;
 mod assignment_count;
 mod assistant;
 mod create;
@@ -516,8 +517,18 @@ async fn create_issue_record(
             if !valid_people(tx, &body.participants).await? {
                 return Ok(Err(Admission::InvalidPeople));
             }
+            let locked_target = if let Some(target) = project
+                && !body.resource_participants.is_empty()
+            {
+                let Some(editable) = editable_target(tx, user_id, target).await? else {
+                    return Ok(Err(Admission::InvalidPeople));
+                };
+                Some(editable)
+            } else {
+                None
+            };
             let Some(resources) =
-                participants::resolve(tx, user_id, &body.resource_participants).await?
+                participants::resolve(tx, user_id, &body.resource_participants, locked_target.as_ref()).await?
             else {
                 return Ok(Err(Admission::InvalidPeople));
             };
@@ -581,7 +592,7 @@ async fn create_issue_record(
             }
             if let Some(target) = project {
                 let mode = if source.is_some() { AssociationMode::Share } else { AssociationMode::Create };
-                let outcome = move_to_project(tx, user_id, id, target, mode).await?;
+                let outcome = move_to_project(tx, user_id, id, target, mode, locked_target).await?;
                 if outcome != Admission::Allowed {
                     return Err(share::association_error(outcome));
                 }
@@ -759,10 +770,13 @@ async fn update_issue(
         if result != Admission::Allowed { return Ok(result); }
         if body.assignee_id != row.assignee_id && !valid_people(tx, body.assignee_id.as_slice()).await? { return Ok(Admission::InvalidPeople); }
         let mut metadata = body.metadata();
-        let resources = if participants::references(&row.metadata.0.resource_participants) == body.resource_participants { row.metadata.0.resource_participants.clone() } else { let Some(resources) = participants::resolve(tx, user.0.id, &body.resource_participants).await? else { return Ok(Admission::InvalidPeople) }; resources };
+        let Some(resources) = participants::for_update(tx, user.0.id, &row.metadata.0, &body).await? else {
+            return Ok(Admission::InvalidPeople);
+        };
         metadata.set_resource_participants(resources);
         if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
         invitations::sync(tx, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
+        agent_runs::binding::remove_departed(tx, issue_id, row.creator_id, &row.metadata.0, &metadata).await?;
         metadata.status_history = row.metadata.0.status_history;
         if row.status != body.status {
             metadata.status_history.push(issue_status_event(
@@ -1144,6 +1158,45 @@ struct TargetProject {
     metadata: Json<Value>,
 }
 
+struct EditableTarget {
+    project: TargetProject,
+    id: i64,
+    workspace_id: i64,
+    member_workspace: Option<i64>,
+}
+
+// Read the same CP13 authorization once, under the project lock. Resource selection
+// needs it before the Issue is inserted, other writes acquire it at association.
+async fn editable_target(
+    tx: &mut impl MysqlTransaction,
+    user_id: i32,
+    body: &ProjectInput,
+) -> brz_mysql::MysqlResult<Option<EditableTarget>> {
+    let id = body.project_id.parse().expect("validated project ID");
+    let project: Option<TargetProject> = tx.fetch_optional("SELECT next_item_number,COALESCE(metadata,JSON_OBJECT()) AS metadata FROM loop_items WHERE id=? AND resource_type='project' AND status='active' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE", (body.project_id.as_str(),)).await?;
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let access: Option<brz_mysql::MysqlRow> = tx
+        .fetch_optional(
+            crate::cloud_projects::collaboration_access::access_sql_for_project_ids(user_id, &[id]),
+            (),
+        )
+        .await?;
+    let Some(role) = access else { return Ok(None) };
+    if role.get_required::<i64>("anon_1_priority")? > 2 {
+        return Ok(None);
+    }
+    let workspace_id = role.get_required("workspace_id")?;
+    let member_workspace = role.get::<i64>("workspace_priority")?.map(|_| workspace_id);
+    Ok(Some(EditableTarget {
+        project,
+        id,
+        workspace_id,
+        member_workspace,
+    }))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AssociationMode {
     Existing,
@@ -1162,7 +1215,15 @@ async fn associate_project(
     let result = state
         .mysql
         .with_transaction(async |tx| {
-            move_to_project(tx, user.0.id, issue_id, &body, AssociationMode::Existing).await
+            move_to_project(
+                tx,
+                user.0.id,
+                issue_id,
+                &body,
+                AssociationMode::Existing,
+                None,
+            )
+            .await
         })
         .await
         .map_err(internal)?;
@@ -1176,11 +1237,8 @@ async fn move_to_project(
     issue_id: &str,
     body: &ProjectInput,
     mode: AssociationMode,
+    locked_target: Option<EditableTarget>,
 ) -> brz_mysql::MysqlResult<Admission> {
-    let number = body
-        .project_id
-        .parse::<i64>()
-        .expect("validated project ID");
     let Some(row) = locked(tx, issue_id).await? else {
         return Ok(Admission::Missing);
     };
@@ -1190,24 +1248,19 @@ async fn move_to_project(
     if mode == AssociationMode::Existing && row.version != body.version {
         return Ok(Admission::Conflict);
     }
-    let project: Option<TargetProject> = tx.fetch_optional("SELECT next_item_number,COALESCE(metadata,JSON_OBJECT()) AS metadata FROM loop_items WHERE id=? AND resource_type='project' AND status='active' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE", (body.project_id.as_str(),)).await?;
-    let Some(project) = project else {
+    let target = match locked_target {
+        Some(target) => Some(target),
+        None => editable_target(tx, user_id, body).await?,
+    };
+    let Some(EditableTarget {
+        project,
+        id: number,
+        workspace_id,
+        ..
+    }) = target
+    else {
         return Ok(Admission::Missing);
     };
-    let permissions: Vec<brz_mysql::MysqlRow> = tx
-        .fetch_all(
-            crate::cloud_projects::project_access_statement(user_id, Some(number), None),
-            (),
-        )
-        .await?;
-    let can_edit = permissions
-        .first()
-        .map(|row| row.get_required::<i64>("anon_1_priority"))
-        .transpose()?
-        .is_some_and(|priority| priority <= 2);
-    if !can_edit {
-        return Ok(Admission::Missing);
-    }
     let provider = project
         .metadata
         .0
@@ -1216,6 +1269,12 @@ async fn move_to_project(
         .unwrap_or("local");
     if !matches!(provider, "backend" | "local") {
         return Ok(Admission::InvalidTarget);
+    }
+    if mode == AssociationMode::Existing
+        && !participants::project_agents_allowed(tx, user_id, number, workspace_id, &row.metadata.0)
+            .await?
+    {
+        return Ok(Admission::InvalidPeople);
     }
     if mode == AssociationMode::Share && !row.metadata.0.participants.is_empty() {
         let permits_issue_guests = if provider == "local" {
@@ -1297,9 +1356,13 @@ async fn move_to_project(
         .as_ref()
         .filter(|r| r.kind == "group")
     {
-        let grant: Option<UserId> = tx.fetch_optional("SELECT 1 AS id FROM resource_members g JOIN resource_members p ON p.entity_type='workspace' AND p.entity_id=g.entity_id AND p.status='approved' WHERE g.resource_type='CollaborationGroup' AND g.resource_id=? AND g.entity_type='workspace' AND g.status='approved' AND p.resource_type='CloudProject' AND p.resource_id=? LIMIT 1",(assigned.id,number)).await?;
-        if grant.is_none() {
-            return Ok(Admission::InvalidTarget);
+        // Existing independent Issues still require a grant in the target workspace.
+        // Creation and sharing already lock the target-scoped grants in participants::resolve.
+        if mode == AssociationMode::Existing {
+            let grant: Option<UserId> = tx.fetch_optional("SELECT 1 AS id FROM resource_members g JOIN resource_members p ON p.entity_type='workspace' AND p.entity_id=g.entity_id AND p.status='approved' WHERE g.resource_type='CollaborationGroup' AND g.resource_id=? AND g.entity_type='workspace' AND g.status='approved' AND p.resource_type='CloudProject' AND p.resource_id=? LIMIT 1",(assigned.id,number)).await?;
+            if grant.is_none() {
+                return Ok(Admission::InvalidTarget);
+            }
         }
         metadata["collaboration_group"] = row
             .metadata
@@ -1385,18 +1448,32 @@ async fn processing_resource(
     kind: &str,
     resource_id: &str,
 ) -> Result<Value, FastApiError> {
-    let issue = read_issue(&state.mysql, issue_id, user.0.id, false).await?;
     let id = resource_id.parse::<i64>().map_err(|_| missing())?;
     let invitation = ResourceInvitation {
         kind: kind.into(),
         id,
     };
-    if !participants::references(&issue.metadata.0.resource_participants).contains(&invitation) {
-        return Err(missing());
-    }
+    let invited = collaborator_exists("loop_items.id", "?");
     let resources = state
         .mysql
-        .with_transaction(async |tx| participants::resolve(tx, user.0.id, &[invitation]).await)
+        .with_transaction(async |tx| {
+            // Invitation changes lock this Issue. Check only the requested
+            // resource, without fetching other participants or their snapshots.
+            let allowed: Option<(i32,)> = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT 1 FROM loop_items WHERE id=? AND {LIVE}
+                         AND (created_by_user_id=? OR {invited})
+                         AND JSON_CONTAINS(metadata, ?, '$.resource_participants') FOR SHARE"
+                    ),
+                    (issue_id, user.0.id, user.0.id, Json(&invitation)),
+                )
+                .await?;
+            if allowed.is_none() {
+                return Ok(None);
+            }
+            participants::resolve(tx, user.0.id, &[invitation], None).await
+        })
         .await
         .map_err(internal)?
         .ok_or_else(missing)?;

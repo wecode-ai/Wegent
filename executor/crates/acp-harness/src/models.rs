@@ -39,6 +39,7 @@ pub(crate) struct Models {
 pub(crate) struct Choices {
     config_id: Option<String>,
     pub(crate) current: Option<String>,
+    default_index: Option<usize>,
     pub(crate) entries: Vec<SessionModel>,
     pub(crate) by_id: BTreeMap<String, usize>,
 }
@@ -157,6 +158,7 @@ impl Choices {
         Self {
             config_id,
             current: current.map(str::to_owned),
+            default_index: None,
             entries: Vec::new(),
             by_id: BTreeMap::new(),
         }
@@ -169,22 +171,60 @@ impl Choices {
         if self.by_id.contains_key(id) {
             return;
         }
-        self.by_id.insert(id.to_owned(), self.entries.len());
+        let index = self.entries.len();
+        let is_default = self.current.as_deref() == Some(id);
+        self.by_id.insert(id.to_owned(), index);
+        if is_default {
+            self.default_index = Some(index);
+        }
         self.entries.push(SessionModel {
             id: id.to_owned(),
             name: string(option, &["name"]).unwrap_or(id).to_owned(),
-            is_default: self.current.as_deref() == Some(id),
+            is_default,
             family: None,
         });
     }
 
     pub(crate) fn set_current(&mut self, model: &str) {
-        if let Some(previous) = self.current.as_ref().and_then(|id| self.by_id.get(id)) {
-            self.entries[*previous].is_default = false;
+        if let Some(previous) = self.default_index.take() {
+            if let Some(entry) = self.entries.get_mut(previous) {
+                entry.is_default = false;
+            }
         }
         self.current = Some(model.to_owned());
-        if let Some(current) = self.by_id.get(model) {
-            self.entries[*current].is_default = true;
+        if let Some(&current) = self.by_id.get(model) {
+            self.entries[current].is_default = true;
+            self.default_index = Some(current);
+        }
+    }
+
+    pub(crate) fn retain_entries(&mut self, filter: impl FnOnce(&mut Vec<SessionModel>)) {
+        let before = self.entries.len();
+        filter(&mut self.entries);
+        if self.entries.len() == before {
+            return;
+        }
+        self.by_id.clear();
+        self.default_index = None;
+        for (index, entry) in self.entries.iter().enumerate() {
+            self.by_id.insert(entry.id.clone(), index);
+            if entry.is_default {
+                self.default_index = Some(index);
+            }
+        }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|id| !self.by_id.contains_key(id))
+        {
+            // Clear the observed server current model (marking it unknown) instead
+            // of synthesizing a server switch, so selecting the catalog fallback
+            // still emits a model-change RPC and selecting the removed ID is rejected.
+            self.current = None;
+            if let Some(first) = self.entries.first_mut() {
+                first.is_default = true;
+                self.default_index = Some(0);
+            }
         }
     }
 
@@ -303,5 +343,109 @@ mod tests {
         assert_eq!(generic.entries()[0].id, "hydrogen");
         assert_eq!(generic.entries().len(), 3);
         assert!(generic.entries().iter().all(|model| model.family.is_none()));
+    }
+
+    #[test]
+    fn antigravity_filters_unavailable_orchestrator_planners_only() {
+        let consumer = json!({
+            "configOptions": [
+                {"id":"model","category":"model","type":"select","currentValue":"gemini-pro-orchestrator-argon",
+                 "options":[
+                    {"value":"gemini-4-neon","name":"Gemini 4 Neon"},
+                    {"value":"gemini-4-carbon","name":"Gemini 4 Carbon"},
+                    {"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"},
+                    {"value":"gemini-pro-orchestrator-neon","name":"Orchestrator (Neon)"},
+                    {"value":"gemini-pro-orchestrator","name":"Orchestrator (Carbon)"},
+                    {"value":"gemini-pro-orchestrator-argon","name":"Orchestrator (Argon)"},
+                    {"value":"claude-opus-5-5","name":"Claude Opus 5.5"}
+                 ]},
+                {"id":"thought_level","category":"thought_level","type":"select","currentValue":"high",
+                 "options":[
+                    {"value":"low","name":"Low"},
+                    {"value":"medium","name":"Medium"},
+                    {"value":"high","name":"High"}
+                 ]}
+            ],
+            "models":{
+                "currentModelId":"gemini-pro-orchestrator-argon",
+                "availableModels":[
+                    {"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"},
+                    {"modelId":"gemini-4-neon-low","name":"Gemini 4 Neon (Low)"},
+                    {"modelId":"gemini-4-carbon-high","name":"Gemini 4 Carbon (High)"},
+                    {"modelId":"gemini-4-carbon-low","name":"Gemini 4 Carbon (Low)"},
+                    {"modelId":"gemini-4-hydrogen-high","name":"Gemini 4 Hydrogen (High)"},
+                    {"modelId":"gemini-4-hydrogen-low","name":"Gemini 4 Hydrogen (Low)"},
+                    {"modelId":"gemini-pro-orchestrator-neon","name":"Orchestrator (Neon)"},
+                    {"modelId":"gemini-pro-orchestrator","name":"Orchestrator (Carbon)"},
+                    {"modelId":"gemini-pro-orchestrator-argon","name":"Orchestrator (Argon)"},
+                    {"modelId":"claude-opus-5-5-high","name":"Claude Opus 5.5 (High)"},
+                    {"modelId":"claude-opus-5-5-low","name":"Claude Opus 5.5 (Low)"}
+                ]
+            }
+        });
+        let mut consumer_models = crate::providers::SessionProfile::Antigravity.models(&consumer);
+        let ids: Vec<&str> = consumer_models
+            .entries()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(!ids.contains(&"gemini-pro-orchestrator-argon"));
+        assert!(ids.contains(&"gemini-pro-orchestrator-neon"));
+        assert!(ids.contains(&"gemini-pro-orchestrator"));
+        assert!(consumer_models.entries()[0].is_default);
+        assert_eq!(
+            consumer_models.select("gemini-4-neon-high").unwrap(),
+            Some((
+                "session/set_model",
+                json!({"modelId": "gemini-4-neon-high"})
+            ))
+        );
+        assert_eq!(
+            consumer_models.select("gemini-4-neon").unwrap(),
+            Some((
+                "session/set_config_option",
+                json!({"configId": "model", "value": "gemini-4-neon"})
+            ))
+        );
+        assert!(!consumer_models
+            .compatible_model_ids()
+            .any(|id| id == "gemini-pro-orchestrator-argon"));
+        assert!(matches!(
+            consumer_models.select("gemini-pro-orchestrator-argon"),
+            Err(AcpError::ModelUnavailable)
+        ));
+        // Switching away after the previous current model was removed clears the
+        // fallback default in O(1) via `default_index` without scanning all entries.
+        consumer_models.set_current("gemini-4-carbon-high");
+        assert!(!consumer_models.entries()[0].is_default);
+        assert_eq!(
+            consumer_models
+                .entries()
+                .iter()
+                .filter(|m| m.is_default)
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["gemini-4-carbon-high"]
+        );
+        assert_eq!(
+            consumer_models.select("gemini-4-carbon-high").unwrap(),
+            None
+        );
+
+        let enterprise = json!({
+            "models":{
+                "currentModelId":"gemini-4-neon-high",
+                "availableModels":[
+                    {"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"},
+                    {"modelId":"gemini-4-argon-high","name":"Gemini 4 Argon (High)"},
+                    {"modelId":"gemini-pro-orchestrator-argon","name":"Orchestrator (Argon)"}
+                ]
+            }
+        });
+        let enterprise_models = crate::providers::SessionProfile::Antigravity.models(&enterprise);
+        assert!(enterprise_models
+            .entries()
+            .iter()
+            .any(|m| m.id == "gemini-pro-orchestrator-argon"));
     }
 }

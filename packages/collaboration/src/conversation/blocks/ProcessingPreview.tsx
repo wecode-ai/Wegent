@@ -17,8 +17,9 @@ import {
   useProcessingSummaryDuration,
   type ProcessingSummaryTiming,
 } from './useProcessingSummaryDuration'
+import { Tooltip } from '../../controls/Tooltip'
 
-export function ProcessingSummaryHeader({
+export const ProcessingSummaryHeader = memo(function ProcessingSummaryHeader({
   canToggle,
   timing,
   expanded,
@@ -97,7 +98,7 @@ export function ProcessingSummaryHeader({
       ) : null}
     </div>
   )
-}
+})
 
 function ToolActivityStats({
   stats,
@@ -127,15 +128,15 @@ function ToolActivityStats({
       data-testid="processing-tool-stats"
     >
       {items.map(({ key, count, label, icon: Icon }) => (
-        <span
-          key={key}
-          className="inline-flex shrink-0 items-center gap-1"
-          title={`${label} ${count}`}
-          aria-label={`${label} ${count}`}
-        >
-          <Icon className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-          <span className="font-mono">{count}</span>
-        </span>
+        <Tooltip key={key} label={`${label} ${count}`} onlyWhenTruncated="not-full">
+          <span
+            className="inline-flex shrink-0 items-center gap-1"
+            aria-label={`${label} ${count}`}
+          >
+            <Icon className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+            <span className="font-mono">{count}</span>
+          </span>
+        </Tooltip>
       ))}
     </div>
   )

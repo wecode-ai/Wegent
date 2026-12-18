@@ -180,7 +180,7 @@ describe('ProjectAgentPicker', () => {
     )
     render({ onCreate: undefined })
     expect(get('project-agent-wegent-empty').textContent).toContain(
-      '分组管理员',
+      '请确认你有权邀请该智能体。',
     )
     render({
       scope: 'workspace',

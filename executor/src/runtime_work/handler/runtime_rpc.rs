@@ -248,9 +248,46 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         session: String,
         subtask: Option<String>,
         remember: bool,
+        reject_queued: bool,
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
-    ) -> wegent_execution_contracts::ipc::BoxFuture<'a, bool> {
-        Box::pin(self.stop_platform_turn(session, subtask, remember, suspended))
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        'a,
+        wegent_execution_contracts::ipc::PlatformStopResult,
+    > {
+        use wegent_execution_contracts::ipc::PlatformStopResult;
+        Box::pin(async move {
+            let operation = self.turn_queue_operation.lock().await;
+            if reject_queued
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .has_queued_platform_task(&session)
+            {
+                return PlatformStopResult::Queued;
+            }
+            if !self
+                .stop_platform_turn_locked(session.clone(), subtask, remember, suspended, operation)
+                .await
+            {
+                return PlatformStopResult::Failed;
+            }
+            if remember {
+                return PlatformStopResult::Closed;
+            }
+            let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            if !scheduler
+                .platform_turns
+                .range((session.clone(), String::new())..)
+                .next()
+                .is_some_and(|((task, _), _)| task == &session)
+                && !scheduler.has_queued_platform_task(&session)
+            {
+                PlatformStopResult::Closed
+            } else {
+                PlatformStopResult::Failed
+            }
+        })
     }
 
     fn connection_service_owner<'a>(
@@ -325,6 +362,27 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError>,
     > {
         Box::pin(async move { self.list_tasks_for_app_ipc(&payload).await })
+    }
+
+    fn handle_socket_codex_auth(
+        &self,
+        data: Value,
+        commit: wegent_execution_contracts::ipc::SocketCommit,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + '_>> {
+        Box::pin(async move {
+            let auth = data["savedCodexAuth"].as_str().ok_or_else(|| {
+                AppIpcError::new("permission_denied", "Saved credentials required")
+            })?;
+            if data["payload"]["userId"].as_i64()
+                != Some(self.resolve_or_initialize_runtime_owner().await?)
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Connected account changed",
+                ));
+            }
+            self.replace_codex_auth(auth, commit).await
+        })
     }
 
     fn handle_socket_runtime_rpc<'a>(

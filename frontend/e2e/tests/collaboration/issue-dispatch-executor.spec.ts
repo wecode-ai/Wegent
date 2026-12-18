@@ -9,6 +9,7 @@ import {
   createCollaborationGroup,
   createIssueDispatchMockModel,
   createProjectAgent,
+  confirmDispatchRunner,
   createProjectFixture,
   initializeProjectExecutionEnvironment,
   deleteIssueDispatchMockModel,
@@ -186,7 +187,56 @@ test.describe('Collaboration group Executor coordination', () => {
     })
   }
 
-  test('dispatches a directly assigned agent and moves only to review', async ({
+  test('a maintainer can archive a project while an agent is still working', async ({
+    page,
+    request,
+  }) => {
+    if (!model) throw new Error('Issue Dispatch mock model was not provisioned')
+    const suffix = crypto.randomUUID()
+    const fixture = await createProjectFixture(page, suffix, 'Archive during execution')
+    const agent = await createProjectAgent(page, `Archive agent ${suffix}`)
+    const match = `task_id: ${fixture.issueId}`
+    const result = `ARCHIVE_RESULT_${suffix}`
+    const clearScenario = await configureIssueDispatchModelScenario(request, match, [
+      { responseContent: result },
+    ])
+    const clearGate = await configureHeldStreamResponse(request, match, result)
+    try {
+      await page.goto(`${fixture.projectPath}/issues/${fixture.issueId}`)
+      await page.getByTestId('cloud-todo-detail-assignee').click()
+      await page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agent.id}`).click()
+      await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
+      await waitForHeldStreamResponse(request, match)
+      await page.getByTestId('cloud-todo-detail-close').click()
+      await expect(page.getByTestId('collaboration-issue-detail')).toHaveCount(0)
+
+      const project = page.getByTestId(`collaboration-workspace-project-${fixture.projectId}`)
+      await project.hover({ timeout: 5000 })
+      await page.getByTestId(`collaboration-project-menu-${fixture.projectId}`).click()
+      await page.getByTestId(`collaboration-project-archive-${fixture.projectId}`).click()
+      await expect(page.getByTestId('collaboration-project-archive-dialog')).toContainText(
+        'Cancellation will be requested'
+      )
+      const archived = page.waitForResponse(
+        response =>
+          response.request().method() === 'DELETE' &&
+          new URL(response.url()).pathname.endsWith(`/cloud-projects/${fixture.projectId}`),
+        { timeout: 10000 }
+      )
+      await page.getByTestId('collaboration-project-archive-confirm').click()
+      expect((await archived).status(), 'Archive must not wait for the agent').toBe(204)
+      await expect(project).toHaveCount(0, { timeout: 5000 })
+      await expect(page.getByTestId('collaboration-project-archive-dialog')).toBeHidden()
+      await page.reload()
+      await expect(page.getByTestId('collaboration-platform-root')).toBeVisible()
+      await expect(project).toHaveCount(0)
+    } finally {
+      await clearGate()
+      await clearScenario()
+    }
+  })
+
+  test('cancels delegation without starting work, then runs the new agent with the chosen model and moves only to review', async ({
     page,
     request,
   }, testInfo) => {
@@ -197,7 +247,7 @@ test.describe('Collaboration group Executor coordination', () => {
     const issueTitle = `Direct agent dispatch ${suffix}`
     const result = `DIRECT_AGENT_RESULT_${suffix}`
     const fixture = await createProjectFixture(page, suffix, issueTitle)
-    const agent = await createProjectAgent(page, `Direct Agent ${suffix}`, model.modelName)
+    const agent = await createProjectAgent(page, `Direct Agent ${suffix}`)
     const scenarioMatch = `task_id: ${fixture.issueId}`
     const clearScenario = await configureIssueDispatchModelScenario(request, scenarioMatch, [
       {
@@ -232,7 +282,31 @@ test.describe('Collaboration group Executor coordination', () => {
       await page.goto(`${fixture.projectPath}/issues/${encodeURIComponent(fixture.issueId)}`)
       await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
       await page.getByTestId('cloud-todo-detail-assignee').click()
-      await page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agent.id}`).click()
+      const assign = page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agent.id}`)
+      await assign.click()
+      await page.getByTestId('runner-selection-cancel').click()
+      await expect(page.getByTestId('runner-selection-dialog')).toBeHidden()
+      const before = await apiRequest<{ items: CollaborationExecution[] }>(
+        request,
+        model.token,
+        '/api/v1/cloud-projects/' + fixture.projectId + '/executions?include_terminal=true'
+      )
+      expect(before.items.filter(item => item.loopItemId === fixture.issueId)).toEqual([])
+      const cancelled = await apiRequest<CollaborationIssue>(
+        request,
+        model.token,
+        `/api/v1/loop-items/${fixture.issueId}`
+      )
+      expect(cancelled.assignee_agent_id).toBeNull()
+      await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
+        'Execution configuration cancelled'
+      )
+      await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
+        'data-value',
+        'agent:' + agent.id
+      )
+      await page.getByTestId('cloud-todo-field-retry').click()
+      await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
       await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
@@ -294,8 +368,8 @@ test.describe('Collaboration group Executor coordination', () => {
       'Human release review'
     )
     const me = await apiRequest<{ id: number }>(request, model.token, '/api/users/me')
-    const agent = await createProjectAgent(page, 'Release reviewer', model.modelName)
-    const group = await createCollaborationGroup(page, 'Release group', {
+    const agent = await createProjectAgent(page, 'Release reviewer')
+    const group = await createCollaborationGroup(page, fixture.projectId, 'Release group', {
       agentIds: [String(agent.wegentTeamId)],
       humanId: String(me.id),
       leader: { id: String(me.id), type: 'human' },
@@ -308,14 +382,21 @@ test.describe('Collaboration group Executor coordination', () => {
       await page.goto(fixture.projectPath + '/issues/' + fixture.issueId)
       await page.getByTestId('cloud-todo-detail-assignee').click()
       await page.getByTestId('cloud-todo-detail-assignee-option-group:' + group).click()
+      const round = page.getByTestId('issue-work-summary-coordination')
+      await round.click()
       const submit = page.getByTestId('issue-coordination-submit')
+      await expect(submit).toBeVisible()
       await expect(submit).toBeDisabled()
       await page.getByTestId(/^issue-dispatch-instructions-/).fill(instruction)
       await captureEvidence(page, info, 'human-lead-round')
       const posted = page.waitForResponse(
-        resp => resp.url().endsWith('/executions/batch') && resp.request().method() === 'POST'
+        resp =>
+          resp.url().endsWith('/executions/batch') &&
+          resp.request().method() === 'POST' &&
+          resp.request().postDataJSON()?.runner_selection?.model
       )
       await submit.click()
+      await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
       expect((await posted).ok()).toBe(true)
       const executions = await waitForCollaborationExecutions(
         request,
@@ -330,6 +411,7 @@ test.describe('Collaboration group Executor coordination', () => {
         executionNote: 'Release log checked.',
       })
       await page.reload()
+      await round.click()
       await page.getByTestId('issue-coordination-action').click()
       await page.getByTestId('issue-coordination-action-option-decision').click()
       await page.getByTestId('issue-decision-reason').fill('The reviewer verified the release log.')
@@ -537,19 +619,11 @@ test.describe('Collaboration group Executor coordination', () => {
     const finalComment =
       'The manager reviewed both collaboration rounds and submitted the Issue for confirmation.'
     const fixture = await createProjectFixture(page, suffix, issueTitle)
-    const leader = await createProjectAgent(page, `Coordinate Leader ${suffix}`, model.modelName)
-    const collector = await createProjectAgent(
-      page,
-      `Coordinate Collector ${suffix}`,
-      model.modelName
-    )
-    const reviewer = await createProjectAgent(
-      page,
-      `Coordinate Reviewer ${suffix}`,
-      model.modelName
-    )
+    const leader = await createProjectAgent(page, `Coordinate Leader ${suffix}`)
+    const collector = await createProjectAgent(page, `Coordinate Collector ${suffix}`)
+    const reviewer = await createProjectAgent(page, `Coordinate Reviewer ${suffix}`)
     const groupName = `Coordinate Group ${suffix}`
-    const groupId = await createCollaborationGroup(page, groupName, {
+    const groupId = await createCollaborationGroup(page, fixture.projectId, groupName, {
       agentIds: [leader, collector, reviewer].map(agent => String(agent.wegentTeamId)),
       humanId: '',
       leader: { id: String(leader.wegentTeamId), type: 'agent' },
@@ -663,9 +737,11 @@ test.describe('Collaboration group Executor coordination', () => {
         response =>
           response.request().method() === 'PATCH' &&
           new URL(response.url()).pathname === `/api/v1/loop-items/${fixture.issueId}` &&
-          response.request().postDataJSON()?.assignee_group_id === groupId
+          response.request().postDataJSON()?.assignee_group_id === groupId &&
+          response.request().postDataJSON()?.runner_selection?.model
       )
       await page.getByTestId(`cloud-todo-detail-assignee-option-group:${groupId}`).click()
+      await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
         `group:${groupId}`

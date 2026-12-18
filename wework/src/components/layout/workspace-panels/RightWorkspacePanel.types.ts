@@ -22,7 +22,7 @@ import { type EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
 
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
-import type { DesktopReviewMode } from '../desktopWorkbenchPaneTypes'
+import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
 import {
   type FileWorkspacePanelHandle,
   type FileWorkspacePanelSelection,
@@ -87,17 +87,7 @@ export interface RightWorkspaceBrowserState {
   }
 }
 
-export interface RightWorkspaceReviewState {
-  loading: boolean
-  diff: string
-  error?: string
-  reviewTitle?: string
-  defaultFileTreeVisible?: boolean
-  branchName?: string
-  targetBranchName?: string
-  focusFilePath?: string
-  reviewMode?: DesktopReviewMode
-}
+export type RightWorkspaceReviewState = Omit<DesktopReviewState, 'reloadDiff' | 'sourceSubtaskId'>
 
 export type RightWorkspacePanelHandle = FileWorkspacePanelHandle
 
@@ -171,14 +161,14 @@ export interface RightWorkspacePanelProps {
   onSelectFileWorkspaceTarget?: (target: WorkspaceTarget) => void
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: () => void
+  onSelectBrowser: (url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   onSelectPlan: () => void
   onSelectTab: (tab: RightWorkspacePanelTab) => void
   onCloseTab: (tab: RightWorkspacePanelTab) => void
   onHarnessSessionExit?: (sessionId: string) => void
-  onRefreshReview?: () => void
+  onRefreshReview?: () => Promise<void>
   onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
   onOpenReviewSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyReviewPatch?: (action: GitPatchAction, patch: string) => Promise<void>

@@ -580,9 +580,18 @@ async fn dingtalk_account_auth_router_synthesizes_metadata_parses_business_and_h
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)] // Isolate process env and global plugin auth broker.
 async fn broker_integration_supports_multi_account_list_explicit_profile_and_cancel_without_fallback(
 ) {
+    check_managed_dingtalk("dingtalk", "oauth2", "0.3.6").await;
+}
+
+#[tokio::test]
+async fn broker_integration_reads_source_images_with_the_access_only_connector() {
+    check_managed_dingtalk("dingtalk-access", "bearer", "0.3.9").await;
+}
+
+#[allow(clippy::await_holding_lock)] // Isolate process env and global plugin auth broker.
+async fn check_managed_dingtalk(slug: &'static str, credential_type: &str, version: &str) {
     use crate::plugin_account_auth::PluginAuthTransport;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use std::{
@@ -629,18 +638,24 @@ async fn broker_integration_supports_multi_account_list_explicit_profile_and_can
 
     let auth_definition = json!({
         "protocolVersion": 1,
-        "credentialType": "oauth2",
+        "credentialType": credential_type,
         "adapter": "scripts/account-auth.py",
     });
+    let mut connector = json!({"slug": slug, "accountAuth": auth_definition});
+    if slug == "dingtalk-access" {
+        connector["localAuth"] = json!({
+            "kind": "browser_oauth",
+            "health": ["scripts/local-auth.sh", "health"],
+            "start": ["scripts/local-auth.sh", "login"],
+            "tool": {"id": "dws", "source": "bundled"},
+        });
+    }
     fs::write(
         package.join(".codex-plugin/plugin.json"),
         json!({
             "name": "dingtalk",
-            "version": "0.3.6",
-            "connectors": [{
-                "slug": "dingtalk",
-                "accountAuth": auth_definition,
-            }],
+            "version": version,
+            "connectors": [connector],
         })
         .to_string(),
     )
@@ -664,6 +679,7 @@ async fn broker_integration_supports_multi_account_list_explicit_profile_and_can
         package.join("scripts/account-auth.py"),
         r#"
 import json, sys
+from pathlib import Path
 from wegent_plugin_auth import AccountAuthAdapter
 
 def export():
@@ -693,9 +709,11 @@ def execute(credential, args):
     print(json.dumps({"success": True, "account": account, "args": args}))
     return 0
 
+manifest = Path(__file__).parents[1] / ".codex-plugin/plugin.json"
+connector = json.loads(manifest.read_text())["connectors"][0]
 adapter = AccountAuthAdapter(
-    connector_slug="dingtalk",
-    credential_type="oauth2",
+    connector_slug=connector["slug"],
+    credential_type=connector["accountAuth"]["credentialType"],
     export=export,
     account_id=lambda credential: credential["account_id"],
     execute=execute,
@@ -720,7 +738,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                     "enabled": true,
                     "marketplace": "wework",
                     "name": "dingtalk",
-                    "version": "0.3.6",
+                    "version": version,
                     "plugin_sync_generation": 1,
                     "checksum": checksum,
                     "store_path": package,
@@ -734,6 +752,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     #[derive(Clone)]
     struct MultiAccountTransport {
         checksum: String,
+        slug: &'static str,
         auth_definition: Value,
         account_scope: Value,
         account_changed: Arc<AtomicBool>,
@@ -759,6 +778,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             _: Duration,
         ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
             let checksum = self.checksum.clone();
+            let slug = self.slug;
             let auth_definition = self.auth_definition.clone();
             let hang = self.hang_execute.load(Ordering::Acquire);
             let notify = self.execute_started.clone();
@@ -774,7 +794,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                     })),
                     "plugin.auth.execute" => {
                         assert_eq!(payload["installed_plugin_id"], 42);
-                        assert_eq!(payload["connector_slug"], "dingtalk");
+                        assert_eq!(payload["connector_slug"], slug);
                         if hang {
                             notify.notify_one();
                             return std::future::pending::<Result<Value, String>>().await;
@@ -786,8 +806,13 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                             }));
                         };
                         credential_prepared.store(true, Ordering::Release);
+                        let token_field = if auth_definition["credentialType"] == "bearer" {
+                            "token"
+                        } else {
+                            "access_token"
+                        };
                         let credential = json!({
-                            "access_token": format!("tok-{account_id}"),
+                            (token_field): format!("tok-{account_id}"),
                             "account_id": account_id,
                         })
                         .to_string();
@@ -798,7 +823,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                             "success": true,
                             "package": {
                                 "installed_plugin_id": 42,
-                                "connector_slug": "dingtalk",
+                                "connector_slug": slug,
                                 "checksum": checksum,
                                 "auth_definition": auth_definition,
                             },
@@ -819,7 +844,8 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     let connected = Arc::new(AtomicBool::new(true));
     let running = broker::start(
         MultiAccountTransport {
-            checksum,
+            checksum: checksum.clone(),
+            slug,
             auth_definition,
             account_scope: account_scope.clone(),
             account_changed: account_changed.clone(),
@@ -839,7 +865,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     let listed = super::super::run_connection_tool(
         &package,
         "dingtalk",
-        "dingtalk",
+        slug,
         &args(&["profile", "list", "--format", "json"]),
     )
     .await
@@ -872,7 +898,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     let replied = super::super::run_connection_tool(
         &package,
         "dingtalk",
-        "dingtalk",
+        slug,
         &args(&[
             "chat",
             "message",
@@ -905,7 +931,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             "providerId": "dingtalk",
             "dependencyAlias": "dingtalk",
             "source": {"marketplaceId": "wework", "pluginId": "dingtalk@wework"},
-            "expectedVersion": "0.3.6",
+            "expectedVersion": version,
             "tool": "listConversation",
             "arguments": {"group": "test-group", "profile": "corp1:user1"},
         }),
@@ -974,7 +1000,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                 "providerId": "dingtalk",
                 "dependencyAlias": "dingtalk",
                 "source": {"marketplaceId": "wework", "pluginId": "dingtalk@wework"},
-                "expectedVersion": "0.3.6",
+                "expectedVersion": version,
                 "tool": "downloadImage",
                 "arguments": {
                     "resourceId": resource_id,
@@ -1033,6 +1059,38 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             );
         }
     }
+
+    let account = broker::connection_account().await.unwrap();
+    let image_request = || ExecutionRequest {
+        installed_plugin_id: 42,
+        connector_slug: slug.to_owned(),
+        account_id: Some("corp2:user2".to_owned()),
+        args: vec![DINGTALK_SOURCE_IMAGE_COMMAND.to_owned()],
+        working_directory: None,
+    };
+    for request in [
+        ExecutionRequest {
+            connector_slug: "dingtalk-access-other".to_owned(),
+            ..image_request()
+        },
+        ExecutionRequest {
+            account_id: None,
+            ..image_request()
+        },
+        ExecutionRequest {
+            working_directory: Some(package.clone()),
+            ..image_request()
+        },
+    ] {
+        assert_eq!(
+            account.execute(request, checksum.clone()).await,
+            Err(AuthError("plugin_auth_invalid_command"))
+        );
+    }
+    assert_eq!(
+        broker::execute_local(image_request()).await,
+        Err(AuthError("plugin_auth_invalid_command"))
+    );
 
     let declared_reply = crate::runtime_work::dingtalk::reply(
         9,
@@ -1099,7 +1157,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     let denied = broker::execute_local_checked(
         ExecutionRequest {
             installed_plugin_id: 42,
-            connector_slug: "dingtalk".to_owned(),
+            connector_slug: slug.to_owned(),
             account_id: Some("corp2:user2".to_owned()),
             args: args(&["chat", "message", "reply", "--text", "revoked"]),
             working_directory: None,
@@ -1119,7 +1177,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         super::super::run_connection_tool(
             &package_clone,
             "dingtalk",
-            "dingtalk",
+            slug,
             &args(&[
                 "chat",
                 "message",
@@ -1140,4 +1198,86 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         cancelled.provider_code.as_deref(),
         Some("plugin_auth_execution_cancelled")
     );
+}
+
+#[tokio::test]
+async fn dingtalk_account_auth_maps_managed_recovery_states_for_status_and_business() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = json!({"name": "dingtalk", "version": "1.2.3", "connectors": []});
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let no_accounts = |_, _| async { panic!("list_accounts must not be called") };
+
+    for code in [
+        "plugin_auth_recovery_expired",
+        "plugin_auth_recovery_not_completed",
+        "plugin_auth_recovery_mismatch",
+    ] {
+        let status = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["auth", "status", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["authenticated"], false);
+        assert_eq!(status["reason"], code);
+
+        let business = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business.code, "connector_auth_required");
+    }
+
+    for code in [
+        "plugin_auth_recovery_pending",
+        "plugin_auth_source_unavailable",
+        "plugin_auth_source_retry_pending",
+        "plugin_auth_refresh_required",
+        "plugin_auth_refresh_in_progress",
+        "plugin_auth_owner_unavailable",
+    ] {
+        let status = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["auth", "status", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["authenticated"], false);
+        assert_eq!(status["reason"], code);
+
+        let business = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+            |_| async move { Err(AuthError(code)) },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business.code, "connection_cli_request_unavailable");
+        assert_eq!(business.provider_code.as_deref(), Some(code));
+    }
 }

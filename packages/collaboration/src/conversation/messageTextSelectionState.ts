@@ -129,15 +129,14 @@ export function createMessageTextSelectionState(
       selectionEnd = entry.start + offset + selected.length
     }
     const selectedText = projection.text.slice(selectionStart ?? 0, selectionEnd)
-    const text = selectedText.trim()
     const start = (selectionStart ?? 0) + selectedText.length - selectedText.trimStart().length
-    if (!text) {
+    if (!selectedText.trim()) {
       publish({ textSelection: null })
       return
     }
     const rect = range.getBoundingClientRect()
     const nextSelection: MessageTextSelection = {
-      text,
+      text: selectedText,
       messageId: owner.dataset.messageId ?? '',
       content: projection.text,
       start,
@@ -171,6 +170,28 @@ export function createMessageTextSelectionState(
       }
     },
     update,
+    copy(event: ClipboardEvent) {
+      if (!attached() || event.defaultPrevented || !event.clipboardData) return
+      if (
+        isEditableSelectionTarget(event.target) ||
+        isEditableSelectionTarget(document.activeElement)
+      )
+        return
+      // Native menu commands can target the document instead of the selected message.
+      const selection = document.getSelection()
+      if (
+        !element ||
+        !selection ||
+        selection.isCollapsed ||
+        !element.contains(selection.anchorNode) ||
+        !element.contains(selection.focusNode)
+      )
+        return
+      const text = selection.toString()
+      if (!text) return
+      event.clipboardData.setData('text/plain', text)
+      event.preventDefault()
+    },
     finalize(event: Event) {
       if (
         event.target instanceof Element &&

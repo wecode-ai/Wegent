@@ -22,6 +22,7 @@ import {
   type CollaborationIssueCardLabels,
   type CollaborationIssueCardModel,
 } from './model'
+import { Tooltip } from '../controls/Tooltip'
 
 function classNames(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(' ')
@@ -143,29 +144,30 @@ function IssueCardParticipation({
       : `${kind === 'stand_in' ? text.standIn : text.agent}: ${names}`
   const Icon = kind === 'stand_in' ? Ghost : Bot
   return (
-    <span
-      data-testid={`issue-participation-${item.id}`}
-      data-processing-kind={kind}
-      role="img"
-      aria-label={label}
-      title={label}
-      className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs font-normal text-text-secondary"
-    >
-      {kind === 'human' ? (
-        <WaitingForPersonIcon />
-      ) : (
-        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      )}
-      {names === model.assigneeName ? <span className="sr-only">{labels.assignee}</span> : null}
+    <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
       <span
-        className="truncate"
-        data-testid={
-          names === model.assigneeName ? `cloud-todo-card-assignee-${item.id}` : undefined
-        }
+        data-testid={`issue-participation-${item.id}`}
+        data-processing-kind={kind}
+        role="img"
+        aria-label={label}
+        className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs font-normal text-text-secondary"
       >
-        {names}
+        {kind === 'human' ? (
+          <WaitingForPersonIcon />
+        ) : (
+          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        )}
+        {names === model.assigneeName ? <span className="sr-only">{labels.assignee}</span> : null}
+        <span
+          className="truncate"
+          data-testid={
+            names === model.assigneeName ? `cloud-todo-card-assignee-${item.id}` : undefined
+          }
+        >
+          {names}
+        </span>
       </span>
-    </span>
+    </Tooltip>
   )
 }
 
@@ -238,9 +240,9 @@ function IssueCardHeading({
             </span>
           )}
           {tags.length > 0 && (
-            <span className="min-w-0 truncate" title={tags.join(', ')}>
-              {tags.join(' · ')}
-            </span>
+            <Tooltip label={tags.join(', ') ?? ''} onlyWhenTruncated="not-full">
+              <span className="min-w-0 truncate">{tags.join(' · ')}</span>
+            </Tooltip>
           )}
         </span>
       </span>
@@ -254,27 +256,29 @@ function IssueCardHeading({
         >
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
             {display.showReference !== false ? (
-              <span
-                data-testid={`cloud-todo-card-reference-${itemId}`}
-                title={model.reference}
-                className="max-w-[50%] shrink-0 truncate"
-              >
-                {model.shortReference}
-              </span>
+              <Tooltip label={model.reference ?? ''} onlyWhenTruncated="not-full">
+                <span
+                  data-testid={`cloud-todo-card-reference-${itemId}`}
+                  className="max-w-[50%] shrink-0 truncate"
+                >
+                  {model.shortReference}
+                </span>
+              </Tooltip>
             ) : null}
             {statusLabel && (
-              <span
-                data-testid={`cloud-todo-card-status-${itemId}`}
-                title={statusLabel}
-                className="max-w-full break-words rounded bg-muted px-1.5 py-0.5"
-              >
-                {statusLabel}
-              </span>
+              <Tooltip label={statusLabel ?? ''} onlyWhenTruncated="not-full">
+                <span
+                  data-testid={`cloud-todo-card-status-${itemId}`}
+                  className="max-w-full break-words rounded bg-muted px-1.5 py-0.5"
+                >
+                  {statusLabel}
+                </span>
+              </Tooltip>
             )}
             {tags.length > 0 ? (
-              <span className="min-w-0 truncate" title={tags.join(', ')}>
-                {tags[0]}
-              </span>
+              <Tooltip label={tags.join(', ') ?? ''} onlyWhenTruncated="not-full">
+                <span className="min-w-0 truncate">{tags[0]}</span>
+              </Tooltip>
             ) : null}
             {tags.length > 1 ? <span className="shrink-0">+{tags.length - 1}</span> : null}
           </span>
@@ -297,7 +301,7 @@ function IssueCardHeading({
           </span>
         </span>
       ) : null}
-      <span className="flex min-w-0 items-start gap-2 pr-5 text-base font-medium leading-5 text-text-primary">
+      <span className="collaboration-issue-card-title flex min-w-0 items-start gap-2 pr-5 text-base font-medium leading-5 text-text-primary">
         {(unread ?? model.unread) ? (
           <span
             data-testid={`cloud-todo-card-unread-${itemId}`}
@@ -350,7 +354,9 @@ function IssueCardMetadata({
       data-testid={`cloud-todo-card-metadata-${itemId}`}
       className={classNames(
         'min-w-0 items-center gap-3 text-xs text-text-secondary',
-        variant === 'list' ? 'flex flex-wrap' : 'mt-3 grid grid-cols-[minmax(0,1fr)_auto]'
+        variant === 'list'
+          ? 'flex flex-wrap'
+          : 'collaboration-issue-card-meta mt-3 grid grid-cols-[minmax(0,1fr)_auto]'
       )}
     >
       {showAssignee ? (
@@ -382,17 +388,18 @@ function IssueCardMetadata({
         <span />
       )}
       {display.showDate && model.date ? (
-        <time
-          dateTime={item.created_at ?? model.date.value}
-          title={dateDescription}
-          aria-label={dateDescription}
-          className="inline-flex items-center gap-1 whitespace-nowrap"
-        >
-          <Clock3 className="h-3 w-3 shrink-0" aria-hidden="true" />
-          {variant === 'list' && item.created_at
-            ? formatIssueTimestamp(item.created_at)
-            : model.date.label}
-        </time>
+        <Tooltip label={dateDescription ?? ''} onlyWhenTruncated="not-full">
+          <time
+            dateTime={item.created_at ?? model.date.value}
+            aria-label={dateDescription}
+            className="inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Clock3 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            {variant === 'list' && item.created_at
+              ? formatIssueTimestamp(item.created_at)
+              : model.date.label}
+          </time>
+        </Tooltip>
       ) : null}
     </span>
   )

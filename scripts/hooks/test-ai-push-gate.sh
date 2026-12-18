@@ -8,14 +8,11 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 CALL_LOG="$TMP_DIR/calls.log"
 DEFAULT_TEST_OUT="$(mktemp "${TMP_DIR}/default-test.XXXXXX")"
-FULL_TEST_OUT="$(mktemp "${TMP_DIR}/full-test.XXXXXX")"
 WEWORK_TEST_OUT="$(mktemp "${TMP_DIR}/wework-test.XXXXXX")"
-WEWORK_FULL_TEST_OUT="$(mktemp "${TMP_DIR}/wework-full-test.XXXXXX")"
 WEWORK_ELECTRON_TEST_OUT="$(mktemp "${TMP_DIR}/wework-electron-test.XXXXXX")"
 WEWORK_MIXED_TEST_OUT="$(mktemp "${TMP_DIR}/wework-mixed-test.XXXXXX")"
 FRONTEND_TEST_OUT="$(mktemp "${TMP_DIR}/frontend-test.XXXXXX")"
 EXECUTOR_TEST_OUT="$(mktemp "${TMP_DIR}/executor-test.XXXXXX")"
-EXECUTOR_FULL_TEST_OUT="$(mktemp "${TMP_DIR}/executor-full-test.XXXXXX")"
 ROOT_NODE_MODULES_CREATED=0
 WEWORK_NODE_MODULES_CREATED=0
 FRONTEND_NODE_MODULES_CREATED=0
@@ -82,27 +79,7 @@ if [ "$(basename "$0")" = "pnpm" ]; then
                 echo 'Renderer tests overlapped the unfinished TypeScript check' >&2
                 exit 1
             fi
-            if [ "${PUSH_GATE_TEST_SERIAL_RENDERER:-0}" = "1" ]; then
-                case "$*" in
-                    *--shard=1/2*)
-                        printf 'start 1\n' >> "$CALL_LOG.renderer-order"
-                        sleep 1
-                        printf 'finish 1\n' >> "$CALL_LOG.renderer-order"
-                        touch "$CALL_LOG.renderer-first-complete"
-                        if [ "${PUSH_GATE_TEST_FAIL_FIRST_RENDERER:-0}" = "1" ]; then
-                            exit 9
-                        fi
-                        ;;
-                    *--shard=2/2*)
-                        printf 'start 2\n' >> "$CALL_LOG.renderer-order"
-                        if [ ! -f "$CALL_LOG.renderer-first-complete" ]; then
-                            echo 'The second renderer shard overlapped the first' >&2
-                            exit 8
-                        fi
-                        printf 'finish 2\n' >> "$CALL_LOG.renderer-order"
-                        ;;
-                esac
-            fi
+            if [ "${PUSH_GATE_TEST_FAIL_RENDERER:-0}" = "1" ]; then exit 9; fi
             ;;
         '--filter wework run prepare:electron')
             rm -f "$CALL_LOG.electron-typecheck-complete"
@@ -224,30 +201,7 @@ ensure_frontend_node_modules() {
     fi
 }
 
-AI_VERIFIED=1 \
-PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$DEFAULT_TEST_OUT" 2>&1
-refs/heads/topic $LOCAL_SHA refs/heads/topic $REMOTE_SHA
-EOF
-
-if grep -qE '(^| )pytest tests/' "$CALL_LOG"; then
-    echo "Expected pre-push hook to avoid full Python pytest suites by default."
-    echo "Calls:"
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-if grep -qE '^pnpm --filter wework typecheck$' "$CALL_LOG"; then
-    echo "Expected non-Wework changes not to run the Wework TypeScript check."
-    echo "Calls:"
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-: > "$CALL_LOG"
-
 if ! AI_VERIFIED=1 \
-AI_PUSH_FULL_TESTS=1 \
 PUSH_GATE_TEST_VERIFY_GIT_ISOLATION=1 \
 GIT_DIR="$(git rev-parse --absolute-git-dir)" \
 GIT_WORK_TREE="$PROJECT_ROOT" \
@@ -258,53 +212,25 @@ WEGENT_APP_IPC_TOKEN=test-connection \
 WEGENT_PLUGIN_RUNTIME_TARGET=codex \
 WEGENT_CAPABILITIES_HOME=/parent-capabilities \
 PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$FULL_TEST_OUT" 2>&1
+bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$DEFAULT_TEST_OUT" 2>&1
 refs/heads/topic $LOCAL_SHA refs/heads/topic $REMOTE_SHA
 EOF
 then
-    cat "$FULL_TEST_OUT"
+    cat "$DEFAULT_TEST_OUT"
     exit 1
 fi
 
-if ! grep -qE '(^| )pytest tests/' "$CALL_LOG"; then
-    echo "Expected AI_PUSH_FULL_TESTS=1 to run the full Python pytest suite."
+if grep -qE '(^| )pytest tests/' "$CALL_LOG"; then
+    echo "Expected pre-push hook to avoid full Python pytest suites."
     echo "Calls:"
     cat "$CALL_LOG"
     exit 1
 fi
 
-for worker_count in 0 1; do
-    : > "$CALL_LOG"
-    if ! AI_VERIFIED=1 AI_PUSH_FULL_TESTS=1 \
-        BACKEND_PRE_PUSH_TEST_WORKERS="$worker_count" PATH="$TMP_DIR/bin:$PATH" \
-        bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$FULL_TEST_OUT" 2>&1
-refs/heads/topic $LOCAL_SHA refs/heads/topic $REMOTE_SHA
-EOF
-    then
-        cat "$FULL_TEST_OUT"
-        exit 1
-    fi
-    if ! grep -qE "pytest tests/ --tb=short -q -n $worker_count$" "$CALL_LOG"; then
-        echo "Backend worker limit did not reach pytest: $worker_count"
-        cat "$CALL_LOG"
-        exit 1
-    fi
-done
-
-: > "$CALL_LOG"
-if AI_VERIFIED=1 AI_PUSH_FULL_TESTS=1 BACKEND_PRE_PUSH_TEST_WORKERS=invalid \
-    PATH="$TMP_DIR/bin:$PATH" \
-    bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$FULL_TEST_OUT" 2>&1
-refs/heads/topic $LOCAL_SHA refs/heads/topic $REMOTE_SHA
-EOF
-then
-    echo 'Expected an invalid Backend worker limit to reject the push.'
-    exit 1
-fi
-if grep -qE '(^| )pytest tests/' "$CALL_LOG" || \
-    ! grep -q 'Invalid BACKEND_PRE_PUSH_TEST_WORKERS' "$FULL_TEST_OUT"; then
-    echo 'Invalid Backend worker limits must fail before pytest starts.'
-    cat "$FULL_TEST_OUT"
+if grep -qE '^pnpm --filter wework typecheck$' "$CALL_LOG"; then
+    echo "Expected non-Wework changes not to run the Wework TypeScript check."
+    echo "Calls:"
+    cat "$CALL_LOG"
     exit 1
 fi
 
@@ -392,111 +318,14 @@ fi
 
 : > "$CALL_LOG"
 
-# Build a synthetic commit changing renderer-wide Vitest configuration. Full
-# renderer checks must stay inside src/ so Electron tests remain package-owned.
-WEWORK_FULL_BASE_SHA=$(git rev-parse HEAD)
-WEWORK_FULL_FIXTURE="$TMP_DIR/vite.config.ts.fixture"
-cp "$PROJECT_ROOT/wework/vite.config.ts" "$WEWORK_FULL_FIXTURE"
-printf '\n' >> "$WEWORK_FULL_FIXTURE"
-WEWORK_FULL_BLOB=$(git hash-object -w "$WEWORK_FULL_FIXTURE")
-WEWORK_FULL_INDEX="$TMP_DIR/wework-full.index"
-GIT_INDEX_FILE="$WEWORK_FULL_INDEX" git read-tree "$WEWORK_FULL_BASE_SHA"
-GIT_INDEX_FILE="$WEWORK_FULL_INDEX" git update-index --cacheinfo \
-    100644 "$WEWORK_FULL_BLOB" wework/vite.config.ts
-WEWORK_FULL_TREE=$(GIT_INDEX_FILE="$WEWORK_FULL_INDEX" git write-tree)
-WEWORK_FULL_LOCAL_SHA=$(printf 'full renderer pre-push fixture\n' |
-    git commit-tree "$WEWORK_FULL_TREE" -p "$WEWORK_FULL_BASE_SHA")
-
-AI_VERIFIED=1 \
-PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$WEWORK_FULL_TEST_OUT" 2>&1
-refs/heads/topic $WEWORK_FULL_LOCAL_SHA refs/heads/topic $WEWORK_FULL_BASE_SHA
+if AI_VERIFIED=1 PUSH_GATE_TEST_FAIL_RENDERER=1 PATH="$TMP_DIR/bin:$PATH" \
+    bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/renderer-failure.out" 2>&1; then
+refs/heads/topic $WEWORK_LOCAL_SHA refs/heads/topic $WEWORK_REMOTE_SHA
 EOF
-
-if ! grep -qE '^pnpm --filter wework exec vitest run --dir src --pool=threads --maxWorkers 1 --testTimeout 15000 --reporter=default --shard=1/2$' "$CALL_LOG" ||
-    ! grep -qE '^pnpm --filter wework exec vitest run --dir src --pool=threads --maxWorkers 1 --testTimeout 15000 --reporter=default --shard=2/2$' "$CALL_LOG"; then
-    echo "Expected full renderer tests to exclude Electron-owned test files and use two shards."
-    echo "Calls:"
-    cat "$CALL_LOG"
+    echo "Expected a failed focused renderer test to block the push."
     exit 1
 fi
-
-if ! grep -qE 'Running full renderer unit tests in 2 shards with 1 worker each' "$WEWORK_FULL_TEST_OUT"; then
-    echo "Expected full Wework renderer tests to stay within two workers across both shards."
-    cat "$WEWORK_FULL_TEST_OUT"
-    exit 1
-fi
-
-for shard in 1 2; do
-    if ! grep -q "wework_test_shard_${shard}: finished (exit 0)" "$WEWORK_FULL_TEST_OUT"; then
-        echo "Expected renderer shard $shard to report completion."
-        cat "$WEWORK_FULL_TEST_OUT"
-        exit 1
-    fi
-done
-
-assert_renderer_tests_follow_static_checks
-
-: > "$CALL_LOG"
-
-# Both existing shards must run in order when the host requests isolation.
-if ! AI_VERIFIED=1 \
-WEWORK_PRE_PUSH_RENDERER_SHARD_CONCURRENCY=1 \
-PUSH_GATE_TEST_SERIAL_RENDERER=1 \
-PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/renderer-serial.out" 2>&1
-refs/heads/topic $WEWORK_FULL_LOCAL_SHA refs/heads/topic $WEWORK_FULL_BASE_SHA
-EOF
-then
-    echo "Expected the isolation budget to run both renderer shards without overlapping."
-    cat "$TMP_DIR/renderer-serial.out"
-    exit 1
-fi
-if [ "$(cat "$CALL_LOG.renderer-order")" != "$(printf 'start 1\nfinish 1\nstart 2\nfinish 2')" ]; then
-    echo "Expected both unchanged renderer shards to execute without overlapping."
-    cat "$CALL_LOG.renderer-order"
-    exit 1
-fi
-for shard in 1 2; do
-    if ! grep -qE "^pnpm --filter wework exec vitest run --dir src --pool=threads --maxWorkers 1 --testTimeout 15000 --reporter=default --shard=$shard/2$" "$CALL_LOG"; then
-        echo "Expected serialized execution to retain renderer shard $shard and its original budget."
-        exit 1
-    fi
-done
-: > "$CALL_LOG"
-
-# A failed first shard must still run the second shard and block the push.
-rm -f "$CALL_LOG.renderer-first-complete" "$CALL_LOG.renderer-order"
-if AI_VERIFIED=1 \
-    WEWORK_PRE_PUSH_RENDERER_SHARD_CONCURRENCY=1 \
-    PUSH_GATE_TEST_SERIAL_RENDERER=1 \
-    PUSH_GATE_TEST_FAIL_FIRST_RENDERER=1 \
-    PATH="$TMP_DIR/bin:$PATH" \
-    bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/renderer-serial-failure.out" 2>&1; then
-refs/heads/topic $WEWORK_FULL_LOCAL_SHA refs/heads/topic $WEWORK_FULL_BASE_SHA
-EOF
-    echo "Expected a failed serialized renderer shard to block the push."
-    exit 1
-fi
-if ! grep -q 'Unit Tests: FAILED' "$TMP_DIR/renderer-serial-failure.out" ||
-    ! grep -q -- '--shard=2/2' "$CALL_LOG"; then
-    echo "Expected serialized execution to preserve failures and run all remaining tests."
-    cat "$TMP_DIR/renderer-serial-failure.out"
-    exit 1
-fi
-: > "$CALL_LOG"
-if AI_VERIFIED=1 WEWORK_PRE_PUSH_RENDERER_SHARD_CONCURRENCY=0 PATH="$TMP_DIR/bin:$PATH" \
-    bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/renderer-invalid-budget.out" 2>&1; then
-refs/heads/topic $WEWORK_FULL_LOCAL_SHA refs/heads/topic $WEWORK_FULL_BASE_SHA
-EOF
-    echo "Expected an invalid isolation budget to fail rather than pass without tests."
-    exit 1
-fi
-if ! grep -q 'Invalid renderer shard concurrency' "$TMP_DIR/renderer-invalid-budget.out"; then
-    echo "Expected an explicit configuration error for an invalid isolation budget."
-    cat "$TMP_DIR/renderer-invalid-budget.out"
-    exit 1
-fi
+grep -q 'Unit Tests: FAILED' "$TMP_DIR/renderer-failure.out"
 : > "$CALL_LOG"
 
 # Build an unreferenced synthetic commit that changes only Electron host code.
@@ -561,14 +390,13 @@ fi
 
 : > "$CALL_LOG"
 
-# Build a merge-like synthetic commit containing Electron code, package metadata,
-# and renderer files with direct tests. Package metadata must not promote these
-# already-focused checks into the full renderer suite.
+# Configuration changes must not expand the focused renderer selection.
 MIXED_BASE_SHA=$(git rev-parse HEAD)
 MIXED_INDEX="$TMP_DIR/mixed.index"
 GIT_INDEX_FILE="$MIXED_INDEX" git read-tree "$MIXED_BASE_SHA"
 for source_file in \
     wework/package.json \
+    wework/vite.config.ts \
     wework/src/api/tasks.ts \
     wework/src/api/tasks.test.ts; do
     fixture_file="$TMP_DIR/$(basename "$source_file").fixture"
@@ -692,8 +520,7 @@ fi
 
 : > "$CALL_LOG"
 
-# This range includes executor changes. It verifies pre-push keeps Rust checks
-# lightweight by default and reserves the full integration suite for opt-in runs.
+# Executor pushes run the Rust library tests.
 EXECUTOR_REMOTE_SHA="f296d3881^"
 EXECUTOR_LOCAL_SHA="f296d3881"
 
@@ -716,27 +543,6 @@ if grep -qE '^cargo test --all-features --no-fail-fast$' "$CALL_LOG"; then
     echo "Expected Executor changes to skip the full Rust test suite by default."
     echo "Calls:"
     cat "$CALL_LOG"
-    exit 1
-fi
-
-: > "$CALL_LOG"
-
-AI_VERIFIED=1 \
-AI_PUSH_FULL_TESTS=1 \
-PATH="$TMP_DIR/bin:$PATH" \
-bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$EXECUTOR_FULL_TEST_OUT" 2>&1
-refs/heads/topic $EXECUTOR_LOCAL_SHA refs/heads/topic $EXECUTOR_REMOTE_SHA
-EOF
-
-if ! grep -qE '^cargo test --all-features --no-fail-fast$' "$CALL_LOG"; then
-    echo "Expected AI_PUSH_FULL_TESTS=1 to run the full Rust test suite."
-    echo "Calls:"
-    cat "$CALL_LOG"
-    exit 1
-fi
-
-if grep -qE '^cargo test --all-features --lib$' "$CALL_LOG"; then
-    echo "Full Rust runs must not execute the same library suite twice."
     exit 1
 fi
 

@@ -82,6 +82,7 @@ export function StandInConversation({
   scope,
   definition,
   roleStopped,
+  stoppedActions,
   readOnly: deviceReadOnly = false,
 }: {
   api: StandInExecutorApi
@@ -108,6 +109,7 @@ export function StandInConversation({
   definition?: PersonalAssistantDefinition
   readOnly?: boolean
   roleStopped?: boolean
+  stoppedActions?: ReactNode
 }) {
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
@@ -140,8 +142,9 @@ export function StandInConversation({
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
+  const isPrimaryConversation = !scope && !roleId
   const showModelSelector =
-    scope === 'collaboration' || isSharedConversation || (!scope && !roleId && !settings?.model)
+    scope === 'collaboration' || isSharedConversation || (isPrimaryConversation && !settings?.model)
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -394,11 +397,6 @@ export function StandInConversation({
                 services={services ?? workbench?.services}
               />
             )}
-            {roleStopped && (
-              <p role="status" className="px-4 py-3 text-sm text-text-secondary">
-                {t('standIn.errors.stand_in_role_stopped')}
-              </p>
-            )}
             {contentFooter}
           </>
         }
@@ -445,7 +443,7 @@ export function StandInConversation({
         }
         onDraftRequestConsumed={onDraftRequestConsumed}
         initialAddress={address}
-        catalogWorkspaceDeviceId={deviceId}
+        catalogWorkspace={{ deviceId }}
         controlledAddress={address}
         onAddressChange={setAddress}
         sendEphemeral={false}
@@ -470,9 +468,10 @@ export function StandInConversation({
           </>
         }
         isAssistantView
+        isDefaultAssistant={isPrimaryConversation}
         markReadWhenActive
         nativeConversation
-        allowExecutionToolSwitch={scope === 'collaboration' || (!scope && !roleId)}
+        allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}
         runtimeContext={
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }
@@ -561,6 +560,14 @@ export function StandInConversation({
     <>
       {failureNotice}
       <div className="flex min-h-0 min-w-0 flex-1">{conversation}</div>
+      {roleStopped && !deviceReadOnly && (
+        <div
+          data-testid="stand-in-stopped-actions"
+          className="shrink-0 px-4 py-3 text-sm text-text-secondary"
+        >
+          {stoppedActions ?? <span role="status">{t('standIn.instance.stopped')}</span>}
+        </div>
+      )}
       {delegationPopover && (
         <StandInDelegationPopover
           {...delegationPopover}

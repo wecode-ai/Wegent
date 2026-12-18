@@ -19,6 +19,7 @@ export interface CommentAssignment {
   options: SearchableSelectOption[]
   shortcuts?: IssueAssignmentShortcut[]
   currentAssignee?: string
+  currentTarget?: IssueAssigneeTarget
   canAssignCurrent?: boolean
   assignmentBusy?: boolean
   assignmentSuccessRevision?: number

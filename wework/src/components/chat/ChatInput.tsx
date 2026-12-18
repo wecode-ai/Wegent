@@ -9,13 +9,20 @@ import type { RuntimeMessageSequenceStep } from '@/api/runtimeMessageSequence'
 import { Button } from '@/components/ui/button'
 import { X } from 'lucide-react'
 import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/plugins/pluginTrial'
 import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
 import { requiresNewConversationForModelSwitch } from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useIsMobile } from '@/hooks/useIsMobile'
+import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
+import {
+  getDefaultModelOptions,
+  isSameModelSelection,
+  MODEL_SELECTION_OPTION,
+  withPersistentMode,
+} from '@wegent/collaboration/controls/model-ui'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   buildConversationMentionCandidates,
@@ -77,16 +84,20 @@ import { QuotaWaitStatus } from './QuotaWaitStatus'
 import { CompactChatComposer } from './composer/CompactChatComposer'
 import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
 import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
+import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
 import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
 import {
+  RUNTIME_COMMAND_APPROVAL_OPTION,
+  RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
@@ -189,6 +200,7 @@ export interface ProjectWorkControls {
 
 export interface ChatInputProps {
   predictionAddress?: RuntimeTaskAddress | null
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
@@ -219,7 +231,7 @@ export interface ChatInputProps {
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
   projectPhrases?: QuickPhrase[]
-  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  sequenceMenu?: MessageSequenceMenu
   messageSequenceTarget?: ComposerMessageSequenceTarget
   sequenceQueueOnly?: boolean
   projectChat?: ProjectChatControls
@@ -261,6 +273,8 @@ export interface ChatInputProps {
   onSelectExternalMention?: (candidate: ComposerExternalMentionCandidate) => void
   onSelectCloudProject?: (project: CloudProject) => void
   isStreaming?: boolean
+  isPersistentTurnActive?: boolean
+  inlineGuidanceMessageIds?: Pick<ReadonlySet<string>, 'has'>
   showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean
@@ -270,7 +284,6 @@ export interface ChatInputProps {
   hideDraftEditor?: boolean
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
-  renderConversationToolSelector?: (selectModel: (model: UnifiedModel) => boolean) => ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -350,6 +363,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInputBody(
   {
     value,
+    runtimeTokenMetricsAddress,
     presentation,
     onChange,
     onBlur,
@@ -376,7 +390,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     collapseWhenIdle = false,
     alwaysShowComposerToolbar = false,
     projectPhrases,
-    onSelectQuickPhraseGroup,
+    sequenceMenu,
     messageSequenceTarget,
     sequenceQueueOnly = false,
     projectChat,
@@ -411,6 +425,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onSelectExternalMention,
     onSelectCloudProject,
     isStreaming = false,
+    isPersistentTurnActive = false,
+    inlineGuidanceMessageIds,
     showPauseButton,
     onPause,
     showWorkspaceMenu,
@@ -420,7 +436,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     hideDraftEditor,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
-    renderConversationToolSelector,
     projectWorkBarMiddleContext,
     projectWorkBar,
     projectWorkBarTrailingContext,
@@ -454,10 +469,13 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 ) {
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
+  const persistentModeEnabled = usePersistentModeEnabled()
   const { t: tChat } = useTranslation('chat')
   const workbench = useContext(WorkbenchContext)
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
-  const followUpBehavior = workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
+  const followUpBehavior: ComposerFollowUpBehavior = isPersistentTurnActive
+    ? 'send-only'
+    : (workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue')
   const [pendingQueuedSend, setPendingQueuedSend] = useState<PendingQueuedSend | null>(null)
   const [queuedEdit, setQueuedEdit] = useState<{
     scope: string
@@ -698,9 +716,22 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
     attachments: controls.attachments,
     editorContext: sequenceEditorContext,
-    onReturn: () => window.requestAnimationFrame(() => composerRef.current?.focus()),
+    onReturn: () =>
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active !== document.documentElement) return
+        composerRef.current?.focus()
+      }),
     projectPhrases: projectQuickPhrases,
   })
+
+  const availableMenu = sequenceMenu ?? messageSequence?.menu
+  const editingQueuedStep = Boolean(activeQueuedEdit)
+  const desktopSequenceMenu = useMemo(
+    () =>
+      editingQueuedStep && availableMenu ? { ...availableMenu, onOpen: undefined } : availableMenu,
+    [availableMenu, editingQueuedStep]
+  )
 
   const handleSetPlanMode = () => {
     if (goalDraftActive) {
@@ -718,6 +749,13 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const applyModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (options && model && controls.setSelectedModelAndOptions) {
       controls.setSelectedModelAndOptions(model, options)
+      if (
+        goalDraftActive &&
+        options.reasoning === 'persistent' &&
+        controls.selectedModelOptions.reasoning !== 'persistent'
+      ) {
+        onCancelGoalDraft?.()
+      }
       return
     }
     controls.setSelectedModel(model)
@@ -725,16 +763,20 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const selectableModels = controls.fixedModelName ? [] : controls.models
   const fixedModel = controls.fixedModelName ? (
-    <span
-      className="min-w-0 truncate text-chat text-text-secondary"
-      data-testid="fixed-task-model"
-      title={t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+    <Tooltip
+      label={t('workbench.fixed_task_model', { model: controls.fixedModelName }) ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      <span className="sr-only">
-        {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+      <span
+        className="min-w-0 truncate text-chat text-text-secondary"
+        data-testid="fixed-task-model"
+      >
+        <span className="sr-only">
+          {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+        </span>
+        <span aria-hidden="true">{controls.fixedModelName}</span>
       </span>
-      <span aria-hidden="true">{controls.fixedModelName}</span>
-    </span>
+    </Tooltip>
   ) : undefined
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (controls.fixedModelName) return false
@@ -767,6 +809,41 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     applyModelSelection(model, options)
     return true
   }
+
+  const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
+    const current = isSameModelSelection(model, controls.selectedModel)
+    const preservedOptions: ModelOptions = {}
+    const currentPermissionMode =
+      controls.permissionControls?.value ??
+      controls.selectedModelOptions[RUNTIME_PERMISSION_MODE_OPTION]
+    if (currentPermissionMode) {
+      preservedOptions[RUNTIME_PERMISSION_MODE_OPTION] = currentPermissionMode
+    }
+    const currentCommandApproval =
+      controls.permissionControls?.commandApproval ??
+      controls.selectedModelOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+    if (currentCommandApproval) {
+      preservedOptions[RUNTIME_COMMAND_APPROVAL_OPTION] = currentCommandApproval
+    }
+    if (controls.selectedModelOptions.collaborationMode) {
+      preservedOptions.collaborationMode = controls.selectedModelOptions.collaborationMode
+    }
+    const options: ModelOptions = current
+      ? { ...controls.selectedModelOptions, ...preservedOptions }
+      : {
+          ...getDefaultModelOptions(model),
+          ...preservedOptions,
+          [MODEL_SELECTION_OPTION]: 'model',
+        }
+    if (options.reasoning === 'persistent') {
+      if (goalDraftActive) onCancelGoalDraft?.()
+      return
+    }
+    requestModelSelection(
+      model,
+      withPersistentMode(options, options.reasoning ?? getDefaultModelOptions(model).reasoning)
+    )
+  })
 
   const confirmModelSelection = () => {
     if (!pendingModelSelection) return
@@ -809,6 +886,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     }
     if (sequenceQueueOnly || unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
+    if (isPersistentTurnActive) {
+      // Cover all submission paths, including an expanded editor and alternate shortcuts.
+      void onSubmit(valueOverride, { guideWhenBusy: true })
+      return
+    }
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
       return
@@ -839,6 +921,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,
     onChange: changeComposerValue,
@@ -868,6 +951,15 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     ...sequenceEditorContext,
     sendKey,
     followUpBehavior,
+    onSelectPersistentModel:
+      persistentModeEnabled &&
+      controls.setSelectedModelAndOptions &&
+      !controls.isOptionsLocked &&
+      !activeQueuedEdit &&
+      !messageSequence?.draftOpen &&
+      !disabled
+        ? selectPersistentModel
+        : undefined,
     isStreaming,
   }
   const dismissError = unsupportedPermission
@@ -888,7 +980,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             size="icon"
             className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
             aria-label={t('workbench.dismiss_composer_error')}
-            title={t('workbench.dismiss_composer_error')}
             data-testid="dismiss-chat-input-error"
             onClick={dismissError}
           >
@@ -902,6 +993,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const queue = {
     queuedMessages,
     guidanceMessages,
+    inlineGuidance: isPersistentTurnActive,
+    inlineGuidanceIds: inlineGuidanceMessageIds,
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
     onSendQueuedAsGuidance,
@@ -1005,7 +1098,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
-    const conversationToolSelector = renderConversationToolSelector?.(requestModelSelection)
     const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
@@ -1063,8 +1155,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             attachmentErrors={controls.errors}
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
+            runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
             onSelectModel={model => requestModelSelection(model)}
-            onSelectModelAndOptions={(model, options) => requestModelSelection(model, options)}
+            onSelectModelAndOptions={requestModelSelection}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
             onFileSelect={files => {
@@ -1105,7 +1198,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               }
             }
             projectPhrases={projectQuickPhrases}
-            onSelectQuickPhraseGroup={onSelectQuickPhraseGroup ?? messageSequence?.onSelectGroup}
+            sequenceMenu={desktopSequenceMenu}
             showProjectWorkBar={showProjectWorkBar}
             showExecutionTools={showExecutionTools}
             showModelSelector={showModelSelector}
@@ -1174,8 +1267,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
-            conversationToolSelector={conversationToolSelector}
-            messageSequenceAction={activeQueuedEdit ? undefined : messageSequence?.action}
           />
           {queueResumeDialog}
           {modelSwitchWarningDialog}
@@ -1239,6 +1330,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           codeComments={codeComments}
           uploadingFiles={controls.uploadingFiles}
           attachmentErrors={controls.errors}
+          runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
           onDismissAttachmentError={controls.dismissAttachmentError}
           onFileSelect={files => controls.handleFileSelect(files)}
           planModeActive={planModeActive}
@@ -1259,6 +1351,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           selectedModelOptions={controls.selectedModelOptions}
           permissionControls={controls.permissionControls}
           onSelectModel={model => requestModelSelection(model)}
+          onSelectModelAndOptions={
+            controls.setSelectedModelAndOptions ? requestModelSelection : undefined
+          }
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}
@@ -1267,7 +1362,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           showPauseButton={showPauseButton}
           onPause={onPause}
           projectPhrases={projectQuickPhrases}
-          onSelectQuickPhraseGroup={onSelectQuickPhraseGroup ?? messageSequence?.onSelectGroup}
+          sequenceMenu={sequenceMenu}
         />
         {queueResumeDialog}
         {modelSwitchWarningDialog}

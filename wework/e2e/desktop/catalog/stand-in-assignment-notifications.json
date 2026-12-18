@@ -2,27 +2,32 @@
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
-      "expected": 26034,
-      "max": 39051
+      "expected": 47024,
+      "max": 70536
     },
     "mysqlRowsExamined": {
-      "expected": 40199,
-      "max": 60299
+      "expected": 71420,
+      "max": 107130
     },
     "redisCommands": {
-      "expected": 67164,
-      "max": 100746
+      "expected": 80789,
+      "max": 121184
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Calibrated from isolated Cloud run 49710164094 (job 153132180494) including background work. The Issue delegation story shares one Issue across the local and existing remote Executor to cover dynamic continuations across two Git repositories, prepared continuations, cancellation and duplicate replay. Keep observe mode until multiple clean runs confirm steady-state bounds."
   },
   "order": 48000,
   "scenario": "./scenarios/stand-in-assignment-suite.scenario.mjs",
   "scenarioOnly": true,
+  "resources": ["macos-inspector-foreground"],
   "paths": [
     "wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs",
     "wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs",
     "wework/e2e/desktop/scenarios/stand-in-issue-delegation.scenario.mjs",
     "wework/e2e/desktop/modules/issue-delegation-model.mjs",
+    "wework/e2e/desktop/modules/stand-in-issue-delegation-story.mjs",
+    "wework/e2e/desktop/modules/stand-in-issue-repositories.mjs",
+    "wework/e2e/desktop/modules/stand-in-issue-handoff.mjs",
+    "wework/e2e/desktop/modules/stand-in-role-multi-repo.mjs",
     "wework/e2e/desktop/modules/stand-in-event-failure-isolation.mjs",
     "wework/e2e/desktop/modules/stand-in-native-subagent-resume.mjs",
     "wework/e2e/desktop/modules/stand-in-participating-issues.mjs",

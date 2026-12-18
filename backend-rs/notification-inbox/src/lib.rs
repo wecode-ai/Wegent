@@ -9,6 +9,8 @@
 mod inbox;
 mod preferences;
 
+pub use inbox::NOTIFICATION_COLUMNS;
+
 use brz_mysql::MysqlService;
 use wegent_identity::auth::AppAuthenticator;
 

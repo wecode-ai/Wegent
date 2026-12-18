@@ -9,6 +9,7 @@ description = "Transactional project notifications and private IM delivery"
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+brz-ctx = "=0.1.3"
 brz-http = { workspace = true, features = ["json", "gzip", "metrics", "slow-log"] }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
@@ -19,7 +20,8 @@ sha1 = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }
 wegent-backend-config = { workspace = true }
-wegent-identity = { workspace = true }
+wegent-backend-persistence.workspace = true
+wegent-channel-streaming = { workspace = true }
 wegent-project-coordination = { workspace = true }
 wegent-socket-events = { workspace = true }
 

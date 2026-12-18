@@ -161,6 +161,7 @@ export interface LocalProjectChatAgent {
   modelNamespace: string
   allowedModels?: LocalProjectChatAgentModel[]
   capabilityDescription: string
+  category: string
   capabilityMode: 'follow_device' | 'manual'
   systemPrompt: string
   additionalSkills: UnifiedAgentSkillRef[]
@@ -199,6 +200,7 @@ export interface LocalProjectChatAgentCreateInput {
   modelNamespace?: string
   allowedModels?: LocalProjectChatAgentModel[]
   capabilityDescription?: string
+  category?: string
   capabilityMode?: LocalProjectChatAgent['capabilityMode']
   systemPrompt?: string
   additionalSkills?: UnifiedAgentSkillRef[]
@@ -315,6 +317,8 @@ function localProject(record: LocalLoopItemRecord): CloudProject {
       !Array.isArray(record.metadata.workflow_definition)
         ? (record.metadata.workflow_definition as CloudProject['workflow_definition'])
         : undefined,
+    leader_agent_id:
+      typeof record.metadata.leader_agent_id === 'string' ? record.metadata.leader_agent_id : null,
     collaboration_groups: Array.isArray(record.metadata.collaboration_groups)
       ? (record.metadata.collaboration_groups as NonNullable<CloudProject['collaboration_groups']>)
       : [],
@@ -483,6 +487,7 @@ type LocalAgentRecord = Record<string, unknown> & {
   model_namespace?: string
   allowed_models?: LocalProjectChatAgentModel[]
   capability_description?: string
+  category?: string
   capability_mode?: 'follow_device' | 'manual'
   system_prompt?: string
   additional_skills?: UnifiedAgentSkillRef[]
@@ -542,6 +547,7 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
           ]
         : [],
     capabilityDescription: record.capability_description ?? '',
+    category: record.category || 'other',
     capabilityMode:
       record.capability_mode === 'manual'
         ? 'manual'
@@ -606,6 +612,7 @@ export function createLocalProjectChatAgentApi(
     model_namespace: input.modelNamespace ?? 'default',
     allowed_models: input.allowedModels ?? [],
     capability_description: input.capabilityDescription ?? '',
+    category: input.category,
     capability_mode: input.capabilityMode ?? 'follow_device',
     system_prompt: input.systemPrompt ?? '',
     additional_skills: input.additionalSkills ?? [],
@@ -679,32 +686,9 @@ export function createLocalProjectChatAgentApi(
     async update(
       projectId: string,
       agentId: string,
-      input: {
+      input: Partial<LocalProjectChatAgentCreateInput> & {
         version: number
-        executionPolicy?: AgentExecutionPolicy
-        modelPolicy?: AgentModelPolicy
-        runtime?: LocalProjectChatAgent['runtime']
-        name?: string
-        displayName?: string
-        namespace?: string
-        model?: string | null
-        modelType?: ModelType | null
-        modelNamespace?: string
-        allowedModels?: LocalProjectChatAgentModel[]
-        capabilityDescription?: string
-        capabilityMode?: LocalProjectChatAgent['capabilityMode']
-        systemPrompt?: string
-        additionalSkills?: UnifiedAgentSkillRef[]
-        mcpServers?: Record<string, unknown>
-        status?: 'active' | 'archived'
-        visibility?: LocalProjectChatAgent['visibility']
-        executionEnvironment?: LocalProjectChatAgent['executionEnvironment']
-        executionMode?: LocalProjectChatAgent['executionMode']
-        executionDeviceId?: string | null
-        localProjectId?: number | null
-        maxConcurrentExecutions?: number
-        workspacePolicy?: LocalProjectChatAgent['workspacePolicy']
-        plugins?: RuntimeProjectPluginRef[]
+        status?: LocalProjectChatAgent['status']
       }
     ): Promise<LocalProjectChatAgent> {
       const record = await request<LocalAgentRecord>('chat_agents.update', {
@@ -723,6 +707,7 @@ export function createLocalProjectChatAgentApi(
           model_namespace: input.modelNamespace,
           allowed_models: input.allowedModels,
           capability_description: input.capabilityDescription,
+          category: input.category,
           capability_mode: input.capabilityMode,
           system_prompt: input.systemPrompt,
           additional_skills: input.additionalSkills,
@@ -869,6 +854,22 @@ export function createLocalLoopItemExecutionApi(request: LocalRequest) {
       })
     },
   }
+}
+
+export async function localCommentContext(
+  request: LocalRequest,
+  projectId: string,
+  taskId: string,
+  agentId: string
+) {
+  const record = await request<
+    LocalLoopItemRecord & { comment_model?: RunnerSelection['model'] | null }
+  >('todos.get', {
+    project_id: projectId,
+    task_id: taskId,
+    comment_agent_id: agentId,
+  })
+  return { task: localTask(record), model: record.comment_model }
 }
 
 function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLoopItem {
@@ -1202,19 +1203,6 @@ export function createLocalDeliveryApi(
       invalidateProjectRecords()
       return localProject(record)
     },
-    async importLocalCodeProject(data: {
-      runtimeProjectKey: string
-      name: string
-      roots: string[]
-    }) {
-      const record = await request<LocalLoopItemRecord>('projects.import_code_project', {
-        project_key: data.runtimeProjectKey,
-        name: data.name,
-        roots: data.roots,
-      })
-      invalidateProjectRecords()
-      return localProject(record)
-    },
     async updateCloudProject(
       projectId: CloudProjectId,
       data: {
@@ -1227,6 +1215,7 @@ export function createLocalDeliveryApi(
         card_display?: CloudProject['card_display']
         pull_request_automation?: CloudProject['pull_request_automation']
         workflow_definition?: CloudProject['workflow_definition']
+        leader_agent_id?: string | null
         collaboration_groups?: CloudProject['collaboration_groups']
         automatic_processing_rules?: CloudProject['automatic_processing_rules']
         execution_environment?: CloudProject['execution_environment']

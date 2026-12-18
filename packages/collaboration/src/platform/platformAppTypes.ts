@@ -24,6 +24,7 @@ export interface CollaborationProjectRendererContext {
 export interface CollaborationPlatformAppProps {
   api: SharedWorkspaceApi
   refreshKey?: string
+  delegationOpen?: boolean
   navigationApis?: SharedWorkspaceApi[]
   host: CollaborationPlatformHostAdapter
   locale?: CollaborationLocale

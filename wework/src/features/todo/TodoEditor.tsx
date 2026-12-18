@@ -417,7 +417,7 @@ export function TodoEditor(props: TodoEditorProps) {
                   variant="unstyled"
                   type="button"
                   data-testid="cloud-todo-personal-task-start"
-                  title={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
+                  tooltip={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
                   onClick={onCreateTask}
                 >
                   <Plus aria-hidden="true" size={14} />
@@ -553,7 +553,6 @@ export function TodoEditor(props: TodoEditorProps) {
       <SharedIssueDetailEditor
         {...commonProps}
         mode="edit"
-        desktopIssueLayout
         item={props.item as SharedEditorIssue}
         editable={canEditProjectSpaceIssue({
           ...props.item,

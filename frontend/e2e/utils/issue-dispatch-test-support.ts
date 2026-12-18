@@ -65,7 +65,8 @@ export async function createIssueDispatchMockModel(
         kind: 'Model',
         metadata: { name: modelName, namespace: 'default' },
         spec: {
-          ...(protocol ? { protocol } : {}),
+          protocol: protocol ?? 'openai',
+          isWeworkAvailable: true,
           modelConfig: {
             env: {
               model: 'openai',
@@ -151,7 +152,7 @@ export async function createProjectFixture(
   return { issueId, projectId, projectPath, workspaceId }
 }
 
-export async function initializeProjectExecutionEnvironment(page: Page): Promise<void> {
+export async function initializeProjectExecutionEnvironment(page: Page): Promise<string> {
   const deviceId =
     process.env.E2E_DEVICE_ID ||
     (process.env.E2E_SHARD_INDEX
@@ -183,6 +184,26 @@ export async function initializeProjectExecutionEnvironment(page: Page): Promise
     'ready'
   )
   await selectCollaborationProjectView(page, 'board')
+  await expect(
+    page.getByTestId('collaboration-board'),
+    'Return to the project board after initialization'
+  ).toBeVisible({ timeout: 10000 })
+  return String(device!.id)
+}
+
+export async function confirmDispatchRunner(page: Page, deviceId: string, modelName: string) {
+  const dialog = page.getByTestId('runner-selection-dialog')
+  await expect(dialog, 'Dispatch should request the missing environment and model').toBeVisible({
+    timeout: 10000,
+  })
+  await dialog.getByTestId('runner-selection-environment').click()
+  await page.getByTestId('runner-selection-environment-option-' + deviceId).click()
+  const model = dialog.getByTestId('runner-selection-model')
+  await expect(model).toBeEnabled()
+  await chooseCollaborationOption(page, model, { label: modelName + ' · Cloud' })
+  await expect(model).toContainText(modelName)
+  await dialog.getByTestId('runner-selection-confirm').click()
+  await expect(dialog).toBeHidden()
 }
 
 export async function addProjectMember(page: Page, userName: string): Promise<string> {
@@ -210,11 +231,7 @@ export async function addProjectMember(page: Page, userName: string): Promise<st
   return userId
 }
 
-export async function createProjectAgent(
-  page: Page,
-  name: string,
-  modelName: string
-): Promise<ProjectAgent> {
+export async function createProjectAgent(page: Page, name: string): Promise<ProjectAgent> {
   const issueDetail = page.getByTestId('collaboration-issue-detail')
   if ((await issueDetail.count()) > 0) {
     const closeButton = page.getByTestId('cloud-todo-detail-close')
@@ -224,12 +241,12 @@ export async function createProjectAgent(
     await expect(issueDetail).toHaveCount(0)
   }
   await selectCollaborationProjectView(page, 'manage')
-  await page.getByTestId('collaboration-project-settings-agents').click()
+  await page.getByTestId('collaboration-project-settings-members').click()
   await page.getByTestId('project-agent-add').click()
   await page.getByTestId('project-agent-mode-create').click()
   await expect(page.getByTestId('web-agent-resource-creator')).toBeVisible()
   await page.getByTestId('web-agent-display-name').fill(name)
-  await chooseCollaborationOption(page, page.getByTestId('web-agent-model'), { label: modelName })
+  await expect(page.getByTestId('web-agent-model')).toHaveCount(0)
   await page
     .getByTestId('web-agent-system-prompt')
     .fill('Execute only the assigned dispatch task and submit evidence through Delivery.')
@@ -246,22 +263,28 @@ export async function createProjectAgent(
   await expect(
     page.locator('[data-testid^="project-agent-row-"]').filter({ hasText: name })
   ).toBeVisible()
-  const agents = await page.evaluate(async () => {
-    const projectId = new URL(window.location.href).pathname.split('/projects/')[1]?.split('/')[0]
-    const response = await fetch(
-      `/api/v1/cloud-projects/${encodeURIComponent(projectId || '')}/chat-agents`,
-      { cache: 'no-store' }
-    )
-    if (!response.ok) throw new Error(`Unable to read created project agent: ${response.status}`)
-    return (await response.json()) as ProjectAgent[]
-  })
+  const agents = await webApi<ProjectAgent[]>(
+    page,
+    `/api/v1/cloud-projects/${encoded(projectId)}/chat-agents`
+  )
   const agent = agents.find(candidate => candidate.name === name)
   if (!agent) throw new Error(`Created project agent ${name} was not returned by the project API`)
+  // Project bindings inherit routing from the team unless the project overrides it.
+  expect(agent).toMatchObject({ executionPolicy: null, modelPolicy: null })
+  const team = await webApi<{ bots: Array<{ bot: unknown }> }>(
+    page,
+    `/api/teams/${agent.wegentTeamId}`
+  )
+  expect(team.bots[0].bot).toMatchObject({
+    execution_policy: { mode: 'user_select' },
+    model_policy: { mode: 'user_select' },
+  })
   return agent
 }
 
 export async function createCollaborationGroup(
   page: Page,
+  projectId: string,
   name: string,
   members: {
     agentIds: string[]
@@ -269,7 +292,8 @@ export async function createCollaborationGroup(
     leader: { id: string; type: 'agent' | 'human' }
   }
 ): Promise<string> {
-  await page.getByTestId('collaboration-project-settings-groups').click()
+  await page.goto('/collaboration/agents?teamProject=' + encodeURIComponent(projectId))
+  await expect(page.getByTestId('agent-market-project')).toHaveAttribute('data-value', projectId)
   await page.getByTestId('collaboration-group-open-create').click()
   await page.getByTestId('collaboration-group-name').fill(name)
   await page.getByTestId('collaboration-group-create-add-members').click()
@@ -280,6 +304,38 @@ export async function createCollaborationGroup(
     await page.getByTestId(`collaboration-group-create-member-human-${members.humanId}`).click()
   }
   await page.getByTestId('collaboration-group-create-add-members').click()
+  if (members.leader.type === 'human') {
+    // Human-led dispatch still needs to work for historical assignments.
+    // The editor can add a person as an assistant, but cannot promote one.
+    await expect(
+      page.getByTestId('collaboration-group-remove-member-human-' + members.leader.id)
+    ).toBeVisible()
+    await expect(
+      page.getByTestId('collaboration-group-leader-agent-' + members.agentIds[0])
+    ).toBeVisible()
+    await expect(
+      page.getByTestId('collaboration-group-leader-human-' + members.leader.id)
+    ).toHaveCount(0)
+    await page.getByTestId('collaboration-group-create-cancel').click()
+    const leader = { kind: 'human', id: members.leader.id, responsibility: '' }
+    const historical = await webApi<{ id: string }>(
+      page,
+      '/api/v1/cloud-projects/' + encodeURIComponent(projectId) + '/collaboration-groups',
+      {
+        method: 'POST',
+        body: {
+          name,
+          leader,
+          members: [
+            leader,
+            ...members.agentIds.map(id => ({ kind: 'agent', id, responsibility: '' })),
+          ],
+          coordination_mode: 'manager',
+        },
+      }
+    )
+    return historical.id
+  }
   await page.getByTestId('collaboration-group-leader').click()
   await page
     .getByTestId(`collaboration-group-leader-${members.leader.type}-${members.leader.id}`)

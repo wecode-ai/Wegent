@@ -182,7 +182,9 @@ flowchart LR
 
 TanStack Virtual and its native ResizeObserver own message measurements. Keep message content visible during scrolling and reuse rows by message identity. Do not introduce a second height writer, replace scrolling content with placeholders, or estimate Markdown height on every frame.
 
-Opening a conversation initially positions it at the latest content; returning to a reader position restores the saved location. A boundary observer rooted in the current scroll container prefetches the previous page before the reader reaches loaded history. Prepending history preserves the reader position through stable message, content-item, and paragraph identities. The boundary marker always occupies one pixel; loading feedback and pagination actions are portaled outside the transcript without affecting measurements. Open search retains explicit pagination, and hidden panes suspend automatic loading. Failures and completed requests that leave the boundary unchanged offer manual recovery without a request loop. Manual retries retain the control and keyboard focus.
+Conversations open at the latest content and restore a saved reading position on return. A boundary observer in the current scroll container prefetches the previous page as the reader approaches the top. During successive upward wheel events, actual viewport speed and recent load time can trigger a read up to six viewports ahead. Each boundary triggers at most one automatic request. Stable message, content-item, and paragraph identities preserve the reading position when older history arrives.
+
+While older history is available, the top boundary marker occupies one pixel. A zero-height sticky container lets the automatic loading indicator appear and fade without changing transcript height. The desktop workbench shows the indicator near the top. Conversations with an internal scrolling area keep it visible throughout the request. Open search retains explicit pagination, and hidden panes suspend automatic loading. Failures and completed requests that leave the boundary unchanged offer manual recovery without a request loop. The manual button uses a portal and retains keyboard focus through retries.
 
 Diagram previews cache sanitized static SVG artifacts and dimensions by document, source, theme, and server address. Mermaid compilation is serialized, and concurrent requests for the same artifact share one compilation. Message rows mount static images with a lightweight zoom canvas, and fullscreen presentation reuses the same artifact. Inline diagrams allow vertical touch scrolling of the conversation; fullscreen retains unrestricted dragging. Remounting an offscreen row must not recompile the same diagram or retain a full file viewer for every row.
 
@@ -297,6 +299,70 @@ or plan mode. Both modes explicitly enable native V2 collaboration on resume,
 including threads previously persisted as disabled. Explicit single-agent
 executions still disable collaboration tools. Desktop requests no longer send
 the conflicting legacy single field alongside their native mode.
+
+The device preference `persistentModeEnabled` defaults to off. Only when it is
+`true` and the model advertises `persistent` can the user click **∞** or drag past
+the highest effort to activate it for the current chat. Turning the preference off
+restores the previous effort or the model default for new and resumed turns
+without changing the running turn.
+
+A drag can start directly at Ultra. It preserves the grab
+offset from the thumb center independently of ordinary effort changes. As soon
+as the pointer pulls the thumb beyond the last stop, the thumb draws closer to
+**∞** and stars fade in. At 80 CSS pixels beyond the last stop, **∞** starts filling
+over one second. Pulling back to 73 pixels or less, releasing early, or cancelling
+the pointer cancels activation. Releasing after the fill commits the choice.
+Clicking **∞** again restores the previous effort. Dragging it left by at least
+15 CSS pixels previews ordinary efforts. Release to commit or cancel to stay in Persistent mode.
+Ordinary stops, recommended presets and new chat defaults exclude this option. While enabled,
+the conversation stores `persistent` in `modelSelection.options.reasoning` and
+keeps the previous level in `reasoningBeforePersistent`. Default and plan modes
+both use native Codex execution. Permission checks, tool approvals and separate
+Goal controls keep their existing behavior.
+
+**+ → Goal** always opens a goal draft. When preferences are loading, the setting
+is off or no compatible model is available, `/goal` opens a goal draft and
+`/persistent` stays hidden. When Persistent mode is available, both commands use
+the same action. If the current model lacks support, select an eligible model
+first. The usual model switch confirmation still applies. A successful selection
+clears a pending goal draft and leaves existing goals intact.
+
+The ∞ timer above the composer reads the executing task's model selection and
+the current turn's start time. Changing the next turn's effort leaves it running.
+During a native `sleep`, the timer counts down from the start time and
+`duration_ms`. Unknown durations show the sleep state alone. The native completion
+event resumes the timer from the original turn start. It disappears when the turn ends.
+
+The send button and shortcuts guide the running Persistent turn directly,
+including while it sleeps. Each follow-up uses a distinct
+`clientUserMessageId` with the same `expectedTurnId` on `turn/steer`. Accepted
+messages appear in the conversation and reconcile by ID when Codex applies them.
+Persistent turns hide the queue and interrupt menu. Ordinary turns keep the user's send preferences.
+
+To check the request, look for `reasoning_effort` set to `persistent` in
+`x-codex-turn-metadata`. Codex 0.177.3 sets fixed reasoning effort to `disabled`
+and takes the task deadline from the model catalog. When switching in the same
+thread, the latest `configuration_update` takes precedence over the top-level
+`reasoning.effort`. The executor only passes the selected effort to Codex.
+
+```mermaid
+sequenceDiagram
+  participant UI as Model picker and composer
+  participant Store as Conversation model selection
+  participant Executor as Local executor
+  participant Codex as Codex app-server
+  UI->>Store: Click ∞, release after the fill or select a supported Persistent command
+  Store->>Executor: Send the message and selected reasoning effort
+  Executor->>Codex: Set model_reasoning_effort when starting or resuming a thread
+  Executor->>Codex: Set effort and collaboration reasoning_effort on turn/start
+  loop Follow-ups during the Persistent turn
+    UI->>Executor: Guide current response
+    Executor->>Codex: turn/steer with current turn ID and unique message ID
+    Codex-->>UI: Accept and confirm by message ID
+  end
+  Codex-->>Executor: Return tool events and completion
+  UI->>Store: Restore the previous effort with ∞ or drag left and release at a new effort
+```
 
 When neither `agents.max_concurrent_threads_per_session` nor `agents.max_threads`
 is present, executor initialization adds `[agents] max_concurrent_threads_per_session = 6`.

@@ -10,7 +10,6 @@
 //! the `resp_`/`conv_` identity handles, model selection over the Wework model
 //! catalog, and the new-conversation `runtime.tasks.create` dispatch with the
 //! `queued` snapshot. Existing-conversation send/live projection is stage 2.
-use base64::Engine as _;
 use brz_http_server::{Bytes, StatusCode};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -22,6 +21,7 @@ use crate::responses::auth::DeferredResponsesUser;
 use crate::responses::rate_limit::{self, RateLimit};
 use crate::state::AppState;
 
+use identity::{continuation_address, conversation_id, encode_identity};
 use models::{ModelSelection, model_selection};
 use runtime::{
     create_payload, ensure_device_online, ensure_owned_device, find_conversation, merged_selection,
@@ -168,22 +168,8 @@ impl WeworkResponseCreate {
     }
 }
 
-/// `_encode`: `<prefix>` + base64url(JSON array) without padding.
-fn encode_identity(prefix: &str, parts: &[&str]) -> String {
-    let payload = serde_json::to_vec(parts).expect("JSON arrays of strings serialize");
-    format!(
-        "{prefix}{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
-    )
-}
-
-/// `conversation_id`.
-fn conversation_id(device_id: &str, task_id: &str) -> String {
-    encode_identity("conv_", &[device_id, task_id])
-}
-
 /// A `uuid.uuid4()`-shaped identifier (lowercase, dashed).
-fn uuid_v4() -> String {
+pub(crate) fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).expect("OS randomness is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -209,50 +195,8 @@ fn uuid_v4() -> String {
     )
 }
 
-/// The selected cloud model (`RuntimeModelSelection`).
-/// `_runtime_execution_ids`: one base id and its successor.
-fn decode_identity(
-    identifier: &str,
-    prefix: &str,
-    count: usize,
-) -> Result<Vec<String>, FastApiError> {
-    let invalid = || FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Wework resource ID");
-    if !identifier.starts_with(prefix) || identifier.len() > 8192 {
-        return Err(invalid());
-    }
-    let value = &identifier[prefix.len()..];
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(value)
-        .map_err(|_| invalid())?;
-    let parts: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    if parts.len() != count {
-        return Err(invalid());
-    }
-    parts
-        .into_iter()
-        .map(|part| {
-            part.as_str()
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-                .ok_or_else(invalid)
-        })
-        .collect()
-}
-
-/// `conversation_address`: `conv_` `[device_id, task_id]`.
-fn conversation_address(identifier: &str) -> Result<(String, String), FastApiError> {
-    let parts = decode_identity(identifier, "conv_", 2)?;
-    Ok((parts[0].clone(), parts[1].clone()))
-}
-
-/// `ResponseIdentity.parse`: `resp_` `[device_id, task_id, message_id]`.
-fn response_identity(identifier: &str) -> Result<(String, String, String), FastApiError> {
-    let parts = decode_identity(identifier, "resp_", 3)?;
-    Ok((parts[0].clone(), parts[1].clone(), parts[2].clone()))
-}
-
 /// `events.channel`: `wework-api:live:` + sha256(json([user, device, task])).
-fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
+pub(crate) fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
     use sha2::{Digest as _, Sha256};
     let identity = serde_json::to_vec(&json!([user_id, device_id, task_id]))
         .expect("identity JSON serializes");
@@ -288,12 +232,8 @@ fn message_item(snapshot: &mut Value) -> &mut Value {
 }
 
 fn append_delta(snapshot: &mut Value, delta: &str) {
-    let item_id = format!("msg_{}", snapshot["id"].as_str().unwrap_or_default());
-    let item = message_item(snapshot);
-    let _ = item_id;
-    if let Some(text) = item["content"][0]["text"].as_str() {
-        let combined = format!("{text}{delta}");
-        item["content"][0]["text"] = Value::String(combined);
+    if let Value::String(text) = &mut message_item(snapshot)["content"][0]["text"] {
+        text.push_str(delta);
     }
 }
 
@@ -986,23 +926,12 @@ fn recorded_selection_matches(previous: Option<&Value>, selection: &ModelSelecti
 async fn existing_conversation_response(
     state: &AppState,
     user_id: i64,
+    address: (String, String),
     body: &WeworkResponseCreate,
     selection: &ModelSelection,
     observation: &mut wegent_execution_completion::chat_metrics::RequestObservation,
 ) -> Result<brz_http_server::HttpResponse<BodyStream>, FastApiError> {
-    let (device_id, task_id) = match (&body.conversation, &body.previous_response_id) {
-        (Some(conversation), _) => conversation_address(conversation)?,
-        (None, Some(previous)) => {
-            let (device_id, task_id, _) = response_identity(previous)?;
-            (device_id, task_id)
-        }
-        (None, None) => {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "conversation or previous_response_id is required",
-            ));
-        }
-    };
+    let (device_id, task_id) = address;
     let task = find_conversation(state, user_id, &device_id, &task_id).await?;
     if task.running {
         return Err(FastApiError::detail(
@@ -1125,6 +1054,7 @@ pub(crate) async fn create_response(
     body: Value,
     limit: RateLimit,
     limit_key: &str,
+    request_id: Option<&str>,
 ) -> Result<brz_http_server::HttpResponse<BodyStream>, FastApiError> {
     let mut observation =
         wegent_execution_completion::chat_metrics::RequestObservation::new("wework");
@@ -1235,8 +1165,16 @@ pub(crate) async fn create_response(
     .await?;
 
     if body.conversation.is_some() || body.previous_response_id.is_some() {
-        return existing_conversation_response(state, user_id, &body, &selection, &mut observation)
-            .await;
+        let address = continuation_address(&body, request_id, &user.user_name)?;
+        return existing_conversation_response(
+            state,
+            user_id,
+            address,
+            &body,
+            &selection,
+            &mut observation,
+        )
+        .await;
     }
     let device_id = body
         .execution
@@ -1329,7 +1267,7 @@ pub(crate) async fn create_response(
 
 /// `service.wait_response`: drain the live projection until the snapshot is
 /// terminal (`service.py:320-323`).
-async fn wait_for_terminal(
+pub(crate) async fn wait_for_terminal(
     mut snapshot: Value,
     mut subscription: brz_redis::RedisSubscription,
     task_id: &str,
@@ -1468,7 +1406,7 @@ struct WeworkSse {
 
 /// `WeworkResponseObject(... status="queued" ...).model_dump()` for a new
 /// conversation (`service.py:146-155`).
-fn queued_snapshot(
+pub(crate) fn queued_snapshot(
     response_id: &str,
     created_at: i64,
     model: &str,
@@ -1492,11 +1430,14 @@ fn queued_snapshot(
     })
 }
 
+#[path = "wework_identity.rs"]
+mod identity;
 #[path = "wework_models.rs"]
 pub(super) mod models;
 pub(crate) use models::reasoning_from_model_options;
 #[path = "wework_runtime.rs"]
 mod runtime;
+pub(crate) use runtime::{task_payload, touch_workspace_mapping};
 #[cfg(test)]
 #[path = "wework_tests.rs"]
 mod tests;

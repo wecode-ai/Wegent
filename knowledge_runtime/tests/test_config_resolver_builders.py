@@ -16,7 +16,7 @@ from shared.models import (
     RuntimeRetrieverConfig,
 )
 
-from .conftest import _make_retriever_kind
+from .conftest import _make_model_kind, _make_retriever_kind
 
 
 class TestBuildResolvedRetrieverConfig:
@@ -101,3 +101,54 @@ class TestBuildResolvedRetrieverConfig:
 
             assert exc_info.value.code == "config_not_found"
             assert "missing-retriever" in str(exc_info.value)
+
+
+def _embedding_model_kind(embedding_config: dict) -> MagicMock:
+    """Build a Model Kind that declares an embedding configuration."""
+    return _make_model_kind(
+        model_name="qwen-embedding",
+        spec={
+            "modelType": "embedding",
+            "protocol": "openai",
+            "modelConfig": {
+                "env": {
+                    "base_url": "https://gateway.example.com/v1",
+                    "model_id": "qwen3-embedding",
+                }
+            },
+            "embeddingConfig": embedding_config,
+        },
+    )
+
+
+class TestBuildEmbeddingConfigFromKind:
+    """Tests for ConfigResolver._build_embedding_config_from_kind."""
+
+    @pytest.mark.parametrize(
+        ("embedding_config", "expected"),
+        [
+            pytest.param({"dimensions": 4096}, True, id="absent"),
+            pytest.param(
+                {"dimensions": 4096, "send_dimensions": True}, True, id="true"
+            ),
+            pytest.param(
+                {"dimensions": 4096, "send_dimensions": False}, False, id="false"
+            ),
+        ],
+    )
+    def test_resolves_send_dimensions(
+        self,
+        resolver: ConfigResolver,
+        embedding_config: dict,
+        expected: bool,
+    ) -> None:
+        """Only an explicit false disables sending the declared dimension."""
+        result = resolver._build_embedding_config_from_kind(
+            _embedding_model_kind(embedding_config),
+            model_name="qwen-embedding",
+            model_namespace="default",
+            user_name=None,
+        )
+
+        assert result.resolved_config["send_dimensions"] is expected
+        assert result.resolved_config["dimensions"] == 4096

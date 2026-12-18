@@ -64,6 +64,23 @@ export function inProjectCreateDialog(selector = '') {
   return selector ? `${dialog} ${selector}` : dialog
 }
 
+/** The first group combines the cloud personal group and existing local records. */
+export async function openPersonalProjectCreation(control, contentSelector) {
+  const trigger = inCollaborationSidebar(
+    '[data-testid="collaboration-project-tree"] > .collaboration-workspace-group:first-child .collaboration-workspace-action-trigger',
+    contentSelector
+  )
+  await revealCollaborationSidebarElement(control, trigger)
+  await control.command('clickWhenEnabled', trigger, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="collaboration-workspace-nav-create-project"]',
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+}
+
 export async function openDirectProjectCreation(
   control,
   contentSelector,
@@ -308,81 +325,6 @@ export async function setAgentRuntimeExpanded(control, dialogId, expanded, timeo
   await control.command('waitFor', `${selector}[aria-expanded="${expanded}"]`, { timeoutMs })
 }
 
-/** Use a stable cloud resource identity and exercise the inline runtime disclosure. */
-export async function selectCloudAgentModel(
-  control,
-  request,
-  modelName,
-  timeoutMs,
-  environmentId = null,
-  runtime = 'codex'
-) {
-  const dialog = 'wework-agent-resource-creator'
-  await control.command('waitFor', `[data-testid="${dialog}-tab-runtime"][aria-expanded="false"]`, {
-    timeoutMs,
-  })
-  const selector = '[data-testid="wework-agent-model"]'
-  await control.command(
-    'waitFor',
-    `${selector}[data-value]:not([data-value=""]):not([data-value="user_select"])`,
-    { timeoutMs }
-  )
-  const defaultModel = await control.command('getValue', selector)
-  await control.command('waitFor', '[data-testid="wework-agent-resource-create"]:not(:disabled)', {
-    timeoutMs,
-  })
-  await setAgentRuntimeExpanded(control, dialog, true, timeoutMs)
-  await control.command('clickWhenEnabled', selector)
-  const modelOptions =
-    '[data-testid="wework-agent-model-menu"] [role="option"]:not([data-value=""]):not([data-value="user_select"]):not([aria-disabled="true"])'
-  await control.command('waitFor', modelOptions, { timeoutMs })
-  assert.equal(
-    defaultModel,
-    await control.command('getAttribute', modelOptions, { value: 'data-value' }),
-    'The first listed cloud model must be selected before opening runtime settings'
-  )
-  await control.command('setExpanded', selector, { value: 'false', timeoutMs })
-  await control.command('waitFor', '[data-testid="wework-agent-model-menu"]', {
-    visible: false,
-    timeoutMs,
-  })
-  if (runtime === 'claude_code') {
-    await selectWhenOptionAvailable(
-      control,
-      '[data-testid="wework-agent-runtime"]',
-      'ClaudeCode',
-      timeoutMs
-    )
-  }
-  await selectAgentEnvironment(
-    control,
-    'wework-agent-environment',
-    environmentId === null ? 'policy:project_pool' : String(environmentId),
-    timeoutMs,
-    true
-  )
-  const models = await request(
-    '/api/models/unified?include_config=false&scope=all&model_category_type=llm&client_origin=wework'
-  )
-  const model = models.data.find(item => item.name === modelName && item.type === 'public')
-  assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
-  const identity = JSON.stringify([
-    runtime,
-    'cloud',
-    model.type,
-    model.namespace,
-    model.resourceUserId,
-    model.name,
-  ])
-  await selectWhenOptionAvailable(control, selector, identity, timeoutMs)
-  await setAgentRuntimeExpanded(control, dialog, false, timeoutMs)
-  const summary = await control.command('getText', `[data-testid="${dialog}-runtime-summary"]`)
-  assert.ok(
-    summary.includes(model.displayName || model.name),
-    'The collapsed runtime summary must show the selected model'
-  )
-}
-
 export async function openProjectAgentCreator(
   control,
   addSelector,
@@ -410,10 +352,11 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`
   )
+  const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
   if (deviceId) {
-    const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
     const candidate = `${contentSelector} [data-testid="collaboration-project-execution-environment-candidate-${deviceId}"]`
-    await control.command('click', pickerToggle)
+    await control.command('clickWhenEnabled', pickerToggle, { timeoutMs })
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
     await control.command('waitFor', candidate, { visible: true, timeoutMs })
     await control.command('click', pickerToggle)
     await control.command('clickThenMacrotask', pickerToggle, {
@@ -434,12 +377,11 @@ export async function configureFirstProjectExecutionEnvironment(
       0,
       'Reopening the device picker replaced candidates with a loading placeholder'
     )
-    await control.command('clickWhenEnabled', candidate, { timeoutMs })
-    await control.command(
-      'waitFor',
-      `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`,
-      { visible: true, timeoutMs }
-    )
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
+    await control.command('clickWhenEnabled', candidate, { visible: true, timeoutMs })
+    const assigned = `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`
+    await control.command('scrollIntoView', assigned, { visible: true, timeoutMs })
+    await control.command('waitFor', assigned, { visible: true, timeoutMs })
     assert.equal(
       Number(
         await control.command(
@@ -460,12 +402,23 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-project"]`
   )
-  // Reopening must expose cached runners and an enabled picker before refresh completes.
+  // Local projects get their devices from the desktop, without a project grant picker.
+  // Both paths must expose an enabled device action before the refresh completes.
+  const deviceAction = deviceId
+    ? pickerToggle
+    : `${contentSelector} button[data-testid^="collaboration-project-execution-environment-actions-toggle-"]`
   await control.command(
     'clickThenMacrotask',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`,
-    { target: `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]` }
+    { target: deviceAction }
   )
+  if (!deviceId) {
+    assert.equal(
+      Number(await control.command('getElementCount', pickerToggle)),
+      0,
+      'Local projects must not offer cloud device authorization'
+    )
+  }
   assert.equal(
     Number(
       await control.command(
@@ -484,10 +437,7 @@ export async function configureFirstProjectExecutionEnvironment(
     /在线/,
     'Reopening execution environments lost the configured device'
   )
-  await control.command(
-    'click',
-    `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
-  )
+  await control.command('click', deviceAction)
 }
 
 async function waitForNativeCollaborationPlatform(
@@ -562,7 +512,16 @@ async function prepareLocalProjectRepository(projectName) {
   return workspacePath
 }
 
-/** Seed an existing offline project through production Native APIs; project-first-navigation covers creation UI. */
+/** Recreate a legacy collaboration record independently of the code project catalog. */
+export function importLegacyCollaborationProject(control, projectKey, name, path) {
+  return requestExecutor(
+    control,
+    'projects.import_code_project',
+    { project_key: projectKey, name, roots: [path] },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+}
+
 export async function createLocalCollaborationProject(control, contentSelector, projectName) {
   const workspacePath = await prepareLocalProjectRepository(projectName)
   const projectKey = randomUUID()
@@ -572,11 +531,11 @@ export async function createLocalCollaborationProject(control, contentSelector, 
     { projectKey, name: projectName, roots: [workspacePath], runtime: 'codex' },
     DEFAULT_STEP_TIMEOUT_MS
   )
-  const project = await requestExecutor(
+  const project = await importLegacyCollaborationProject(
     control,
-    'projects.import_code_project',
-    { project_key: projectKey, name: projectName, roots: [workspacePath] },
-    DEFAULT_STEP_TIMEOUT_MS
+    projectKey,
+    projectName,
+    workspacePath
   )
   await reloadMainWindow(control, 'The existing offline project did not appear after native import')
   await waitForNativeCollaborationPlatform(control, contentSelector)
@@ -587,37 +546,7 @@ export async function createLocalCollaborationProject(control, contentSelector, 
   await revealCollaborationSidebarElement(control, selector)
   await control.command('click', selector)
   await waitForLocalProjectNavigation(control, contentSelector, projectName)
-}
-
-export async function completeLocalCollaborationFolderImport(control, projectName) {
-  const workspacePath = await prepareLocalProjectRepository(projectName)
-  await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForFolderPickerInitialized(control)
-  await control.command('fill', '[data-testid="device-folder-path-input"]', {
-    value: workspacePath,
-  })
-  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-  await waitForFolderPathReady(control, workspacePath)
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('fill', '[data-testid="local-project-create-name-input"]', {
-    value: projectName,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="confirm-local-project-create-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
-    visible: false,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  return project
 }
 
 async function waitForFolderPathReady(control, expectedPath) {

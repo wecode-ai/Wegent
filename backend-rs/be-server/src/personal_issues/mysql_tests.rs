@@ -2,6 +2,8 @@
 use super::*;
 use brz_mysql::{MysqlService, MysqlServiceOptions};
 
+mod shared_agents;
+
 fn user(id: i32) -> SessionUser {
     let now = chrono::Utc::now().naive_utc();
     SessionUser(crate::auth::UserRow {
@@ -123,7 +125,16 @@ async fn seed(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql.execute("INSERT INTO users(id,user_name,is_active) VALUES (7,'Owner',true),(8,'Participant',true),(9,'Outsider',true),(10,'Inactive',false)",()).await.unwrap();
-    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME)",()).await.unwrap();
+    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",()).await.unwrap();
+    mysql
+        .execute(
+            "CREATE TABLE namespace (
+            id INT PRIMARY KEY, name VARCHAR(64), owner_user_id INT NOT NULL, level VARCHAR(20), is_active BOOL
+         ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+            (),
+        )
+        .await
+        .unwrap();
     mysql
         .execute(
             "CREATE TABLE resource_members (
@@ -131,7 +142,8 @@ async fn seed(mysql: &MysqlService) {
                 entity_type VARCHAR(50), entity_id VARCHAR(100), entity_display_name TEXT,
                 user_id BIGINT, role VARCHAR(50), status VARCHAR(50), invited_by_user_id BIGINT,
                 share_link_id BIGINT, reviewed_by_user_id BIGINT, reviewed_at DATETIME,
-                copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME
+                copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME,
+                UNIQUE KEY uniq_resource_members_entity(resource_type, resource_id, entity_type, entity_id)
              ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
             (),
         )
@@ -449,27 +461,49 @@ async fn verify(mysql: MysqlService) {
     );
     let message_ids = discussion_ids(&mysql, "", &private.id).await;
     assert_eq!(message_ids, [posted["id"].as_str().unwrap()]);
+    let independent_count = |id| {
+        assignment_count::assignment_count(
+            &state,
+            user(id),
+            Query(assignment_count::CountQuery { unlinked: true }),
+        )
+    };
+    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 1);
+    assert_eq!(independent_count(7).await.unwrap()["unlinked_count"], 0);
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();
     let device = verify_assistant_reservation(&state, &private.id, assignment).await;
     let current = get_issue(&state, user(7), &private.id).await.unwrap();
     for (actor, status) in [(8, StatusCode::FORBIDDEN), (9, StatusCode::NOT_FOUND)] {
         assert_eq!(
-            invitations::remove_collaborator(&state, user(actor), &private.id, 8)
-                .await
-                .err()
-                .unwrap()
-                .status(),
+            invitations::remove_collaborator(
+                &state,
+                user(actor),
+                &private.id,
+                8,
+                Query(Default::default())
+            )
+            .await
+            .err()
+            .unwrap()
+            .status(),
             status
         );
     }
-    let removed = invitations::remove_collaborator(&state, user(7), &private.id, 8)
-        .await
-        .unwrap();
+    let removed = invitations::remove_collaborator(
+        &state,
+        user(7),
+        &private.id,
+        8,
+        Query(Default::default()),
+    )
+    .await
+    .unwrap();
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     let revoked = get_issue(&state, user(7), &private.id).await.unwrap();
     assert_eq!(revoked.version, current.version + 1);
     assert_eq!(revoked.title, current.title);
     assert!(revoked.assignee_id.is_none());
+    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 0);
     assert!(collaborators(&mysql, &private.id).await.is_empty());
     assert!(active_assignment_ids(&mysql, &private.id).await.is_empty());
     let reserved: (i64,) = mysql
@@ -902,9 +936,11 @@ async fn verify(mysql: MysqlService) {
         }
     }
     verify_resource_invitations(&state).await;
+    shared_agents::verify(&state).await;
     verify_shared_attachment_record(&state).await;
     verify_issue_attachment_without_source(&state).await;
     verify_create_with_optional_project(&state).await;
+    verify_project_group_invitations(&state).await;
     verify_shared_due_dates(&state, &mysql).await;
     verify_child_creation(&state).await;
     verify_assistant_reply_requires_execution_binding(&state).await;
@@ -1250,6 +1286,90 @@ async fn verify_create_with_optional_project(state: &AppState) {
     assert!(status.is_empty());
 }
 
+async fn verify_project_group_invitations(state: &AppState) {
+    state.mysql.execute(
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json)
+         VALUES (4002,7,'Design','CollaborationGroup','projects/1001',true,JSON_OBJECT('spec',JSON_OBJECT('leader',JSON_OBJECT('kind','human','id','7'),'members',JSON_ARRAY()))),
+                (4003,7,'Sibling','CollaborationGroup','projects/1002',true,JSON_OBJECT())", (),
+    ).await.unwrap();
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+         VALUES ('CollaborationGroup',4002,'project','1001','approved','Developer'),
+                ('CollaborationGroup',4003,'project','1002','approved','Developer')", (),
+    ).await.unwrap();
+    let request = |id| {
+        let mut issue = input("Project group assignment", None, vec![]);
+        let group = ResourceInvitation {
+            kind: "group".into(),
+            id,
+        };
+        issue.resource_participants.push(group.clone());
+        issue.assignee_resource = Some(group);
+        CreateLoopIssue {
+            issue,
+            project_id: Some("1001".into()),
+            project_status: None,
+            request_id: Some(crate::wework_auth_tokens::uuid4_hex().unwrap()),
+        }
+    };
+    let denied = |e: FastApiError| assert_eq!(e.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    denied(
+        create_issue(state, user(7), request(4002).issue)
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        create_loop_issue(state, user(7), request(4003))
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        create_loop_issue(state, user(9), request(4002))
+            .await
+            .unwrap_err(),
+    );
+    // A direct project developer can use the project's group, not the workspace roster.
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+         VALUES ('CloudProject',1001,'user','9','approved','Developer')", (),
+    ).await.unwrap();
+    denied(
+        create_loop_issue(state, user(9), request(4001))
+            .await
+            .unwrap_err(),
+    );
+    create_loop_issue(state, user(9), request(4002))
+        .await
+        .unwrap();
+    state.mysql.execute(
+        "DELETE FROM resource_members WHERE resource_type='CloudProject' AND resource_id=1001 AND entity_type='user' AND entity_id='9' AND role='Developer'", (),
+    ).await.unwrap();
+    for group in [4001, 4002] {
+        let created = create_loop_issue(state, user(7), request(group))
+            .await
+            .unwrap();
+        let (Json(saved),): (Json<Value>,) = state
+            .mysql
+            .fetch_one(
+                "SELECT metadata FROM loop_items WHERE id=? AND cloud_project_id='1001'",
+                (created["issue_id"].as_str().unwrap(),),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            saved["collaboration_group"]["id"],
+            group.to_string(),
+            "{saved}"
+        );
+    }
+    state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='CollaborationGroup' AND resource_id=4002", ()).await.unwrap();
+    denied(
+        create_loop_issue(state, user(7), request(4002))
+            .await
+            .unwrap_err(),
+    );
+}
+
 async fn verify_project_collaborator_removal(state: &AppState) {
     let mysql = &state.mysql;
     let fixture = json!({"loop_item_id":"project-guest-issue","user_id":8,"added_by_user_id":7,"source":"manual"});
@@ -1283,8 +1403,65 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             .iter()
             .any(|issue| issue["id"] == "project-guest-issue")
     );
-    let revoke =
-        |actor| invitations::remove_collaborator(state, user(actor), "project-guest-issue", 8);
+    // A provider assignee snapshot must not replace an explicit invitation.
+    for provider in ["gitlab", "github", "dingtalk_aitable"] {
+        mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider',?) WHERE id='1001'", (provider,)).await.unwrap();
+        mysql
+            .execute(
+                "UPDATE loop_items SET assignee_user_id=9 WHERE id='project-guest-issue'",
+                (),
+            )
+            .await
+            .unwrap();
+        let recipients =
+            wegent_project_coordination::loop_tasks::issue_invitation::invited_recipients(
+                mysql,
+                "project-guest-issue",
+                "1001",
+                &[8, 9].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recipients, [8].into());
+        for (user_id, expected) in [(8, true), (9, false)] {
+            let allowed = wegent_project_coordination::loop_tasks::issue_invitation::permits_read(
+                mysql,
+                "project-guest-issue",
+                user_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(allowed, expected, "{provider} user {user_id}");
+        }
+    }
+    mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider','local') WHERE id='1001'", ()).await.unwrap();
+    mysql
+        .execute(
+            "UPDATE loop_items SET assignee_user_id=0 WHERE id='project-guest-issue'",
+            (),
+        )
+        .await
+        .unwrap();
+    let mismatch = invitations::remove_collaborator(
+        state,
+        user(8),
+        "project-guest-issue",
+        8,
+        Query(invitations::InvitationQuery {
+            project_id: Some("1002".into()),
+        }),
+    )
+    .await;
+    assert_eq!(mismatch.err().unwrap().status(), StatusCode::NOT_FOUND);
+    let revoke = |actor| {
+        invitations::remove_collaborator(
+            state,
+            user(actor),
+            "project-guest-issue",
+            8,
+            Query(Default::default()),
+        )
+    };
     assert_eq!(
         revoke(9).await.err().unwrap().status(),
         StatusCode::NOT_FOUND
@@ -2096,7 +2273,7 @@ async fn verify_resource_invitations(state: &AppState) {
     let direct = update_issue(state, user(7), &row.id, grant).await.unwrap();
     assert_eq!(direct.metadata.0.direct_people(), &[8]);
     assert_eq!(collaborators(&state.mysql, &row.id).await, team_invitation);
-    invitations::remove_collaborator(state, user(7), &row.id, 8)
+    invitations::remove_collaborator(state, user(7), &row.id, 8, Query(Default::default()))
         .await
         .unwrap();
     let row = get_issue(state, user(7), &row.id).await.unwrap();
