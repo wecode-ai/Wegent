@@ -173,16 +173,37 @@ runs:
       if: steps.macos-build.outputs.cache-hit != 'true'
       id: missing-runtimes
       shell: bash
+      env:
+        INCLUDE_BACKEND: ${{ inputs.include-backend }}
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
-        for component in executor backend-rs; do
+        components=(executor)
+        if [[ "$INCLUDE_BACKEND" == true ]]; then
+          components+=(backend-rs)
+        fi
+        missing=false
+        for component in "${components[@]}"; do
           if [[ ! -x "$runtime_root/wegent-$component" ]]; then
             echo "$component=true" >> "$GITHUB_OUTPUT"
+            missing=true
           fi
         done
+        if [[ "$missing" == false ]]; then
+          # Packaging still invokes rustc for the launcher without a Cargo build.
+          toolchain="$(cat .github/ci/rust-toolchain)"
+          [[ "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "launcher-toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up pinned Rust for the launcher
+      if: steps.missing-runtimes.outputs.launcher-toolchain != ''
+      uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+      with:
+        toolchain: ${{ steps.missing-runtimes.outputs.launcher-toolchain }}
+        targets: ${{ inputs.targets }}
 
     - name: Set up shared Rust toolchain and cache
-      if: steps.missing-runtimes.outputs.executor == 'true' || (inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true')
+      if: steps.missing-runtimes.outputs.executor == 'true' || steps.missing-runtimes.outputs.backend-rs == 'true'
       uses: ./.github/actions/setup-rust-cache
       with:
         manifest-path: executor/Cargo.toml

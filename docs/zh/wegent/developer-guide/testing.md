@@ -343,8 +343,11 @@ Linux 功能测试以优化级别 0 编译 Executor 工作区，保留已优化�
 PR 直接从 OCI 读取运行时。
 
 macOS 平台回归和桌面性能检查仅在 GitHub 托管的临时虚拟机上关闭 Spotlight 索引。
-平台回归共用一组 Cargo 测试目标。桌面构建复用主分支预热的 Harness 归档，在解包前
-校验输入指纹和 SHA-256。macOS 缺少匹配的 Executor
+macOS 和 Windows 平台回归只检出原生测试所需的目录，共用一组 Cargo 测试目标。
+macOS 的预热任务编译 release 产物，平台测试只向 sccache 查询可复用的 C/C++ 和汇编对象。
+桌面构建复用主分支预热的 Harness 归档，在解包前校验输入指纹和 SHA-256。
+桌面包需要重新打包且运行时均已命中缓存时，仅安装锁定的 Rust 工具链来编译启动器。
+macOS 缺少匹配的 Executor
 产物时，普通 PR 在安装前端依赖期间构建 release 版本。性能门禁在 PR 修改 Executor
 输入时以级别 1 优化入口 crate，依赖仍为级别 3，并使用独立的 PR 缓存。未改动 Executor
 输入和完整 macOS 构建沿用级别 3。仅做功能检查时可使用级别 0。

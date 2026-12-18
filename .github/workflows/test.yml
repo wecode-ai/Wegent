@@ -43,7 +43,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          # Keep the full merge-base history. Only the classifier needs a worktree.
           fetch-depth: 0
+          sparse-checkout: .github/scripts
 
       - name: Classify changed paths
         id: classify
@@ -712,6 +714,16 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # Include the native fixtures and the assets embedded by Rust.
+          sparse-checkout: |
+            .github
+            executor
+            packages/chat-core/test-fixtures
+            shared
+            sdk
+            wework/electron/src/runtime
+            wework/resources/bundled-plugins
 
       - name: Verify Windows executor installer release selection
         if: runner.os == 'Windows'
@@ -722,6 +734,21 @@ jobs:
         uses: ./.github/actions/setup-rust-cache
         with:
           manifest-path: executor/Cargo.toml
+
+      - name: Reuse native compiler objects on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # The macOS warmup builds release targets. Its C objects are shared,
+          # but none of the 336 Rust test-profile crates matched in runs
+          # 50330912407 and 50336069201.
+          if [[ "${RUSTC_WRAPPER:-}" == sccache ]]; then
+            {
+              echo 'RUSTC_WRAPPER='
+              echo 'CC=sccache cc'
+              echo 'CXX=sccache c++'
+            } >> "$GITHUB_ENV"
+          fi
 
       - name: Run local connector auth platform tests
         working-directory: ./executor
