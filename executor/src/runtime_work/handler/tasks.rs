@@ -4315,24 +4315,33 @@ impl RuntimeWorkRpcHandler {
             .get_task(&local_task_id)
             .map(|link| link.runtime)
             .unwrap_or_else(|| "codex".to_owned());
-        if !self.drain_queued_turns(Some(&local_task_id)).await? {
-            return Ok(json!({
+        match self.force_start_queued_turn(&local_task_id).await? {
+            super::turns::ForceStartOutcome::NotStarted => Ok(json!({
                 "success": false,
                 "accepted": false,
+                "started": false,
                 "taskId": local_task_id,
                 "runtime": runtime,
                 "error": "runtime task is not queued",
                 "code": "not_queued",
-            }));
+            })),
+            super::turns::ForceStartOutcome::PreparationFailed => Ok(json!({
+                "success": true,
+                "accepted": true,
+                "started": false,
+                "queued": false,
+                "taskId": local_task_id,
+                "runtime": runtime,
+            })),
+            super::turns::ForceStartOutcome::Started => Ok(json!({
+                "success": true,
+                "accepted": true,
+                "started": true,
+                "queued": false,
+                "taskId": local_task_id,
+                "runtime": runtime,
+            })),
         }
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "started": true,
-            "queued": false,
-            "taskId": local_task_id,
-            "runtime": runtime,
-        }))
     }
 
     pub(super) async fn reorder_queued_task(&self, payload: Value) -> Result<Value, AppIpcError> {

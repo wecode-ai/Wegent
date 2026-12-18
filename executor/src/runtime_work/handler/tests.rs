@@ -1231,16 +1231,102 @@ async fn force_start_with_async_issue_grant_waits_and_returns_false_when_archive
     let _fence = handler.begin_archive_fence("task-async-auth");
     drop(send_guard);
 
-    let started = tokio::time::timeout(Duration::from_secs(2), launch_task)
+    let outcome = tokio::time::timeout(Duration::from_secs(2), launch_task)
         .await
         .expect("async authorization launch should complete after send gate release")
         .unwrap()
         .unwrap();
-    assert!(
-        !started,
-        "force start must return false when archive intercepts during async authorization"
+    assert_eq!(
+        outcome,
+        super::turns::ForceStartOutcome::NotStarted,
+        "force start must report NotStarted when archive intercepts during async authorization"
     );
     assert!(!handler.is_active_local_task("task-async-auth"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn release_scheduled_turn_uses_delta_persistence_and_preserves_remaining_positions() {
+    let root = temp_runtime_work_index_path("release-scheduled-turn-delta-persistence")
+        .with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
+    handler.turn_queue_path = queue_path.clone().into();
+    handler.queue_restore_failed = false;
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .settings
+        .max_concurrent_tasks = 1;
+
+    for id in ["active-t", "q1", "q2", "q3"] {
+        let mut link =
+            RuntimeTaskLink::new_pending(id.to_owned(), "/tmp/project".to_owned(), id.to_owned());
+        link.runtime = "claude_code".to_owned();
+        handler.upsert_local_task(link);
+    }
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_forced(SpawnTurnRequest::new(
+            "active-t".to_owned(),
+            "claude_code".to_owned(),
+            ExecutionRequest {
+                task_id: "active-t".to_owned(),
+                subtask_id: "sub-active".to_owned(),
+                ..Default::default()
+            },
+        ));
+    for id in ["q1", "q2", "q3"] {
+        handler
+            .queue_turn(SpawnTurnRequest::new(
+                id.to_owned(),
+                "claude_code".to_owned(),
+                ExecutionRequest {
+                    task_id: id.to_owned(),
+                    subtask_id: format!("sub-{id}"),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap();
+    }
+    assert!(handler.queue_reconciled.load(Ordering::Acquire));
+
+    let read_positions = |path: &Path| -> Vec<i64> {
+        let db = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = db
+            .prepare("SELECT position FROM records WHERE kind = 1 ORDER BY position ASC")
+            .unwrap();
+        stmt.query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    let before_positions = read_positions(&queue_path);
+    assert_eq!(before_positions.len(), 3);
+
+    // Block q1 launch via archive fence so releasing active-t exercises steady-state delta
+    // admission cleanly without starting an external runtime binary.
+    let _fence = handler.begin_archive_fence("q1");
+    handler.finish_scheduled_turn("active-t").await;
+
+    let after_positions = read_positions(&queue_path);
+    assert_eq!(
+        after_positions,
+        before_positions[1..].to_vec(),
+        "delta dequeue must delete only the admitted entry without rewriting remaining positions"
+    );
+    let restored = turn_queue_store::read(&queue_path).unwrap();
+    let remaining_ids: Vec<&str> = restored
+        .queued_turns
+        .iter()
+        .map(|turn| turn.local_task_id.as_str())
+        .collect();
+    assert_eq!(remaining_ids, vec!["q2", "q3"]);
     let _ = fs::remove_dir_all(root);
 }
 

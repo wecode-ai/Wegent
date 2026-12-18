@@ -448,3 +448,63 @@ fn take_available_skips_full_kind_and_merges_open_kinds_in_fifo_order() {
     assert_eq!(scheduler.queued(RuntimeTaskKind::Agent), 0);
     assert!(!scheduler.has_schedulable_kind());
 }
+
+#[test]
+fn peek_available_seqs_skips_active_session_followups_via_task_heads_and_preserves_fifo() {
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 2,
+            max_concurrent_stand_in_tasks: 1,
+            max_concurrent_agent_tasks: 1,
+        },
+        VecDeque::new(),
+    );
+    assert!(scheduler
+        .enqueue(turn("busy-session", Value::Null))
+        .is_some());
+    // Queue 256 follow-ups behind the active session, plus an idle task behind them.
+    for i in 0..256 {
+        let mut followup = turn("busy-session", Value::Null);
+        followup.request.subtask_id = format!("followup-{i}");
+        scheduler.enqueue_queued(followup);
+    }
+    // Also queue an idle task whose earliest turn is quota-waiting, followed by a ready turn.
+    let mut quota_blocked = turn("idle-mixed", Value::Null);
+    quota_blocked.request.subtask_id = "sub-quota".to_owned();
+    quota_blocked.request.extra.insert(
+        super::quota_recovery::MARKER.to_owned(),
+        json!({
+            "nextCheckAt": super::now_ms() + 60_000,
+            "resetAt": null,
+            "authIdentity": "",
+            "account": null,
+            "recovery": {
+                "threadId": "th",
+                "turnId": "tn",
+                "originalPrompt": "p",
+                "modelId": "m"
+            }
+        }),
+    );
+    scheduler.enqueue_queued(quota_blocked);
+    let mut idle_ready_second = turn("idle-mixed", Value::Null);
+    idle_ready_second.request.subtask_id = "sub-ready".to_owned();
+    scheduler.enqueue_queued(idle_ready_second);
+
+    let mut idle_other = turn("idle-other", Value::Null);
+    idle_other.request.subtask_id = "sub-other".to_owned();
+    scheduler.enqueue_queued(idle_other);
+
+    // One Personal slot is open: busy-session's 256 follow-ups collapse to 1 head entry,
+    // idle-mixed's quota-blocked head advances to its ready follow-up (earlier than idle-other).
+    let admitted = scheduler.take_available();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].local_task_id, "idle-mixed");
+    assert_eq!(admitted[0].request.subtask_id, "sub-ready");
+
+    // Releasing idle-mixed admits idle-other next; busy-session's 256 follow-ups remain queued.
+    let next = scheduler.finish("idle-mixed");
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].local_task_id, "idle-other");
+    assert_eq!(scheduler.queued(RuntimeTaskKind::Personal), 257);
+}

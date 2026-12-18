@@ -160,6 +160,11 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let mut link = self.task_link_from_payload(&payload, false).await?;
+        // Cancel any in-flight project/worktree preparation before waiting for it to settle so
+        // archival interrupts long-running setup commands instead of timing out.
+        let stopped_preparation = self
+            .stop_preparing_turn_before_send_gate(&link.local_task_id, None, None)
+            .await?;
         if !self
             .wait_for_worktree_preparation_to_finish(&link.local_task_id)
             .await
@@ -176,9 +181,6 @@ impl RuntimeWorkRpcHandler {
         }
         // Keep the send gate held from stop through archival so queued sequence wakeups
         // or concurrent sends cannot start a new turn before status becomes "archived".
-        let stopped_preparation = self
-            .stop_preparing_turn_before_send_gate(&link.local_task_id, None, None)
-            .await?;
         let send_gate = self.task_send_gate(&link.local_task_id);
         let _send_guard = if stopped_preparation {
             match tokio::time::timeout(stop_timeout, send_gate.lock()).await {

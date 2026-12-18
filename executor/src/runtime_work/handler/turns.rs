@@ -42,6 +42,178 @@ pub(super) enum QueueRecord {
     Command(String),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ForceStartOutcome {
+    Started,
+    PreparationFailed,
+    NotStarted,
+}
+
+struct AdmittedQueueDelta {
+    admitted_seqs: Vec<i64>,
+    starting: Vec<SpawnTurnRequest>,
+    before_entries: HashMap<String, (i64, SpawnTurnRequest)>,
+    after_entries: Vec<(String, i64, SpawnTurnRequest)>,
+    remaining_quota_waits: HashMap<String, Option<Value>>,
+    full_replace: Option<(RuntimeTurnScheduler, Option<QueuedTurnSnapshot>)>,
+}
+
+impl AdmittedQueueDelta {
+    fn capture_seqs(
+        scheduler: &mut RuntimeTurnScheduler,
+        seqs: Vec<i64>,
+        queue_reconciled: bool,
+    ) -> Self {
+        if !queue_reconciled {
+            let previous = scheduler.clone();
+            let admitted = scheduler.admit_seqs_with_seq(seqs);
+            let remaining = scheduler.queued_turns.snapshot_with_seq();
+            let (admitted_seqs, starting) = admitted.into_iter().unzip();
+            return Self {
+                admitted_seqs,
+                starting,
+                before_entries: HashMap::new(),
+                after_entries: Vec::new(),
+                remaining_quota_waits: HashMap::new(),
+                full_replace: Some((previous, Some(remaining))),
+            };
+        }
+        let mut affected_pairs = Vec::new();
+        let mut seen_pairs = HashSet::new();
+        for &seq in &seqs {
+            if let Some(pair) = scheduler.queued_turns.task_subtask_for_seq(seq) {
+                if seen_pairs.insert(pair.clone()) {
+                    affected_pairs.push(pair);
+                }
+            }
+        }
+        let mut before_entries = HashMap::new();
+        for (task_id, subtask_id) in &affected_pairs {
+            for (key, seq, turn) in scheduler
+                .queued_turns
+                .entries_for_task_subtask(task_id, subtask_id)
+            {
+                before_entries.insert(key, (seq, turn));
+            }
+        }
+        let admitted = scheduler.admit_seqs_with_seq(seqs);
+        let (admitted_seqs, starting): (Vec<_>, Vec<_>) = admitted.into_iter().unzip();
+        let mut after_entries = Vec::new();
+        for (task_id, subtask_id) in &affected_pairs {
+            after_entries.extend(
+                scheduler
+                    .queued_turns
+                    .entries_for_task_subtask(task_id, subtask_id),
+            );
+        }
+        let mut remaining_quota_waits = HashMap::new();
+        for turn in &starting {
+            if turn.request.extra.contains_key(quota_recovery::MARKER)
+                && !remaining_quota_waits.contains_key(&turn.local_task_id)
+            {
+                let next_wait = scheduler
+                    .queued_turns
+                    .first_quota_wait_for_task(&turn.local_task_id);
+                remaining_quota_waits.insert(turn.local_task_id.clone(), next_wait);
+            }
+        }
+        Self {
+            admitted_seqs,
+            starting,
+            before_entries,
+            after_entries,
+            remaining_quota_waits,
+            full_replace: None,
+        }
+    }
+
+    fn capture_force_start(
+        scheduler: &mut RuntimeTurnScheduler,
+        store: &RuntimeWorkStore,
+        local_task_id: &str,
+        queue_reconciled: bool,
+    ) -> Result<Option<Self>, AppIpcError> {
+        let Some(seq) = scheduler.first_local_seq(local_task_id) else {
+            return Ok(None);
+        };
+        if !queue_reconciled {
+            let previous = scheduler.clone();
+            scheduler.refresh_automatic_waits(store, None);
+            let (seq, turn) = scheduler
+                .force_start_with_seq(local_task_id)
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "runtime_queue_failed",
+                        "queued turn is waiting for its session",
+                    )
+                })?;
+            let remaining = scheduler.queued_turns.snapshot_with_seq();
+            return Ok(Some(Self {
+                admitted_seqs: vec![seq],
+                starting: vec![turn],
+                before_entries: HashMap::new(),
+                after_entries: Vec::new(),
+                remaining_quota_waits: HashMap::new(),
+                full_replace: Some((previous, Some(remaining))),
+            }));
+        }
+        scheduler.refresh_automatic_waits(store, None);
+        let affected_pair = scheduler.queued_turns.task_subtask_for_seq(seq);
+        let mut before_entries = HashMap::new();
+        if let Some((task_id, subtask_id)) = affected_pair.as_ref() {
+            for (key, entry_seq, turn) in scheduler
+                .queued_turns
+                .entries_for_task_subtask(task_id, subtask_id)
+            {
+                before_entries.insert(key, (entry_seq, turn));
+            }
+        }
+        let (seq, turn) = scheduler
+            .force_start_with_seq(local_task_id)
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "runtime_queue_failed",
+                    "queued turn is waiting for its session",
+                )
+            })?;
+        let after_entries = affected_pair
+            .as_ref()
+            .map(|(task_id, subtask_id)| {
+                scheduler
+                    .queued_turns
+                    .entries_for_task_subtask(task_id, subtask_id)
+            })
+            .unwrap_or_default();
+        let mut remaining_quota_waits = HashMap::new();
+        if turn.request.extra.contains_key(quota_recovery::MARKER) {
+            let next_wait = scheduler
+                .queued_turns
+                .first_quota_wait_for_task(&turn.local_task_id);
+            remaining_quota_waits.insert(turn.local_task_id.clone(), next_wait);
+        }
+        Ok(Some(Self {
+            admitted_seqs: vec![seq],
+            starting: vec![turn],
+            before_entries,
+            after_entries,
+            remaining_quota_waits,
+            full_replace: None,
+        }))
+    }
+
+    fn rollback(self, scheduler: &mut RuntimeTurnScheduler) {
+        if let Some((previous, _)) = self.full_replace {
+            *scheduler = previous;
+            return;
+        }
+        for (seq, mut turn) in self.admitted_seqs.into_iter().zip(self.starting) {
+            scheduler.release_session(&turn.local_task_id);
+            turn.clear_reservation_owner();
+            scheduler.queued_turns.insert_with_seq(seq, turn);
+        }
+    }
+}
+
 pub(super) enum AuthorizedLaunchAction {
     Finished(bool),
     Async {
@@ -827,7 +999,8 @@ impl RuntimeWorkRpcHandler {
                     .contains_key(&command_journal::key(&key.0, &key.1));
                 if restored {
                     self.store.refresh_index_from_disk_if_changed();
-                    let committed = {
+                    let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
+                    let admitted = {
                         let lifecycle_guard = self
                             .stand_in_lifecycle_gate
                             .lock()
@@ -851,21 +1024,18 @@ impl RuntimeWorkRpcHandler {
                             if seqs.is_empty() {
                                 None
                             } else {
-                                let previous = scheduler.clone();
-                                let starting = scheduler.admit_seqs(seqs);
+                                let delta = AdmittedQueueDelta::capture_seqs(
+                                    &mut scheduler,
+                                    seqs,
+                                    queue_reconciled,
+                                );
                                 drop(lifecycle_guard);
-                                Some((
-                                    previous,
-                                    starting,
-                                    scheduler.queued_turns.snapshot_with_seq(),
-                                ))
+                                Some(delta)
                             }
                         }
                     };
-                    let starting = if let Some((previous, starting, remaining)) = committed {
-                        self.commit_reserved_turns(previous, remaining, &starting)
-                            .await?;
-                        starting
+                    let starting = if let Some(delta) = admitted {
+                        self.commit_admitted_queue_delta(delta).await?
                     } else {
                         Vec::new()
                     };
@@ -2071,33 +2241,48 @@ impl RuntimeWorkRpcHandler {
         Ok(self.start_queued_turn(turn))
     }
 
-    /// Start a force-started turn and wait for restore permits and async authorization
-    /// before reporting whether execution actually registered.
+    /// Start a force-started turn and wait for restore permits, deferred project preparation,
+    /// and async authorization before reporting whether execution actually registered.
     pub(super) async fn launch_force_started_turn(
         &self,
         turn: SpawnTurnRequest,
-    ) -> Result<bool, AppIpcError> {
+    ) -> Result<ForceStartOutcome, AppIpcError> {
         if self.turn_is_archiving_or_archived_loaded(&turn, None) {
             self.cancel_unlaunched_archived_turn(turn);
-            return Ok(false);
+            return Ok(ForceStartOutcome::NotStarted);
         }
+        let deferred_environment = turn
+            .request
+            .extra
+            .contains_key(project_preparation::DEFERRED_ENVIRONMENT);
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
-            return self.launch_restored_turn(turn, true).await;
+            return match self.launch_restored_turn(turn, true).await {
+                Ok(true) => Ok(ForceStartOutcome::Started),
+                Ok(false) => Ok(ForceStartOutcome::NotStarted),
+                Err(_) if deferred_environment => Ok(ForceStartOutcome::PreparationFailed),
+                Err(error) => Err(error),
+            };
         }
         if turn.request.extra.contains_key(quota_recovery::MARKER) {
-            return Ok(self.start_quota_turn_with_mode(turn, true).await);
+            return Ok(if self.start_quota_turn_with_mode(turn, true).await {
+                ForceStartOutcome::Started
+            } else {
+                ForceStartOutcome::NotStarted
+            });
         }
         if project_preparation::needs_preparation(&turn) {
-            if turn
-                .request
-                .extra
-                .contains_key(project_preparation::DEFERRED_ENVIRONMENT)
-            {
-                return Ok(self.start_queued_turn(turn));
-            }
-            return self.prepare_and_start_reserved_turn_inner(turn, true).await;
+            return match self.prepare_and_start_reserved_turn_inner(turn, true).await {
+                Ok(true) => Ok(ForceStartOutcome::Started),
+                Ok(false) => Ok(ForceStartOutcome::NotStarted),
+                Err(_) if deferred_environment => Ok(ForceStartOutcome::PreparationFailed),
+                Err(error) => Err(error),
+            };
         }
-        Ok(self.launch_turn_with_restore_permit(turn, None).await)
+        Ok(if self.launch_turn_with_restore_permit(turn, None).await {
+            ForceStartOutcome::Started
+        } else {
+            ForceStartOutcome::NotStarted
+        })
     }
 
     async fn acquire_restore_permit_and_start(&self, turn: SpawnTurnRequest) -> bool {
@@ -3766,7 +3951,201 @@ impl RuntimeWorkRpcHandler {
         Ok(Some(RemovedTurn { delivery }))
     }
 
+    async fn persist_admitted_queue_delta(
+        &self,
+        delta: &mut AdmittedQueueDelta,
+    ) -> Result<(), AppIpcError> {
+        if let Some((previous, remaining_slot)) = delta.full_replace.as_mut() {
+            let remaining = remaining_slot.take().unwrap_or_default();
+            return self
+                .persist_turn_queue(remaining, Some(previous), &delta.starting)
+                .await;
+        }
+        for turn in &delta.starting {
+            self.queue_isolation
+                .check(&turn.local_task_id)
+                .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?;
+        }
+        let mut before_entries = std::mem::take(&mut delta.before_entries);
+        let after_entries = std::mem::take(&mut delta.after_entries);
+        let mut changes = turn_queue_store::Changes {
+            replace: false,
+            keep_quota_rechecks: true,
+            ..Default::default()
+        };
+        let mut changed_turns = VecDeque::new();
+        let mut replaced = Vec::new();
+        for (key, seq, turn) in after_entries {
+            match before_entries.remove(&key) {
+                Some((old_seq, before)) if before == turn => {
+                    if old_seq != seq {
+                        changes.moved.push((key, seq));
+                    }
+                }
+                before => {
+                    if let Some((_, previous_turn)) = before {
+                        replaced.push(previous_turn);
+                    }
+                    changes.queued.push((key, seq, turn.clone()));
+                    changed_turns.push_back(turn);
+                }
+            }
+        }
+        let mut commands = {
+            let saved = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            before_entries
+                .values()
+                .map(|(_, turn)| turn)
+                .chain(replaced.iter())
+                .chain(changed_turns.iter())
+                .chain(delta.starting.iter())
+                .filter_map(|turn| {
+                    let id = turn.request.extra.get("runtime_command_id")?.as_str()?;
+                    let key = command_journal::key(&turn.local_task_id, id);
+                    Some((key.clone(), saved.get(&key)?.clone()))
+                })
+                .collect()
+        };
+        command_journal::project_queue(&mut commands, &changed_turns, &delta.starting)?;
+        changes.removed.extend(before_entries.into_keys());
+        changes
+            .removed
+            .extend(changed_turns.iter().filter_map(quota_recovery::recheck_key));
+        changes
+            .queued
+            .extend(delta.starting.iter().filter_map(|turn| {
+                quota_recovery::recheck_key(turn)
+                    .map(|key| (key, turn_queue_store::QUOTA_RECHECK_POSITION, turn.clone()))
+            }));
+        changes.commands.extend(
+            commands
+                .iter()
+                .map(|(key, value)| (key.clone(), Some(value.clone()))),
+        );
+        {
+            let goals = self
+                .active_goal_turns
+                .lock()
+                .expect("active Goal map poisoned");
+            let tasks: HashSet<_> = changed_turns
+                .iter()
+                .chain(delta.starting.iter())
+                .map(|turn| &turn.local_task_id)
+                .collect();
+            changes.goals.extend(
+                tasks
+                    .into_iter()
+                    .map(|task| (task.clone(), goals.get(task).cloned())),
+            );
+        }
+        let owner_admissions: Vec<_> = changed_turns
+            .iter()
+            .chain(delta.starting.iter())
+            .filter(|turn| turn.platform_command.is_none())
+            .filter_map(|turn| {
+                turn.request
+                    .extra
+                    .get("standInOwnerRequest")
+                    .map(|owner| (turn.local_task_id.clone(), owner.clone()))
+            })
+            .collect();
+        self.commit_queue_changes(changes).await?;
+        for turn in &delta.starting {
+            if turn.request.extra.contains_key(quota_recovery::MARKER) {
+                let durable_dispatch = quota_recovery::recheck_key(turn).is_some()
+                    || turn
+                        .request
+                        .extra
+                        .get("runtime_command_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| commands.get(&command_journal::key(&turn.local_task_id, id)))
+                        .is_some_and(|command| {
+                            command.state == command_journal::CommandState::Dispatching
+                        });
+                log_executor_event(
+                    "quota recovery dispatch committed",
+                    &[
+                        ("task_id", turn.local_task_id.clone()),
+                        ("durable_dispatch", durable_dispatch.to_string()),
+                    ],
+                );
+            }
+        }
+        self.command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .extend(commands);
+        for (task, owner) in &owner_admissions {
+            self.record_stand_in_owner_admission(task, owner);
+        }
+        let mut emitted = false;
+        for turn in delta
+            .starting
+            .iter()
+            .filter(|turn| turn.platform_command.is_none())
+        {
+            let quota_wait_update = delta.remaining_quota_waits.get(&turn.local_task_id);
+            self.store.update_task(&turn.local_task_id, |link| {
+                if let Some(next) = turn
+                    .request
+                    .extra
+                    .get("standInDelegation")
+                    .filter(|delegation| delegation["roleDelegation"].is_object())
+                    .and_then(|delegation| delegation["attempt"].as_u64())
+                {
+                    if next > super::stand_in_role_delegation::role_attempt(link) {
+                        if let Some(handle) = link.runtime_handle.as_object_mut() {
+                            handle.remove("standInResult");
+                            handle.remove("standInResultReceipt");
+                        }
+                    }
+                }
+                crate::runtime_work::lifecycle::begin_native_request(link);
+                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+                if let Some(next_wait) = quota_wait_update {
+                    match next_wait {
+                        Some(wait) => {
+                            link.runtime_handle["quotaWait"] = wait.clone();
+                        }
+                        None => {
+                            if let Some(handle) = link.runtime_handle.as_object_mut() {
+                                handle.remove("quotaWait");
+                            }
+                        }
+                    }
+                }
+            });
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, &turn.local_task_id);
+            emitted = true;
+        }
+        if !emitted {
+            if let Some(first) = delta.starting.first() {
+                emit_runtime_work_changed(&self.event_tx, &self.device_id, &first.local_task_id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn commit_admitted_queue_delta(
+        &self,
+        mut delta: AdmittedQueueDelta,
+    ) -> Result<Vec<SpawnTurnRequest>, AppIpcError> {
+        if let Err(error) = self.persist_admitted_queue_delta(&mut delta).await {
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            delta.rollback(&mut scheduler);
+            return Err(error);
+        }
+        for turn in &delta.starting {
+            self.reserve_turn_preparation(turn);
+        }
+        Ok(delta.starting)
+    }
+
     /// Commit the reservation and register cancellable preparation before the admission lock is released.
+    #[cfg(test)]
     pub(super) async fn commit_reserved_turns(
         &self,
         previous: RuntimeTurnScheduler,
@@ -3889,7 +4268,8 @@ impl RuntimeWorkRpcHandler {
         if self.native_task_holds_capacity(local_task_id) {
             return;
         }
-        let (previous, turns, remaining_turns) = {
+        let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
+        let mut delta = {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
@@ -3906,28 +4286,25 @@ impl RuntimeWorkRpcHandler {
             if seqs.is_empty() {
                 return;
             }
-            let previous = scheduler.clone();
-            let turns = scheduler.admit_seqs(seqs);
-            let remaining_turns = scheduler.queued_turns.snapshot_with_seq();
-            (previous, turns, remaining_turns)
+            AdmittedQueueDelta::capture_seqs(&mut scheduler, seqs, queue_reconciled)
         };
-        if let Err(error) = self
-            .persist_turn_queue(remaining_turns, Some(&previous), &turns)
-            .await
-        {
+        if let Err(error) = self.persist_admitted_queue_delta(&mut delta).await {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
-            *scheduler = previous;
-            scheduler.release_session(local_task_id);
+            let was_full_replace = delta.full_replace.is_some();
+            delta.rollback(&mut scheduler);
+            if was_full_replace {
+                scheduler.release_session(local_task_id);
+            }
             log_executor_event(
                 "runtime turn queue drain persistence failed",
                 &[("error", error.message)],
             );
             return;
         }
-        self.dispatch_queued_turns(operation, turns);
+        self.dispatch_queued_turns(operation, delta.starting);
     }
 
     pub(super) fn with_reservation_owner<T>(
@@ -3946,7 +4323,8 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn update_concurrency_settings(&self, settings: RuntimeSettings) {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
-        let (previous, turns, remaining_turns) = {
+        let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
+        let mut delta = {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
@@ -3960,33 +4338,30 @@ impl RuntimeWorkRpcHandler {
             if seqs.is_empty() {
                 return;
             }
-            let previous = scheduler.clone();
-            let turns = scheduler.admit_seqs(seqs);
-            let remaining_turns = scheduler.queued_turns.snapshot_with_seq();
-            (previous, turns, remaining_turns)
+            AdmittedQueueDelta::capture_seqs(&mut scheduler, seqs, queue_reconciled)
         };
-        if let Err(error) = self
-            .persist_turn_queue(remaining_turns, Some(&previous), &turns)
-            .await
-        {
+        if let Err(error) = self.persist_admitted_queue_delta(&mut delta).await {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
-            *scheduler = previous;
-            scheduler.settings = settings;
+            let was_full_replace = delta.full_replace.is_some();
+            delta.rollback(&mut scheduler);
+            if was_full_replace {
+                scheduler.settings = settings;
+            }
             log_executor_event(
                 "runtime turn queue limit persistence failed",
                 &[("error", error.message)],
             );
             return;
         }
-        self.dispatch_queued_turns(operation, turns);
+        self.dispatch_queued_turns(operation, delta.starting);
     }
 
     pub(super) async fn resume_persisted_turns(&self) {
         self.ensure_quota_waker();
-        if let Err(error) = self.drain_queued_turns(None).await {
+        if let Err(error) = self.drain_queued_turns().await {
             log_executor_event(
                 "runtime turn queue drain persistence failed",
                 &[("error", error.message)],
@@ -3994,57 +4369,73 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn drain_queued_turns(
+    pub(super) async fn force_start_queued_turn(
         &self,
-        forced_task: Option<&str>,
-    ) -> Result<bool, AppIpcError> {
+        local_task_id: &str,
+    ) -> Result<ForceStartOutcome, AppIpcError> {
         let operation = self.turn_queue_operation.lock().await;
-        let (previous, turns, remaining) = match forced_task {
-            Some(id) => {
-                self.store.refresh_index_from_disk_if_changed();
-                let lifecycle_guard = self
-                    .stand_in_lifecycle_gate
-                    .lock()
-                    .expect("stand-in lifecycle gate poisoned");
-                if self.is_task_archiving_or_archived_loaded(id) {
-                    return Ok(false);
-                }
-                let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-                if scheduler.queued_position(id).is_none() {
-                    return Ok(false);
-                }
-                let previous = scheduler.clone();
-                scheduler.refresh_automatic_waits(&self.store, None);
-                let turn = scheduler.force_start(id).ok_or_else(|| {
-                    AppIpcError::new(
-                        "runtime_queue_failed",
-                        "queued turn is waiting for its session",
-                    )
-                })?;
-                drop(lifecycle_guard);
-                (
-                    previous,
-                    vec![turn],
-                    scheduler.queued_turns.snapshot_with_seq(),
-                )
+        let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
+        let delta = {
+            self.store.refresh_index_from_disk_if_changed();
+            let lifecycle_guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            if self.is_task_archiving_or_archived_loaded(local_task_id) {
+                return Ok(ForceStartOutcome::NotStarted);
             }
-            None => {
-                let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-                if !scheduler.has_schedulable_kind() {
-                    return Ok(false);
-                }
-                scheduler.refresh_automatic_waits(&self.store, None);
-                let seqs = scheduler.peek_available_seqs();
-                if seqs.is_empty() {
-                    return Ok(false);
-                }
-                let previous = scheduler.clone();
-                let turns = scheduler.admit_seqs(seqs);
-                (previous, turns, scheduler.queued_turns.snapshot_with_seq())
-            }
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            let delta = AdmittedQueueDelta::capture_force_start(
+                &mut scheduler,
+                &self.store,
+                local_task_id,
+                queue_reconciled,
+            )?;
+            drop(lifecycle_guard);
+            delta
         };
-        self.commit_reserved_turns(previous, remaining, &turns)
-            .await?;
+        let Some(delta) = delta else {
+            return Ok(ForceStartOutcome::NotStarted);
+        };
+        let turns = self.commit_admitted_queue_delta(delta).await?;
+        drop(operation);
+        if turns.is_empty() {
+            return Ok(ForceStartOutcome::NotStarted);
+        }
+        self.store.refresh_index_from_disk_if_changed();
+        let mut outcome = ForceStartOutcome::NotStarted;
+        for turn in turns {
+            if self.turn_is_archiving_or_archived_loaded(&turn, None) {
+                self.cancel_unlaunched_archived_turn(turn);
+                continue;
+            }
+            outcome = self.launch_force_started_turn(turn).await?;
+            if outcome == ForceStartOutcome::Started {
+                log_executor_event(
+                    "runtime work queued turn force started",
+                    &[("local_task_id", local_task_id.to_owned())],
+                );
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub(super) async fn drain_queued_turns(&self) -> Result<bool, AppIpcError> {
+        let operation = self.turn_queue_operation.lock().await;
+        let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
+        let delta = {
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            if !scheduler.has_schedulable_kind() {
+                return Ok(false);
+            }
+            scheduler.refresh_automatic_waits(&self.store, None);
+            let seqs = scheduler.peek_available_seqs();
+            if seqs.is_empty() {
+                return Ok(false);
+            }
+            AdmittedQueueDelta::capture_seqs(&mut scheduler, seqs, queue_reconciled)
+        };
+        let turns = self.commit_admitted_queue_delta(delta).await?;
         drop(operation);
         if !turns.is_empty() {
             self.store.refresh_index_from_disk_if_changed();
@@ -4055,15 +4446,7 @@ impl RuntimeWorkRpcHandler {
                 self.cancel_unlaunched_archived_turn(turn);
                 continue;
             }
-            if let Some(id) = forced_task {
-                if self.launch_force_started_turn(turn).await? {
-                    log_executor_event(
-                        "runtime work queued turn force started",
-                        &[("local_task_id", id.to_owned())],
-                    );
-                    started_any = true;
-                }
-            } else if self.start_queued_turn(turn) {
+            if self.start_queued_turn(turn) {
                 started_any = true;
             }
         }

@@ -44,6 +44,14 @@ impl QuotaRecheckCancellation {
     }
 }
 
+pub(in crate::runtime_work::handler) fn wait_projection(turn: &SpawnTurnRequest) -> Option<Value> {
+    let wait = wait(turn)?;
+    Some(json!({
+        "resumeAt": wait.reset_at,
+        "nextCheckAt": wait.next_check_at,
+    }))
+}
+
 pub(super) fn recheck_key(turn: &SpawnTurnRequest) -> Option<String> {
     if turn.request.extra.contains_key("runtime_command_id") {
         return None;
@@ -525,7 +533,7 @@ impl RuntimeWorkRpcHandler {
             }
             checked = self.check_quota_turn(&turn, &wait) => checked,
         };
-        let _send = tokio::select! {
+        let send = tokio::select! {
             biased;
             _ = cancelled => {
                 self.finish_cancelled_quota_check(&turn, execution).await;
@@ -554,6 +562,9 @@ impl RuntimeWorkRpcHandler {
                 // The queue reservation is still owned while the native runner starts.
                 self.finish_local_task_execution(&turn.local_task_id, execution);
                 return if await_launch {
+                    // Release the per-task send gate before awaiting issue authorization or
+                    // archival cancellation, both of which acquire the same gate.
+                    drop(send);
                     self.launch_turn_with_restore_permit(turn, None).await
                 } else {
                     self.start_turn(turn)
