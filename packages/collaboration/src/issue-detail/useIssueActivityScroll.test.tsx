@@ -607,20 +607,19 @@ describe("visible Issue read state", () => {
     expect(onReadSequence).toHaveBeenLastCalledWith(2);
   });
 
-  it("retries a failed read when activity becomes visible again", async () => {
-    const onReadSequence = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue(undefined);
-    await act(async () =>
-      root.render(<Fixture onReadSequence={onReadSequence} />),
-    );
-    await flushFrames();
-    act(() => container.firstElementChild!.dispatchEvent(new Event("scroll")));
-    await flushFrames();
-    expect(onReadSequence).toHaveBeenNthCalledWith(1, 1);
-    expect(onReadSequence).toHaveBeenNthCalledWith(2, 1);
-  });
+  it.each(['list', 'viewport'])('retries a failed read on %s scroll', async target => {
+    container.style.overflowY = 'auto'
+    const onReadSequence = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+    await act(async () => root.render(<Fixture onReadSequence={onReadSequence} />))
+    const list = container.firstElementChild as HTMLElement
+    list.dataset.newestFirst = 'true'
+    await flushFrames()
+    const scroller = target === 'list' ? list : container
+    act(() => scroller.dispatchEvent(new Event('scroll')))
+    await flushFrames()
+    expect(onReadSequence).toHaveBeenNthCalledWith(1, 1)
+    expect(onReadSequence).toHaveBeenNthCalledWith(2, 1)
+  })
 
   it("reads a visible incoming message without a scroll event", async () => {
     const onReadSequence = vi.fn().mockResolvedValue(undefined);

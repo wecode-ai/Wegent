@@ -165,7 +165,7 @@ export function createIssueActivityScrollController() {
       }
     },
     onScroll(event: Event) {
-      if (!viewport || event.target !== viewport || !input) return
+      if (!viewport || !input || (event.target !== viewport && event.target !== node)) return
       if (followCard) {
         const card = node?.querySelector<HTMLElement>(
           `[data-testid="${input.cardTestIdPrefix}${followCard}"]`
