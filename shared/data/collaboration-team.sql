@@ -4,13 +4,24 @@
         value JSON PATH '$'
     )) AS member_ref
     CROSS JOIN kinds AS bot
-      ON bot.name = member_ref.value ->> '$.botRef.name'
-     AND bot.namespace = COALESCE(member_ref.value ->> '$.botRef.namespace', 'default')
-     AND bot.user_id = kinds.user_id AND bot.kind = 'Bot' AND bot.is_active
+      ON bot.id = COALESCE(
+          (SELECT candidate.id FROM kinds AS candidate
+            WHERE candidate.name = member_ref.value ->> '$.botRef.name'
+              AND candidate.namespace = COALESCE(member_ref.value ->> '$.botRef.namespace', 'default')
+              AND candidate.kind = 'Bot' AND candidate.is_active
+              AND (candidate.namespace <> 'default' OR candidate.user_id = kinds.user_id)
+            LIMIT 1),
+          (SELECT candidate.id FROM kinds AS candidate
+            WHERE COALESCE(member_ref.value ->> '$.botRef.namespace', 'default') = 'default'
+              AND candidate.name = member_ref.value ->> '$.botRef.name'
+              AND candidate.namespace = 'default' AND candidate.user_id = 0
+              AND candidate.kind = 'Bot' AND candidate.is_active
+            LIMIT 1)
+      )
     LEFT JOIN kinds AS personal
       ON personal.name = bot.json ->> '$.spec.shellRef.name'
      AND personal.namespace = COALESCE(bot.json ->> '$.spec.shellRef.namespace', 'default')
-     AND personal.user_id = bot.user_id AND personal.kind = 'Shell' AND personal.is_active
+     AND personal.user_id = kinds.user_id AND personal.kind = 'Shell' AND personal.is_active
     LEFT JOIN namespace AS ns
       ON ns.name = bot.json ->> '$.spec.shellRef.namespace'
      AND ns.name <> 'default' AND ns.is_active
@@ -27,7 +38,7 @@
             AND src.kind = 'Shell' AND src.user_id <> 0 AND src.is_active
             AND grant_ref.resource_type = 'Shell' AND grant_ref.status = 'approved'
             AND grant_ref.entity_type = CASE WHEN COALESCE(bot.json ->> '$.spec.shellRef.namespace', 'default') = 'default' THEN 'user' WHEN ns.id IS NOT NULL THEN 'namespace' END
-            AND grant_ref.entity_id = CAST(COALESCE(ns.id, bot.user_id) AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
+            AND grant_ref.entity_id = CAST(COALESCE(ns.id, kinds.user_id) AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
           ORDER BY src.id LIMIT 1),
         (SELECT COALESCE(scoped.json ->> '$.spec.shellType', scoped.json ->> '$.spec.runtime')
            FROM kinds AS scoped

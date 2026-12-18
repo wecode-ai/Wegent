@@ -16,10 +16,13 @@ _SQLITE = (
     (
         _MYSQL[: _MYSQL.index("JSON_TABLE(")]
         + "json_each(kinds.json, '$.spec.members') AS member_ref "
-        + "CROSS JOIN kinds AS bot INDEXED BY idx_kinds_name_kind_ns_active "
-        + _MYSQL[_MYSQL.index("ON bot.name") :]
+        + _MYSQL[_MYSQL.index("CROSS JOIN kinds AS bot") :]
     )
     .replace("CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci", "TEXT)")
+    .replace(
+        "FROM kinds AS candidate",
+        "FROM kinds AS candidate INDEXED BY idx_kinds_name_kind_ns_active",
+    )
     .replace(
         "FROM kinds AS scoped",
         "FROM kinds AS scoped INDEXED BY idx_kinds_name_kind_ns_active",

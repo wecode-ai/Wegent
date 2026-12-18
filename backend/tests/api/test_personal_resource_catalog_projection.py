@@ -139,6 +139,40 @@ def test_unsupported_shell_scopes(test_db, test_user, test_admin_user, scope):
     assert not catalog.agents
 
 
+@pytest.mark.parametrize("namespace", ["default", "shared-runtime"])
+def test_market_resolves_public_and_group_bots(
+    test_db: Session, test_user: User, test_admin_user: User, namespace: str
+) -> None:
+    owner = test_user.id
+    public = namespace == "default"
+    if not public:
+        test_db.add(Namespace(name=namespace, owner_user_id=owner))
+    member = {"botRef": {"name": "worker", "namespace": namespace}}
+    bot = _kind(
+        0 if public else test_admin_user.id,
+        "Bot",
+        "worker",
+        {"shellRef": {"name": "Dify"}},
+        namespace,
+    )
+    team = _kind(owner, "Team", "mixed", {"members": [member]})
+    test_db.add_all([bot, team])
+    test_db.flush()
+    assert not list_agent_market(test_db, owner)
+    catalog = WorkspacePersonalResourceService()._load_personal_resource_catalog(
+        test_db, owner, False
+    )
+    assert not catalog.agents
+    if public:
+        private = _kind(owner, "Bot", "worker", {"shellRef": {"name": "Chat"}})
+        test_db.add(private)
+        test_db.flush()
+        assert [row["name"] for row in list_agent_market(test_db, owner)] == ["mixed"]
+        private.is_active = False
+        test_db.flush()
+        assert not list_agent_market(test_db, owner)
+
+
 def test_market_work_is_independent_of_unrelated_resources(
     test_db: Session, test_user: User, test_admin_user: User
 ) -> None:
