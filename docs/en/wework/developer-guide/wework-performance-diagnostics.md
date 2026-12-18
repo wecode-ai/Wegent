@@ -251,9 +251,9 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # enable runtime work cache/emit mapping de
 
 ## Window Activation Logs
 
-Window Activation Logs is an opt-in Electron **main-process** diagnostics switch for attributing which code path presented or activated a window. It is a general attribution facility (not a one-off trace for a single bug): internal presentation requests are recorded with a bounded correlation id before the window is shown/focused, observed app activation/focus events are recorded alongside, and an activation with no pending request is itself recorded as evidence of an external or system trigger. The primary use case is the intermittent macOS foreground switch in [#5013](https://github.com/wecode-ai/Wegent/issues/5013).
+Window Activation Logs is an opt-in Electron **main-process** diagnostics switch for attributing which code path presented or activated a window. It is a general attribution facility (not a one-off trace for a single bug): internal presentation requests are recorded with a bounded correlation id before the window is shown/focused, and app activation events observed by the existing application handlers are recorded alongside. An activation with no matching attributed request is recorded as uncorrelated — that means no instrumented presentation request was pending, which is consistent with (but not proof of) an external or system trigger, since not every internal path is instrumented. The primary use case is the intermittent macOS foreground switch in [#5013](https://github.com/wecode-ai/Wegent/issues/5013).
 
-The switch is **off by default** and persisted per installation. When disabled, the facility attaches no event listeners, registers no correlation state, and writes no records (zero cost).
+The switch is **off by default** and persisted per installation. When disabled, the facility records nothing and owns no listeners; activation observation stays with the existing application handlers either way (zero cost while disabled).
 
 To toggle it, open the **Developer Commands** menu (the hidden shortcut from [Enabling Diagnostics](#enabling-diagnostics)) and select **Enable Window Activation Logs** / **Disable Window Activation Logs**. The setting persists across restarts.
 
@@ -264,7 +264,7 @@ When enabled, the facility writes bounded, redacted, one-line records to the exi
 [window-activation] event="app-did-become-active" correlated=true requestId=1 source="workbench-reactivate" windowLabel="main" appActive=true dockVisible=true
 ```
 
-Recorded fields are fixed: `event`, `requestId`, `source`, `windowLabel`, `appActive`, `dockVisible`, and target `visible`/`focused`/`minimized`. `correlated=false` on `app-did-become-active` marks an activation with no matching internal request. The facility never logs URLs, scheme arguments, command arguments, paths, credentials, or user content, and a logging failure never blocks the presentation being described.
+Recorded fields are fixed: `event`, `requestId`, `source`, `windowLabel`, `appActive`, `dockVisible`, plus `pending` on `present-request` and `correlated` on `app-did-become-active`. `appActive` and `dockVisible` are sampled when each record is written. A `present-request` recorded while the app is already active is marked `pending=false` and does not join the correlation queue, because a later activation transition cannot explain it; pending requests older than 10 seconds expire (`expired=true`) instead of correlating a much later activation. The `window-focus` event is a marker written by the presentation path right after it focuses the window — it is not a subscription to native window-focus events. `correlated=false` on `app-did-become-active` marks an activation with no matching attributed request. The facility never logs URLs, scheme arguments, command arguments, paths, credentials, or user content, and a logging failure never blocks the presentation being described.
 
 ## Streaming Message Rendering
 

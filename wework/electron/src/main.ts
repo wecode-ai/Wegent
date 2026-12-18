@@ -475,6 +475,7 @@ let dockVisible = true
 let e2eForegroundActivationAllowed = false
 
 const windowActivationDiagnostics = createWindowActivationDiagnostics({
+  isAppActive: () => app.isActive(),
   isDockVisible: () => dockVisible,
 })
 setWindowActivationDiagnostics(windowActivationDiagnostics)
@@ -3663,6 +3664,13 @@ function startDesktopRuntime(): Promise<void> {
         errorType: error instanceof Error ? error.name : typeof error,
       })
       console.error('[runtime] startup failed', error)
+      // Startup failed before the runtime could apply persisted diagnostics
+      // preferences; apply them here so the persisted toggle still takes
+      // effect for this session. Read failures stay isolated from recovery.
+      startStartupMaintenance('window activation diagnostics', async () => {
+        const snapshot = await preferences?.read()
+        if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
+      })
       const activeReleaseId = process.env.WEWORK_ACTIVE_RELEASE_ID
       if (startupDataFailure && process.platform === 'win32' && activeReleaseId) {
         await releaseStore

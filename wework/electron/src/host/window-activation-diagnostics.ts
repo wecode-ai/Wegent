@@ -1,5 +1,3 @@
-import { app } from 'electron'
-
 import { mainProcessLog } from './main-process-log.js'
 
 /**
@@ -8,14 +6,17 @@ import { mainProcessLog } from './main-process-log.js'
  * This is a general facility for attributing "which path presented or activated
  * a window", not a one-off trace for a single bug. Internal presentation
  * requests are recorded with a bounded correlation id before the window is
- * shown/focused; observed app activation/focus events are recorded alongside.
- * An activation with no pending request is itself evidence of an external or
- * system trigger. When disabled the facility attaches no listeners, registers
- * no correlation state, and writes no records.
+ * shown/focused; app activation events reported by the application handlers
+ * are recorded alongside. An activation with no matching attributed request is
+ * recorded as uncorrelated — it means no instrumented presentation request was
+ * pending, which is consistent with (but not proof of) an external or system
+ * trigger. When disabled the facility records nothing and owns no listeners;
+ * activation observation stays with the existing application handlers.
  */
 
 const LOG_PREFIX = '[window-activation]'
 const MAX_PENDING_REQUESTS = 50
+const PENDING_REQUEST_TTL_MS = 10_000
 
 export type WindowActivationEvent =
   | 'present-request'
@@ -30,9 +31,8 @@ export interface WindowActivationRecord {
   windowLabel?: string
   appActive?: boolean
   dockVisible?: boolean
-  targetVisible?: boolean
-  targetFocused?: boolean
-  targetMinimized?: boolean
+  pending?: boolean
+  expired?: boolean
   correlated?: boolean
 }
 
@@ -45,23 +45,18 @@ interface PendingRequest {
 
 export interface WindowActivationDiagnostics {
   readonly enabled: boolean
-  /** Enable: attach listeners and start recording. No-op when already enabled. */
+  /** Enable recording. No-op when already enabled. */
   enable: () => void
-  /** Disable: detach listeners, clear correlation state, and stop recording. */
+  /** Disable recording and clear correlation state. */
   disable: () => void
   /** Record an internal presentation request; returns its correlation id, or null when disabled. */
   recordPresentRequest: (source: string, windowLabel?: string | null) => number | null
   /** Record an app 'activate' observation. */
   recordAppActivate: () => void
-  /** Record an app 'did-become-active' observation, consuming any pending request. */
+  /** Record an app 'did-become-active' observation, consuming an eligible pending request. */
   recordDidBecomeActive: () => void
-  /** Record a window focus observation. */
+  /** Record that the presentation path focused the window. */
   recordWindowFocus: (windowLabel?: string | null) => void
-}
-
-interface ActivationApp {
-  on(event: string, listener: (...args: unknown[]) => void): unknown
-  removeListener(event: string, listener: (...args: unknown[]) => void): unknown
 }
 
 function safeSnapshot(run: () => Record<string, unknown>): Record<string, unknown> {
@@ -85,16 +80,17 @@ function formatRecord(record: WindowActivationRecord): string {
 
 export function createWindowActivationDiagnostics(
   options: {
-    application?: ActivationApp
+    isAppActive?: () => boolean
     isDockVisible?: () => boolean
+    now?: () => number
   } = {}
 ): WindowActivationDiagnostics {
   let enabled = false
   let nextRequestId = 0
-  let appActive = false
   const pending: PendingRequest[] = []
-  const application = options.application ?? (app as unknown as ActivationApp)
+  const isAppActive = options.isAppActive ?? (() => false)
   const isDockVisible = options.isDockVisible ?? (() => false)
+  const now = options.now ?? (() => Date.now())
 
   function write(record: WindowActivationRecord): void {
     if (!enabled) return
@@ -107,7 +103,7 @@ export function createWindowActivationDiagnostics(
 
   function snapshotTarget(label: string | null): Record<string, unknown> {
     return safeSnapshot(() => ({
-      appActive,
+      appActive: isAppActive(),
       dockVisible: isDockVisible(),
       ...(label !== null ? { windowLabel: label } : {}),
     }))
@@ -117,12 +113,20 @@ export function createWindowActivationDiagnostics(
     if (!enabled) return null
     nextRequestId += 1
     const id = nextRequestId
-    if (pending.length >= MAX_PENDING_REQUESTS) pending.shift()
-    pending.push({ id, source, windowLabel, at: Date.now() })
+    // Presenting while the app is already active cannot be explained by a
+    // later activation transition; keep such requests out of the correlation
+    // queue so a future activation is not misattributed to them.
+    const alreadyActive = safeSnapshot(() => ({ active: isAppActive() })).active === true
+    const queueForCorrelation = !alreadyActive
+    if (queueForCorrelation) {
+      if (pending.length >= MAX_PENDING_REQUESTS) pending.shift()
+      pending.push({ id, source, windowLabel, at: now() })
+    }
     write({
       event: 'present-request',
       requestId: id,
       source,
+      pending: queueForCorrelation,
       ...snapshotTarget(windowLabel),
     })
     return id
@@ -133,8 +137,23 @@ export function createWindowActivationDiagnostics(
   }
 
   function recordDidBecomeActive(): void {
+    // Drop requests too old to plausibly explain this activation.
+    for (
+      let oldest = pending[0];
+      oldest !== undefined && now() - oldest.at > PENDING_REQUEST_TTL_MS;
+      oldest = pending[0]
+    ) {
+      const expired = pending.shift()
+      if (expired === undefined) break
+      write({
+        event: 'present-request',
+        requestId: expired.id,
+        source: expired.source,
+        ...(expired.windowLabel !== null ? { windowLabel: expired.windowLabel } : {}),
+        expired: true,
+      })
+    }
     const request = pending.shift()
-    appActive = true
     write({
       event: 'app-did-become-active',
       correlated: request !== undefined,
@@ -153,33 +172,17 @@ export function createWindowActivationDiagnostics(
     write({ event: 'window-focus', ...snapshotTarget(windowLabel) })
   }
 
-  const onActivate = () => recordAppActivate()
-  const onDidBecomeActive = () => recordDidBecomeActive()
-
   return {
     get enabled() {
       return enabled
     },
     enable() {
-      if (enabled) return
       enabled = true
-      try {
-        application.on('activate', onActivate)
-        application.on('did-become-active', onDidBecomeActive)
-      } catch {
-        // If listeners cannot be attached the facility simply records nothing.
-      }
     },
     disable() {
       if (!enabled) return
       enabled = false
       pending.length = 0
-      try {
-        application.removeListener('activate', onActivate)
-        application.removeListener('did-become-active', onDidBecomeActive)
-      } catch {
-        // Ignore teardown failures.
-      }
     },
     recordPresentRequest,
     recordAppActivate,
