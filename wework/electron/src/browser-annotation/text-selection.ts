@@ -5,6 +5,7 @@ interface TextLocation {
   scope: Element | null
   revision: number
   range: Range | null
+  endpoints: StaticRange | null
   raw: string
 }
 const live = new Map<string, TextLocation>()
@@ -34,7 +35,7 @@ export function invalidateTextLocations(records: MutationRecord[]) {
 function remember(id: string, scope: Element | null, range: Range | null, raw: string) {
   if (scope && !revisions.has(scope)) revisions.set(scope, 0)
   const revision = scope ? revisions.get(scope)! : selectorRevision
-  live.set(id, { scope, revision, range, raw })
+  live.set(id, { scope, revision, range, endpoints: range && new StaticRange(range), raw })
 }
 
 export function releaseUnusedRanges(used: Set<string>) {
@@ -128,12 +129,7 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
-  // Moving a subtree can collapse the range without mutating the selected container.
-  if (
-    !cached?.scope?.isConnected ||
-    range?.collapsed ||
-    revisions.get(cached.scope) !== cached.revision
-  ) {
+  if (!cached?.scope?.isConnected || revisions.get(cached.scope) !== cached.revision) {
     const raw = cached?.raw ?? anchor.selectedText
     let scope = cached?.scope
     const rangeDisconnected = Boolean(
@@ -147,6 +143,12 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
         : null
     }
     remember(anchor.textId, scope, range, range?.toString() ?? raw)
+  } else if (range?.collapsed && cached.endpoints) {
+    // Moving an unchanged container collapses the live range in its former parent.
+    // Restore the exact occurrence without searching the text or a stale selector.
+    const { startContainer, startOffset, endContainer, endOffset } = cached.endpoints
+    range.setStart(startContainer, startOffset)
+    range.setEnd(endContainer, endOffset)
   }
   if (!range) return null
   if (!measure) return anchor
