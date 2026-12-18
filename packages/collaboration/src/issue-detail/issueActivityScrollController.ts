@@ -89,7 +89,8 @@ export function createIssueActivityScrollController() {
       followRequested = false
       if (initialize && input.issueId && !input.loading && initializedIssue !== input.issueId) {
         // Embedded discussions share the Issue viewport. Only explicit navigation should move it.
-        if (viewport !== node || node.dataset.newestFirst === 'true') initializedIssue = input.issueId
+        if (viewport !== node || node.dataset.newestFirst === 'true')
+          initializedIssue = input.issueId
         else {
           const activities = Array.from(
             node.querySelectorAll<HTMLElement>(
@@ -229,7 +230,7 @@ interface VisibleReadState {
   sequence: number
   revision?: number
   requestKey?: string | null
-  seen?: Set<number>
+  seen?: { revision?: number; sequences: Set<number> }
   pending: Set<string>
 }
 
@@ -246,7 +247,13 @@ function markVisibleActivitiesRead(
   const unreadContent = unreadRevision !== undefined && unreadRevision > (state.revision ?? -1)
   let visible = false
   // A cumulative read cursor must not skip older unseen cards in a sortable feed.
-  const seen = list.dataset.newestFirst === undefined ? undefined : (state.seen ??= new Set())
+  if (
+    list.dataset.newestFirst !== undefined &&
+    (!state.seen || state.seen.revision !== unreadRevision)
+  ) {
+    state.seen = { revision: unreadRevision, sequences: new Set() }
+  }
+  const seen = state.seen?.sequences
   let firstUnseen = Infinity
   let sequence = 0
   for (const element of activityElements(list)) {

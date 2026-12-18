@@ -633,6 +633,29 @@ describe("visible Issue read state", () => {
     expect(onReadSequence.mock.calls).toEqual([[12]])
   })
 
+  it('requires a fresh view of an offscreen card after a content change', async () => {
+    const onReadSequence = vi.fn()
+    positions = new Map([[2, 50], [1, 600]])
+    await act(async () =>
+      root.render(<Fixture unreadRevision={3} onReadSequence={onReadSequence} />)
+    )
+    const list = container.firstElementChild as HTMLElement
+    list.dataset.newestFirst = 'true'
+    await flushFrames()
+    expect(onReadSequence).not.toHaveBeenCalled()
+
+    positions = new Map([[2, -200], [1, 50]])
+    await act(async () =>
+      root.render(<Fixture unreadRevision={4} onReadSequence={onReadSequence} />)
+    )
+    await flushFrames()
+    expect(onReadSequence.mock.calls).toEqual([[1]])
+    positions.set(2, 150)
+    act(() => list.dispatchEvent(new Event('scroll')))
+    await flushFrames()
+    expect(onReadSequence.mock.calls).toEqual([[1], [2]])
+  })
+
   it("reads visible activity and leaves offscreen replies unread until scrolling", async () => {
     const onReadSequence = vi.fn().mockResolvedValue(undefined);
     await act(async () =>
