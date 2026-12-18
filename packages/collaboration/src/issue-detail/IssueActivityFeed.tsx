@@ -1,5 +1,5 @@
 import { ArrowDownUp, Hash, MessageSquareText } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import { createContext, useContext, useState, type ReactNode, type Ref } from 'react'
 import type { CollaborationTranslate } from "../i18n";
 import { activityClassNames as cn } from "./activityClassNames";
 import { CompositedSpinner } from "./CompositedSpinner";
@@ -38,6 +38,25 @@ export function IssueCollapsedActivity({
       </ControlButton>
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
     </div>
+  )
+}
+
+const NewestFirst = createContext(false)
+
+export function useNewestActivityFirst() {
+  return useContext(NewestFirst)
+}
+
+export function IssueActivityItems<T>({
+  items,
+  children,
+}: {
+  items: readonly T[]
+  children: (item: T) => ReactNode
+}) {
+  const newestFirst = useNewestActivityFirst()
+  return items.map((item, index) =>
+    children(newestFirst ? items[items.length - 1 - index] : item)
   )
 }
 
@@ -85,6 +104,7 @@ export function IssueActivityFeed({
   composer: ReactNode;
   children: ReactNode;
 }) {
+  const [newestFirst, setNewestFirst] = useState(true)
   const rail = mode === "rail";
   const linear = mode === "linear";
   const compact = rail || linear;
@@ -165,17 +185,24 @@ export function IssueActivityFeed({
             </ControlButton>
           ) : null}
           <span className="flex-1" />
-          {compact && !discussion ? (
-            <span className="task-detail-activity-order flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-secondary">
-              <ArrowDownUp className="h-3.5 w-3.5" />
-              {t("activity.task_activity_chronological")}
-            </span>
+          {!discussion ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="issue-activity-sort"
+              onClick={() => setNewestFirst(current => !current)}
+              className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary max-md:min-h-11"
+            >
+              <ArrowDownUp aria-hidden="true" className="h-3.5 w-3.5" />
+              {t(newestFirst ? 'activity.task_activity_newest_first' : 'activity.task_activity_chronological')}
+            </ControlButton>
           ) : null}
           <div className="task-detail-activity-tools">{tools}</div>
         </header>
         <div
           ref={hideDiscussion ? undefined : listRef}
           data-testid={listTestId}
+          data-newest-first={!discussion && newestFirst}
           className={cn(
             rail && "min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-0.5",
             linear && "task-detail-comments-list",
@@ -217,7 +244,7 @@ export function IssueActivityFeed({
               </p>
             </div>
           ) : (
-            children
+            <NewestFirst.Provider value={!discussion && newestFirst}>{children}</NewestFirst.Provider>
           )}
         </div>
         {!linear ? composerFooter : null}

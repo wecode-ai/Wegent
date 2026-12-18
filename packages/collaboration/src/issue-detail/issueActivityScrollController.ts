@@ -15,6 +15,21 @@ export interface IssueActivityScrollOptions {
   cardTestIdPrefix: string
 }
 
+export function scrollActivityToLatest(
+  list: HTMLElement | null,
+  viewport = findTaskCommentScrollContainer(list),
+  behavior: ScrollBehavior = 'auto'
+) {
+  if (!list) return
+  if (list.dataset.newestFirst === 'true') {
+    list.scrollIntoView({ block: 'start', behavior })
+  } else if (viewport) {
+    if (typeof viewport.scrollTo === 'function')
+      viewport.scrollTo({ top: viewport.scrollHeight, behavior })
+    else viewport.scrollTop = viewport.scrollHeight
+  }
+}
+
 /** The activity list DOM owns its read cursor, initial landing and explicit reply follow. */
 export function createIssueActivityScrollController() {
   let node: HTMLDivElement | null = null
@@ -40,13 +55,8 @@ export function createIssueActivityScrollController() {
         behavior,
       })
   }
-  const scrollTaskCommentsToBottom = (behavior: ScrollBehavior = 'auto') => {
-    const viewport = scroller()
-    if (!viewport) return
-    if (typeof viewport.scrollTo === 'function')
-      viewport.scrollTo({ top: viewport.scrollHeight, behavior })
-    else viewport.scrollTop = viewport.scrollHeight
-  }
+  const scrollToLatestActivity = (behavior: ScrollBehavior = 'auto') =>
+    scrollActivityToLatest(node, scroller(), behavior)
   const followSubmittedCard = () => {
     if (!input || !followCard) return
     revealCardBottom(followCard)
@@ -80,22 +90,25 @@ export function createIssueActivityScrollController() {
       initializeRequested = false
       followRequested = false
       if (initialize && input.issueId && !input.loading && initializedIssue !== input.issueId) {
-        const activities = Array.from(
-          viewport.querySelectorAll<HTMLElement>(
-            '[data-activity-sequence], [data-activity-collapsed-first-sequence]'
+        if (node.dataset.newestFirst === 'true') initializedIssue = input.issueId
+        else {
+          const activities = Array.from(
+            viewport.querySelectorAll<HTMLElement>(
+              '[data-activity-sequence], [data-activity-collapsed-first-sequence]'
+            )
           )
-        )
-        if (activities.length) {
-          initializedIssue = input.issueId
-          const firstUnread = activities.find(element =>
-            element.dataset.activityCollapsedFirstSequence !== undefined
-              ? Number(element.dataset.activityCollapsedLastSequence) > readState.sequence
-              : activitySequence(element) > readState.sequence
-          )
-          if (firstUnread)
-            viewport.scrollTop +=
-              firstUnread.getBoundingClientRect().top - viewport.getBoundingClientRect().top
-          else scrollTaskCommentsToBottom()
+          if (activities.length) {
+            initializedIssue = input.issueId
+            const firstUnread = activities.find(element =>
+              element.dataset.activityCollapsedFirstSequence !== undefined
+                ? Number(element.dataset.activityCollapsedLastSequence) > readState.sequence
+                : activitySequence(element) > readState.sequence
+            )
+            if (firstUnread)
+              viewport.scrollTop +=
+                firstUnread.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+            else scrollToLatestActivity()
+          }
         }
       }
       if (!input.loading)
@@ -172,7 +185,7 @@ export function createIssueActivityScrollController() {
       schedule(false, false)
     },
     revealCardBottom,
-    scrollTaskCommentsToBottom,
+    scrollToLatestActivity,
   }
 }
 

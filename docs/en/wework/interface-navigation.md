@@ -306,6 +306,8 @@ Independent and project issues share the same details panel, including **All pro
 
 Use **Personal group → … → Group settings** to manage the actual personal space owned by the current account. The Projects heading and project rows no longer show plus buttons. See [Project navigation](./projects.md#workspace-resource-controls).
 
+In **Collaboration → Issue details → Activity**, click **Newest first** to switch to **Oldest first**. This control appears only in the Activity section.
+
 Open **Issue → Attachments → image thumbnail** to browse multiple images with the preview arrows. Images, Markdown and file links in Issue activity open attachment previews with retry and original-file download. See [Attachment and document previews](./projects.md#issue-resource-preview).
 
 When delegating a new independent issue, check which resources the agent provides and select any missing device or model. If a required model is unavailable, retry in the delegation form or the new conversation. For a selected project, **Project device access (applies immediately) → Choose or add a device** manages project grants. See [Collaboration device settings](./devices.md#collaboration-device-defaults).

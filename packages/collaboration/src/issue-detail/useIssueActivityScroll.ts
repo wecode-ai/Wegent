@@ -60,7 +60,7 @@ export function useIssueActivityScroll({
     () => ({
       listRef,
       followCard: owner.followCard,
-      scrollTaskCommentsToBottom: owner.scrollTaskCommentsToBottom,
+      scrollToLatestActivity: owner.scrollToLatestActivity,
       revealCardBottom: owner.revealCardBottom,
       checkVisibleRead: owner.checkVisibleRead,
     }),

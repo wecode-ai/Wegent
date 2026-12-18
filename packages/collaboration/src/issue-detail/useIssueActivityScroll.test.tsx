@@ -155,9 +155,29 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       ]);
       act(() => frame?.(0));
       expect(scrollTo).not.toHaveBeenCalled();
-      act(() => controls.scrollTaskCommentsToBottom());
+      act(() => controls.scrollToLatestActivity());
       expect(scrollTo).toHaveBeenCalledWith({ top: 900, behavior: "auto" });
     });
+    it('keeps the reading position after switching from newest to oldest first', async () => {
+      const list = controls.listRef.current!
+      list.dataset.newestFirst = 'true'
+      list.scrollIntoView = vi.fn()
+      await render(undefined, { issueId: 'issue', readSequence: 1 })
+      act(() => frame?.(0))
+      expect(list.scrollTop).toBe(0)
+      act(() => controls.scrollToLatestActivity())
+      expect(list.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' })
+
+      list.dataset.newestFirst = 'false'
+      list.scrollTop = 120
+      await render([message('root'), message('run'), message('another')], {
+        issueId: 'issue',
+        readSequence: 1,
+      })
+      act(() => frame?.(0))
+      expect(list.scrollTop).toBe(120)
+      expect(scrollTo).not.toHaveBeenCalled()
+    })
     it("opens at the first unread activity and advances the cursor after it is visible", async () => {
       const onReadSequence = vi.fn();
       cardBottom = 200;

@@ -27,6 +27,7 @@ import { issueActivityRole } from './issueActivityRole'
 
 import {
   IssueActivityFeed,
+  IssueActivityItems,
   IssueActivityThread,
   IssueActivityTimelineRows,
 } from '@wegent/collaboration'
@@ -876,53 +877,57 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 : cn(DESKTOP_MESSAGE_LIST_CLASS, 'flex flex-col gap-4 pb-4 pt-5')
             }
           >
-            {threadMessages.map(message => {
-              const runtimeAddress = messageRuntimeAddress(message)
-              return (
-                <ChatMessage
-                  key={message.messageId}
-                  message={message}
-                  memberNames={memberNames}
-                  mentionTargets={projectMentionTargets}
-                  executionTurnId={executionBinding.getTurnId(message)}
-                  flash={message.messageId === flashedCommentId}
-                  mine={
-                    message.sender.type === 'user' &&
-                    String(message.sender.id) === String(chatCurrentUserId ?? currentUserId ?? '')
-                  }
-                  compact={compact}
-                  taskAiState={task.ai_state}
-                  executionDeviceName={deviceNameForMessage(message)}
-                  taskSummary={taskSummaryForMessage(message)}
-                  onOpenExecution={
-                    runtimeAddress
-                      ? () => {
-                          if (onOpenRuntimeTask) {
-                            onOpenRuntimeTask(runtimeAddress)
-                            return
+            <IssueActivityItems items={threadMessages}>
+              {message => {
+                const runtimeAddress = messageRuntimeAddress(message)
+                return (
+                  <ChatMessage
+                    key={message.messageId}
+                    message={message}
+                    memberNames={memberNames}
+                    mentionTargets={projectMentionTargets}
+                    executionTurnId={executionBinding.getTurnId(message)}
+                    flash={message.messageId === flashedCommentId}
+                    mine={
+                      message.sender.type === 'user' &&
+                      String(message.sender.id) === String(chatCurrentUserId ?? currentUserId ?? '')
+                    }
+                    compact={compact}
+                    taskAiState={task.ai_state}
+                    executionDeviceName={deviceNameForMessage(message)}
+                    taskSummary={taskSummaryForMessage(message)}
+                    onOpenExecution={
+                      runtimeAddress
+                        ? () => {
+                            if (onOpenRuntimeTask) {
+                              onOpenRuntimeTask(runtimeAddress)
+                              return
+                            }
+                            setExecutionDetail({
+                              address: runtimeAddress,
+                              messageId: message.messageId,
+                              senderName: message.sender.name,
+                              runId:
+                                typeof message.metadata.run_id === 'string'
+                                  ? message.metadata.run_id
+                                  : null,
+                              modelName:
+                                typeof message.metadata.model === 'string'
+                                  ? message.metadata.model
+                                  : null,
+                              runStatus: resolveMessageRunStatus(task.ai_state, message),
+                            })
                           }
-                          setExecutionDetail({
-                            address: runtimeAddress,
-                            messageId: message.messageId,
-                            senderName: message.sender.name,
-                            runId:
-                              typeof message.metadata.run_id === 'string'
-                                ? message.metadata.run_id
-                                : null,
-                            modelName:
-                              typeof message.metadata.model === 'string'
-                                ? message.metadata.model
-                                : null,
-                            runStatus: resolveMessageRunStatus(task.ai_state, message),
-                          })
-                        }
-                      : undefined
-                  }
-                  onStopExecution={runtimeAddress ? () => void stopRuntimeTask(message) : undefined}
-                  stopping={cancellingMessageId === message.messageId}
-                />
-              )
-            })}
+                        : undefined
+                    }
+                    onStopExecution={
+                      runtimeAddress ? () => void stopRuntimeTask(message) : undefined
+                    }
+                    stopping={cancellingMessageId === message.messageId}
+                  />
+                )
+              }}
+            </IssueActivityItems>
           </div>
         )}
       </IssueActivityFeed>

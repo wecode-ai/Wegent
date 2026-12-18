@@ -7,7 +7,7 @@ import { BrowserIssueExecution } from './BrowserIssueExecution'
 import { BrowserIssueReplies } from './BrowserIssueReplies'
 import type { SharedIssueDetailTaskBinding } from './createSharedIssueDetailPort'
 import { IssueActivityContent } from './IssueActivityContent'
-import { IssueActivityFeed } from './IssueActivityFeed'
+import { IssueActivityFeed, IssueActivityItems } from './IssueActivityFeed'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
 import { groupIssueTimelineThreads } from './IssueActivityThread'
 import { IssueCommentChildAction } from './IssueCommentChildAction'
@@ -168,6 +168,22 @@ export function IssueActivityPanel({
     () => (api.activity ? [] : issueActivityEntries(assignments, comments, executions)),
     [api.activity, assignments, comments, executions]
   )
+  const timeline = useMemo(
+    () =>
+      [
+        ...threads.map(thread => ({
+          kind: 'thread' as const,
+          at: issueThreadActivityTimestamp(thread),
+          thread,
+        })),
+        ...entries,
+      ].sort(
+        (left, right) =>
+          compareIssueTimestamps(left.at, right.at) ||
+          Number(left.kind === 'thread') - Number(right.kind === 'thread')
+      ),
+    [threads, entries]
+  )
   const content = (
     <IssueMarkdownProvider
       attachments={api.attachments}
@@ -242,7 +258,7 @@ export function IssueActivityPanel({
               onMessages={chat.merge}
               onCommentPersisted={message => {
                 scroll.followCard(message.messageId)
-                scroll.scrollTaskCommentsToBottom()
+                scroll.scrollToLatestActivity()
               }}
               onTaskUpdated={onTaskUpdated}
             />
@@ -273,20 +289,8 @@ export function IssueActivityPanel({
         }
       >
         <div className="flex flex-col">
-          {[
-            ...threads.map(thread => ({
-              kind: 'thread' as const,
-              at: issueThreadActivityTimestamp(thread),
-              thread,
-            })),
-            ...entries,
-          ]
-            .sort(
-              (left, right) =>
-                compareIssueTimestamps(left.at, right.at) ||
-                Number(left.kind === 'thread') - Number(right.kind === 'thread')
-            )
-            .map(entry => {
+          <IssueActivityItems items={timeline}>
+            {entry => {
               if (entry.kind === 'thread')
                 return (
                   <IssueProjectChatThread
@@ -467,7 +471,8 @@ export function IssueActivityPanel({
                   ) : null}
                 </IssueActivityCard>
               )
-            })}
+            }}
+          </IssueActivityItems>
         </div>
       </IssueActivityFeed>
     </IssueMarkdownProvider>
