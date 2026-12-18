@@ -896,10 +896,23 @@ class SubscriptionExecutionNotificationDirectives(SubscriptionExecutionFixture):
 
 class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
     def test_silent_report_survives_coordinate_capability_warning(self) -> None:
+        self._assert_coordinate_report_delivery(
+            "No incidents in the scheduled check", "【静默】", []
+        )
+
+    def test_coordinate_report_delivers_mention_once(self) -> None:
+        self._assert_coordinate_report_delivery(
+            "Four playback failures.\nThe manifest requests returned empty responses.",
+            "【@列表：900101,900102】",
+            ["900101", "900102"],
+        )
+
+    def _assert_coordinate_report_delivery(
+        self, summary: str, directive: str, mention_ids: list[str]
+    ) -> None:
         self.shell_type = "ClaudeCode"
         marker = f"coordinate-report-{self.suffix}"
-        summary = "No incidents in the scheduled check"
-        report = f"{summary}\n【静默】"
+        report = f"{summary}\n{directive}"
         model_endpoint = "http://localhost:9999/tool-scenarios"
         self.client.post(
             model_endpoint,
@@ -969,12 +982,22 @@ class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
         # The webhook is sent after DingTalk delivery, so its arrival closes
         # the observation window without a fixed delay.
         self._wait_webhook(execution)
-        self.assertEqual(_cards(execution["requests"], "IM_GROUP"), [])
+        group = _cards(execution["requests"], "IM_GROUP")
+        self.assertEqual(len(group), 1 if mention_ids else 0)
+        if mention_ids:
+            card = group[0]
+            self.assertCountEqual(
+                card["imGroupOpenDeliverModel"]["atUserIds"], mention_ids
+            )
+            group_content = card["cardData"]["cardParamMap"]["content"]
+            self.assertEqual(group_content.count(summary), 1)
+            self.assertNotIn(directive, group_content)
+            self.assertNotIn("ClaudeCode team capability warning", group_content)
         private = _cards(execution["requests"], "IM_ROBOT")
         self.assertEqual(len(private), 1)
         private_content = private[0]["cardData"]["cardParamMap"]["content"]
         self.assertIn(summary, private_content)
-        self.assertNotIn("【静默】", private_content)
+        self.assertNotIn(directive, private_content)
         self.assertNotIn("ClaudeCode team capability warning", private_content)
 
 

@@ -1,3 +1,6 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { Context } from '@deepseek-ai/cordis'
+import { registerManagedPlugins } from './managed-plugins.js'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
@@ -147,3 +150,59 @@ function createResponse() {
     },
   })
 }
+
+test('managed modules bind both sources and release only their own session', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const host = `export function apply(ctx, {userId}) {
+    ctx.effect(() => ctx.reflect.provide('sampleModule', { userId }), 'sample')
+  }`
+  const client = 'export function apply() {}'
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const id = 'sample'
+  const version = '1.0.0'
+  const payload = Buffer.from(JSON.stringify([id, version, host, client]))
+  const bundle = {
+    id,
+    version,
+    host,
+    client,
+    signature: sign(null, payload, privateKey).toString('base64'),
+  }
+  const pin = createHash('sha256').update(payload).digest('hex')
+  let methods
+  registerManagedPlugins(
+    ctx,
+    {
+      register(_, entry) {
+        methods = entry.methods
+      },
+    },
+    new Map([[id, publicKey.export({ type: 'spki', format: 'pem' })]])
+  )
+  const session = { owner: 'first', userId: 1, apiBaseUrl: 'https://example.org/api' }
+  await assert.rejects(
+    methods.sync({ ...session, plugins: [{ ...bundle, client: 'changed' }] }),
+    /Untrusted/
+  )
+  for (const change of [
+    { version: '2.0.0' },
+    { id: 'unknown' },
+    { host: host + ' ' },
+    { signature: '' },
+  ]) {
+    await assert.rejects(
+      methods.sync({ ...session, plugins: [{ ...bundle, ...change }] }),
+      /Untrusted/
+    )
+  }
+  assert.equal(ctx.get('sampleModule'), undefined)
+  assert.deepEqual(await methods.sync({ ...session, plugins: [bundle] }), [pin])
+  assert.equal(ctx.get('sampleModule').userId, 1)
+  await methods.sync({ ...session, owner: 'second', userId: 2, plugins: [bundle] })
+  await methods.release(session)
+  assert.equal(ctx.get('sampleModule').userId, 2)
+  assert.equal(await methods.renew(session), false)
+  await methods.sync({ ...session, owner: 'second', userId: 2, plugins: [] })
+  assert.equal(ctx.get('sampleModule'), undefined)
+})
