@@ -33,6 +33,9 @@ let codexStreamDebugLoad: Promise<void> | null = null
 let windowActivationDiagnosticsEnabled: boolean | null = null
 let windowActivationDiagnosticsLoad: Promise<void> | null = null
 let windowActivationLogsToggle: Promise<void> = Promise.resolve()
+// Bumped whenever a toggle writes; reads that started earlier must not
+// overwrite the newer optimistic state with their stale result.
+let windowActivationDiagnosticsGeneration = 0
 const roots = new Map<string, { root: Root; container: HTMLDivElement }>()
 function mount(id: string, element: ReactNode) {
   const container = document.createElement('div')
@@ -219,8 +222,10 @@ async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
 async function refreshWindowActivationLogsStatus(onLoaded?: () => void) {
   if (!isElectronRuntime()) return
   if (!windowActivationDiagnosticsLoad) {
+    const generation = windowActivationDiagnosticsGeneration
     windowActivationDiagnosticsLoad = getReadableAppPreferences()
       .then(preferences => {
+        if (generation !== windowActivationDiagnosticsGeneration) return
         windowActivationDiagnosticsEnabled = preferences.windowActivationDiagnosticsEnabled
       })
       .catch(error => {
@@ -256,6 +261,7 @@ async function toggleWindowActivationLogs() {
   const run = async () => {
     const previous = windowActivationDiagnosticsEnabled
     const enabled = !previous
+    windowActivationDiagnosticsGeneration += 1
     windowActivationDiagnosticsEnabled = enabled
     try {
       await updateAppPreferences({ windowActivationDiagnosticsEnabled: enabled })
