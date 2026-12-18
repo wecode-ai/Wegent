@@ -3625,25 +3625,40 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return expandDesktopProcessingSummaries()
     case 'scrollIntoViewAsUser': {
       startConversationDiagnosticCapture()
-      const elements = findDesktopControlElements(command.selector)
-      const element = command.text
-        ? elements.find(candidate => candidate.textContent?.includes(command.text ?? ''))
-        : elements[0]
-      if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
-      const text = element.textContent?.trim() ?? ''
-      element.dispatchEvent(
-        new WheelEvent('wheel', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          deltaY: -120,
+      const options: { beforeScrollMetrics?: string } = command.value?.startsWith('{')
+        ? JSON.parse(command.value)
+        : {}
+      const matchesText = (element: HTMLElement) =>
+        !command.text || element.textContent?.includes(command.text) === true
+      const scroll = (element: HTMLElement) => {
+        const result = options.beforeScrollMetrics
+          ? desktopControlElementMetrics(options.beforeScrollMetrics)
+          : (element.textContent?.trim() ?? '')
+        element.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            deltaY: -120,
+          })
+        )
+        element.scrollIntoView({
+          block: command.value === 'start' || command.value === 'end' ? command.value : 'center',
+          inline: 'nearest',
         })
-      )
-      element.scrollIntoView({
-        block: command.value === 'start' || command.value === 'end' ? command.value : 'center',
-        inline: 'nearest',
-      })
-      return text
+        return result
+      }
+      if (command.visible) {
+        return waitForDesktopControlElement(
+          command,
+          scroll,
+          desktopControlElementEnabled,
+          element => matchesText(element) && desktopControlElementRendered(element)
+        )
+      }
+      const element = findDesktopControlElements(command.selector).find(matchesText)
+      if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
+      return scroll(element)
     }
     case 'scrollToBottomAsUser': {
       const element = findDesktopControlElements(command.selector)[0]
