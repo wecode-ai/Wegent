@@ -1170,6 +1170,13 @@ async function setSiteRuleForActiveOrigin(control, permission, decision, timeout
   )
   await control.command('clickWhenEnabled', '[data-testid="workspace-browser-site-item"]', visible)
   await control.command('waitFor', '[data-testid="browser-permissions-dialog"]', visible)
+  await waitForValue(
+    () => control.command('getActiveElementTestId'),
+    testId =>
+      testId === 'browser-permissions-dialog-close' || testId === 'browser-permissions-dialog',
+    'Browser permissions dialog did not take initial focus',
+    timeoutMs
+  )
   await control.command('clickWhenEnabled', `[data-testid="browser-rule-${permission}"]`, visible)
   await control.command(
     'clickWhenEnabled',
