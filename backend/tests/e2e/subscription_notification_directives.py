@@ -13,6 +13,7 @@ through product code and the real hybrid gateway.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -23,10 +24,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
+from dingtalk_stream import AckMessage, CallbackMessage
 from redis import Redis
 
 from app.core.config import settings
-from app.core.security import get_password_hash
+from app.core.security import create_access_token, get_password_hash
 from app.db.session import SessionLocal
 from app.models.kind import Kind
 from app.models.subscription import BackgroundExecution
@@ -34,6 +36,11 @@ from app.models.subscription_follow import InvitationStatus, SubscriptionFollow
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
+from app.services.channels.dingtalk.handler import WegentChatbotHandler
+from app.services.channels.messager_config import get_channel_user_mapping_config
+from app.services.subscription.notification_service import (
+    subscription_notification_service,
+)
 from shared.utils.crypto import encrypt_sensitive_data
 
 COMMAND = "uv run --no-sync python tests/e2e/subscription_notification_directives.py"
@@ -149,10 +156,11 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
         suffix = uuid.uuid4().hex
         marker = f"directives-e2e-{suffix}"
         self.marker = marker
+        password = f"E2e!{uuid.uuid4().hex}"
         with SessionLocal() as db:
             user = User(
                 user_name=marker,
-                password_hash=get_password_hash(uuid.uuid4().hex),
+                password_hash=get_password_hash(password),
                 role="user",
                 auth_source="password",
                 is_active=True,
@@ -160,6 +168,10 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             db.add(user)
             db.commit()
             self.user_id = user.id
+            self.auth_headers = {
+                "Authorization": "Bearer "
+                + create_access_token({"sub": user.user_name, "user_id": user.id})
+            }
             self.addCleanup(self._cleanup)
 
             channel = Kind(
@@ -173,7 +185,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
                     "metadata": {"name": f"{marker}-channel", "namespace": "default"},
                     "spec": {
                         "channelType": "dingtalk",
-                        "isEnabled": False,
+                        "isEnabled": True,
                         "config": {
                             "client_id": "e2e-client-id",
                             "client_secret": encrypt_sensitive_data(
@@ -181,6 +193,8 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
                             ),
                             "card_template_id": "e2e-card-template",
                             "api_base_url": self.stub_url,
+                            "user_mapping_mode": "select_user",
+                            "user_mapping_config": {"target_user_id": user.id},
                         },
                     },
                 },
@@ -246,6 +260,22 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             db.add(subscription)
             db.commit()
             self.subscription_id = subscription.id
+
+            team = Kind(
+                user_id=user.id,
+                kind="Team",
+                name=marker,
+                namespace="default",
+                is_active=True,
+                json={
+                    "kind": "Team",
+                    "metadata": {"name": marker, "namespace": "default"},
+                    "spec": {"bots": []},
+                },
+            )
+            db.add(team)
+            db.commit()
+            self.team_id = team.id
             db.add(
                 SubscriptionFollow(
                     subscription_id=subscription.id,
@@ -264,6 +294,11 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             db.commit()
 
     def _cleanup(self) -> None:
+        with Redis.from_url(os.environ["REDIS_URL"]) as redis:
+            redis.delete(
+                f"subscription:binding:pending:{self.user_id}:{self.channel_id}",
+                f"subscription:binding:pending:index:{self.user_id}",
+            )
         with SessionLocal() as db:
             db.query(SubscriptionFollow).filter(
                 SubscriptionFollow.follower_user_id == self.user_id
@@ -424,6 +459,312 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
         self.assertEqual(len(group), 1)
         self.assertNotIn("atUserIds", group[0]["imGroupOpenDeliverModel"])
         self.assertNotIn("stale-user", json.dumps(group[0]))
+
+    def _channel_binding(self, channel_id: int) -> dict:
+        with SessionLocal() as db:
+            subscription = db.get(Kind, self.subscription_id)
+            self.assertIsNotNone(subscription)
+            return dict(
+                (subscription.json or {})
+                .get("_internal", {})
+                .get("notification_channel_bindings", {})
+                .get(str(channel_id), {})
+            )
+
+    def _stream_binding_message(
+        self,
+        *,
+        conversation_type: str,
+        conversation_id: str,
+        group_name: str | None = None,
+    ) -> None:
+        """Drive one blank DingTalk Stream message through the real handler.
+
+        This is protocol integration coverage. Session webhook delivery is local;
+        compatibility with a real DingTalk tenant remains unverified.
+        """
+        callback = CallbackMessage()
+        callback.headers.extensions = {}
+        callback.data = {
+            "msgId": f"binding-{uuid.uuid4().hex}",
+            "msgtype": "text",
+            "text": {"content": ""},
+            "senderId": "stream-sender",
+            "senderStaffId": "900101",
+            "senderNick": "Protocol E2E",
+            "chatbotUserId": "stream-bot",
+            "conversationId": conversation_id,
+            "conversationType": conversation_type,
+            "conversationTitle": group_name or "",
+            "sessionWebhook": f"{self.stub_url}/session-webhook",
+        }
+        handler = WegentChatbotHandler(
+            use_ai_card=False,
+            get_user_mapping_config=lambda: get_channel_user_mapping_config(
+                self.channel_id
+            ),
+            channel_id=self.channel_id,
+        )
+        status, message = asyncio.run(handler.process(callback))
+        self.assertEqual(status, AckMessage.STATUS_OK, message)
+
+    def _create_subscription_via_api(self) -> int:
+        response = self.client.post(
+            "/api/subscriptions",
+            headers=self.auth_headers,
+            json={
+                "name": f"{self.marker}-api-{uuid.uuid4().hex}",
+                "display_name": self.marker,
+                "team_id": self.team_id,
+                "trigger_type": "cron",
+                "trigger_config": {
+                    "expression": "0 0 * * *",
+                    "timezone": "UTC",
+                },
+                "prompt_template": self.marker,
+                "enabled": False,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        return int(response.json()["id"])
+
+    def _pending_binding_keys(self) -> tuple[bytes | None, bytes | None]:
+        with Redis.from_url(os.environ["REDIS_URL"]) as redis:
+            return (
+                redis.get(
+                    f"subscription:binding:pending:{self.user_id}:{self.channel_id}"
+                ),
+                redis.get(f"subscription:binding:pending:index:{self.user_id}"),
+            )
+
+    def test_rebind_wait_uses_neither_group_then_switches_immediately(self) -> None:
+        suffix = self.marker.removeprefix("directives-e2e-")
+        old_group = f"cid-e2e-{suffix}"
+        new_group = f"new-group-{self.marker}"
+        self.assertEqual(
+            self._channel_binding(self.channel_id)["group_conversation_id"], old_group
+        )
+
+        with SessionLocal() as db:
+            started = subscription_notification_service.start_developer_binding_session(
+                db,
+                subscription_id=self.subscription_id,
+                user_id=self.user_id,
+                channel_id=self.channel_id,
+                bind_private=True,
+                bind_group=True,
+            )
+        waiting_binding = self._channel_binding(self.channel_id)
+        self.assertFalse(waiting_binding["bind_group"])
+        self.assertIsNone(waiting_binding.get("group_conversation_id"))
+        self.assertIsNone(waiting_binding.get("group_name"))
+        self.assertEqual(waiting_binding["binding_session_id"], started["session_id"])
+
+        waiting = self._run_completion("Completion while rebinding")
+        self.assertEqual(_card_payloads(waiting["requests"], "IM_GROUP"), [])
+
+        self._stream_binding_message(
+            conversation_type="2",
+            conversation_id=new_group,
+            group_name="New E2E group",
+        )
+
+        confirmed_binding = self._channel_binding(self.channel_id)
+        self.assertTrue(confirmed_binding["bind_group"])
+        self.assertEqual(confirmed_binding["group_conversation_id"], new_group)
+
+        confirmed = self._run_completion("Completion after confirmation")
+        groups = _card_payloads(confirmed["requests"], "IM_GROUP")
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["openSpaceId"], f"dtv1.card//IM_GROUP.{new_group}")
+        self.assertFalse(
+            any(old_group in json.dumps(payload) for payload in groups),
+            "the old group must not receive a card after rebinding",
+        )
+
+        with SessionLocal() as db:
+            cancelled = (
+                subscription_notification_service.cancel_developer_binding_session(
+                    db,
+                    subscription_id=self.subscription_id,
+                    user_id=self.user_id,
+                    channel_id=self.channel_id,
+                    clear_group_binding=True,
+                )
+            )
+            self.assertTrue(cancelled["applied"])
+
+        unbound_binding = self._channel_binding(self.channel_id)
+        self.assertFalse(unbound_binding["bind_group"])
+        self.assertIsNone(unbound_binding.get("group_conversation_id"))
+        self.assertIsNone(unbound_binding.get("group_name"))
+        unbound = self._run_completion("Completion after unbind")
+        self.assertEqual(_card_payloads(unbound["requests"], "IM_GROUP"), [])
+
+    def test_private_rebind_preserves_the_existing_group(self) -> None:
+        suffix = self.marker.removeprefix("directives-e2e-")
+        original_group = f"cid-e2e-{suffix}"
+        with SessionLocal() as db:
+            subscription_notification_service.start_developer_binding_session(
+                db,
+                subscription_id=self.subscription_id,
+                user_id=self.user_id,
+                channel_id=self.channel_id,
+                bind_private=True,
+                bind_group=False,
+            )
+        self._stream_binding_message(
+            conversation_type="1",
+            conversation_id=f"private-{self.user_id}",
+        )
+
+        binding = self._channel_binding(self.channel_id)
+        self.assertTrue(binding["bind_private"])
+        self.assertTrue(binding["bind_group"])
+        self.assertEqual(binding["group_conversation_id"], original_group)
+
+        evidence = self._run_completion("Private binding preserved the group")
+        groups = _card_payloads(evidence["requests"], "IM_GROUP")
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(
+            groups[0]["openSpaceId"], f"dtv1.card//IM_GROUP.{original_group}"
+        )
+
+    def test_new_subscription_confirm_then_cancel_before_creation_and_unbind(
+        self,
+    ) -> None:
+        """Protocol integration: idless binding survives creation and unbind.
+
+        DingTalk Stream and session webhook boundaries are local doubles.
+        Compatibility with a real DingTalk tenant remains unverified.
+        """
+        group_id = f"new-subscription-group-{uuid.uuid4().hex}"
+        started = self.client.post(
+            "/api/subscriptions/developer/binding/start",
+            headers=self.auth_headers,
+            json={
+                "channel_id": self.channel_id,
+                "bind_private": False,
+                "bind_group": True,
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        started_body = started.json()
+        self.assertTrue(started_body["session_id"])
+
+        self._stream_binding_message(
+            conversation_type="2",
+            conversation_id=group_id,
+            group_name="New subscription protocol group",
+        )
+        self.assertEqual(self._pending_binding_keys(), (None, None))
+
+        cancelled = self.client.post(
+            "/api/subscriptions/developer/binding/cancel",
+            headers=self.auth_headers,
+            json={
+                "channel_id": self.channel_id,
+                "session_id": started_body["session_id"],
+                "clear_group_binding": True,
+            },
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertFalse(cancelled.json()["applied"])
+
+        subscription_id = self._create_subscription_via_api()
+        self.addCleanup(
+            lambda: self.client.delete(
+                f"/api/subscriptions/{subscription_id}",
+                headers=self.auth_headers,
+            )
+        )
+        settings = self.client.put(
+            f"/api/subscriptions/{subscription_id}/developer/notification-settings",
+            headers=self.auth_headers,
+            json={
+                "notification_level": "notify",
+                "notification_channel_ids": [self.channel_id],
+                "channel_binding_configs": [
+                    {
+                        "channel_id": self.channel_id,
+                        "bind_private": True,
+                        "bind_group": False,
+                        "group_conversation_id": None,
+                        "group_name": None,
+                    }
+                ],
+                "expected_channel_binding_revision": 0,
+            },
+        )
+        self.assertEqual(settings.status_code, 200, settings.text)
+        settings_body = settings.json()
+        self.assertEqual(settings_body["notification_channel_ids"], [self.channel_id])
+        binding = next(
+            item
+            for item in settings_body["channel_binding_configs"]
+            if item["channel_id"] == self.channel_id
+        )
+        self.assertFalse(binding["bind_group"])
+        self.assertIsNone(binding["group_conversation_id"])
+
+        persisted = self.client.get(
+            f"/api/subscriptions/{subscription_id}/developer/notification-settings",
+            headers=self.auth_headers,
+        )
+        self.assertEqual(persisted.status_code, 200, persisted.text)
+        persisted_binding = next(
+            item
+            for item in persisted.json()["channel_binding_configs"]
+            if item["channel_id"] == self.channel_id
+        )
+        self.assertFalse(persisted_binding["bind_group"])
+        self.assertIsNone(persisted_binding["group_conversation_id"])
+
+    def test_cross_subscription_cancel_keeps_other_pending_session(self) -> None:
+        second_subscription_id = self._create_subscription_via_api()
+        self.addCleanup(
+            lambda: self.client.delete(
+                f"/api/subscriptions/{second_subscription_id}",
+                headers=self.auth_headers,
+            )
+        )
+        started = self.client.post(
+            f"/api/subscriptions/{self.subscription_id}/developer/binding/start",
+            headers=self.auth_headers,
+            json={
+                "channel_id": self.channel_id,
+                "bind_private": False,
+                "bind_group": True,
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        started_body = started.json()
+        self.assertEqual(started_body["notification_channel_ids"], [self.channel_id])
+        self.assertTrue(started_body["channel_binding_configs"])
+        before = self._pending_binding_keys()
+        self.assertIsNotNone(before[0])
+        self.assertIsNotNone(before[1])
+
+        cancelled = self.client.post(
+            f"/api/subscriptions/{second_subscription_id}/developer/binding/cancel",
+            headers=self.auth_headers,
+            json={
+                "channel_id": self.channel_id,
+                "clear_group_binding": False,
+            },
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        cancelled_body = cancelled.json()
+        self.assertFalse(cancelled_body["applied"])
+        self.assertEqual(cancelled_body["notification_channel_ids"], [])
+        self.assertEqual(cancelled_body["channel_binding_configs"], [])
+        self.assertEqual(self._pending_binding_keys(), before)
+
+        with Redis.from_url(os.environ["REDIS_URL"]) as redis:
+            redis.delete(
+                f"subscription:binding:pending:{self.user_id}:{self.channel_id}",
+                f"subscription:binding:pending:index:{self.user_id}",
+            )
 
     def test_plain_message_delivers_without_mentions(self) -> None:
         evidence = self._run_completion("All good")

@@ -51,6 +51,14 @@ impl BridgeFailure {
         }
     }
 
+    pub(super) fn classified(message: String, error_code: &'static str) -> Self {
+        Self {
+            message,
+            error_code: Some(error_code),
+            terminal_winner: false,
+        }
+    }
+
     /// `classify_error`'s `generic_error` fallback for an exception the SDK
     /// class map does not know and whose message matches no keyword rule.
     pub(super) fn generic(message: String) -> Self {
@@ -70,35 +78,6 @@ impl BridgeFailure {
         );
         failure.terminal_winner = is_subtask_not_dispatchable(error);
         failure
-    }
-
-    /// The response read failed. The Source classifies the raised `httpx`
-    /// exception by message (`_classify_by_message`), so apply the same
-    /// network/timeout keyword rules before the generic fallback.
-    pub(super) fn from_message(message: String) -> Self {
-        let lower = message.to_ascii_lowercase();
-        let network = [
-            "network",
-            "connection refused",
-            "connection reset",
-            "connection error",
-            "not connected",
-            "peer closed connection",
-            "upstream connection interrupted",
-        ];
-        let timeout = ["timeout", "timed out"];
-        let error_code = if timeout.iter().any(|pattern| lower.contains(pattern)) {
-            "timeout_error"
-        } else if network.iter().any(|pattern| lower.contains(pattern)) {
-            "network_error"
-        } else {
-            "generic_error"
-        };
-        Self {
-            message,
-            error_code: Some(error_code),
-            terminal_winner: false,
-        }
     }
 
     /// `open_chat_shell`'s non-2xx response. The Source SDK raises a typed
