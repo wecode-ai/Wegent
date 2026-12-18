@@ -84,10 +84,6 @@ class DockerContainerNameConflict(RuntimeError):
     """Docker rejected creation because the requested name is in use."""
 
 
-class DockerSandboxStopped(RuntimeError):
-    """The owned Docker Sandbox is stopped and may contain unarchived work."""
-
-
 class DockerExecutor(Executor):
     """Docker executor for running tasks in Docker containers"""
 
@@ -268,27 +264,34 @@ class DockerExecutor(Executor):
                     if not is_sandbox_task:
                         raise
                     try:
-                        recovered_id = self._recover_started_sandbox(
+                        recovered = self._recover_started_sandbox(
                             int(task_id), execution_status["executor_name"]
                         )
                     except (
-                        DockerSandboxStopped,
                         OSError,
                         RedisError,
                         subprocess.SubprocessError,
-                    ) as exc:
+                    ):
                         return {
                             "status": "failed",
                             "executor_name": execution_status["executor_name"],
                             "retryable": True,
+                            "error_msg": "Could not verify Docker Sandbox for recovery",
+                        }
+                    if recovered is None:
+                        raise
+                    recovered_id, running = recovered
+                    if not running:
+                        return {
+                            "status": "failed",
+                            "executor_name": execution_status["executor_name"],
+                            "retryable": True,
+                            "recovered_container_id": recovered_id,
                             "error_msg": (
-                                str(exc)
-                                if isinstance(exc, DockerSandboxStopped)
-                                else "Could not verify Docker Sandbox for recovery"
+                                "Docker Sandbox is stopped and must be preserved "
+                                "for workspace recovery"
                             ),
                         }
-                    if recovered_id is None:
-                        raise
                     execution_status["recovered_container_id"] = recovered_id
         except ObsoleteExecutorDispatch:
             raise
@@ -531,8 +534,8 @@ class DockerExecutor(Executor):
 
     def _recover_started_sandbox(
         self, task_id: int, executor_name: str
-    ) -> Optional[str]:
-        """Reuse a Docker Sandbox whose task binding survived interrupted startup."""
+    ) -> Optional[tuple[str, bool]]:
+        """Resolve the interrupted Docker startup and its running state."""
         from executor_manager.services.sandbox.repository import get_sandbox_repository
 
         binding = get_sandbox_repository().load_executor_binding_full(
@@ -546,13 +549,7 @@ class DockerExecutor(Executor):
         running = self._inspect_owned_sandbox_running(
             task_id, executor_name, container_id
         )
-        if running is False:
-            raise DockerSandboxStopped(
-                "Docker Sandbox is stopped and must be preserved for workspace recovery"
-            )
-        if running:
-            return container_id
-        return None
+        return (container_id, running) if running is not None else None
 
     def verify_started_sandbox(
         self, task_id: int, executor_name: str, container_id: str

@@ -81,6 +81,7 @@ logger = setup_logger(__name__)
 SANDBOX_READY_MAX_RETRIES = int(os.getenv("SANDBOX_READY_MAX_RETRIES", "180"))
 SANDBOX_READY_INTERVAL = float(os.getenv("SANDBOX_READY_INTERVAL", "1"))
 SANDBOX_TASK_LOCK_TTL = int(os.getenv("SANDBOX_TASK_LOCK_TTL", "60"))
+SANDBOX_GC_LOCK_TTL = 300
 SANDBOX_TASK_LOCK_WAIT_TIMEOUT = float(
     os.getenv("SANDBOX_TASK_LOCK_WAIT_TIMEOUT", "80")
 )
@@ -374,13 +375,13 @@ class SandboxManager(metaclass=SingletonMeta):
         return lease
 
     @staticmethod
-    def _task_lifecycle_lock_name(task_key: str) -> str:
+    def _task_lifecycle_lock_name(task_key: str, prefix: str = "task-lifecycle") -> str:
         """Use the same numeric task identity as the sandbox session hash."""
         try:
             task_key = str(int(task_key))
         except ValueError:
             pass
-        return f"task-lifecycle:{task_key}"
+        return f"{prefix}:{task_key}"
 
     async def _acquire_lifecycle_owner(
         self, lock_name: str, ttl_seconds: int = SANDBOX_TASK_LOCK_TTL
@@ -552,6 +553,13 @@ class SandboxManager(metaclass=SingletonMeta):
             sandbox.container_name = generate_executor_name(
                 sandbox.sandbox_id, uuid.uuid4().hex, sandbox.user_name
             )
+        elif (
+            EXECUTOR_DISPATCHER_MODE == "docker"
+            and existing_sandbox is not None
+            and existing_sandbox.status is SandboxStatus.PENDING
+        ):
+            # Another interrupted activation must not replace an archive target.
+            sandbox.container_name = existing_sandbox.container_name
 
         assert lease is not None
         owner = (lease.lock_name, lease.owner_token)
@@ -701,7 +709,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 lease.lost.set()
                 return SANDBOX_LIFECYCLE_LOCK_LOST
 
-        if result.get("status") != "success":
+        failed = result.get("status") != "success"
+        recovered_id = result.get("recovered_container_id")
+        if failed and not recovered_id:
             error = result.get("error_msg", "Unknown error creating container")
             if result.get("retryable"):
                 return SandboxLifecycleUnavailable(error)
@@ -738,12 +748,15 @@ class SandboxManager(metaclass=SingletonMeta):
             if lease.lost.is_set():
                 return SANDBOX_LIFECYCLE_LOCK_LOST
 
+        if failed:
+            # The stopped container's verified identity is needed for archive retries.
+            return SandboxLifecycleUnavailable(result["error_msg"])
+
         # Wait for container to be ready and get base_url
         base_url = await self._wait_for_container_ready(executor, container_name)
         if lease is not None and lease.lost.is_set():
             return SANDBOX_LIFECYCLE_LOCK_LOST
 
-        recovered_id = result.get("recovered_container_id")
         if recovered_id:
             verify_runtime = getattr(executor, "verify_started_sandbox", None)
             try:
@@ -2673,11 +2686,23 @@ class SandboxManager(metaclass=SingletonMeta):
         )
 
     async def _terminate_expired_sandbox(self, task_id_str: str) -> None:
-        """Terminate a single expired sandbox.
+        """Serialize GC for a task even when global collector ownership changes."""
+        lock_name = self._task_lifecycle_lock_name(task_id_str, "sandbox-gc-task")
+        owner = await self._acquire_lifecycle_owner(lock_name, SANDBOX_GC_LOCK_TTL)
+        if owner is None:
+            return
+        lease = _TaskLifecycleLease(lock_name=lock_name, owner_token=owner)
+        lease.renew_task = asyncio.create_task(
+            self._renew_task_lifecycle_lease(lease, SANDBOX_GC_LOCK_TTL)
+        )
+        try:
+            await self._terminate_expired_sandbox_owned(task_id_str, lease)
+        finally:
+            await self._release_task_lifecycle_lease(lease)
 
-        Args:
-            task_id_str: Task ID as string
-        """
+    async def _terminate_expired_sandbox_owned(
+        self, task_id_str: str, gc_lease: _TaskLifecycleLease
+    ) -> None:
         idle_before = time.time() - self._config.timeout.redis_ttl
         sandbox = self._repository.load_sandbox(task_id_str)
         if sandbox is None:
@@ -2689,7 +2714,8 @@ class SandboxManager(metaclass=SingletonMeta):
                 return
             try:
                 if (
-                    self._repository.load_sandbox(
+                    not gc_lease.lost.is_set()
+                    and self._repository.load_sandbox(
                         task_id_str, require_definitive_result=True
                     )
                     is None
@@ -2715,7 +2741,9 @@ class SandboxManager(metaclass=SingletonMeta):
         )
         if (
             not sandbox.cleanup_container_removed
-            and not await self._archive_before_terminate(sandbox)
+            and not await self._await_lifecycle_operation(
+                self._archive_before_terminate(sandbox)
+            )
         ):
             logger.warning(
                 "[SandboxManager] Deferring termination of sandbox %s because "
@@ -2724,6 +2752,8 @@ class SandboxManager(metaclass=SingletonMeta):
             )
             return
 
+        if gc_lease.lost.is_set():
+            return
         lease = await self._try_acquire_task_lifecycle_lease(task_id_str)
         if lease is None:
             return
@@ -2761,7 +2791,10 @@ class SandboxManager(metaclass=SingletonMeta):
             archive = _SandboxArchiveOutcome.__members__.get(
                 sandbox.cleanup_archive or ""
             )
-            await self._terminate_sandbox_locked(task_id_str, lease, refreshed, archive)
+            if not gc_lease.lost.is_set():
+                await self._terminate_sandbox_locked(
+                    task_id_str, lease, refreshed, archive
+                )
         finally:
             await self._release_task_lifecycle_lease(lease)
 
@@ -2778,6 +2811,13 @@ class SandboxManager(metaclass=SingletonMeta):
             if activity is None or activity > idle_before:
                 return
             binding = self._sandbox_cleanup_binding(int(task_id))
+            if EXECUTOR_DISPATCHER_MODE == "docker" and binding.get("container_id"):
+                logger.warning(
+                    "[SandboxManager] Retaining Docker runtime without an archive "
+                    "record: task_id=%s",
+                    task_id,
+                )
+                return
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
             if not self._renew_deletion_lease(lease):
                 return
@@ -2831,7 +2871,8 @@ class SandboxManager(metaclass=SingletonMeta):
         Expired sandboxes used to be deleted without an archive, which left the
         task bound to a missing executor and made every follow-up unrecoverable.
         Archiving is retried on each GC run; a sandbox idle far past the TTL is
-        still deleted so a broken archive cannot pin Pods forever.
+        still deleted so a broken archive cannot pin Pods forever. A Docker
+        binding can identify a workspace that must survive the grace period.
         """
         idle_seconds = time.time() - (sandbox.last_activity_at or 0)
         grace_seconds = self._config.timeout.redis_ttl * 3
@@ -2861,13 +2902,23 @@ class SandboxManager(metaclass=SingletonMeta):
             )
             return True
         if idle_seconds >= grace_seconds:
-            logger.error(
-                "[SandboxManager] Workspace archive failed for sandbox %s after "
-                "%.0fs idle; terminating anyway to avoid pinning the Pod",
-                sandbox.sandbox_id,
-                idle_seconds,
-            )
-            return True
+            retain = False
+            if EXECUTOR_DISPATCHER_MODE == "docker":
+                try:
+                    binding = await asyncio.to_thread(
+                        self._sandbox_cleanup_binding, int(sandbox.sandbox_id)
+                    )
+                    retain = bool(binding.get("container_id"))
+                except Exception:
+                    retain = True
+            if not retain:
+                logger.error(
+                    "[SandboxManager] Workspace archive failed for sandbox %s after "
+                    "%.0fs idle; terminating anyway to avoid pinning the Pod",
+                    sandbox.sandbox_id,
+                    idle_seconds,
+                )
+                return True
 
         # Keep the Redis session hash alive for the whole retry window;
         # otherwise it expires before the force-delete threshold and GC loses
@@ -2886,7 +2937,7 @@ class SandboxManager(metaclass=SingletonMeta):
         is older than the configured TTL.
         """
         lock_name = "sandbox_gc"
-        ttl_seconds = 300
+        ttl_seconds = SANDBOX_GC_LOCK_TTL
         owner = await self._acquire_lifecycle_owner(lock_name, ttl_seconds)
         if owner is None:
             logger.info(
