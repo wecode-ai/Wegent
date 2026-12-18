@@ -60,6 +60,7 @@ jobs:
       executor_image: ${{ steps.runtime.outputs.executor-ref }}
       executor_base_image: ${{ steps.runtime.outputs.executor-base-ref }}
       backend_rs_image: ${{ steps.runtime.outputs.backend-rs-ref }}
+      platform_e2e: ${{ steps.classify.outputs.platform_e2e }}
       wework_e2e: ${{ steps.classify.outputs.wework_e2e }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
@@ -114,6 +115,7 @@ jobs:
                   ;;
               esac
               case "$path" in
+                .github/actions/build-wework-macos-e2e/*|\
                 wework/src/api/runtime/*|wework/src/stream/*|wework/src/e2e/runtime-config.ts|\
                 wework/src/components/chat/*|wework/src/components/layout/*|\
                 wework/src/desktop/tray*.ts|wework/src/desktop/localExecutor.ts|\
@@ -143,7 +145,7 @@ jobs:
               grep -v '^\.github/' "$changed_files" > "$desktop_changed_files" || true
               .github/scripts/classify-wework-desktop-e2e.sh < "$desktop_changed_files"
             else
-              .github/scripts/classify-wework-desktop-e2e.sh < "$changed_files"
+              .github/scripts/classify-wework-desktop-e2e.sh --pull-request < "$changed_files"
             fi
           fi
 
@@ -448,6 +450,7 @@ jobs:
         uses: ./.github/actions/build-wework-core-e2e
         with:
           executor-image: ${{ needs.changes.outputs.executor_image }}
+          executor-artifact: ${{ github.event_name == 'pull_request' && needs.changes.outputs.platform_e2e == 'true' }}
           backend-rs-image: ${{ needs.changes.outputs.backend_rs_image }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
@@ -1362,33 +1365,34 @@ jobs:
           .github/scripts/restore-wework-core-e2e-build.sh
 
       - name: Run Wework desktop ${{ matrix.name }} E2E
+        working-directory: ./wework
         env:
           CI: true
           WEWORK_E2E_SOCKET_IO_CLIENT: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/e2e-client/socket.io-client.cjs
           WEWORK_E2E_YAML_PARSER: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/e2e-client/yaml.cjs
-          CODEX_BIN: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/codex/x86_64-unknown-linux-gnu/vendor/x86_64-unknown-linux-musl/bin/codex
+          WEWORK_E2E_CODEX_BIN: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/codex/x86_64-unknown-linux-gnu/vendor/x86_64-unknown-linux-musl/bin/codex
           E2E_COMMAND: ${{ matrix.command }}
           E2E_SEGMENT: ${{ matrix.segment }}
           WEWORK_E2E_APP_BIN: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/electron-app/WeWork
           WEWORK_E2E_EXECUTOR_BIN: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/electron-app/resources/bin/wegent-executor
           WEWORK_E2E_BACKEND_RS_BIN: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/backend-rs/wegent-backend-rs
-          WEWORK_E2E_DESKTOP_SCENARIO_MODULE: ${{ matrix.segment == 'embedded-browser' && './scenarios/embedded-browser-agent.scenario.mjs' || matrix.segment == 'browser-multi-tabs' && './scenarios/embedded-browser-multi-tabs.scenario.mjs' || matrix.segment == 'browser-toolbar-actions' && './scenarios/embedded-browser-toolbar-actions.scenario.mjs' || startsWith(matrix.segment, 'browser-annotation-') && './scenarios/embedded-browser-annotation.scenario.mjs' || '' }}
           WEWORK_E2E_ISOLATED_XVFB: "true"
         run: |
-          test -x "$CODEX_BIN"
+          test -x "$WEWORK_E2E_CODEX_BIN"
           test -x "$WEWORK_E2E_APP_BIN"
           test -x "$WEWORK_E2E_EXECUTOR_BIN"
           test -x "$WEWORK_E2E_BACKEND_RS_BIN"
+          # Use the same prebuilt clients as Core and Cloud. pnpm would
+          # install the entire workspace before starting the checkpoint runner.
+          [[ "$E2E_COMMAND" == e2e:desktop:plugins ]]
+          runner=(node e2e/desktop/run-checkpoints.mjs --plugins-only)
           if [[ -z "$E2E_SEGMENT" ]]; then
-            xvfb-run -a --server-args="-noreset -screen 0 1280x720x24" \
-              pnpm --filter wework "$E2E_COMMAND"
-            exit 0
+            exec "${runner[@]}"
           fi
           IFS=',' read -ra segments <<< "$E2E_SEGMENT"
           status=0
           for segment in "${segments[@]}"; do
-            xvfb-run -a --server-args="-noreset -screen 0 1280x720x24" \
-              pnpm --filter wework "$E2E_COMMAND" -- --segment "$segment" || status=$?
+            "${runner[@]}" --segment "$segment" || status=$?
           done
           exit "$status"
 
@@ -1616,10 +1620,10 @@ jobs:
         run: node wework/e2e/desktop/run-checkpoints.mjs --segment codex-native-catalog
 
       - name: Publish verified PR macOS Executor runtime
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built-during-packaging == 'true')
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built == 'true')
         env:
           CACHE_PR_NUMBER: ${{ github.event.pull_request.number }}
-          EXECUTOR_CACHE_VARIANT: ${{ steps.macos-build.outputs.executor-opt-level == '0' && 'opt0-pr' || 'pr' }}
+          EXECUTOR_CACHE_VARIANT: ${{ steps.macos-build.outputs.executor-opt-level == '0' && 'opt0-pr' || steps.macos-build.outputs.executor-opt-level == '1' && 'opt1-pr' || 'pr' }}
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"

@@ -84,6 +84,7 @@ export function createCloudConnectionSession(
   let observing = false
   let rendererRestored = false
   let stopResume: (() => void) | undefined
+  let managedPlugins: CloudConnectionContextValue['managedPlugins']
   let pluginAccount: string | undefined
   let stopPlugins: (() => void) | undefined
   let stopExpiry: (() => void) | undefined
@@ -595,6 +596,12 @@ export function createCloudConnectionSession(
     const isConnected = effectiveSnapshot.status === 'connected' && Boolean(effectiveSnapshot.token)
     return {
       ...effectiveSnapshot,
+      managedPlugins:
+        isConnected &&
+        effectiveSnapshot.user?.has_managed_plugins &&
+        pluginAccount === JSON.stringify([effectiveSnapshot.apiBaseUrl, effectiveSnapshot.user.id])
+          ? managedPlugins
+          : undefined,
       isConnected,
       serviceKey: isConnected
         ? `${effectiveSnapshot.apiBaseUrl ?? ''}:${effectiveSnapshot.tokenExpiresAt ?? ''}:${effectiveSnapshot.user?.id ?? ''}`
@@ -653,12 +660,18 @@ export function createCloudConnectionSession(
         if (pluginAccount !== account) {
           stopPlugins?.()
           stopPlugins = undefined
+          managedPlugins = undefined
           pluginAccount = account
           if (account && context) {
             void import('./managedPlugins')
               .then(({ startManagedPlugins }) => {
                 if (pluginAccount === account && !stopPlugins)
-                  stopPlugins = startManagedPlugins(context, value)
+                  stopPlugins = startManagedPlugins(context, value, controls => {
+                    if (pluginAccount === account) {
+                      managedPlugins = controls
+                      publish()
+                    }
+                  })
               })
               .catch(() => console.warn('[Managed plugins] Initialization failed'))
           }
@@ -737,6 +750,7 @@ export function createCloudConnectionSession(
           stopPlugins?.()
           stopPlugins = undefined
           pluginAccount = undefined
+          managedPlugins = undefined
           stopResume?.()
           stopResume = undefined
           stopExpiry?.()
