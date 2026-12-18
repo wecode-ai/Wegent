@@ -56,11 +56,6 @@ type SearchableMessageAreaProps = Omit<
   showFindBar?: boolean
 }
 
-type SearchableMessageAreaBaseProps = Omit<SearchableMessageAreaProps, 'findController'>
-type ScrollableMessageAreaContentProps = SearchableMessageAreaBaseProps & {
-  find: ConversationFindController
-}
-
 // Subscribe below the tool providers and search controls when only the transcript needs deltas.
 function TranscriptMessages({
   transcript,
@@ -70,47 +65,8 @@ function TranscriptMessages({
   return <SharedScrollableMessageArea {...props} {...snapshot} />
 }
 
-function ScrollableMessageAreaWithFind({
-  transcript,
-  transcriptError,
-  onSearchTranscript,
-  onEnsureSearchMatch,
-  searchPage,
-  onReleaseSearchPage,
-  searchActive = false,
-  findSurfaceRef,
-  ...props
-}: SearchableMessageAreaBaseProps) {
-  const find = useConversationFind(
-    {
-      ...props,
-      transcript,
-      searchMessages: searchPage?.messages,
-      transcriptError,
-      onSearchTranscript,
-      onEnsureSearchMatch,
-      onReleaseSearchPage,
-      findSurfaceRef,
-    },
-    searchActive
-  )
-  return (
-    <ScrollableMessageAreaContent
-      {...props}
-      transcript={transcript}
-      transcriptError={transcriptError}
-      onSearchTranscript={onSearchTranscript}
-      onEnsureSearchMatch={onEnsureSearchMatch}
-      searchPage={searchPage}
-      onReleaseSearchPage={onReleaseSearchPage}
-      searchActive={searchActive}
-      findSurfaceRef={findSurfaceRef}
-      find={find}
-    />
-  )
-}
-
-function ScrollableMessageAreaContent({
+export function ScrollableMessageArea({
+  findController,
   transcript,
   mcpApp,
   imageTarget,
@@ -118,17 +74,31 @@ function ScrollableMessageAreaContent({
   virtualize,
   transcriptError,
   searchPage,
+  onSearchTranscript,
+  onEnsureSearchMatch,
   onLoadSearchContext,
+  onReleaseSearchPage,
   onRetryTranscript,
-  find,
+  searchActive = false,
+  findSurfaceRef,
   showFindBar = true,
   ...props
-}: ScrollableMessageAreaContentProps) {
-  delete props.searchActive
-  delete props.findSurfaceRef
-  delete props.onSearchTranscript
-  delete props.onEnsureSearchMatch
-  delete props.onReleaseSearchPage
+}: SearchableMessageAreaProps) {
+  const hasExternalFind = Boolean(findController)
+  const internalFind = useConversationFind(
+    {
+      ...props,
+      transcript,
+      searchMessages: searchPage?.messages,
+      transcriptError,
+      onSearchTranscript: hasExternalFind ? undefined : onSearchTranscript,
+      onEnsureSearchMatch: hasExternalFind ? undefined : onEnsureSearchMatch,
+      onReleaseSearchPage: hasExternalFind ? undefined : onReleaseSearchPage,
+      findSurfaceRef: hasExternalFind ? undefined : findSurfaceRef,
+    },
+    hasExternalFind ? false : searchActive
+  )
+  const find = findController ?? internalFind
   const { t } = useTranslation('chat')
   const { t: commonT } = useTranslation('common')
   const [browsing, setBrowsing] = useState<{ query: string; selection: object } | null>(null)
@@ -249,9 +219,4 @@ function ScrollableMessageAreaContent({
       {showFindBar ? <ConversationFindBar find={find} /> : null}
     </DesktopToolServices>
   )
-}
-
-export function ScrollableMessageArea({ findController, ...props }: SearchableMessageAreaProps) {
-  if (findController) return <ScrollableMessageAreaContent {...props} find={findController} />
-  return <ScrollableMessageAreaWithFind {...props} />
 }

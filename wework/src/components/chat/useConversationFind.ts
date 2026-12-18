@@ -133,6 +133,7 @@ export function useConversationFind(
   },
   active: boolean
 ) {
+  const { findSurfaceRef } = props
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
   const ownerId = useId()
@@ -430,23 +431,22 @@ export function useConversationFind(
     [conversationKey, focusOwner, input]
   )
   const close = useCallback(() => dismiss(true), [dismiss])
-  useDOMEvent(
-    'window',
-    EMBEDDED_BROWSER_FIND_OPENED_EVENT,
-    () => {
-      if (open) dismiss(false)
-    },
-    { enabled: open }
-  )
-  useDOMEvent(
-    'window',
-    CONVERSATION_FIND_OPENED_EVENT,
-    event => {
+  const handleBrowserFindOpened = useCallback(() => {
+    if (open) dismiss(false)
+  }, [dismiss, open])
+  const handleConversationFindOpened = useCallback(
+    (event: Event) => {
       const detail = (event as CustomEvent<{ owner?: string }>).detail
       if (open && detail?.owner && detail.owner !== ownerId) dismiss(false)
     },
-    { enabled: open }
+    [dismiss, open, ownerId]
   )
+  useDOMEvent('window', EMBEDDED_BROWSER_FIND_OPENED_EVENT, handleBrowserFindOpened, {
+    enabled: open,
+  })
+  useDOMEvent('window', CONVERSATION_FIND_OPENED_EVENT, handleConversationFindOpened, {
+    enabled: open,
+  })
   const step = useCallback(
     (direction: 1 | -1) => {
       if (matches.length)
@@ -465,9 +465,8 @@ export function useConversationFind(
     },
     [query, input, publishedSnapshot.request, step]
   )
-  useWindowEvent(
-    'keydown',
-    event => {
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return
       const platform = getPlatform()
       const primary =
@@ -493,7 +492,7 @@ export function useConversationFind(
         return
       const findBarTarget = target?.closest('[data-testid="conversation-find-bar"]')
       if (findBarTarget && !open) return
-      const surface = props.findSurfaceRef?.current
+      const surface = findSurfaceRef?.current
       if (surface && !findBarTarget) {
         const targetSurface = target?.closest<HTMLElement>('[data-conversation-find-surface]')
         const activeElement = document.activeElement
@@ -529,8 +528,9 @@ export function useConversationFind(
         close()
       }
     },
-    { enabled: active }
+    [changeQuery, close, conversationKey, findSurfaceRef, open, ownerId, submit]
   )
+  useWindowEvent('keydown', handleKeyDown, { enabled: active })
 
   const searchFailed = !queryPending && remoteSearch.status === 'error'
   const failure =
