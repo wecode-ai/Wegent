@@ -304,8 +304,7 @@ class CodexTaskTokenRefresh(unittest.TestCase):
 
     def write_cloud_failure_proxy(self) -> Path:
         proxy = self.home / "codex-cloud-failure-proxy.py"
-        proxy.write_text(
-            """#!/usr/bin/env python3
+        proxy.write_text("""#!/usr/bin/env python3
 import json
 import os
 import subprocess
@@ -370,8 +369,7 @@ finally:
 code = child.wait()
 reader.join(timeout=5)
 raise SystemExit(code)
-"""
-        )
+""")
         proxy.chmod(proxy.stat().st_mode | stat.S_IXUSR)
         return proxy
 
