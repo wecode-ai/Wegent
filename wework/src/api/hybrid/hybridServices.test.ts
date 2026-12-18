@@ -61,6 +61,18 @@ const task = {
   workspacePath: 'project',
 } as const
 
+test('shares a single local identity lookup across concurrent cold stand-in reads', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: task.deviceId })
+  request.mockImplementation(async (_method, { taskId }) => ({ success: true, task: { taskId } }))
+  const { standInApi } = createServices()
+  const ids = ['first', 'second']
+  const results = await Promise.all(ids.map(id => standInApi!.readTask(task.deviceId, id)))
+
+  expect(results.map(result => result.task?.taskId)).toEqual(ids)
+  expect(status).toHaveBeenCalledTimes(1)
+  expect(remoteRequest).not.toHaveBeenCalled()
+})
+
 test('routes restored project turns locally even before the device catalog loads', async () => {
   status.mockResolvedValue({
     running: true,

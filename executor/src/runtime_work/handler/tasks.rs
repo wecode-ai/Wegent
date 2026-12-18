@@ -48,6 +48,12 @@ impl Drop for AbortRoleDispatch {
 }
 
 enum MessageDispatch {
+    Schedule {
+        turn: Box<SpawnTurnRequest>,
+        admission: TurnAdmission,
+        permission_source: StandInPermissionSource,
+        settled_through: Option<u64>,
+    },
     Completed(Value),
     RecoverFailedSession {
         link: Option<Box<RuntimeTaskLink>>,
@@ -1909,10 +1915,37 @@ impl RuntimeWorkRpcHandler {
             self.dispatch_message_with_activity_checks(payload, context)
         })
         .await?;
-        // Retry startup after the send future has returned. Keeping both large
-        // poll frames on the worker stack can overflow in debug builds.
+        // Release the preparation poll frame before scheduling or recovering a turn.
+        // Both paths still run under the caller's task send gate.
         let result = match dispatch {
             MessageDispatch::Completed(receipt) => receipt,
+            MessageDispatch::Schedule {
+                turn,
+                admission,
+                permission_source,
+                settled_through,
+            } => {
+                let local_task_id = turn.local_task_id.clone();
+                let runtime = turn.runtime.clone();
+                self.schedule_turn(*turn, admission, permission_source)
+                    .await?;
+                if let Some(settled_through) = settled_through {
+                    self.settle_pending_async_questions_through(&local_task_id, settled_through);
+                }
+                let queue_position = self
+                    .queued_local_task_position(&local_task_id)
+                    .map(|position| position + 1);
+
+                json!({
+                    "success": true,
+                    "accepted": true,
+                    "deviceId": self.device_id,
+                    "taskId": local_task_id,
+                    "runtime": runtime,
+                    "status": if queue_position.is_some() { "queued" } else { "running" },
+                    "queuePosition": queue_position,
+                })
+            }
             MessageDispatch::RecoverFailedSession {
                 link,
                 payload,
@@ -2516,8 +2549,6 @@ impl RuntimeWorkRpcHandler {
         }
         if matches!(runtime.as_str(), "claude_code" | "acp") {
             self.record_shell_user_message(&local_task_id, &workspace_path, &request, &payload);
-            let mut turn = SpawnTurnRequest::new(local_task_id.clone(), runtime.clone(), request);
-            turn.task_kind = role_retry_attempt.map(|_| RuntimeTaskKind::StandIn);
             let admission = if was_busy {
                 TurnAdmission::Queue
             } else {
@@ -2533,23 +2564,14 @@ impl RuntimeWorkRpcHandler {
             } else {
                 StandInPermissionSource::SourcePolicy
             };
-            self.schedule_turn(turn, admission, permission_source)
-                .await?;
-            if let Some(settled_through) = settled_through {
-                self.settle_pending_async_questions_through(&local_task_id, settled_through);
-            }
-            let queue_position = self
-                .queued_local_task_position(&local_task_id)
-                .map(|position| position + 1);
-            return Ok(MessageDispatch::Completed(json!({
-                "success": true,
-                "accepted": true,
-                "deviceId": self.device_id,
-                "taskId": local_task_id,
-                "runtime": runtime,
-                "status": if queue_position.is_some() { "queued" } else { "running" },
-                "queuePosition": queue_position,
-            })));
+            let mut turn = SpawnTurnRequest::new(local_task_id, runtime, request);
+            turn.task_kind = role_retry_attempt.map(|_| RuntimeTaskKind::StandIn);
+            return Ok(MessageDispatch::Schedule {
+                turn: Box::new(turn),
+                admission,
+                permission_source,
+                settled_through,
+            });
         }
         let retrying_preparation = request
             .extra
@@ -2674,6 +2696,8 @@ impl RuntimeWorkRpcHandler {
                             id.starts_with(super::stand_in_subagents::COMMAND_PREFIX)
                         })),
         };
+        let settled_through =
+            settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         let turn = SpawnTurnRequest {
             claude_edit: None,
             // A verified retry already restored its origin and advanced only the attempt.
@@ -2681,7 +2705,7 @@ impl RuntimeWorkRpcHandler {
             scoped_followup,
             platform_command: None,
             task_kind: role_retry_attempt.map(|_| RuntimeTaskKind::StandIn),
-            local_task_id: local_task_id.clone(),
+            local_task_id,
             runtime: "codex".to_owned(),
             request,
             send_payload: Some(payload),
@@ -2691,31 +2715,18 @@ impl RuntimeWorkRpcHandler {
             resume_thread_id,
             initial_thread_goal,
         };
-        let settled_through =
-            settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         let permission_source = permission_admission.permission_source(&turn);
-        if was_busy && !completed_native_turn {
-            self.submit_continuation(turn, permission_source).await?;
+        let admission = if was_busy && !completed_native_turn {
+            TurnAdmission::Continuation
         } else {
-            self.schedule_turn(turn, TurnAdmission::Normal, permission_source)
-                .await?;
-        }
-        if let Some(settled_through) = settled_through {
-            self.settle_pending_async_questions_through(&local_task_id, settled_through);
-        }
-        let queue_position = self
-            .queued_local_task_position(&local_task_id)
-            .map(|position| position + 1);
-
-        Ok(MessageDispatch::Completed(json!({
-            "success": true,
-            "accepted": true,
-            "deviceId": self.device_id,
-            "taskId": local_task_id,
-            "runtime": "codex",
-            "status": if queue_position.is_some() { "queued" } else { "running" },
-            "queuePosition": queue_position,
-        })))
+            TurnAdmission::Normal
+        };
+        Ok(MessageDispatch::Schedule {
+            turn: Box::new(turn),
+            admission,
+            permission_source,
+            settled_through,
+        })
     }
 
     fn ensure_continuation_turn_identity(
