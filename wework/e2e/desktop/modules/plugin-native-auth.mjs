@@ -386,14 +386,12 @@ async function verifyLegacyNativeOAuth({
   )
   // A completed ordinary local login exports its credentials once. It must not
   // ask the provider for a second grant just to register this Native principal.
-  await start()
-  // The preceding mail grant wakes reconciliation for every connector. Finish
-  // the native export against the healthy account before seeding an abandoned
-  // refresh, or it can consume the rejection meant for the explicit login.
+  // Enrollment can finish before the final login poll returns. Observe it from
+  // the start of this login, before seeding the abandoned refresh below.
   await expectPluginLog(
     join(resultDir, 'executor.log'),
     `plugin auth automatic enrollment finished installed_plugin_id=${installedId} connector_slug=native ok=true`,
-    signalAutomaticRetry
+    start
   )
   assert.equal(
     (await readMarkers('native-account-authorize.jsonl')).length,
