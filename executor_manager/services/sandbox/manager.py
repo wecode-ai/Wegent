@@ -39,7 +39,6 @@ from executor_manager.common.config import get_config
 from executor_manager.common.distributed_lock import (
     DistributedLock,
     DistributedLockUnavailableError,
-    get_distributed_lock,
 )
 from executor_manager.common.singleton import SingletonMeta
 from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE, TASK_API_DOMAIN
@@ -382,10 +381,12 @@ class SandboxManager(metaclass=SingletonMeta):
             pass
         return f"task-lifecycle:{task_key}"
 
-    async def _acquire_lifecycle_owner(self, lock_name: str) -> str | None:
+    async def _acquire_lifecycle_owner(
+        self, lock_name: str, ttl_seconds: int = SANDBOX_TASK_LOCK_TTL
+    ) -> str | None:
         worker = asyncio.create_task(
             asyncio.to_thread(
-                self._lifecycle_lock.acquire_owned, lock_name, SANDBOX_TASK_LOCK_TTL
+                self._lifecycle_lock.acquire_owned, lock_name, ttl_seconds
             )
         )
         try:
@@ -404,9 +405,11 @@ class SandboxManager(metaclass=SingletonMeta):
                 logger.exception("Could not clean up cancelled lifecycle acquisition")
             raise
 
-    async def _renew_task_lifecycle_lease(self, lease: _TaskLifecycleLease) -> None:
+    async def _renew_task_lifecycle_lease(
+        self, lease: _TaskLifecycleLease, ttl_seconds: int = SANDBOX_TASK_LOCK_TTL
+    ) -> None:
         """Renew a lifecycle lease until its owner finishes the operation."""
-        renew_interval = max(1.0, SANDBOX_TASK_LOCK_TTL / 3)
+        renew_interval = max(1.0, ttl_seconds / 3)
         while True:
             await asyncio.sleep(renew_interval)
             try:
@@ -414,7 +417,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     self._lifecycle_lock.renew_owned,
                     lease.lock_name,
                     lease.owner_token,
-                    SANDBOX_TASK_LOCK_TTL,
+                    ttl_seconds,
                 )
             except DistributedLockUnavailableError as exc:
                 logger.error(
@@ -718,7 +721,8 @@ class SandboxManager(metaclass=SingletonMeta):
             )
         ):
             # Publish the submitted identity while the sandbox is still pending.
-            if not self._repository.save_sandbox(
+            if not await asyncio.to_thread(
+                self._repository.save_sandbox,
                 sandbox,
                 lease_owner=(lease.lock_name, lease.owner_token),
                 previous_runtime=reservation,
@@ -726,6 +730,8 @@ class SandboxManager(metaclass=SingletonMeta):
                 lease.lost.set()
                 return SANDBOX_LIFECYCLE_LOCK_LOST
             reservation.container_name = sandbox.container_name
+            if lease.lost.is_set():
+                return SANDBOX_LIFECYCLE_LOCK_LOST
 
         # Wait for container to be ready and get base_url
         base_url = await self._wait_for_container_ready(executor, container_name)
@@ -733,6 +739,21 @@ class SandboxManager(metaclass=SingletonMeta):
             return SANDBOX_LIFECYCLE_LOCK_LOST
         if base_url is None:
             return f"Container {container_name} failed to become ready"
+
+        recovered_id = result.get("recovered_container_id")
+        if recovered_id:
+            verify_runtime = getattr(executor, "verify_started_sandbox", None)
+            if verify_runtime is None or not await asyncio.to_thread(
+                verify_runtime,
+                int(sandbox.sandbox_id),
+                container_name,
+                recovered_id,
+            ):
+                return SandboxLifecycleUnavailable(
+                    "Recovered Docker container changed before Sandbox activation"
+                )
+            if lease is not None and lease.lost.is_set():
+                return SANDBOX_LIFECYCLE_LOCK_LOST
 
         try:
             await self._runtime_binder.bind(base_url, sandbox.sandbox_id)
@@ -2852,18 +2873,23 @@ class SandboxManager(metaclass=SingletonMeta):
         Uses repository to efficiently find sandboxes whose last_activity_timestamp
         is older than the configured TTL.
         """
-        lock = get_distributed_lock()
-        owner = lock.acquire_owned("sandbox_gc", expire_seconds=300)
+        lock_name = "sandbox_gc"
+        ttl_seconds = 300
+        owner = await self._acquire_lifecycle_owner(lock_name, ttl_seconds)
         if owner is None:
             logger.info(
                 "[SandboxManager] Sandbox GC already running on another instance, skipping"
             )
             return
 
+        lease = _TaskLifecycleLease(lock_name=lock_name, owner_token=owner)
+        lease.renew_task = asyncio.create_task(
+            self._renew_task_lifecycle_lease(lease, ttl_seconds)
+        )
         try:
             logger.info("[SandboxManager] Running sandbox GC...")
-            expired_task_ids = self._repository.get_expired_sandbox_ids(
-                self._config.timeout.redis_ttl
+            expired_task_ids = await asyncio.to_thread(
+                self._repository.get_expired_sandbox_ids, self._config.timeout.redis_ttl
             )
 
             if not expired_task_ids:
@@ -2874,12 +2900,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 f"[SandboxManager] Found {len(expired_task_ids)} expired sandboxes to clean up"
             )
 
-            renew_at = time.monotonic() + 60
             for task_id_str in expired_task_ids:
-                if time.monotonic() >= renew_at:
-                    if not lock.renew_owned("sandbox_gc", owner, expire_seconds=300):
-                        return
-                    renew_at = time.monotonic() + 60
+                if lease.lost.is_set():
+                    return
                 try:
                     await self._terminate_expired_sandbox(task_id_str)
                 except Exception as e:
@@ -2887,7 +2910,7 @@ class SandboxManager(metaclass=SingletonMeta):
                         f"[SandboxManager] Failed to terminate expired sandbox {task_id_str}: {e}"
                     )
         finally:
-            lock.release_owned("sandbox_gc", owner)
+            await self._release_task_lifecycle_lease(lease)
 
 
 def get_sandbox_manager() -> SandboxManager:

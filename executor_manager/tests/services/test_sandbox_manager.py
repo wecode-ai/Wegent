@@ -1453,6 +1453,112 @@ class TestSandboxManager:
         sync.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("replaced_during_readiness", [False, True])
+    async def test_docker_sandbox_recovers_after_identity_save_fails(
+        self, sandbox_manager_with_mock_redis, mocker, replaced_during_readiness
+    ):
+        from executor_manager.executors.docker.executor import (
+            CONTAINER_OWNER,
+            DockerContainerNameConflict,
+            DockerExecutor,
+        )
+        from executor_manager.models.sandbox import SandboxStatus
+
+        manager = sandbox_manager_with_mock_redis
+        executor = object.__new__(DockerExecutor)
+        container_id = "a" * 64
+        stored = None
+        binding = {}
+        fail_identity_save = True
+        recovered_container_exists = True
+
+        def load_session(*args, **kwargs):
+            return copy.deepcopy(stored)
+
+        def save_session(sandbox, *, reserve=False, **kwargs):
+            nonlocal stored, fail_identity_save
+            if not reserve and fail_identity_save:
+                fail_identity_save = False
+                return False
+            stored = copy.deepcopy(sandbox)
+            return True
+
+        def submit_container(task, task_info, status):
+            name = status["executor_name"]
+            if binding:
+                assert name == binding["executor_name"]
+                raise DockerContainerNameConflict("Docker name is in use")
+            binding.update(executor_name=name, container_id=container_id)
+
+        def inspect_container(command, **kwargs):
+            assert command[-1] == container_id
+            if not recovered_container_exists:
+                return SimpleNamespace(returncode=1, stdout="")
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f'{container_id} /{binding["executor_name"]} true {CONTAINER_OWNER} 12345 sandbox',
+            )
+
+        executor.subprocess = SimpleNamespace(run=inspect_container)
+        mocker.patch.object(
+            executor, "_create_new_container", side_effect=submit_container
+        )
+        mocker.patch.object(
+            manager._repository,
+            "load_executor_binding_full",
+            side_effect=lambda *a, **kw: dict(binding),
+        )
+        mocker.patch.object(
+            manager._repository, "load_sandbox", side_effect=load_session
+        )
+        mocker.patch.object(
+            manager._repository, "save_sandbox", side_effect=save_session
+        )
+        mocker.patch.object(manager._lifecycle_lock, "renew_owned", return_value=True)
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
+            return_value=executor,
+        )
+
+        async def wait_for_ready(executor, container_name):
+            nonlocal recovered_container_exists
+            recovered_container_exists = not replaced_during_readiness
+            return "http://sandbox:8080"
+
+        ready = mocker.patch.object(
+            manager, "_wait_for_container_ready", side_effect=wait_for_ready
+        )
+        bind = mocker.patch.object(manager._runtime_binder, "bind")
+        mocker.patch.object(manager._skill_synchronizer, "sync")
+        mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(
+            manager, "_restore_sandbox_after_create", return_value=False
+        )
+        args = dict(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 12345},
+        )
+
+        _, error = await manager.create_sandbox(**args)
+        assert error
+        assert stored.status is SandboxStatus.PENDING
+        assert stored.container_name != binding["executor_name"]
+        ready.assert_not_awaited()
+
+        sandbox, error = await manager.create_sandbox(**args)
+        ready.assert_awaited_once()
+        if replaced_during_readiness:
+            assert "changed before Sandbox activation" in error
+            assert sandbox.status is SandboxStatus.FAILED
+            bind.assert_not_awaited()
+            return
+        assert error is None
+        assert sandbox.status is SandboxStatus.RUNNING
+        assert stored.container_name == binding["executor_name"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("lease_lost_at", ["submission", "readiness"])
     async def test_cold_sandbox_does_not_publish_after_lease_loss(
         self, sandbox_manager_with_mock_redis, mocker, lease_lost_at
@@ -4074,26 +4180,49 @@ class TestSandboxManager:
         self, sandbox_manager_with_mock_redis, mocker
     ):
         manager = sandbox_manager_with_mock_redis
-        scheduler_clock = mocker.Mock()
-        scheduler_clock.monotonic.side_effect = [0, 0, 61]
-        mocker.patch("executor_manager.services.sandbox.manager.time", scheduler_clock)
-        lock = mocker.patch(
-            "executor_manager.services.sandbox.manager.get_distributed_lock"
-        ).return_value
+        lock = mocker.Mock()
+        mocker.patch.object(manager, "_lifecycle_lock", lock)
         lock.acquire_owned.return_value = "collector-owner"
-        lock.renew_owned.return_value = False
+        lock.renew_owned.side_effect = [True, False]
         mocker.patch.object(
             manager._repository,
             "get_expired_sandbox_ids",
             return_value=["12345", "67890"],
         )
-        terminate = mocker.patch.object(manager, "_terminate_expired_sandbox")
+        started = asyncio.Event()
+        holder = {}
 
-        await manager._collect_expired_sandboxes()
+        async def wait_while_archiving(interval):
+            assert interval == 100
+            await started.wait()
+
+        async def terminate_first(task_id):
+            started.set()
+            await holder["lease"].lost.wait()
+
+        renewal = manager._renew_task_lifecycle_lease
+
+        async def observe_lease(lease, ttl_seconds):
+            holder["lease"] = lease
+            await renewal(lease, ttl_seconds)
+
+        mocker.patch.object(
+            manager, "_renew_task_lifecycle_lease", side_effect=observe_lease
+        )
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.asyncio.sleep",
+            new=wait_while_archiving,
+        )
+        terminate = mocker.patch.object(
+            manager, "_terminate_expired_sandbox", side_effect=terminate_first
+        )
+
+        await asyncio.wait_for(manager._collect_expired_sandboxes(), timeout=2)
 
         terminate.assert_awaited_once_with("12345")
-        lock.renew_owned.assert_called_once_with(
-            "sandbox_gc", "collector-owner", expire_seconds=300
+        assert (
+            lock.renew_owned.call_args_list
+            == [mocker.call("sandbox_gc", "collector-owner", 300)] * 2
         )
         lock.release_owned.assert_called_once_with("sandbox_gc", "collector-owner")
 
