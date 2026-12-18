@@ -49,6 +49,7 @@ export function TaskDetailScrollArea({
         id={viewportId}
         ref={viewportRef}
         data-testid="desktop-workbench-content"
+        data-conversation-find-surface={hasConversation ? '' : undefined}
         data-scroll-origin="top"
         data-layout-resizing={layoutResizing ? 'true' : undefined}
         tabIndex={hasConversation ? 0 : undefined}

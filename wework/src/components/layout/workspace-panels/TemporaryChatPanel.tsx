@@ -1462,6 +1462,7 @@ export function TemporaryChatPanel({
         trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
         findController={conversationFind}
+        showFindBar={false}
         onSearchTranscript={conversationSearch.onSearchTranscript}
         onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
         searchPage={conversationSearch.searchPage}
@@ -1575,7 +1576,7 @@ export function TemporaryChatPanel({
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
       <div ref={conversationSurfaceRef} data-conversation-find-surface className="contents">
         {layout}
-        {!hasVisibleContent ? <ConversationFindBar find={conversationFind} /> : null}
+        <ConversationFindBar find={conversationFind} />
       </div>
     </ImageEditProvider>
   )

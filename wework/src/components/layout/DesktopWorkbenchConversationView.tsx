@@ -474,7 +474,6 @@ function DesktopWorkbenchConversationSurface({
           ) : hasConversation ? (
             <div
               ref={conversationSurfaceRef}
-              data-conversation-find-surface
               className="relative flex min-w-0 flex-col"
               onClick={focusComposerFromConversationClick}
             >
@@ -482,7 +481,7 @@ function DesktopWorkbenchConversationSurface({
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible && !rightPanelExpanded}
-                findSurfaceRef={conversationSurfaceRef}
+                findSurfaceRef={workbenchScrollRef}
                 imageTarget={conversationImageTarget}
                 messages={paneMessages}
                 transcript={transcript}

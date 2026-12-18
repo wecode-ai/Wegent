@@ -53,6 +53,7 @@ type SearchableMessageAreaProps = Omit<
   searchActive?: boolean
   findController?: ConversationFindController
   findSurfaceRef?: RefObject<HTMLElement | null>
+  showFindBar?: boolean
 }
 
 type SearchableMessageAreaBaseProps = Omit<SearchableMessageAreaProps, 'findController'>
@@ -120,6 +121,7 @@ function ScrollableMessageAreaContent({
   onLoadSearchContext,
   onRetryTranscript,
   find,
+  showFindBar = true,
   ...props
 }: ScrollableMessageAreaContentProps) {
   delete props.searchActive
@@ -244,7 +246,7 @@ function ScrollableMessageAreaContent({
         historyError={historyError}
         virtualize={virtualize ?? presentation.virtualize}
       />
-      <ConversationFindBar find={find} />
+      {showFindBar ? <ConversationFindBar find={find} /> : null}
     </DesktopToolServices>
   )
 }
