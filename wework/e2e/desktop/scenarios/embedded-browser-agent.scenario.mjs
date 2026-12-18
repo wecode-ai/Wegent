@@ -1502,10 +1502,16 @@ async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutM
     assert.equal(lateState.ok, true, JSON.stringify(lateState))
 
     await run('browser_select_tab', { tabId: foreground.tabId })
+    await waitForValue(
+      () => run('browser_tabs'),
+      state => state.tabs.find(tab => tab.active)?.tabId === foreground.tabId,
+      'Foreground tab did not activate before dialog cleanup',
+      timeoutMs
+    )
     const finished = await run('browser_finish_tabs', { keep: [] })
     assert.ok(
       finished.closed.includes(createdTabId),
-      'Dialog fixture tab was not released after dialog checks'
+      `Dialog fixture tab was not released after dialog checks: ${JSON.stringify(finished)}`
     )
     const remaining = await run('browser_tabs')
     assert.equal(
