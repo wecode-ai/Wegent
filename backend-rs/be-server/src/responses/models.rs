@@ -32,14 +32,22 @@ pub(crate) async fn list_models(
                 format!("Team '{namespace}#{team_name}' not found or not accessible"),
             )
         })?;
-    let bots = resolution::execution_member_rows(
-        &state.mysql,
-        team.user_id,
-        resolution::ExecutionMemberKind::Bot,
-        &resolution::bot_refs(&team.json.0),
-    )
-    .await
-    .map_err(dependency)?;
+    let bots = if team.json.0["spec"]["collaborationModel"] == "pipeline" {
+        crate::background_jobs::project::agents::pipeline_bots(&state.mysql, &team)
+            .await?
+            .into_iter()
+            .map(|(_, bot)| bot)
+            .collect()
+    } else {
+        resolution::execution_member_rows(
+            &state.mysql,
+            team.user_id,
+            resolution::ExecutionMemberKind::Bot,
+            &resolution::bot_refs(&team.json.0),
+        )
+        .await
+        .map_err(dependency)?
+    };
     if bots.is_empty() {
         return Ok(Vec::new());
     }
@@ -56,7 +64,7 @@ pub(crate) async fn list_models(
         return Ok(Vec::new());
     }
     let resolvers = state.entity_resolvers.for_execution();
-    crate::models_unified::response_catalog::list_models(
+    let candidates = crate::models_unified::response_catalog::list_models(
         &state.mysql,
         state.redis.as_ref(),
         &resolvers,
@@ -68,5 +76,14 @@ pub(crate) async fn list_models(
     .map_err(|error| {
         tracing::error!(%error, "Responses model catalog lookup failed");
         FastApiError::internal()
-    })
+    })?;
+    resolution::executable_model_names(
+        &state.mysql,
+        &resolvers,
+        state.redis.as_ref(),
+        i64::from(user.id),
+        candidates,
+    )
+    .await
+    .map_err(dependency)
 }

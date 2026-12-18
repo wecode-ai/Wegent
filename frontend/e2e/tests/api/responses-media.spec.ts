@@ -14,28 +14,37 @@ async function mediaTestHeaders(request: APIRequestContext, user = ADMIN_USER) {
   return { Authorization: `Bearer ${token}` }
 }
 
+async function createMediaModel(
+  request: APIRequestContext,
+  headers: Record<string, string>,
+  cleanup: string[],
+  name: string,
+  spec: Record<string, unknown>
+) {
+  const response = await request.post(`${resources}/models`, {
+    headers,
+    data: {
+      apiVersion: 'agent.wecode.io/v1',
+      kind: 'Model',
+      metadata: { name, namespace: 'default' },
+      spec,
+    },
+  })
+  expect(response.ok(), await response.text()).toBe(true)
+  cleanup.unshift(`${resources}/models/${name}`)
+}
+
 async function createMediaAgent(
   request: APIRequestContext,
   type: 'image' | 'video',
   headers: Record<string, string>,
   cleanup: string[],
-  pipeline?: { models: readonly [string, string]; baseUrl: string },
+  pipeline?: { models: readonly [string, string]; baseUrl: string; removeLastBot?: boolean },
   restrictModels = false
 ) {
   const name = `e2e-responses-${type}-${crypto.randomUUID().slice(0, 8)}`
-  const createModel = async (modelName: string, spec: Record<string, unknown>) => {
-    const response = await request.post(`${resources}/models`, {
-      headers,
-      data: {
-        apiVersion: 'agent.wecode.io/v1',
-        kind: 'Model',
-        metadata: { name: modelName, namespace: 'default' },
-        spec,
-      },
-    })
-    expect(response.ok(), await response.text()).toBe(true)
-    cleanup.unshift(`${resources}/models/${modelName}`)
-  }
+  const createModel = (modelName: string, spec: Record<string, unknown>) =>
+    createMediaModel(request, headers, cleanup, modelName, spec)
 
   const createBot = async (name: string, modelId: string) => {
     await createModel(name, {
@@ -92,6 +101,14 @@ async function createMediaAgent(
   })
   expect(team.ok(), await team.text()).toBe(true)
   cleanup.unshift(`${resources}/teams/${name}`)
+  if (pipeline?.removeLastBot) {
+    const deleted = await request.delete(`/api/bots/${bots[1].bot_id}`, {
+      headers,
+      params: { force: 'true' },
+      timeout: 3_000,
+    })
+    expect(deleted.ok(), await deleted.text()).toBe(true)
+  }
   return `default#${name}`
 }
 
@@ -170,6 +187,95 @@ test('lists model IDs that can override an agent model in the Responses API', as
       events.some(event => event.type === 'response.completed'),
       stream
     ).toBe(true)
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+  }
+})
+
+test('filters out broken model bindings from the Responses model catalog', async ({ request }) => {
+  const cleanup: string[] = []
+  const privateCleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  const privateHeaders = await mediaTestHeaders(request, REGULAR_USER)
+  try {
+    const agent = await createMediaAgent(request, 'image', headers, cleanup)
+    const prefix = agent.slice('default#'.length)
+    const valid = `${prefix}-alias`
+    const missing = `${prefix}-missing-alias`
+    const cycle = `${prefix}-cyclic-alias`
+    const inaccessible = `${prefix}-private-alias`
+    const privateTarget = `${prefix}-private-target`
+    const binding = (target: string) => ({
+      modelType: 'image',
+      isCustomConfig: true,
+      modelConfig: { bind_model: target },
+    })
+    await createMediaModel(request, privateHeaders, privateCleanup, privateTarget, {
+      modelType: 'image',
+      protocol: 'gpt-image',
+      modelConfig: {
+        env: { model: 'gpt-image', base_url: `${modelServer}/v1`, api_key: 'mock-model-key' },
+      },
+    })
+    await createMediaModel(request, headers, cleanup, valid, binding(prefix))
+    await createMediaModel(request, headers, cleanup, missing, binding(`${prefix}-absent`))
+    await createMediaModel(request, headers, cleanup, cycle, binding(cycle))
+    await createMediaModel(request, headers, cleanup, inaccessible, binding(privateTarget))
+
+    const listing = await request.get('/api/v1/agent-models', {
+      headers,
+      params: { agent },
+      timeout: 3_000,
+    })
+    expect(listing.status(), await listing.text()).toBe(200)
+    const { models } = await listing.json()
+    expect(models.filter((name: string) => name.startsWith(prefix))).toEqual([prefix, valid])
+
+    for (const [model, reason] of [
+      [missing, 'which was not found'],
+      [cycle, 'too deep or cyclic'],
+      [inaccessible, 'which was not found'],
+    ]) {
+      const response = await request.post('/api/v1/responses', {
+        headers,
+        data: { model: `${agent}#${model}`, input: 'Draw a square.' },
+        timeout: 5_000,
+      })
+      expect(response.status(), await response.text()).toBe(400)
+      expect(await response.text()).toContain(reason)
+    }
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+    for (const url of privateCleanup) await request.delete(url, { headers: privateHeaders })
+  }
+})
+
+test('rejects a Pipeline with a missing Bot in both Responses endpoints', async ({ request }) => {
+  const cleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  try {
+    const agent = await createMediaAgent(request, 'image', headers, cleanup, {
+      models: ['gpt-image-test', 'gpt-image-test'],
+      baseUrl: `${modelServer}/v1`,
+      removeLastBot: true,
+    })
+    const listing = await request.get('/api/v1/agent-models', {
+      headers,
+      params: { agent },
+      timeout: 3_000,
+    })
+    const response = await request.post('/api/v1/responses', {
+      headers,
+      data: { model: `${agent}#${agent.slice('default#'.length)}`, input: 'Draw a square.' },
+      timeout: 5_000,
+    })
+    const error = {
+      detail: `Team member Bot 'default/${agent.slice('default#'.length)}-next' is unavailable`,
+    }
+    expect(listing.status()).toBe(400)
+    expect(await listing.json()).toEqual(error)
+    expect(response.status()).toBe(400)
+    expect(await response.json()).toEqual(error)
   } finally {
     for (const url of cleanup) await request.delete(url, { headers })
   }

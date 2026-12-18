@@ -115,25 +115,36 @@ pub async fn resolve_execution_model<R: Redis>(
     user_id: i64,
     name: &str,
 ) -> Result<Option<KindRow>, ModelResolutionError> {
-    follow_model_bindings(name, |name| async move {
-        find_model_with_namespace(mysql, resolvers, redis, user_id, &name, true).await
-    })
-    .await
+    let models = super::model_catalog::load_execution_models(
+        mysql,
+        resolvers,
+        redis,
+        user_id,
+        [name.to_owned()],
+        true,
+    )
+    .await?;
+    follow_model_bindings(name, |name| std::future::ready(Ok(models.get(&name))))
+        .await
+        .map(|model| model.cloned())
 }
 
-pub(super) async fn follow_model_bindings<F>(
+pub(super) const MAX_BIND_MODEL_DEPTH: usize = 5;
+
+pub(super) async fn follow_model_bindings<F, T>(
     name: &str,
     mut lookup: impl FnMut(String) -> F,
-) -> Result<Option<KindRow>, ModelResolutionError>
+) -> Result<Option<T>, ModelResolutionError>
 where
-    F: std::future::Future<Output = MysqlResult<Option<KindRow>>>,
+    F: std::future::Future<Output = MysqlResult<Option<T>>>,
+    T: std::borrow::Borrow<KindRow>,
 {
     // Match the Python resolver's depth limit and resolve every hop with the
     // same caller's model visibility checks as the initial model.
-    const MAX_BIND_MODEL_DEPTH: usize = 5;
     let mut visited = std::collections::HashSet::new();
     let mut model = lookup(name.to_owned()).await?;
     while let Some(current) = model.as_ref() {
+        let current = current.borrow();
         let Some(target) = bind_model_pointer(current) else {
             break;
         };

@@ -37,7 +37,7 @@ pub use model_binding::{
     resolve_recorded_model,
 };
 use model_binding::{find_model_with_namespace, first_visible_model};
-pub use model_catalog::team_model_overrides;
+pub use model_catalog::{executable_model_names, team_model_overrides};
 
 /// `KindReader.get_by_id(kind=Team)`: one Team row.
 pub async fn team_by_id<M: Mysql>(mysql: &M, team_id: i64) -> MysqlResult<Option<KindRow>> {
@@ -82,6 +82,40 @@ pub async fn execution_member_rows<M: Mysql>(
     if refs.is_empty() {
         return Ok(Vec::new());
     }
+    let (statement, name) = execution_member_statement(kind, KIND_COLUMNS);
+    mysql
+        .fetch_all(statement, (Json(refs), name, owner, owner))
+        .await
+}
+
+/// Return each resolved Bot's one-based position so strict callers can report missing refs.
+pub async fn execution_bot_rows_with_ordinal<M: Mysql>(
+    mysql: &M,
+    owner: i64,
+    refs: &[BotRef],
+) -> MysqlResult<Vec<(usize, KindRow)>> {
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (statement, name) =
+        execution_member_statement(ExecutionMemberKind::Bot, &format!("r.ord, {KIND_COLUMNS}"));
+    let rows: Vec<MysqlRow> = mysql
+        .fetch_all(statement, (Json(refs), name, owner, owner))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                row.get_at::<u64>(0)? as usize,
+                KindRow::from_mysql_row(row)?,
+            ))
+        })
+        .collect()
+}
+
+fn execution_member_statement(
+    kind: ExecutionMemberKind,
+    projection: &str,
+) -> (String, &'static str) {
     let (name, scope) = match kind {
         ExecutionMemberKind::Bot => (
             "Bot",
@@ -89,16 +123,15 @@ pub async fn execution_member_rows<M: Mysql>(
         ),
         ExecutionMemberKind::PromptGhost => ("Ghost", "candidate.user_id=?"),
     };
-    mysql.fetch_all(format!(
-        "SELECT {KIND_COLUMNS} FROM JSON_TABLE(?, '$[*]' COLUMNS(
+    (format!(
+        "SELECT {projection} FROM JSON_TABLE(?, '$[*]' COLUMNS(
              ord FOR ORDINALITY, name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.name', namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.namespace'
          )) r JOIN kinds ON kinds.id=(
              SELECT candidate.id FROM kinds candidate
              WHERE candidate.is_active=TRUE AND candidate.kind=? AND candidate.namespace=r.namespace
                AND candidate.name=r.name AND {scope}
              ORDER BY (candidate.namespace='default' AND candidate.user_id=?) DESC, candidate.id LIMIT 1
-         ) ORDER BY r.ord"),
-        (Json(refs),name,owner,owner)).await
+         ) ORDER BY r.ord"), name)
 }
 
 /// The Team CRD's `spec.members[].botRef` list, in member order
@@ -599,12 +632,16 @@ async fn find_visible_model<R: Redis>(
     if !enforce_public_whitelist {
         return Ok(Some(model));
     }
-    let model_json = brz_json::OpaqueJson::from(model.json.0.clone());
-    if wegent_access::public_models::allowed_for_user_name(&model_json, user_name.as_deref()) {
+    if allowed_public_model(&model, user_name.as_deref()) {
         Ok(Some(model))
     } else {
         Ok(None)
     }
+}
+
+fn allowed_public_model(model: &KindRow, user_name: Option<&str>) -> bool {
+    let model_json = brz_json::OpaqueJson::from(model.json.0.clone());
+    wegent_access::public_models::allowed_for_user_name(&model_json, user_name)
 }
 
 /// `_resolve_model_for_bot`'s failure modes. A dependency read failure is the
