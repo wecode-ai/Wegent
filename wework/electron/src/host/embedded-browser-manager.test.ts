@@ -14,6 +14,7 @@ import {
   FakeWebContents,
 } from '../../test-fixtures/embedded-browser.js'
 import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
+import { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { sanitizePageFilename } from './browser-page-actions.js'
 import { DownloadTargetPolicy } from './download-target-policy.js'
 import { BrowserProfileStore } from './browser-profile-store.js'
@@ -1799,6 +1800,67 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       }),
     ])
     await rm(directory, { recursive: true, force: true })
+  })
+
+  test('orders annotation updates across guest replacement and tab transfers', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-annotation-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const label = 'workspace-browser'
+    const source = 'workspace-browser-source'
+    const manager: EmbeddedBrowserManager = new EmbeddedBrowserManager(
+      directory,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      key => annotations.isActive(key),
+      (key, next) => (next ? annotations.moveLabel(key, next) : annotations.closeLabel(key))
+    )
+    const annotations = new BrowserAnnotationController({ browser: manager, publish: vi.fn() })
+    const attach = async (key: string) => {
+      const contents = Object.assign(new FakeWebContents(), { send: vi.fn() })
+      const url = 'https://example.test/'
+      contents.loadURL.mockImplementation(async address => contents.commitUrl(address))
+      manager.attach(key, contents as unknown as WebContents)
+      await manager.open({
+        label: key,
+        url,
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      annotations.handleRuntimeEvent(contents.id, {
+        type: 'runtime-ready',
+        pageSessionId: String(contents.id),
+        pageUrl: url,
+      })
+    }
+    try {
+      await attach(source)
+      await attach(label)
+      annotations.start(label, 'batch')
+      let previous = annotations.state(label)
+      for (const transfer of [false, true]) {
+        if (transfer) {
+          manager.close(label)
+          manager.relabel(source, label)
+        } else await attach(label)
+        const ready = annotations.state(label)
+        expect(ready.mode).toBe('off')
+        expect(ready.scope?.pageSessionId).not.toBe(previous.scope?.pageSessionId)
+        expect(ready.runtimeRevision).toBeGreaterThan(previous.runtimeRevision)
+        annotations.start(label, 'batch')
+        const active = annotations.state(label)
+        expect(active.mode).toBe('batch')
+        expect(active.runtimeRevision).toBeGreaterThan(ready.runtimeRevision)
+        annotations.stop(label)
+        previous = annotations.state(label)
+        expect(previous.mode).toBe('off')
+        expect(previous.runtimeRevision).toBeGreaterThan(active.runtimeRevision)
+      }
+    } finally {
+      await manager.stop()
+    }
   })
 
   test('replaces an attached browser and ignores a stale identity-scoped close', async () => {

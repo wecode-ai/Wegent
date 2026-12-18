@@ -87,6 +87,8 @@ interface BrowserAnnotationControllerOptions {
 
 export class BrowserAnnotationController {
   private readonly sessions = new Map<string, BrowserAnnotationSession>()
+  // A retained panel can outlive several guests or receive a tab under a reused label.
+  private nextRuntimeRevision = 1
   private draft: BrowserAnnotationDraft | null = null
 
   constructor(private readonly options: BrowserAnnotationControllerOptions) {}
@@ -103,7 +105,7 @@ export class BrowserAnnotationController {
   ): void {
     const session = this.session(label)
     session.mode = mode
-    session.runtimeRevision += 1
+    session.runtimeRevision = this.nextRuntimeRevision++
     this.sync(label, point)
     this.publish(label)
   }
@@ -111,6 +113,7 @@ export class BrowserAnnotationController {
   stop(label: string): void {
     const session = this.session(label)
     session.mode = 'off'
+    session.runtimeRevision = this.nextRuntimeRevision++
     session.originalView = false
     session.requestedOriginalView = false
     session.originalViewRequestId += 1
@@ -308,7 +311,7 @@ export class BrowserAnnotationController {
       return
     }
     session.runtime = { ...session.runtime, url }
-    session.runtimeRevision += 1
+    session.runtimeRevision = this.nextRuntimeRevision++
     session.unresolvedIds = []
   }
 
@@ -318,7 +321,7 @@ export class BrowserAnnotationController {
     this.sessions.delete(from)
     if (this.draft?.label === from) this.draft.label = to
     session.label = to
-    session.runtimeRevision++
+    session.runtimeRevision = this.nextRuntimeRevision++
     this.sessions.set(to, session)
     this.sync(to)
     this.publish(to)
@@ -349,7 +352,7 @@ export class BrowserAnnotationController {
       url,
       title: stringValue(event.title),
     }
-    session.runtimeRevision += 1
+    session.runtimeRevision = this.nextRuntimeRevision++
     session.unresolvedIds = []
     this.sync(label)
     this.publish(label)
@@ -367,7 +370,7 @@ export class BrowserAnnotationController {
     }
     session.appliedOriginalViewRequestId = requestId
     session.originalView = session.requestedOriginalView
-    session.runtimeRevision += 1
+    session.runtimeRevision = this.nextRuntimeRevision++
     this.publish(label)
   }
 
@@ -454,7 +457,7 @@ export class BrowserAnnotationController {
       if (changed) session.comments.set(key, nextComments)
     }
     if (!changed) return
-    session.runtimeRevision += 1
+    session.runtimeRevision = this.nextRuntimeRevision++
     this.publish(label)
   }
 
@@ -518,7 +521,7 @@ export class BrowserAnnotationController {
       revision: 0,
       mode: 'off',
       runtime: null,
-      runtimeRevision: 0,
+      runtimeRevision: this.nextRuntimeRevision++,
       originalView: false,
       requestedOriginalView: false,
       originalViewRequestId: 0,

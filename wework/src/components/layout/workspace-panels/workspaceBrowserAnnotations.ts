@@ -98,8 +98,7 @@ export function createBrowserAnnotations(model: BrowserSessionModel) {
       await startEmbeddedBrowserAnnotation(mode, model.options.label, request.point)
       const state = await readEmbeddedBrowserAnnotationState(model.options.label)
       if (!model.observed) return
-      if (!model.actions.applyAnnotationState(state)) return
-      model.set('annotationMode', true)
+      if (!model.actions.applyAnnotationState(state) || state.mode === 'off') return
       logBrowserAnnotation('enter annotation mode succeeded', {
         label: model.options.label,
         currentUrl: model.state.currentUrl,
