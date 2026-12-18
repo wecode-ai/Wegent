@@ -199,7 +199,10 @@ jobs:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
         ports:
           - 3306:3306
+        # Each migration test creates and drops an isolated database. Keep
+        # the disposable data directory off the runner's shared disk.
         options: >-
+          --tmpfs /var/lib/mysql:rw,nosuid,nodev,size=4g
           --health-cmd="mysqladmin ping --silent"
           --health-interval=5s
           --health-timeout=5s
@@ -462,6 +465,18 @@ jobs:
           set -o pipefail
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-connector-apps apps_installed::refresh_mysql_tests --test-threads=1 \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/connector-refresh-mysql.log
+
+      - name: Report MySQL storage and memory usage
+        if: ${{ !cancelled() }}
+        env:
+          MYSQL_CONTAINER_ID: ${{ job.services.mysql.id }}
+        run: |
+          docker exec "$MYSQL_CONTAINER_ID" sh -ec '
+            df -hT /var/lib/mysql
+            if [ -r /sys/fs/cgroup/memory.peak ]; then
+              echo "MySQL container peak bytes=$(cat /sys/fs/cgroup/memory.peak)"
+            fi
+          '
 
       - name: Upload Rust backend test evidence
         if: always()

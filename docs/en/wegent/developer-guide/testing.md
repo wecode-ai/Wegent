@@ -423,6 +423,12 @@ artifact delivery, embedded browser, and plugin routing checks. These cover
 project creation, file operations, and window interactions. The full suites
 exercise the helper's other callers.
 
+The Backend Rust job stores the MySQL data directory on a `tmpfs` mount on
+the same runner. It uses memory on demand up to 4 GiB. Migration tests still
+create and drop isolated databases and verify transactions and rollbacks.
+The data disappears when the container stops. These tests do not measure
+disk durability across host restarts.
+
 Selected Backend Rust MySQL and Redis regressions and the Executor native Goal
 and personal coordination checks use `run-rust-ignored-test.sh` to reuse workspace
 test binaries with separate service configurations and logs. This script fails
