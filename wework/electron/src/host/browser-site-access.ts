@@ -102,10 +102,15 @@ function siteAccessScope(url: string): string {
   return '*'
 }
 
-/** Bridge navigation must not reach local files or script-capable schemes. */
+/** Bridge navigation accepts the browser's supported URL schemes. */
 function isSafeBridgeNavigation(destination?: string): boolean {
   if (!destination || destination === 'about:blank') return true
-  return Boolean(siteAccessOrigin(destination))
+  try {
+    const protocol = new URL(destination).protocol
+    return protocol === 'file:' || protocol === 'about:' || Boolean(siteAccessOrigin(destination))
+  } catch {
+    return false
+  }
 }
 
 function approvalScopeLabel(origin: string | null, destination?: string): string | null {

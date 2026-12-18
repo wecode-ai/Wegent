@@ -1998,15 +1998,20 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     expect(newTabAccess.failure).toBeUndefined()
     expect(manager.tabProtected('blocked-tab')).toBe('site_restricted')
 
-    // 4c. Agent navigation must not reach file: or script-capable schemes even when wildcard rules allow them.
+    // 4c. Agent navigation rejects script-capable schemes while preserving supported local file URLs.
     for (const req of [
-      { action: 'open', url: 'file:///etc/hosts' },
-      { action: 'navigate', url: 'file:///etc/passwd' },
       { action: 'navigate', url: 'javascript:alert(1)' },
       { action: 'open', url: 'data:text/html,<title>local</title>' },
     ]) {
       const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
       expect(access.failure?.error.code).toBe('site_denied')
+    }
+    for (const req of [
+      { action: 'open', url: 'file:///etc/hosts' },
+      { action: 'navigate', url: 'file:///etc/passwd' },
+    ]) {
+      const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
+      expect(access.failure).toBeUndefined()
     }
 
     // Wildcard (*) browse/interact block rules must apply to file:// URLs in both checkSiteAccess and canReadSite.
