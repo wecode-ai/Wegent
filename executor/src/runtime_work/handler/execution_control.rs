@@ -5,7 +5,7 @@
 use super::stand_in_task_results::{stage_stand_in_completion_outbox, StandInCompletion};
 use super::*;
 
-pub(super) const ACTIVE_TURN_STOP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const ACTIVE_TURN_STOP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[cfg(test)]
 #[path = "preparation_cancellation_tests.rs"]

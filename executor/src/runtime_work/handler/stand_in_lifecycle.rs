@@ -435,16 +435,7 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .is_ok_and(|reply| reply["cleanupPending"] != true)
             {
-                while self.native_task_holds_capacity(&task) {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        break;
-                    }
-                    tokio::time::sleep(
-                        remaining.min(execution_control::ACTIVE_TURN_STOP_POLL_INTERVAL),
-                    )
-                    .await;
-                }
+                self.wait_for_native_settlement(&task, deadline).await;
             }
             (task, result)
         }))
@@ -461,6 +452,20 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
+    }
+
+    async fn wait_for_native_settlement(&self, task: &str, deadline: tokio::time::Instant) {
+        // Keep the canonical gate alive without locking it: the provider may need it.
+        let gate = self.task_send_gate_for_canonical_id(task);
+        loop {
+            // Register before reading state so a concurrent notify_waiters cannot be lost.
+            let settled = gate.native_settled.notified();
+            if !self.native_task_holds_capacity(task)
+                || tokio::time::timeout_at(deadline, settled).await.is_err()
+            {
+                return;
+            }
+        }
     }
 }
 
@@ -759,8 +764,13 @@ mod tests {
             handler
                 .store
                 .update_task("worker", |link| settle_native_execution(link, "cancelled"));
+            handler.project_persisted_task_status_now("worker");
         };
-        let (result, ()) = tokio::join!(lifecycle, provider);
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(lifecycle, provider)
+        })
+        .await
+        .expect("native completion should wake the stop before the ten-second deadline");
         assert_eq!(result.unwrap()["lifecycle"]["status"], "stopped");
     }
 
