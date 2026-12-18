@@ -80,23 +80,12 @@ fn catalog_query(
     } else {
         "earlier.name = kinds.name AND CAST(earlier.name AS BINARY) = CAST(kinds.name AS BINARY)"
     };
-    let public = if allowed.is_some() {
-        format!(
-            "FROM kinds {requested} WHERE {active} AND kinds.namespace = 'default' \
-             AND kinds.user_id = 0 AND EXISTS (SELECT 1 FROM public_model_audience AS audience \
-                 WHERE audience.model_id = kinds.id AND audience.is_visible = 1 \
-                   AND audience.audience IN ('', CAST(? AS BINARY)))"
-        )
-    } else {
-        "FROM public_model_audience AS audience FORCE INDEX (idx_public_model_audience_lookup) \
-         STRAIGHT_JOIN kinds ON kinds.id = audience.model_id \
-         WHERE audience.is_visible = 1 AND audience.audience IN ('', CAST(? AS BINARY))"
-            .to_owned()
-    };
     sql.push_str(&format!(
         "SELECT {name} AS name FROM kinds {requested} \
          WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = ? \
-         UNION ALL SELECT {name} AS name {public} \
+         UNION ALL SELECT {name} AS name FROM kinds {requested} \
+         WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = 0 \
+         AND {PUBLIC_MODEL_POLICY} \
          AND NOT EXISTS (SELECT 1 FROM kinds AS earlier \
             WHERE {same_public_name} AND earlier.kind = 'Model' AND earlier.namespace = 'default' \
               AND earlier.user_id = 0 AND earlier.is_active = 1 AND earlier.id < kinds.id)"
@@ -130,3 +119,25 @@ fn catalog_query(
     }
     Ok((sql, args))
 }
+
+// Keep the public policy in MySQL so a rejected row never transfers its whitelist.
+// Use JSON comparisons for literal booleans and a binary match for trimmed usernames.
+const PUBLIC_MODEL_POLICY: &str = "
+    NOT (JSON_EXTRACT(kinds.json, '$.spec.isVisible') <=> CAST('false' AS JSON))
+    AND (
+        NOT (JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled') <=> CAST('true' AS JSON))
+        OR JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')) NOT IN ('ARRAY', 'NULL')
+        OR EXISTS (
+            SELECT 1 FROM JSON_TABLE(
+                CASE WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')) = 'ARRAY'
+                    THEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')
+                    ELSE JSON_ARRAY() END,
+                '$[*]' COLUMNS(position FOR ORDINALITY)
+            ) AS allowed_user
+            WHERE JSON_TYPE(JSON_EXTRACT(kinds.json, CONCAT('$.spec.allowedUsers[', allowed_user.position - 1, ']'))) = 'STRING'
+              AND CAST(NULLIF(REGEXP_REPLACE(
+                  JSON_UNQUOTE(JSON_EXTRACT(kinds.json, CONCAT('$.spec.allowedUsers[', allowed_user.position - 1, ']'))),
+                  '^[[:space:]]+|[[:space:]]+$', ''
+              ), '') AS BINARY) = CAST(? AS BINARY)
+        )
+    )";

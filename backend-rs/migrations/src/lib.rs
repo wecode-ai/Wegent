@@ -94,7 +94,6 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
     );
     let tables = schema.tables;
     let acp_shell = graph.get("7ef1392c6bd0")?;
-    let model_audience = graph.get("3b77e614fcb2")?;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
     tracing::info!(head = graph.head, "initializing fresh MySQL schema");
@@ -110,7 +109,6 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
                 }
             }
             legacy::execute(tx, acp_shell, false).await?;
-            legacy::execute(tx, model_audience, false).await?;
             tx.execute(VERSION_TABLE, ()).await?;
             tx.execute(
                 "INSERT INTO alembic_version (version_num) VALUES (?)",
