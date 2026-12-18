@@ -203,7 +203,7 @@ describe('ProjectAutomaticProcessing loading', () => {
     expect(screen.getByTestId('automatic-processing-save')).toBeDisabled()
     await act(async () => hooks.reject(new Error('接入服务不可用')))
     expect(screen.getAllByRole('alert')[0]).toHaveTextContent('读取事件来源失败，请重试。')
-    expect(screen.getAllByRole('alert')[0]).toHaveAttribute('title', '接入服务不可用')
+    expect(screen.getAllByRole('alert')[0]).toHaveAttribute('data-tooltip-label', '接入服务不可用')
     expect(screen.getByTestId('automatic-processing-hooks-retry')).toBeEnabled()
     expect(screen.getByText('自动分配')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('automatic-processing-trigger-created'))

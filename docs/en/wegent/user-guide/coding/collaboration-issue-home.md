@@ -14,6 +14,8 @@ New Issue opens a content-first composer. Its project picker stays inside the to
 
 Local projects from Tasks appear automatically under Local workspace. Reloading does not duplicate them. Remote code projects are excluded, and archived collaboration projects are not restored by synchronization. Separate project identities remain separate even when their names match.
 
+To archive a cloud project, choose **Archive project** in its menu and confirm. The project leaves the collaboration list, automation rules are disabled, and queued tasks are cancelled. The system requests cancellation of dispatched tasks without waiting for offline devices. Tasks may continue until the device confirms cancellation. Local code directories are preserved.
+
 The Executor stores local ownership; the backend stores cloud ownership. A collaboration group owner is a project group reference, not a resource-library Agent's Team ID. Assigning it does not automatically execute the group's workflow.
 
 When a project has no execution environment, the New Issue page and creation dialog show no environment notice. You can still create and handle Issues manually. Offline devices and failed environment checks retain their notices and configuration, viewing, or retry actions.
@@ -27,6 +29,8 @@ Open **Collaboration → Home** on the web to see **My work**. In **Record issue
 New local and cloud collaboration projects include only the current user by default. Agents are added only when you select them through the collaborator picker. You can also create the project first and add Agents from its settings. Importing a local code project does not automatically add the current-device Agent.
 
 ## Change an existing Issue's owner
+
+In a cloud project, you can assign an Issue to a Wegent Agent enabled for the project that you have permission to use. Project administrators can also select an authorized workspace Agent in Issue details. Saving the assignment binds the Agent to the project. Chat Shell runs Chat Agents. Agents that include a Dify or Agno Bot are unavailable for collaboration.
 
 After selecting or clearing an owner in Issue details, select **Save assignment** beside the owner. The header does not show a duplicate save action. Saving also submits other pending detail edits. If saving fails, the draft and save action remain available for correction and resubmission.
 

@@ -32,6 +32,7 @@ import { WebSearchActivityRows } from './WebSearchSources'
 import { getWebSearchActivityItems } from './webSearchActivity'
 import { truncate } from './toolBlockText'
 import { diffAddition, diffDeletion } from './toolDiffStyles'
+import { Tooltip } from '../../controls/Tooltip'
 
 export function renderBlockDetail(block: ToolBlock) {
   const name = block.toolName.toLowerCase()
@@ -155,7 +156,12 @@ function ConnectionEventProviderDetail({
   return (
     <div className="min-w-0 space-y-2 pl-5 text-sm text-text-secondary">
       <div className="flex flex-wrap items-center gap-x-3">
-        <span>{t('tool_activity.event_provider_summary', { total: providers.length, ready })}</span>
+        <span>
+          {t('tool_activity.event_provider_summary', {
+            total: providers.length,
+            ready,
+          })}
+        </span>
         <ControlButton
           variant="unstyled"
           type="button"
@@ -219,11 +225,7 @@ function ImageViewBlockDetail({ block }: { block: ToolBlock }) {
     return <p role="status">{t('tool_activity.image_loading')}</p>
   }
   if (failed) {
-    return (
-      <p role="alert">
-        {t('tool_activity.image_load_failed')}
-      </p>
-    )
+    return <p role="alert">{t('tool_activity.image_load_failed')}</p>
   }
   if (!url) return null
 
@@ -367,7 +369,8 @@ function BashBlockDetail({ block }: { block: ToolBlock }) {
     <div className="min-w-0 overflow-x-hidden rounded-lg bg-code-bg px-4 py-3">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-xs text-text-muted">Shell</span>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="unstyled"
           type="button"
           onClick={handleCopy}
           className="p-0.5 text-text-muted hover:text-text-secondary"
@@ -406,9 +409,9 @@ function BashBlockDetail({ block }: { block: ToolBlock }) {
         </div>
       )}
       {cwd && (
-        <div className="mt-1 min-w-0 truncate font-mono text-xs text-text-muted" title={cwd}>
-          cwd: {cwd}
-        </div>
+        <Tooltip label={cwd ?? ''} onlyWhenTruncated="not-full">
+          <div className="mt-1 min-w-0 truncate font-mono text-xs text-text-muted">cwd: {cwd}</div>
+        </Tooltip>
       )}
       {outputText && (
         <>

@@ -148,6 +148,18 @@ mod tests {
             Err((1, 0)),
             "A live app owns the process between native requests"
         );
+        let replacement = client
+            .replace_idle_home_auth::<()>(
+                || false,
+                || panic!("A live app must block auth replacement"),
+            )
+            .await
+            .unwrap();
+        assert!(replacement.is_none());
+        assert_eq!(
+            client.state.lock().await.thread_generations["thread-1"],
+            generation
+        );
         client
             .set_mcp_app_session("thread-1", "app", "instance", false)
             .await;

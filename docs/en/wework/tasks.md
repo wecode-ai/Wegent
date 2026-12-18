@@ -231,7 +231,7 @@ For an existing task, open the right-side **Environment** panel and select **Lin
 
 When creating an issue in Collaboration, enter at least a title or content. If you enter content only, Wework preserves the complete content as the description and generates a title using the same rule as the regular task composer. A manually entered title takes precedence when both fields are present.
 
-After selecting **Let AI handle it** in an issue detail, use the task composer to choose a local project, workspace or worktree, and branch before creating a local run linked to the issue. Project spaces and local code projects are separate resources. After a task is created successfully, Wework remembers the most recently used local project and workspace for that project space on the current device. The next task created from the same project space preselects that location, and a successful task created after a temporary selection change updates the mapping. The mapping does not sync to other devices.
+After selecting **Let AI handle it** or clicking **New task** under **Linked tasks** in an issue detail, use the task composer to choose a local project, workspace or worktree, branch, and execution tool (such as Codex, Antigravity, or Claude Code) with one of its models before creating a local run linked to the issue. Project spaces and local code projects are separate resources. After a task is created successfully, Wework remembers the most recently used local project and workspace for that project space on the current device. The next task created from the same project space preselects that location, and a successful task created after a temporary selection change updates the mapping. The mapping does not sync to other devices.
 
 When an issue already has linked tasks, the **Linked tasks** section directly shows every running task and the two most recent tasks. If more history is available, use **Expand** and **Collapse** instead of opening a separate task-list view. The action for creating another task appears beside the section heading.
 
@@ -300,7 +300,15 @@ The model provides the AI capability; the device determines where files and comm
 
 The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
-When starting a desktop task, click **Choose execution tool** or the current tool name in the composer. Choose an available tool such as Codex or Claude Code, then select one of its models. This works with **Experimental features** off. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
+The execution tool selector is visible by default (with **Experimental features** off) in each new-task composer:
+
+- **Tasks → New task**: click **Choose execution tool** or the current tool name in the composer toolbar.
+- **Collaboration → Project → Issue detail → Linked tasks → New task** (or **Let AI handle it**): click **Choose execution tool** or the current tool name in the task composer toolbar (visible for new task drafts without a fixed run configuration).
+- **Collaboration → My work** (task composer) or **Collaboration → New item** (when switched to task mode): click **Choose execution tool** or the current tool name in the composer toolbar.
+
+Choose an available tool such as Codex, Antigravity, or Claude Code, then select one of its models from the model menu. If loading the execution tool catalog fails, the menu offers **Could not load execution tools. Retry**. If a chosen tool has no available models, your draft stays in place while you check its settings or choose another tool; if no models are configured yet, the model selector remains openable so you can add a custom model or sign in to sync cloud models.
+
+For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
 
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
@@ -317,7 +325,7 @@ Wework remembers the model, selection mode, and reasoning effort separately for 
 
 After a conversation starts, you can still switch between official GPT/Codex models and third-party models. Wework asks for confirmation when the selected model changes, and the new model applies to the next message.
 
-Once the task is created, the execution tool menu disappears. You can still switch between models supported by the current tool. To use a different tool, start a new task.
+Once the task is created, the execution tool menu disappears. You can still switch between models supported by the current tool, including when reopening a bound task from an Issue. To use a different tool, start a new task.
 
 In Codex tasks using official OAuth, official GPT and third-party models share the same compatibility layer. On a switch, the executor clears encrypted reasoning or compaction state owned by the previous provider. If third-party history stores readable reasoning in `reasoning.content`, the request sent to official GPT promotes it to `summary_text` and clears the restricted `content` array. These changes apply only to the outgoing copy; the original thread history stays intact. Portable messages, tool results, and other context remain available, so switching models does not require a new conversation or a reference to the old one.
 

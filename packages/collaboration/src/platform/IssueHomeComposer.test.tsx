@@ -85,7 +85,8 @@ describe("Issue creation through the task composer port", () => {
             members={members}
             agents={
               [
-                { id: "agent-1", name: "研发助手", status: "active" },
+                { id: 'agent-1', name: 'dev', displayName: '研发助手', status: 'active', wegentTeamId: 91 },
+                { id: 'revoked', name: '不可用', team_id: 92, can_use: false },
               ] as import("../ports/SharedWorkspaceApi").WorkspaceProjectAgent[]
             }
             groups={
@@ -193,6 +194,8 @@ describe("Issue creation through the task composer port", () => {
         null,
         [file],
       );
+      expect(port!.members.filter(item => item.type === 'agent').map(item => item.metaLabel))
+        .toEqual(['Wegent 智能体'])
       for (const [kind, id, title] of [
         ["agent", "agent-1", "研发助手"],
         ["group", "squad-1", "交付助手"],

@@ -22,7 +22,7 @@ export async function verifyPendingInteractionsTab(
         includeText: true,
         waitForMatch: true,
         attributeNames: [
-          'title',
+          'data-tooltip-label',
           'data-pending-question-count',
           'data-project-pending-count',
           'data-project-count-state',
@@ -68,7 +68,7 @@ export async function verifyPendingInteractionsTab(
       'The pending count must fit inside its tab'
     )
   }
-  assert.equal(tab.attributes.title, title)
+  assert.equal(tab.attributes['data-tooltip-label'], title)
   assert.equal(Number(await control.command('getElementCount', TAB)), 1)
   assert.equal(
     Number(

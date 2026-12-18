@@ -1,4 +1,8 @@
-import { antigravityCatalogModels } from './antigravityCatalogModels'
+import {
+  antigravityCatalogModels,
+  projectAntigravityCatalogModel,
+  resolveAntigravityCommandApprovals,
+} from './antigravityCatalogModels'
 import type { ModelApi } from '@/api/models'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
@@ -77,6 +81,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   let syncGeneration = 0
   const selections = new Map<string, ScopedModelSelection>()
   let validated: { scopeKey: string; selectionKey: string; models: UnifiedModel[] } | null = null
+  let antigravityCommandApprovals: readonly unknown[] | undefined
   let stopApi: (() => void) | undefined
   let catalogAttached = false
   let apiAttached = false
@@ -187,7 +192,8 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           'wework',
           'llm'
         )
-        if (managedModel && model) model = antigravityCatalogModels([model])[0] ?? null
+        if (managedModel && model)
+          model = projectAntigravityCatalogModel(model, antigravityCommandApprovals)
         if (stale()) return false
         verified = true
         if (
@@ -301,7 +307,13 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       })
       if (revision !== loadRevision || !listeners.size) return
       const models = response.data.filter(isSupportedModelFamily)
-      patch({ availableModels: [...models, ...antigravityCatalogModels(models)] })
+      antigravityCommandApprovals = resolveAntigravityCommandApprovals(models)
+      patch({
+        availableModels: [
+          ...models,
+          ...antigravityCatalogModels(models, antigravityCommandApprovals),
+        ],
+      })
     } catch (error) {
       if (revision === loadRevision && listeners.size)
         patch({ error: error instanceof Error ? error : new Error('Failed to load models') })

@@ -270,7 +270,10 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
   const cloud = new Map(catalog.agents.map(row => ['collaboration-agents-row-' + row.team_id, row]))
   const activity = expanded.map(id => cloud.get(id)?.completed_tasks_30d)
   assert.ok(activity.every(Number.isInteger), 'Only authorized cloud Agents have market counts')
-  assert.deepEqual(activity, [...activity].sort((a, b) => b - a))
+  assert.deepEqual(
+    activity,
+    [...activity].sort((a, b) => b - a)
+  )
   await click(control, 'collaboration-agents-category-all')
   await wait(control, testId('collaboration-agents-more-other'), { visible: true, timeoutMs: 5000 })
   assert.deepEqual(await cards(), allCards)
@@ -287,7 +290,10 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     if (key === 'device' && pressed) {
       assert.ok(filtered.includes('collaboration-agents-row-' + sharing.deviceOnlyAgent))
       assert.ok(!filtered.includes(supplied))
-      assert.deepEqual(filtered, expanded.filter(id => cloud.get(id).has_fixed_device))
+      assert.deepEqual(
+        filtered,
+        expanded.filter(id => cloud.get(id).has_fixed_device)
+      )
     } else if (key === 'model' && pressed) assert.deepEqual(filtered, [])
     else if (key === 'device') assert.deepEqual(filtered, [supplied])
     else assert.deepEqual(filtered, allCards)
@@ -367,7 +373,11 @@ export async function verifyCatalogDelegation(
   await sharing.capture('close-delegation')
 }
 
-async function verifyPersonalOverride(control, agent, { navigate, wait, click, owner, capture }) {
+async function verifyPersonalOverride(
+  control,
+  agent,
+  { navigate, wait, click, owner, capture, request }
+) {
   // The same Agent is configurable when delegated directly, before it leads the group.
   await navigate(control, 'collaboration-primary-agents')
   const search = testId('collaboration-agents-search')
@@ -394,6 +404,16 @@ async function verifyPersonalOverride(control, agent, { navigate, wait, click, o
   })
   await click(control, 'independent-issue-save')
   await wait(control, testId('independent-issue-actions'), { visible: true })
+  // Read from the server before the composer can reuse the dialog draft.
+  const { items } = await request('/api/v1/personal-issues?scope=created')
+  const saved = items.find(item => item.title === 'Override online Agent defaults')
+  assert.ok(saved?.id)
+  const { binding } = await request(
+    '/api/v1/personal-issues/' + saved.id + '/agents/' + agent.id + '/binding'
+  )
+  assert.ok(binding.executionDeviceId)
+  assert.equal(binding.model.cloud_model.name, personalModel.name)
+  assert.equal(binding.personalModel, true)
   await openIssueLinkedTasks(control, target => testId('independent-issue-dialog') + ' ' + target)
   await click(control, 'cloud-todo-create-task')
   await verifyPersonalModel(control, { click, wait }, personalModel)

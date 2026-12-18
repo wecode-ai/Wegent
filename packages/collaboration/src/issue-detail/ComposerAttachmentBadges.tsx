@@ -17,6 +17,7 @@ import {
   isImageAttachment,
   type ComposerAttachmentMetadata,
 } from './attachmentPresentation'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface ComposerAttachment extends ComposerAttachmentMetadata, ImageAttachment {
   id: string | number
@@ -152,9 +153,9 @@ function DocumentAttachmentCard({
         </span>
         <span className="flex h-8 min-w-0 shrink-0 items-center gap-1 bg-background px-2 text-xs leading-4">
           <FileText className="h-4 w-4 shrink-0 text-focus" aria-hidden="true" />
-          <span className="truncate" title={filename}>
-            {filename}
-          </span>
+          <Tooltip label={filename ?? ''} onlyWhenTruncated="not-full">
+            <span className="truncate">{filename}</span>
+          </Tooltip>
         </span>
       </div>
       <AttachmentTileBorder />
@@ -204,13 +205,14 @@ function TextAttachmentCard({
         <ScanText className="h-6 w-6" strokeWidth={1.8} aria-hidden="true" />
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span
-          data-testid="attachment-text-preview"
-          className="truncate text-sm font-medium leading-5 text-text-primary"
-          title={preview}
-        >
-          {preview || labels.pastedText}
-        </span>
+        <Tooltip label={preview ?? ''} onlyWhenTruncated="not-full">
+          <span
+            data-testid="attachment-text-preview"
+            className="truncate text-sm font-medium leading-5 text-text-primary"
+          >
+            {preview || labels.pastedText}
+          </span>
+        </Tooltip>
         <span className="truncate text-sm leading-5 text-text-secondary">
           {pending ? (
             labels.addingText
@@ -399,11 +401,14 @@ export function ComposerAttachmentBadges<T extends ComposerAttachment>({
           key={fileId}
           data-testid="attachment-error-badge"
           className="inline-flex max-w-[260px] items-center gap-2 rounded-full border border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
-          title={`${fileId}: ${error}`}
         >
-          <FileText className="h-4 w-4 shrink-0" />
-          <span className="min-w-0 truncate">{fileId}</span>
-          <span className="min-w-0 truncate">{error}</span>
+          <Tooltip label={`${fileId}: ${error}`} onlyWhenTruncated="not-full">
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <FileText className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 truncate">{fileId}</span>
+              <span className="min-w-0 truncate">{error}</span>
+            </span>
+          </Tooltip>
           {onDismissAttachmentError && (
             <ControlButton
               variant="destructive"
@@ -411,7 +416,6 @@ export function ComposerAttachmentBadges<T extends ComposerAttachment>({
               type="button"
               data-testid="dismiss-attachment-error-button"
               aria-label={labels.dismissError}
-              title={labels.dismissError}
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:h-6 md:w-6"
               onClick={() => onDismissAttachmentError(fileId)}
             >

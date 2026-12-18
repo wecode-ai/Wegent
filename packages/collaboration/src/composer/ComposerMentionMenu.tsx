@@ -27,6 +27,7 @@ import type {
   ComposerMentionPresentation,
   RuntimeWorkspaceSearchItem,
 } from './workspaceMentionTypes'
+import { Tooltip } from '../controls/Tooltip'
 
 export type MentionMenuRow<
   C extends ComposerMentionPresentation = ComposerMentionPresentation,
@@ -159,12 +160,11 @@ export function ComposerMentionMenu<
                   <Icon className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden />
                   <span className="min-w-0 flex-1 truncate">{option.title}</span>
                   {option.description && (
-                    <span
-                      className="min-w-0 max-w-[45%] truncate text-text-secondary"
-                      title={option.description}
-                    >
-                      {option.description}
-                    </span>
+                    <Tooltip label={option.description ?? ''} onlyWhenTruncated="not-full">
+                      <span className="min-w-0 max-w-[45%] truncate text-text-secondary">
+                        {option.description}
+                      </span>
+                    </Tooltip>
                   )}
                   {option.status && (
                     <span className="shrink-0 text-xs text-text-secondary">

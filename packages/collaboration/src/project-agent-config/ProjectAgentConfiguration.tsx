@@ -30,6 +30,8 @@ import type { CollaborationAgent, CollaborationProject } from '../types'
 import type { ProjectAgentConfigurationHost } from './types'
 import type { ProjectAgentConfigurationRecord } from './model'
 import styles from './ProjectAgentConfiguration.module.css'
+import { agentTeamMessages } from '../platform/agentTeamMessages'
+import { ProjectBindingFields, deferredBinding, type ProjectBinding } from './ProjectBindingFields'
 import { ProjectAgentPicker } from './ProjectAgentPicker'
 import { ProjectLeaderSelect } from './ProjectLeaderSelect'
 import { ProjectAgentList } from './ProjectAgentList'
@@ -83,6 +85,7 @@ export function ProjectAgentConfiguration({
   const platform = useContext(ProjectAgentPageContext)
   const pages = scope === 'project' ? platform : null
   const testId = 'project-agent'
+  const [binding, setBinding] = useState<{ key: string; value: ProjectBinding }>()
   const [review, setReview] = useState<number>()
   const [search, setSearch] = useState<string>()
   const workspaceId = project.workspace_id
@@ -408,6 +411,9 @@ export function ProjectAgentConfiguration({
       canRequestAgreement(chosen) &&
       chosen.team_id
     const zh = (platform?.locale ?? translate.locale) !== 'en'
+    const key = JSON.stringify([projectId, composerVersion, selectedTeamId])
+    const draft = binding?.key === key ? binding.value : undefined
+    const bindingCopy = agentTeamMessages[zh ? 'zh-CN' : 'en']
     const picker =
       request && chosen && agreements && review === composerVersion ? (
         <AgreementReview
@@ -428,6 +434,36 @@ export function ProjectAgentConfiguration({
         />
       ) : (
         <ProjectAgentPicker
+          binding={
+            chosen?.team_id &&
+            !request &&
+            scope === 'project' &&
+            projectStore !== 'local' &&
+            host?.listTemplateAgentEnvironments ? (
+              draft ? (
+                <ProjectBindingFields
+                  key={key}
+                  projectId={projectId}
+                  host={host}
+                  copy={bindingCopy}
+                  busy={busy}
+                  value={draft}
+                  onChange={value => setBinding({ key, value })}
+                />
+              ) : (
+                <ControlButton
+                  variant="ghost"
+                  type="button"
+                  data-testid="project-binding-configure"
+                  className="mb-2 min-h-11 text-sm underline md:min-h-8"
+                  disabled={busy}
+                  onClick={() => setBinding({ key, value: deferredBinding })}
+                >
+                  {bindingCopy.binding}
+                </ControlButton>
+              )
+            ) : null
+          }
           agents={workspaceAgents}
           addedTeamIds={addedTeamIds}
           selectedId={selectedTeamId}
@@ -447,7 +483,9 @@ export function ProjectAgentConfiguration({
           onClose={() => resource.closeComposer(composerVersion)}
           reviewLabel={request ? (zh ? '核对邀请' : 'Review invitation') : undefined}
           onAdd={() =>
-            request ? setReview(composerVersion) : void resource.addExistingAgent(composerVersion)
+            request
+              ? setReview(composerVersion)
+              : void resource.addExistingAgent(composerVersion, draft)
           }
         />
       )

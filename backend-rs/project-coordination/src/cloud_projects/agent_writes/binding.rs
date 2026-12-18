@@ -20,6 +20,7 @@ pub(super) async fn validate_policies(
     mysql: &impl Mysql,
     scope: &Scope<'_>,
     meta: &Value,
+    runtime: &Value,
 ) -> Result<(), FastApiError> {
     let policy = &meta["execution_policy"];
     let model_policy = &meta["model_policy"];
@@ -32,7 +33,7 @@ pub(super) async fn validate_policies(
             "Configure both environment and model policies",
         ));
     }
-    if native_shell(&meta["runtime"]).is_none() {
+    if native_shell(runtime).is_none() {
         return Err(routing(
             "RUNNER_RUNTIME_MISMATCH",
             "Runner policies require a native executor",
@@ -63,7 +64,7 @@ pub(super) async fn validate_policies(
         return Ok(());
     }
     let model = &model_policy["model"];
-    if model["runtime"] != meta["runtime"] {
+    if model["runtime"] != *runtime {
         return Err(routing(
             "RUNNER_RUNTIME_MISMATCH",
             "The selected model does not support the executor",

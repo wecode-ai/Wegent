@@ -22,6 +22,21 @@ impl ProjectGroupRoles {
 
 #[async_trait::async_trait]
 impl wegent_project_coordination::TeamGroupRoles for ProjectGroupRoles {
+    async fn effective_roles(
+        &self,
+        user_id: i64,
+        namespaces: &[String],
+    ) -> brz_mysql::MysqlResult<Vec<(String, String)>> {
+        wegent_access::permissions::effective_roles_for_names(
+            &self.mysql,
+            &self.resolvers,
+            self.redis.as_ref(),
+            user_id,
+            namespaces,
+            true,
+        )
+        .await
+    }
     async fn effective_role(
         &self,
         user_id: i64,

@@ -250,6 +250,14 @@ jobs:
           cargo test --locked --test device_heartbeat_redis -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/device-heartbeat-redis.log
           cargo test --locked --lib im_callback_redis_tests -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/im-callback-redis.log
 
+      - name: Verify DingTalk result delivery with Redis
+        working-directory: backend-rs
+        run: |
+          set -o pipefail
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-channel-streaming \
+            dingtalk_stream::tests::a_finishing_card_preserves_the_next_turn_registered_during_delivery --exact \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/dingtalk-result-delivery-redis.log
+
       - name: Verify streaming activity recovery with Redis
         working-directory: backend-rs
         env:
@@ -370,6 +378,8 @@ jobs:
           set -o pipefail
           bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::members::roster_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-roster-mysql.log
+          bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::workbenches::catalog::mysql_tests \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-workbench-mysql.log
           bash ../.github/scripts/run-backend-rs-ignored-test.sh wegent-project-coordination cloud_projects::agent_deletion_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-deletion-mysql.log
           cargo test --locked --lib cloud_projects::collaboration_metrics::mysql_tests -- --ignored \

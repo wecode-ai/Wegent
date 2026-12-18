@@ -96,7 +96,7 @@ function DownloadRow({
           data-testid="workspace-browser-download-open"
           disabled={!canOpen}
           onClick={() => run(() => openEmbeddedBrowserDownload(id))}
-          title={fileName}
+          aria-label={fileName}
           className="block max-w-full truncate text-left text-sm font-medium hover:enabled:underline"
         >
           {fileName}
@@ -368,7 +368,6 @@ export function BrowserDownloads({
                     variant="unstyled"
                     type="button"
                     data-testid="workspace-browser-download-peek-view-downloads"
-                    title={t('workbench.browser_download_peek_view_downloads')}
                     aria-label={t('workbench.browser_download_peek_view_downloads')}
                     className="block max-w-full truncate text-left text-xs text-text-muted hover:underline"
                     onClick={() => onOpenChange(true)}

@@ -35,7 +35,14 @@ pub(super) struct NewAssignment<'a> {
     pub(super) workflow_step: &'a str,
     pub(super) notify: bool,
     pub(super) trigger: &'a str,
-    pub(super) redeliver: bool,
+    pub(super) repeat: Repeat,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Repeat {
+    Reuse,
+    Redeliver,
+    ProviderChange,
 }
 
 pub(super) struct Assignment {
@@ -124,7 +131,7 @@ pub(super) async fn record(
                     == step
         };
     if let Some(existing) = active.iter().rev().find(|event| matches_member(event))
-        && !input.redeliver
+        && input.repeat == Repeat::Reuse
         && (existing.metadata.trigger.as_deref() != Some("default") || input.trigger == "default")
     {
         return Ok((
@@ -156,7 +163,9 @@ pub(super) async fn record(
                 .workflow_step
                 .as_deref()
                 .unwrap_or_default();
-            if !previous_step.is_empty() || input.redeliver && !matches_member(&previous) {
+            if !previous_step.is_empty()
+                || input.repeat == Repeat::Redeliver && !matches_member(&previous)
+            {
                 continue;
             }
             if let Some(Json(mut raw)) = raw

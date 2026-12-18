@@ -138,7 +138,6 @@ export function McpAppHost({
               size="icon"
               className="h-7 w-7 text-text-secondary"
               data-testid="mcp-app-retry"
-              title={t('mcp_apps.retry')}
               aria-label={t('mcp_apps.retry')}
               onClick={resource.retry}
             >
@@ -152,7 +151,6 @@ export function McpAppHost({
               className="h-7 w-7 text-text-secondary"
               data-testid="mcp-app-expand"
               disabled={!closed && !panelDismissed && availableModes.length < 2}
-              title={t('mcp_apps.expand')}
               aria-label={t('mcp_apps.expand')}
               onClick={resource.expand}
             >
@@ -169,7 +167,6 @@ export function McpAppHost({
               size="icon"
               className="h-7 w-7 text-text-secondary"
               data-testid="mcp-app-close"
-              title={t('mcp_apps.close')}
               aria-label={t('mcp_apps.close')}
               disabled={closing}
               onClick={() => {

@@ -515,6 +515,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               </div>
             ) : null}
             <IssueActivityTools
+              loadQueue={
+                projectLocation === 'cloud' && projectDeliveryApi
+                  ? async () =>
+                      (
+                        await projectDeliveryApi.listLoopItemExecutions(project.id, {
+                          loop_item_id: task.id,
+                          status: 'queued',
+                        })
+                      ).items
+                  : undefined
+              }
               task={task}
               assignedAgent={assignedAgent}
               canApprove={canApproveCurrentRun}
@@ -552,7 +563,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     className="desktop-issue-unread-mark"
                     data-testid="issue-discussion-pill-mark-read"
                     aria-label={activityTranslate('activity.issue_discussion_mark_read')}
-                    title={activityTranslate('activity.issue_discussion_mark_read')}
                     disabled={!canMarkDiscussionRead}
                     onClick={() => void markAllDiscussionRead()}
                   >

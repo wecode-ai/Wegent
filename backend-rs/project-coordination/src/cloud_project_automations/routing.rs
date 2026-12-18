@@ -146,11 +146,7 @@ async fn compiled_config(
         return Err(needs_configuration());
     }
     config["runtime"] = json!(runtime);
-    for key in ["model_policy", "execution_policy"] {
-        if bot[key].is_object() {
-            config[key] = bot[key].clone();
-        }
-    }
+    crate::cloud_projects::inherit_runner_policies(&mut config, bot);
     Ok(config)
 }
 
@@ -219,6 +215,7 @@ pub(super) struct AgentSelection<'a> {
     pub agent: &'a ChatAgentRow,
     pub selection: &'a Value,
     pub group: bool,
+    pub member_model: Option<&'a Value>,
     pub local_runtime: Option<&'a str>,
 }
 
@@ -231,11 +228,18 @@ pub(super) async fn authorized_devices(
         agent,
         selection,
         group,
+        member_model,
         local_runtime,
     }: AgentSelection<'_>,
 ) -> ApiResult<Option<HashSet<i64>>> {
     let mysql = TransactionView::new(tx, &state.mysql);
-    let config = compiled_config(&mysql, state, project, user.id, agent, local_runtime).await?;
+    let mut config = compiled_config(&mysql, state, project, user.id, agent, local_runtime).await?;
+    if let Some(model) = member_model {
+        if !config["execution_policy"].is_object() {
+            return Err(needs_configuration());
+        }
+        config["model_policy"] = json!({"mode":"fixed","model":model});
+    }
     if !config["execution_policy"].is_object() {
         return Ok(None);
     }
@@ -329,7 +333,12 @@ pub(super) async fn authorized_devices(
     if model["source"] == "cloud" {
         state
             .cloud_models
-            .require_cloud_model_on(tx, user, model, config["model_policy"]["mode"] == "fixed")
+            .require_cloud_model_on(
+                tx,
+                user,
+                model,
+                member_model.is_none() && config["model_policy"]["mode"] == "fixed",
+            )
             .await
             .map_err(|denied| match denied {
                 CloudModelDenial::Denied => failure(

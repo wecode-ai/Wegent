@@ -36,8 +36,8 @@ impl Query {
     }
 }
 const PAGE: usize = 30;
-const RELEASE:&str="JSON_OBJECT('id',r.id,'appId',CAST(r.app_id AS CHAR),'name',a.display_name,
- 'version',r.version,'manifest',r.manifest,'granted',IFNULL(g.enabled,0),'owned',a.owner_user_id=?)";
+const RELEASE:&str="JSON_OBJECT('id',r.id,'appId',r.metadata->>'$.app','name',a.display_name,
+ 'version',r.name,'manifest',r.metadata->'$.manifest','granted',IFNULL(g.status='enabled',0),'owned',a.owner_user_id=?)";
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/workbenches", group = project_coordination)]
 async fn read_workbenches(
     #[inject(state)] state: &ProjectState,
@@ -82,32 +82,39 @@ fn installation_query(q: &Query, manage: bool) -> String {
     // Materialize only the indexed keys before joining manifests or testing grants.
     // A hidden candidate contributes an encrypted boundary, never its payload.
     let window = if q.summary == Some(1) {
-        "SELECT id FROM project_workbench_installations WHERE project_id=? AND archived=?
-         AND id=COALESCE(?,(SELECT default_id FROM project_workbench_preferences WHERE project_id=?)) LIMIT 1"
+        "SELECT id FROM loop_items WHERE parent_id=CONCAT(?) AND resource_type=IF(?,'wb_archive','wb_install')
+         AND id=COALESCE(?,(SELECT name FROM loop_items WHERE resource_type='wb_preference' AND storage_prefix=CONCAT('wb:p:',?))) LIMIT 1"
     } else {
-        "SELECT id FROM project_workbench_installations WHERE project_id=? AND archived=?
-         AND (position>? OR (position=? AND id>?)) ORDER BY position,id LIMIT 31"
+        "SELECT id FROM loop_items FORCE INDEX(idx_loop_items_parent_type) WHERE parent_id=CONCAT(?) AND resource_type=IF(?,'wb_archive','wb_install')
+         AND (sort_order>? OR (sort_order=? AND id>?)) ORDER BY sort_order,id LIMIT 31"
     };
     let mut visible = "a.id IS NOT NULL AND r.id IS NOT NULL".to_string();
     if !manage || q.issue_id.is_some() || q.switcher == Some(1) {
-        visible.push_str(
-            " AND i.enabled=1 AND g.enabled=1 AND r.withdrawn=0 AND r.scan_status='passed'",
-        );
+        visible.push_str(" AND i.status='enabled' AND g.status='enabled' AND r.status='passed'");
     }
     if q.issue_id.is_some() {
-        visible.push_str(" AND JSON_TYPE(r.manifest->'$.issuePanel')='OBJECT' AND JSON_CONTAINS(i.config->'$.approved',JSON_QUOTE('ui.issuePanel')) AND JSON_CONTAINS(i.config->'$.approved',JSON_QUOTE('issues.read'))");
+        visible.push_str(" AND JSON_TYPE(r.metadata->'$.manifest.issuePanel')='OBJECT' AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('ui.issuePanel')) AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('issues.read'))");
     }
-    format!("SELECT i.id COLLATE utf8mb4_unicode_ci AS boundary, i.position,
-       CASE WHEN {visible} THEN JSON_OBJECT('id',i.id,'enabled',i.enabled AND IFNULL(g.enabled,0) AND NOT r.withdrawn,
- 'archived',i.archived,'canRollback',IFNULL((previous.id IS NOT NULL AND previous.withdrawn=0 AND previous.scan_status='passed' AND COALESCE(previous.manifest->>'$.dataSchemaVersion','1')=COALESCE(r.manifest->>'$.dataSchemaVersion','1')),0),'revision',i.revision,'release',{RELEASE},'settings',i.config->'$.settings','approved',i.config->'$.approved',
- 'name',i.config->>'$.name','default',p.default_id) END AS entry
- FROM ({window}) candidates STRAIGHT_JOIN project_workbench_installations i ON i.id=candidates.id
-  LEFT JOIN project_workbench_releases r ON r.id=i.release_id
- LEFT JOIN project_workbench_releases previous ON previous.id=i.previous_release_id
- LEFT JOIN smart_apps a ON a.id=i.app_id
- LEFT JOIN project_workbench_grants g ON g.project_id=i.project_id AND g.app_id=i.app_id
- LEFT JOIN project_workbench_preferences p ON p.project_id=i.project_id
- ORDER BY i.position,i.id")
+    format!(
+        "SELECT i.id COLLATE utf8mb4_unicode_ci AS boundary,CAST(i.sort_order AS SIGNED) AS position,
+           CASE WHEN {visible} THEN JSON_OBJECT(
+             'id',i.id,'enabled',i.status='enabled' AND IFNULL(g.status='enabled',0) AND r.status='passed',
+             'archived',i.resource_type='wb_archive',
+             'canRollback',IFNULL(previous.status='passed' AND
+               COALESCE(previous.metadata->>'$.manifest.dataSchemaVersion','1')
+                =COALESCE(r.metadata->>'$.manifest.dataSchemaVersion','1'),0),
+             'revision',i.version,'release',{RELEASE},'settings',i.metadata->'$.config.settings',
+             'approved',i.metadata->'$.config.approved','name',i.metadata->>'$.config.name','default',p.name
+           ) END AS entry
+         FROM ({window}) candidates STRAIGHT_JOIN loop_items i ON i.id=candidates.id
+         LEFT JOIN loop_items r ON r.resource_type='wb_release' AND r.id=i.path
+         LEFT JOIN loop_items previous ON previous.resource_type='wb_release' AND previous.id=i.metadata->>'$.previousRelease'
+         LEFT JOIN smart_apps a ON a.id=CAST(i.metadata->>'$.app' AS SIGNED)
+         LEFT JOIN loop_items g ON g.resource_type='wb_grant'
+            AND g.storage_prefix=CONCAT('wb:g:',i.parent_id,':',i.metadata->>'$.app')
+         LEFT JOIN loop_items p ON p.resource_type='wb_preference' AND p.storage_prefix=CONCAT('wb:p:',i.parent_id)
+         ORDER BY i.sort_order,i.id"
+    )
 }
 
 fn installation_page(
@@ -184,34 +191,87 @@ struct MarketRow {
     item: Option<Json<Value>>,
 }
 
-// Select the union of the author's apps and active project grants first. A
-// desktop-only identity still advances the cursor. Only expand bounded version
-// keys here; load manifests after the final LIMIT, including for prolific apps.
-const MARKET:&str="WITH apps AS (
-    (SELECT id FROM smart_apps WHERE owner_user_id=? AND id>=? ORDER BY id LIMIT 32)
-    UNION
-    (SELECT app_id FROM project_workbench_grants WHERE project_id=? AND enabled=1 AND app_id>=? ORDER BY app_id LIMIT 32)
-), candidates AS (
-    (SELECT r.app_id,r.version FROM apps JOIN project_workbench_releases r ON r.app_id=apps.id
-        WHERE r.app_id=? AND r.withdrawn=0 AND r.version>? ORDER BY r.version LIMIT 31)
+// Page author identities by the existing (owner_user_id, name) key first,
+// then project grants. Negative cursor IDs distinguish the grant phase.
+#[derive(FromMysqlRow)]
+struct Identity {
+    app_id: i64,
+    duplicate: i64,
+}
+
+const IDENTITIES: &str =
+    "SELECT apps.app_id,CAST(apps.phase=1 AND owner.owner_user_id=? AS SIGNED) AS duplicate FROM (
+    (SELECT id AS app_id,0 AS phase,name COLLATE utf8mb4_unicode_ci AS boundary
+       FROM smart_apps WHERE owner_user_id=? AND ?>=0
+       AND name>=COALESCE((SELECT name FROM smart_apps WHERE id=? AND owner_user_id=?),'')
+       ORDER BY name LIMIT 32)
     UNION ALL
-    (SELECT apps.id, fresh.version FROM apps
-        LEFT JOIN LATERAL (
-            SELECT version FROM project_workbench_releases WHERE app_id=apps.id AND withdrawn=0 ORDER BY version LIMIT 31
-        ) fresh ON TRUE WHERE apps.id>?)
-    ORDER BY app_id,version LIMIT 31
-)";
+    (SELECT -CAST(name AS SIGNED),1,path COLLATE utf8mb4_unicode_ci
+       FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+       WHERE cloud_project_id IS NULL AND resource_type='wb_grant'
+       AND path>=CONCAT('wb:g:',?,':',LPAD(?,20,'0')) AND path<CONCAT('wb:g:',?,':Z')
+       ORDER BY path LIMIT 32)
+    ) apps JOIN smart_apps owner ON owner.id=ABS(apps.app_id) ORDER BY phase,boundary LIMIT 32";
+
+// MySQL cannot seek a correlated LATERAL path range. Batch constant ranges
+// in one statement and join only the final page to the release manifests.
+// Interpolate only typed database integers. Bind the user's cursor once.
+fn version_window(identities: &[Identity], cursor: i64) -> String {
+    identities.iter().enumerate().map(|(rank, row)| {
+        let signed_id = row.app_id;
+        let app = signed_id.unsigned_abs();
+        if row.duplicate != 0 {
+            return format!("SELECT {rank} AS seq,{signed_id} AS boundary,{app} AS app_id,NULL AS id,NULL AS path");
+        }
+        let lower = if signed_id == cursor {
+            format!("CONCAT('wb:r:{app}:',HEX(?))")
+        } else {
+            format!("'wb:r:{app}:'")
+        };
+        let source = format!("(SELECT id,path FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+            WHERE cloud_project_id IS NULL AND resource_type='wb_release'
+              AND path>{lower} AND path<'wb:r:{app}:Z' ORDER BY path LIMIT 31) v");
+        let join = if signed_id == cursor { "JOIN" } else { "LEFT JOIN" };
+        format!("SELECT {rank} AS seq,{signed_id} AS boundary,{app} AS app_id,v.id,v.path
+            FROM (SELECT 1) seed {join} {source} ON TRUE")
+    }).collect::<Vec<_>>().join(" UNION ALL ")
+}
 
 async fn market_rows(
-    state: &ProjectState,
+    mysql: &brz_mysql::MysqlService,
     user: i32,
     project: Option<i64>,
     token: Option<&str>,
 ) -> Api<Vec<MarketRow>> {
     let (app, version) = after(token)?;
+    if app < 0 && project.is_none() {
+        return Err(invalid());
+    }
+    let mut identities: Vec<Identity> = mysql
+        .fetch_all(
+            IDENTITIES,
+            (
+                user,
+                user,
+                app,
+                app,
+                user,
+                project,
+                app.saturating_neg().max(0),
+                project,
+            ),
+        )
+        .await
+        .map_err(db)?;
+    identities.retain(|row| row.app_id != app || row.duplicate == 0);
+    if identities.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resumes = identities.iter().any(|row| row.app_id == app);
+    let window = version_window(&identities, app);
     let release = if project.is_none() {
         format!(
-            "JSON_SET({RELEASE},'$.scanStatus',r.scan_status,'$.scanReport',JSON_REMOVE(r.scan_report,'$.files'))"
+            "JSON_SET({RELEASE},'$.scanStatus',r.status,'$.scanReport',JSON_REMOVE(r.metadata->'$.report','$.files'))"
         )
     } else {
         // Only public marketplace descriptions may accompany a separate project grant.
@@ -225,21 +285,31 @@ async fn market_rows(
     } else {
         ""
     };
-    let sql=format!("{MARKET}
-      SELECT a.id AS app_id,a.display_name AS name,CASE WHEN r.id IS NOT NULL AND r.scan_status='passed' THEN {release} END AS item
+    // Recheck both authorization sources after the identity read. An owner
+    // grant is a sparse boundary, never a second copy of an owned release.
+    let sql = format!("WITH candidates AS (
+        SELECT * FROM ({window}) versions ORDER BY seq,path LIMIT 31
+      )
+      SELECT CAST(c.boundary AS SIGNED) AS app_id,a.display_name AS name,
+        CASE WHEN r.status='passed' AND
+          IF(c.boundary>0,a.owner_user_id=?,a.owner_user_id<>? AND g.status='enabled')
+          THEN {release} END AS item
       FROM candidates c STRAIGHT_JOIN smart_apps a ON a.id=c.app_id
       {publisher}
-      LEFT JOIN project_workbench_releases r ON r.app_id=c.app_id AND r.version=c.version
-      LEFT JOIN project_workbench_grants g ON g.app_id=a.id AND g.project_id=?
-      ORDER BY c.app_id,c.version");
-    state
-        .mysql
-        .fetch_all(
-            sql,
-            (user, app, project, app, app, version, app, user, project),
-        )
-        .await
-        .map_err(db)
+      LEFT JOIN loop_items r ON r.resource_type='wb_release' AND r.id=c.id
+      LEFT JOIN loop_items g ON g.resource_type='wb_grant' AND g.storage_prefix=CONCAT('wb:g:',?,':',a.id)
+      ORDER BY c.seq,c.path");
+    if resumes {
+        mysql
+            .fetch_all(sql, (version, user, user, user, project))
+            .await
+            .map_err(db)
+    } else {
+        mysql
+            .fetch_all(sql, (user, user, user, project))
+            .await
+            .map_err(db)
+    }
 }
 
 // Keep the installation and grant as constant key lookups. A lateral subquery
@@ -255,13 +325,15 @@ async fn upgrade_rows(
     }
     let (app, version) = after(token)?;
     let sql = format!(
-        "SELECT i.app_id AS app_id,a.display_name AS name,
-            CASE WHEN r.id IS NOT NULL AND r.scan_status='passed' THEN {RELEASE} END AS item
-         FROM project_workbench_installations i
-         JOIN project_workbench_grants g ON g.project_id=i.project_id AND g.app_id=i.app_id AND g.enabled=1
-         JOIN smart_apps a ON a.id=i.app_id
-         JOIN project_workbench_releases r ON r.app_id=i.app_id AND r.withdrawn=0 AND r.version>?
-         WHERE i.id=? AND i.project_id=? AND i.archived=0 ORDER BY r.version LIMIT 31"
+        "SELECT CAST(i.metadata->>'$.app' AS SIGNED) AS app_id,a.display_name AS name,
+            CASE WHEN r.id IS NOT NULL AND r.status='passed' THEN {RELEASE} END AS item
+         FROM loop_items i
+         JOIN loop_items g ON g.resource_type='wb_grant' AND g.storage_prefix=CONCAT('wb:g:',i.parent_id,':',i.metadata->>'$.app') AND g.status='enabled'
+         JOIN smart_apps a ON a.id=CAST(i.metadata->>'$.app' AS SIGNED)
+         JOIN loop_items r FORCE INDEX(idx_loop_items_project_path) ON r.resource_type='wb_release' AND r.cloud_project_id IS NULL
+           AND r.path>CONCAT('wb:r:',i.metadata->>'$.app',':',HEX(?))
+           AND r.path<CONCAT('wb:r:',i.metadata->>'$.app',':','Z')
+         WHERE i.id=? AND CAST(i.parent_id AS SIGNED)=? AND i.resource_type='wb_install' ORDER BY r.path LIMIT 31"
     );
     let rows: Vec<MarketRow> = state
         .mysql
@@ -287,7 +359,7 @@ async fn releases(
     let rows = if let Some(id) = &q.upgrade_id {
         upgrade_rows(state, m, id, token).await?
     } else {
-        market_rows(state, m.user, Some(m.project), token).await?
+        market_rows(&state.mysql, m.user, Some(m.project), token).await?
     };
     Ok(market_page(rows, false))
 }
@@ -337,7 +409,7 @@ async fn project_releases(
     #[auth] user: SessionUser,
     query: brz_http_server::Query<AuthorPage>,
 ) -> Result<Value, FastApiError> {
-    let rows = market_rows(state, user.0.id, None, query.cursor.as_deref()).await?;
+    let rows = market_rows(&state.mysql, user.0.id, None, query.cursor.as_deref()).await?;
     let (items, next) = market_page(rows, true);
     Ok(json!({"items":items,"nextCursor":next}))
 }
@@ -371,6 +443,9 @@ fn market_page(mut rows: Vec<MarketRow>, author: bool) -> (Vec<Value>, Option<St
         .collect();
     (items, next)
 }
+#[cfg(test)]
+mod mysql_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

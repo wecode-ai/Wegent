@@ -132,7 +132,12 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!current) throw new Error('template_environment_unavailable')
             return { models: current.models.filter(model => model.runtime === runtime) }
           },
-          async listTemplateCloudAgentModels(runtime) {
+          async listTemplateCloudAgentModels(runtime, projectId, location) {
+            if (location === 'cloud' && projectId && agentResourceApi) {
+              return cloudRunnerModels(await agentResourceApi.listModels()).filter(
+                model => model.runtime === runtime
+              )
+            }
             const [environments, models] = await Promise.all([
               localAgentApi.listRunnerEnvironments(),
               localAgentApi.listModels(),

@@ -19,10 +19,14 @@ pub(crate) fn model_provider_routing(runtime: &str) -> Option<&'static str> {
     is_codex_runtime(runtime).then_some("thread")
 }
 
-pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
+fn execution_request_value(payload: &Value) -> Option<&Value> {
     payload
         .get("executionRequest")
         .or_else(|| payload.get("execution_request"))
+}
+
+pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
+    execution_request_value(payload)
         .cloned()
         .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
 }
@@ -280,11 +284,18 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
 }
 
 pub(crate) fn is_private_discussion(request: &ExecutionRequest) -> bool {
-    request
-        .extra
-        .get("conversationContext")
-        .and_then(Value::as_str)
-        == Some("private_discussion")
+    private_context(&request.extra)
+}
+
+// The persisted request flattens extra fields. Status projection only needs this marker.
+pub(super) fn stored_private_discussion(handle: &Value) -> bool {
+    execution_request_value(handle)
+        .and_then(Value::as_object)
+        .is_some_and(private_context)
+}
+
+fn private_context(fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("conversationContext").and_then(Value::as_str) == Some("private_discussion")
 }
 
 pub(crate) fn set_runtime_task_title(request: &mut ExecutionRequest, title: &str) {
@@ -1330,10 +1341,19 @@ mod tests {
             &json!({"conversationContext":"private_discussion"}),
         );
         assert!(is_private_discussion(&request));
+        assert!(stored_private_discussion(
+            &json!({"executionRequest": request})
+        ));
+        assert!(stored_private_discussion(
+            &json!({"execution_request": request})
+        ));
         assert_eq!(request.extra["origin"], origin);
         assert!(!request.ephemeral);
         apply_runtime_payload_metadata(&mut request, &json!({"message":"Public follow-up"}));
         assert!(!is_private_discussion(&request));
+        assert!(!stored_private_discussion(
+            &json!({"executionRequest": request})
+        ));
         assert_eq!(request.extra["origin"], origin);
     }
 

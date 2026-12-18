@@ -82,9 +82,6 @@ async fn edit_workbenches(
     if !m.manage() {
         return Err(denied());
     }
-    if body["action"] == "generate" {
-        return generate::draft(&body).await;
-    }
     if body["action"] == "preview" {
         return preview::prepare(state, user.0.id, Some(m.project), body).await;
     }
@@ -156,28 +153,36 @@ async fn mutate(
         return Err(missing());
     }
     let project = target_project(&state.jwt_key, action, member.map(|m| m.project), body)?;
-    let id=state.mysql.with_transaction(async |tx| {
-        let target = match action {
-            "withdraw" => withdraw(tx,user,platform_admin,body).await?,
-            "publish" => publish(tx,user,body,scan.as_ref().ok_or_else(bad)?).await?,
-            "grant" | "revoke" => grant(tx,user,project.ok_or_else(bad)?,body,action=="grant").await?,
-            _ => {
-                let m=member.ok_or_else(unauthorized)?;
-                match action{
-                  "purge"=>purge(tx,m,body).await?,
-                  "default"|"reorder"=>preference(tx,m,body,action).await?,
-                  "install"|"restore"|"upgrade"|"configure"|"disable"|"enable"|"rollback"|"archive"=>install(tx,m,body,action).await?,
-                  _=>return Err(bad())
+    let id = state
+        .mysql
+        .with_transaction(async |tx| {
+            let target = match action {
+                "withdraw" => withdraw(tx, user, platform_admin, body).await?,
+                "publish" => publish(tx, user, body, scan.as_ref().ok_or_else(bad)?).await?,
+                "grant" | "revoke" => {
+                    grant(tx, user, project.ok_or_else(bad)?, body, action == "grant").await?
                 }
-            }
-        };
-        // Zero is reserved for author-level events with no target project.
-        tx.execute(
-          "INSERT INTO project_workbench_audit(project_id,user_id,event_type,target_id) VALUES (?,?,?,?)",
-          (project.unwrap_or_default(),user,action,target.as_str()),
-        ).await?;
-        Ok(target)
-    }).await.map_err(db)?;
+                _ => {
+                    let m = member.ok_or_else(unauthorized)?;
+                    match action {
+                        "purge" => purge(tx, m, body).await?,
+                        "default" | "reorder" => preference(tx, m.project, body, action).await?,
+                        "install" | "restore" | "upgrade" | "configure" | "disable" | "enable"
+                        | "rollback" | "archive" => install(tx, m.project, body, action).await?,
+                        _ => return Err(bad()),
+                    }
+                }
+            };
+            // Zero is reserved for author-level events with no target project.
+            tx.execute(
+                AUDIT,
+                (project.unwrap_or_default(), user, action, target.as_str()),
+            )
+            .await?;
+            Ok(target)
+        })
+        .await
+        .map_err(db)?;
     if action == "withdraw" {
         invalidation::invalidate_release(state, &id).await;
     } else if !matches!(action, "publish" | "default")
@@ -198,11 +203,13 @@ async fn withdraw(
         check_owner(tx, user, app).await?;
     }
     let release = required(b, "releaseId")?;
-    let changed=tx.execute("UPDATE project_workbench_releases SET withdrawn=1 WHERE id=? AND app_id=? AND withdrawn=0",(release,app)).await?;
+    let changed=tx.execute("UPDATE loop_items SET status='withdrawn',path=NULL WHERE resource_type='wb_release' AND id=? AND CAST(metadata->>'$.app' AS SIGNED)=? AND status='passed'",(release,app)).await?;
     if changed.rows_affected != 1 {
         return Err(stale());
     }
-    tx.execute("UPDATE project_workbench_preferences p JOIN project_workbench_installations i ON p.default_id=i.id SET p.default_id=NULL WHERE i.release_id=?",(release,)).await?;
+    tx.execute("UPDATE loop_items i JOIN loop_items p ON p.storage_prefix=CONCAT('wb:p:',i.parent_id)
+        SET p.name=NULL WHERE i.cloud_project_id IS NULL AND i.path=? AND i.resource_type='wb_install'
+        AND p.resource_type='wb_preference' AND p.name=i.id",(release,)).await?;
     Ok(release.to_owned())
 }
 async fn purge(tx: &mut impl MysqlTransaction, m: &Member, b: &Value) -> MysqlResult<String> {
@@ -211,17 +218,11 @@ async fn purge(tx: &mut impl MysqlTransaction, m: &Member, b: &Value) -> MysqlRe
     }
     let id = required(b, "installationId")?;
     let revision = b["revision"].as_i64().ok_or_else(bad)?;
-    let removed=tx.execute("DELETE FROM project_workbench_installations WHERE project_id=? AND id=? AND revision=? AND archived=1",(m.project,id,revision)).await?;
+    let removed=tx.execute("DELETE FROM loop_items WHERE resource_type='wb_archive' AND parent_id=CONCAT(?) AND id=? AND version=?",(m.project,id,revision)).await?;
     if removed.rows_affected != 1 {
         return Err(stale());
     }
-    for table in ["data", "links", "sessions", "actions", "operations"] {
-        tx.execute(
-            format!("DELETE FROM project_workbench_{table} WHERE installation_id=?"),
-            (id,),
-        )
-        .await?;
-    }
+    // Installation children are removed atomically by the parent_id foreign key.
     Ok(id.to_owned())
 }
 async fn check_owner(tx: &mut impl MysqlTransaction, user: i32, app: i64) -> MysqlResult<()> {
@@ -234,7 +235,7 @@ async fn check_owner(tx: &mut impl MysqlTransaction, user: i32, app: i64) -> Mys
     row.ok_or_else(unauthorized)?;
     Ok(())
 }
-async fn grant(
+pub(super) async fn grant(
     tx: &mut impl MysqlTransaction,
     user: i32,
     project: i64,
@@ -243,9 +244,22 @@ async fn grant(
 ) -> MysqlResult<String> {
     let app = required(b, "appId")?.parse::<i64>().map_err(|_| bad())?;
     check_owner(tx, user, app).await?;
-    tx.execute("INSERT INTO project_workbench_grants(project_id,app_id,enabled) VALUES (?,?,?) ON DUPLICATE KEY UPDATE enabled=?,revision=revision+1",(project,app,enabled,enabled)).await?;
+    tx.execute(
+        "INSERT INTO loop_items
+         (resource_type,description,created_at,updated_at,id,parent_id,name,status,storage_prefix,path)
+         VALUES ('wb_grant','',NOW(),NOW(),UUID(),?,?,IF(?,'enabled','disabled'),CONCAT('wb:g:',parent_id,':',name),
+            IF(status='enabled',CONCAT('wb:g:',parent_id,':',LPAD(name,20,'0')),NULL))
+          ON DUPLICATE KEY UPDATE status=VALUES(status),path=VALUES(path),version=version+1",
+        (project,app,enabled),
+    ).await?;
     if !enabled {
-        tx.execute("UPDATE project_workbench_preferences p JOIN project_workbench_installations i ON p.default_id=i.id SET p.default_id=NULL WHERE p.project_id=? AND i.app_id=?",(project,app)).await?;
+        tx.execute(
+            "UPDATE loop_items p JOIN loop_items i ON p.name=i.id SET p.name=NULL
+          WHERE p.resource_type='wb_preference' AND p.storage_prefix=CONCAT('wb:p:',?)
+          AND i.resource_type='wb_install' AND CAST(i.metadata->>'$.app' AS SIGNED)=?",
+            (project, app),
+        )
+        .await?;
     }
     Ok(app.to_string())
 }
@@ -361,7 +375,9 @@ async fn create_for_project(state: &ProjectState, m: &Member, body: Value) -> Ap
         let identity = json!({"appId":app.to_string()});
         let app_id = grant(tx,m.user,m.project,&identity,true).await?;
         tx.execute(
-            "INSERT INTO project_workbench_audit(project_id,user_id,event_type,target_id) VALUES (?,?,'publish',?),(?,?,'grant',?)",
+            "INSERT INTO loop_items
+             (resource_type,description,created_at,updated_at,id,project_space,user_id,kind,name)
+             VALUES ('wb_audit','',NOW(),NOW(),UUID(),?,?,'publish',?),('wb_audit','',NOW(),NOW(),UUID(),?,?,'grant',?)",
             (m.project,m.user,release.as_str(),m.project,m.user,app_id.as_str()),
         ).await?;
         Ok((release,app_id))
@@ -386,7 +402,7 @@ async fn publish(
     store_release(tx, app, b, scan).await
 }
 
-async fn store_release(
+pub(super) async fn store_release(
     tx: &mut impl MysqlTransaction,
     app: i64,
     b: &Value,
@@ -401,20 +417,19 @@ async fn store_release(
         values.extend([id.as_str(), path.as_str(), encoded]);
     }
     let version = required(manifest, "version")?;
-    let existing: Option<Id> = tx
-        .fetch_optional(
-            "SELECT app_id AS id FROM project_workbench_releases WHERE app_id=? AND version=?",
-            (app, version),
-        )
-        .await?;
-    if existing.is_some() {
-        return Err(stale());
-    }
-    tx.execute("INSERT INTO project_workbench_releases(id,app_id,version,manifest,digest,scan_status,scan_report) VALUES (?,?,?,?,?,'passed',?)",(id.as_str(),app,version,scan.manifest.as_str(),scan.digest.as_str(),scan.report.to_string())).await?;
+    // The unique storage key reserves a version even after withdrawal.
+    tx.execute(
+        "INSERT INTO loop_items
+         (resource_type,description,created_at,updated_at,id,metadata,name,sha256,status,storage_prefix,path)
+         VALUES ('wb_release','',NOW(),NOW(),?,JSON_OBJECT('app',CAST(? AS SIGNED),
+             'manifest',CAST(? AS JSON),'report',CAST(? AS JSON)),?,?,'passed',
+             CONCAT('wb:r:',metadata->>'$.app',':',HEX(name)),storage_prefix)",
+        (id.as_str(),app,scan.manifest.as_str(),scan.report.to_string(),version,scan.digest.as_str()),
+    ).await.map_err(|err|if err.is_duplicate_key(){stale()}else{err})?;
     tx.execute(
         format!(
-            "INSERT INTO project_workbench_assets(release_id,path,content) VALUES {}",
-            vec!["(?,?,FROM_BASE64(?))"; files.len()].join(",")
+            "INSERT INTO loop_items(id,resource_type,description,created_at,updated_at,parent_id,relative_path,metadata,storage_prefix) VALUES {}",
+            vec!["(UUID(),'wb_asset','',NOW(),NOW(),?,?,JSON_OBJECT('content',?),CONCAT('wb:f:',parent_id,':',SHA2(relative_path,256)))"; files.len()].join(",")
         ),
         values,
     )
@@ -422,31 +437,45 @@ async fn store_release(
     Ok(id)
 }
 
-async fn preference(
+pub(super) async fn preference(
     tx: &mut impl MysqlTransaction,
-    m: &Member,
+    project: i64,
     b: &Value,
     action: &str,
 ) -> MysqlResult<String> {
     if action == "default" {
         let id = b["installationId"].as_str();
         if let Some(id) = id {
-            let found:Option<Id>=tx.fetch_optional("SELECT i.project_id AS id FROM project_workbench_installations i JOIN project_workbench_grants g ON g.project_id=i.project_id AND g.app_id=i.app_id JOIN project_workbench_releases r ON r.id=i.release_id WHERE i.project_id=? AND i.id=? AND i.archived=0 AND i.enabled=1 AND g.enabled=1 AND r.withdrawn=0 AND r.scan_status='passed' FOR UPDATE",(m.project,id)).await?;
+            let found: Option<Id> = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT CAST(i.parent_id AS SIGNED) AS id {ACTIVE}
+                         WHERE i.parent_id=CONCAT(?) AND i.id=? FOR UPDATE"
+                    ),
+                    (project, id),
+                )
+                .await?;
             found.ok_or_else(stale)?;
         }
-        tx.execute("INSERT INTO project_workbench_preferences(project_id,default_id) VALUES (?,?) ON DUPLICATE KEY UPDATE default_id=?",(m.project,id,id)).await?;
+        tx.execute("INSERT INTO loop_items(resource_type,description,created_at,updated_at,id,parent_id,name,storage_prefix) VALUES ('wb_preference','',NOW(),NOW(),UUID(),?,?,CONCAT('wb:p:',parent_id)) ON DUPLICATE KEY UPDATE name=VALUES(name)",(project,id)).await?;
         return Ok(id.unwrap_or_default().to_owned());
     }
     let id = required(b, "installationId")?;
     let revision = b["revision"].as_i64().ok_or_else(bad)?;
-    let current:Id=tx.fetch_optional("SELECT position AS id FROM project_workbench_installations WHERE project_id=? AND id=? AND archived=0 AND revision=? FOR UPDATE",(m.project,id,revision)).await?.ok_or_else(stale)?;
+    let current:Id=tx.fetch_optional("SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items WHERE parent_id=CONCAT(?) AND id=? AND resource_type='wb_install' AND version=? FOR UPDATE",(project,id,revision)).await?.ok_or_else(stale)?;
     let (cmp, order) = match required(b, "direction")? {
         "up" => ("<", "DESC"),
         "down" => (">", "ASC"),
         _ => return Err(bad()),
     };
-    let slot:Id=tx.fetch_optional(format!("SELECT position AS id FROM project_workbench_installations WHERE project_id=? AND archived=0 AND position {cmp} ? ORDER BY position {order} LIMIT 1 FOR UPDATE"),(m.project,current.id)).await?.ok_or_else(stale)?;
-    let changed=tx.execute("UPDATE project_workbench_installations SET position=IF(position=?, ?, ?), revision=revision+1 WHERE project_id=? AND archived=0 AND position IN (?,?)",(slot.id,current.id,slot.id,m.project,slot.id,current.id)).await?;
+    let slot:Id=tx.fetch_optional(format!("SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items FORCE INDEX(idx_loop_items_parent_type) WHERE parent_id=CONCAT(?) AND resource_type='wb_install' AND sort_order {cmp} ? ORDER BY sort_order {order} LIMIT 1 FOR UPDATE"),(project,current.id)).await?.ok_or_else(stale)?;
+    let changed = tx
+        .execute(
+            "UPDATE loop_items SET sort_order=IF(sort_order=?, ?, ?), version=version+1
+      WHERE parent_id=CONCAT(?) AND resource_type='wb_install' AND sort_order IN (?,?)",
+            (slot.id, current.id, slot.id, project, slot.id, current.id),
+        )
+        .await?;
     if changed.rows_affected != 2 {
         return Err(stale());
     }
@@ -568,9 +597,18 @@ fn config(input: &Value, manifest: &Value) -> MysqlResult<Value> {
     }
     Ok(json!({"name":name,"settings":settings,"approved":approved}))
 }
-async fn install(
+async fn next_position(tx: &mut impl MysqlTransaction, project: i64) -> MysqlResult<i64> {
+    let last:Option<Id>=tx.fetch_optional(
+        "SELECT CAST(sort_order AS SIGNED) AS id FROM loop_items FORCE INDEX(idx_loop_items_parent_type)
+         WHERE parent_id=CONCAT(?) AND resource_type='wb_install' ORDER BY sort_order DESC LIMIT 1 FOR UPDATE",
+        (project,)
+    ).await?;
+    Ok(last.map_or(1, |slot| slot.id + 1))
+}
+
+pub(super) async fn install(
     tx: &mut impl MysqlTransaction,
-    m: &Member,
+    project: i64,
     b: &Value,
     action: &str,
 ) -> MysqlResult<String> {
@@ -583,11 +621,20 @@ async fn install(
         None
     } else {
         let revision = b["revision"].as_i64().ok_or_else(bad)?;
-        Some(tx.fetch_optional("SELECT app_id,release_id COLLATE utf8mb4_unicode_ci AS release_id,previous_release_id COLLATE utf8mb4_unicode_ci AS previous_release_id,config,previous_config FROM project_workbench_installations WHERE project_id=? AND id=? AND archived=? AND revision=? FOR UPDATE",(m.project,id.as_str(),action=="restore",revision)).await?.ok_or_else(stale)?)
+        let current = tx.fetch_optional(
+            "SELECT CAST(metadata->>'$.app' AS SIGNED) AS app_id,
+                    path COLLATE utf8mb4_unicode_ci AS release_id,
+                    (metadata->>'$.previousRelease') COLLATE utf8mb4_unicode_ci AS previous_release_id,
+                    metadata->'$.config' AS config,metadata->'$.previousConfig' AS previous_config
+             FROM loop_items WHERE parent_id=CONCAT(?) AND id=?
+             AND resource_type=IF(?,'wb_archive','wb_install') AND version=? FOR UPDATE",
+            (project,id.as_str(),action=="restore",revision),
+        ).await?;
+        Some(current.ok_or_else(stale)?)
     };
     if matches!(action, "archive" | "disable") {
-        tx.execute("UPDATE project_workbench_installations SET enabled=0,archived=?,revision=revision+1 WHERE id=?",(action=="archive",id.as_str())).await?;
-        tx.execute("UPDATE project_workbench_preferences SET default_id=NULL WHERE project_id=? AND default_id=?",(m.project,id.as_str())).await?;
+        tx.execute("UPDATE loop_items SET status='disabled',resource_type=IF(?,'wb_archive','wb_install'),version=version+1 WHERE resource_type='wb_install' AND id=?",(action=="archive",id.as_str())).await?;
+        tx.execute("UPDATE loop_items SET name=NULL WHERE resource_type='wb_preference' AND storage_prefix=CONCAT('wb:p:',?) AND name=?",(project,id.as_str())).await?;
         return Ok(id);
     }
     let (release, input) = match (action, &previous) {
@@ -599,37 +646,65 @@ async fn install(
         ("configure", Some(old)) => (old.release_id.as_str(), b),
         _ => (required(b, "releaseId")?, b),
     };
-    let version:Version=tx.fetch_optional("SELECT r.app_id,r.manifest FROM project_workbench_releases r JOIN project_workbench_grants g ON g.app_id=r.app_id WHERE r.id=? AND r.withdrawn=0 AND r.scan_status='passed' AND g.project_id=? AND g.enabled=1 FOR UPDATE",(release,m.project)).await?.ok_or_else(unauthorized)?;
+    let version:Version=tx.fetch_optional(
+        "SELECT CAST(r.metadata->>'$.app' AS SIGNED) AS app_id,r.metadata->'$.manifest' AS manifest
+         FROM loop_items r JOIN loop_items g ON g.resource_type='wb_grant'
+           AND g.storage_prefix=CONCAT('wb:g:',?,':',r.metadata->>'$.app')
+         WHERE r.id=? AND r.resource_type='wb_release' AND r.status='passed' AND g.status='enabled' FOR UPDATE",
+        (project,release),
+    ).await?.ok_or_else(unauthorized)?;
     let cfg = config(input, &version.manifest.0)?.to_string();
-    if let Some(old) = previous.as_ref() {
-        if old.app_id != version.app_id {
-            return Err(unauthorized());
-        }
-        if matches!(action, "upgrade" | "rollback") {
-            let source: Version = tx
-                .fetch_optional(
-                    "SELECT app_id,manifest FROM project_workbench_releases WHERE id=?",
-                    (old.release_id.as_str(),),
-                )
-                .await?
-                .ok_or_else(stale)?;
+    if previous
+        .as_ref()
+        .is_some_and(|old| old.app_id != version.app_id)
+    {
+        return Err(unauthorized());
+    }
+    match (action, previous.as_ref()) {
+        ("upgrade" | "rollback", Some(old)) => {
+            let source: Version = tx.fetch_optional(
+                "SELECT CAST(metadata->>'$.app' AS SIGNED) AS app_id,metadata->'$.manifest' AS manifest
+                 FROM loop_items WHERE resource_type='wb_release' AND id=?",
+                (old.release_id.as_str(),),
+            ).await?.ok_or_else(stale)?;
             let schema = |v: &Value| v["dataSchemaVersion"].as_u64().unwrap_or(1);
             if schema(&source.manifest.0) != schema(&version.manifest.0) {
                 return Err(stale());
             }
-            tx.execute("UPDATE project_workbench_installations SET previous_release_id=release_id,previous_config=config,release_id=?,config=?,revision=revision+1 WHERE id=?",(release,cfg,id.as_str())).await?;
-        } else {
-            if action == "restore" {
-                let last:Option<Id>=tx.fetch_optional("SELECT position AS id FROM project_workbench_installations WHERE project_id=? AND archived=0 ORDER BY position DESC LIMIT 1 FOR UPDATE",(m.project,)).await?;
-                tx.execute("UPDATE project_workbench_installations SET archived=0, position=?, revision=revision+1 WHERE id=?",(last.map_or(1,|s|s.id+1),id.as_str())).await?;
-                return Ok(id);
-            }
-            tx.execute("UPDATE project_workbench_installations SET config=?,enabled=IF(?,1,enabled),revision=revision+1 WHERE id=?",(cfg,action=="enable",id.as_str())).await?;
+            tx.execute(
+                "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.previousRelease',path,
+                    '$.previousConfig',metadata->'$.config','$.config',CAST(? AS JSON)),
+                    path=?,version=version+1 WHERE resource_type='wb_install' AND id=?",
+                (cfg, release, id.as_str()),
+            )
+            .await?;
         }
-    } else {
-        let last:Option<Id>=tx.fetch_optional("SELECT position AS id FROM project_workbench_installations WHERE project_id=? AND archived=0 ORDER BY position DESC LIMIT 1 FOR UPDATE",(m.project,)).await?;
-        let position = last.map_or(1, |slot| slot.id + 1);
-        tx.execute("INSERT INTO project_workbench_installations(id,project_id,app_id,release_id,config,position) VALUES (?,?,?,?,?,?)",(id.as_str(),m.project,version.app_id,release,cfg,position)).await?;
+        ("restore", _) => {
+            let position = next_position(tx, project).await?;
+            tx.execute(
+                "UPDATE loop_items SET resource_type='wb_install',sort_order=?,version=version+1
+                 WHERE resource_type='wb_archive' AND id=?",
+                (position, id.as_str()),
+            )
+            .await?;
+        }
+        ("install", _) => {
+            let position = next_position(tx, project).await?;
+            tx.execute(
+                "INSERT INTO loop_items
+                 (resource_type,description,created_at,updated_at,id,parent_id,metadata,path,sort_order,status)
+                 VALUES ('wb_install','',NOW(),NOW(),?,?,JSON_OBJECT('app',CAST(? AS SIGNED),
+                         'config',CAST(? AS JSON)),?,?,'enabled')",
+                (id.as_str(),project,version.app_id,cfg,release,position),
+            ).await?;
+        }
+        _ => {
+            tx.execute(
+                "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.config',CAST(? AS JSON)),
+                 status=IF(?,'enabled',status),version=version+1 WHERE resource_type='wb_install' AND id=?",
+                (cfg,action=="enable",id.as_str()),
+            ).await?;
+        }
     }
     Ok(id)
 }

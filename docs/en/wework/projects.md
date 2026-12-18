@@ -39,6 +39,8 @@ Choose **Collaboration → My work → Find issues** or the magnifying glass bes
 
 <a id="workspace-resource-controls"></a>
 
+The **Collaboration** tab counts open issues assigned to you under **Needs my action**, including local projects, cloud projects and independent issues. Opening an issue leaves the count unchanged. A **+** after the number indicates a partial count.
+
 Open **Collaboration** on the desktop. Selecting **My work** or one of its issue lists automatically expands **Needs my action**, **Created by me** and **Participating** in the sidebar. On other pages, use the arrow beside **My work** to expand or collapse these lists.
 
 **Projects** lists local and cloud projects. Select **Templates** in the header to find reusable configurations. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
@@ -77,6 +79,10 @@ Select **Collaboration → Agents → New agent** to create a cloud agent. Sign 
 Use **Saved in** to store the agent in your personal resources or a Wegent group. **Maintainers** shows who can maintain the agent. Select it to open **Access and sharing** and add people or Wegent groups.
 
 In a local or cloud project, open **Project settings → Project members** and select **Assistants** while creating or editing an agent. For a new agent, fill in the basic profile and select **Create agent to add collaborators**. This saves the agent and opens the role editor. Assignments apply only to the current project.
+
+When adding an existing agent, select **Configure environment and model** to choose project resources. The person who added the agent can change these settings under **Project members → More** with project management access. You can select an offered device and model independently. The choices apply only to this project.
+
+Under **Assistants**, select a role to see **Run model** below **Default assignee**. If you can edit the assigned agent, you can override a fixed model and select **Save role**. All roles assigned to that agent within this team share the override. Select **Use project settings** to clear it.
 
 Select a card under **I maintain** to edit an agent. Creation and editing share the same page, with controls based on your permissions. Existing local agents stay on this device.
 
@@ -782,6 +788,8 @@ Local project space Issues have no corresponding Wegent webpage, so this action 
 
 ## Independent Issues and My issues
 
+When creating or editing an independent issue, add an agent and open **Runtime (optional)**. Select a device and model for each agent. You can pair your device with an offered model or an offered device with your model. Saved settings are private to you and apply to that agent in this issue.
+
 Open an independent or project Issue from **Collaboration → My work → Participating**. Both use the same details panel on the right. Choose **All properties** below the title to see who created the Issue and when. Select the participants to view the list or add people if permitted. Expand **My tasks** to see linked tasks and available actions.
 
 When a cloud Issue is created, the creator and invited participants receive a notification in their connected private IM chats. When participants are added later, only the newly invited people receive an invitation notification. The message includes the Issue title and a link to open it, and follows the IM setting under **Notification settings → Collaboration notifications**. **Save without notifying** skips the assignee notification.
@@ -852,3 +860,5 @@ Project administrators can use **Manage workbenches** beside the switcher or ope
 Administrators can configure, reorder, change versions, roll back, disable or uninstall apps. Opening a project uses its default workbench. Direct Issue links keep native details available. Switching workbenches does not change the project default. If an app fails to load, retry or switch back to native collaboration.
 
 Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.
+
+Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it.

@@ -32,6 +32,7 @@ export interface ProjectAgentConfigurationHost {
   listTemplateCloudAgentModels?(
     runtime: import("../templates/types").TemplateAgent["runtime"],
     projectId?: string,
+    location?: "local" | "cloud",
   ): Promise<import("../agent-form/runnerRouting").RunnerModel[]>;
   listTemplateAgentEnvironments?(
     projectId: string,

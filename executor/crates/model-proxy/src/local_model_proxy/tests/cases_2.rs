@@ -395,19 +395,21 @@ fn task_route_only_accepts_bound_threads_and_their_children() {
 
     authorize_task_thread(
         route,
-        br#"{"client_metadata":{"thread_id":"thread-bound-root"}}"#,
+        request_thread_identity(br#"{"client_metadata":{"thread_id":"thread-bound-root"}}"#)
+            .as_ref(),
     )
     .expect("bound root should be accepted");
     authorize_task_thread(
         route,
-        br#"{"client_metadata":{"thread_id":"thread-bound-child","x-codex-turn-metadata":"{\"parent_thread_id\":\"thread-bound-root\"}"}}"#,
+        request_thread_identity(br#"{"client_metadata":{"thread_id":"thread-bound-child","x-codex-turn-metadata":"{\"parent_thread_id\":\"thread-bound-root\"}"}}"#).as_ref(),
     )
     .expect("child of a bound root should be accepted");
     assert!(route.thread_ids.contains("thread-bound-child"));
 
     let error = authorize_task_thread(
         route,
-        br#"{"client_metadata":{"thread_id":"thread-bound-unrelated"}}"#,
+        request_thread_identity(br#"{"client_metadata":{"thread_id":"thread-bound-unrelated"}}"#)
+            .as_ref(),
     )
     .expect_err("unrelated thread must not use the task route");
     assert_eq!(error.status, StatusCode::CONFLICT);
@@ -451,8 +453,11 @@ fn fork_thread_route_is_reused_by_subsequent_sends() {
     let resumed = register("forked-thread", upstream);
     assert_eq!(resumed, token);
     assert_eq!(
-        bound_thread_token(br#"{"client_metadata":{"thread_id":"forked-thread"}}"#)
-            .expect("forked thread should have exactly one route"),
+        bound_thread_token(
+            request_thread_identity(br#"{"client_metadata":{"thread_id":"forked-thread"}}"#)
+                .as_ref()
+        )
+        .expect("forked thread should have exactly one route"),
         token
     );
     unregister(&resumed);
@@ -482,13 +487,18 @@ fn generic_route_resolves_the_task_from_the_bound_codex_thread() {
     bind_thread(&token, "generic-bound-thread-root").expect("root thread should bind");
 
     assert_eq!(
-        bound_thread_token(br#"{"client_metadata":{"thread_id":"generic-bound-thread-root"}}"#)
-            .expect("bound root should resolve"),
+        bound_thread_token(
+            request_thread_identity(
+                br#"{"client_metadata":{"thread_id":"generic-bound-thread-root"}}"#
+            )
+            .as_ref()
+        )
+        .expect("bound root should resolve"),
         token
     );
     assert_eq!(
         bound_thread_token(
-            br#"{"client_metadata":{"thread_id":"generic-bound-thread-child","parent_thread_id":"generic-bound-thread-root"}}"#
+            request_thread_identity(br#"{"client_metadata":{"thread_id":"generic-bound-thread-child","parent_thread_id":"generic-bound-thread-root"}}"#).as_ref()
         )
         .expect("child of bound root should resolve"),
         token
@@ -523,7 +533,8 @@ fn token_route_recovers_a_stale_persisted_token_from_the_bound_thread() {
     assert_eq!(
         token_route_token(
             "task-expired-from-previous-executor".to_owned(),
-            br#"{"client_metadata":{"thread_id":"stale-token-thread"}}"#,
+            request_thread_identity(br#"{"client_metadata":{"thread_id":"stale-token-thread"}}"#)
+                .as_ref(),
         )
         .expect("stale token should recover through the bound thread"),
         token
@@ -536,7 +547,7 @@ fn token_route_recovers_a_stale_persisted_token_from_the_bound_thread() {
 fn token_route_keeps_unknown_token_semantics_without_thread_metadata() {
     let error = token_route_token(
         "task-unknown".to_owned(),
-        br#"{"input":"request without task thread metadata"}"#,
+        request_thread_identity(br#"{"input":"request without task thread metadata"}"#).as_ref(),
     )
     .expect_err("unknown token without thread metadata must remain not found");
 
@@ -546,9 +557,11 @@ fn token_route_keeps_unknown_token_semantics_without_thread_metadata() {
 
 #[test]
 fn generic_route_rejects_unbound_threads_and_uses_the_latest_binding() {
-    let unbound_error =
-        bound_thread_token(br#"{"client_metadata":{"thread_id":"generic-unbound-thread"}}"#)
-            .expect_err("unbound thread must not resolve");
+    let unbound_error = bound_thread_token(
+        request_thread_identity(br#"{"client_metadata":{"thread_id":"generic-unbound-thread"}}"#)
+            .as_ref(),
+    )
+    .expect_err("unbound thread must not resolve");
     assert_eq!(unbound_error.status, StatusCode::NOT_FOUND);
 
     let upstream = LocalModelProxyUpstream {
@@ -573,8 +586,13 @@ fn generic_route_rejects_unbound_threads_and_uses_the_latest_binding() {
     bind_thread(&second, "generic-ambiguous-thread").expect("second route should bind");
 
     assert_eq!(
-        bound_thread_token(br#"{"client_metadata":{"thread_id":"generic-ambiguous-thread"}}"#)
-            .expect("the latest route binding should replace the stale binding"),
+        bound_thread_token(
+            request_thread_identity(
+                br#"{"client_metadata":{"thread_id":"generic-ambiguous-thread"}}"#
+            )
+            .as_ref()
+        )
+        .expect("the latest route binding should replace the stale binding"),
         second
     );
     let entries = registry().lock().expect("registry lock");
@@ -615,8 +633,14 @@ fn task_route_rejects_missing_thread_metadata_after_binding() {
     let mut entries = registry().lock().expect("registry lock");
     let route = entries.routes.get_mut(&token).expect("task route");
 
-    let error = authorize_task_thread(route, br#"{"model":"gpt-5.6-sol"}"#)
-        .expect_err("bound task route requires thread metadata");
+    assert!(
+        request_thread_identity(br#"[{"thread_id":"missing-metadata-thread-root"}]"#).is_none()
+    );
+    let error = authorize_task_thread(
+        route,
+        request_thread_identity(br#"{"model":"gpt-5.6-sol"}"#).as_ref(),
+    )
+    .expect_err("bound task route requires thread metadata");
     assert_eq!(error.status, StatusCode::CONFLICT);
 
     drop(entries);
@@ -887,32 +911,36 @@ fn prediction_thread_keeps_inherited_route_and_parent_scope() {
             token
         });
         let inherited = parent.as_deref().unwrap_or(&prepared);
+        let identity =
+            RequestThreadIdentity::from_metadata(&json!({"thread_id": prediction_thread}));
         if parent.is_some() {
             let mut entries = registry().lock().unwrap();
             let route = entries.routes.get_mut(inherited).unwrap();
-            let body =
-                serde_json::to_vec(&json!({"client_metadata": {"thread_id": prediction_thread}}))
-                    .unwrap();
+
             assert_eq!(
-                authorize_task_thread(route, &body).unwrap_err().status,
+                authorize_task_thread(route, identity.as_ref())
+                    .unwrap_err()
+                    .status,
                 StatusCode::CONFLICT
             );
         }
         let retained =
             bind_prediction_thread(&prepared, &parent_thread, &prediction_thread).unwrap();
         assert_eq!(retained, inherited);
-        let body =
-            serde_json::to_vec(&json!({"client_metadata": {"thread_id": prediction_thread}}))
-                .unwrap();
-        assert_eq!(bound_thread_token(&body).unwrap(), inherited);
+
+        assert_eq!(bound_thread_token(identity.as_ref()).unwrap(), inherited);
         {
             let mut entries = registry().lock().unwrap();
             let route = entries.routes.get_mut(inherited).unwrap();
-            authorize_task_thread(route, &body).expect("Inherited URL must accept prediction");
+            authorize_task_thread(route, identity.as_ref())
+                .expect("Inherited URL must accept prediction");
             assert_eq!(
                 authorize_task_thread(
                     route,
-                    br#"{"client_metadata":{"thread_id":"unrelated-prediction"}}"#
+                    request_thread_identity(
+                        br#"{"client_metadata":{"thread_id":"unrelated-prediction"}}"#
+                    )
+                    .as_ref()
                 )
                 .unwrap_err()
                 .status,

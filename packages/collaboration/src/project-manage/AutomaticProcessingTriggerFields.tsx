@@ -3,6 +3,7 @@ import { RadioGroup, Radio } from '../controls/RadioGroup'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { TextField as ControlInput } from '../controls/TextField'
+import { Tooltip } from '../controls/Tooltip'
 import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -61,9 +62,15 @@ export function AutomaticProcessingTriggerFields({
   statuses,
 }: AutomaticProcessingTriggerFieldsProps) {
   const cronInput = useRef<HTMLInputElement>(null)
-  const [cronExpansion, setCronExpansion] = useState({ error: cronError, open: Boolean(cronError) })
+  const [cronExpansion, setCronExpansion] = useState({
+    error: cronError,
+    open: Boolean(cronError),
+  })
   if (cronExpansion.error !== cronError) {
-    setCronExpansion({ error: cronError, open: cronError ? true : cronExpansion.open })
+    setCronExpansion({
+      error: cronError,
+      open: cronError ? true : cronExpansion.open,
+    })
   }
   const attachCronInput = useCallback(
     (input: HTMLInputElement | null) => {
@@ -390,22 +397,25 @@ export function AutomaticProcessingTriggerFields({
           {draft.trigger === 'external' ? (
             <>
               {hooksError ? (
-                <div
-                  className="space-y-2 rounded-md border border-destructive/30 p-3 text-sm text-destructive"
-                  role="alert"
-                  title={hooksError}
-                >
-                  <p>{translate('todo.event_sources_load_failed', '读取事件来源失败，请重试。')}</p>
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    className="collaboration-link-button"
-                    data-testid="automatic-processing-hooks-retry"
-                    onClick={refreshHooks}
+                <Tooltip label={hooksError} onlyWhenTruncated="not-full">
+                  <div
+                    className="space-y-2 rounded-md border border-destructive/30 p-3 text-sm text-destructive"
+                    role="alert"
                   >
-                    {translate('todo.event_sources_refresh', '刷新来源')}
-                  </ControlButton>
-                </div>
+                    <p>
+                      {translate('todo.event_sources_load_failed', '读取事件来源失败，请重试。')}
+                    </p>
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      className="collaboration-link-button"
+                      data-testid="automatic-processing-hooks-retry"
+                      onClick={refreshHooks}
+                    >
+                      {translate('todo.event_sources_refresh', '刷新来源')}
+                    </ControlButton>
+                  </div>
+                </Tooltip>
               ) : !hooksLoading && hooks.length === 0 ? (
                 <div
                   className="space-y-2 rounded-md border border-border p-3 text-sm text-text-secondary"
@@ -450,7 +460,10 @@ export function AutomaticProcessingTriggerFields({
                 <SelectRoot
                   disabled={hooksLoading || hooks.length === 0}
                   value={normalizeSelectValue(draft.hookId)}
-                  items={hooks.map(hook => ({ value: String(hook.id), label: hook.name }))}
+                  items={hooks.map(hook => ({
+                    value: String(hook.id),
+                    label: hook.name,
+                  }))}
                   onValueChange={selectedValue => {
                     if (selectedValue === null) return
                     const hook = hooks.find(candidate => candidate.id === selectedValue)

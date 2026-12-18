@@ -94,6 +94,7 @@ describe('unified human response', () => {
     update('one')
     await waitFor(() => expect(context?.pendingProjectCount).toBe(1))
     const visible = context?.projectIssues
+    expect(visible?.assignmentCount).toEqual({ count: 2, complete: true })
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('two')
     update('one', 'other')
     expect(context?.projectIssues).toBe(visible)

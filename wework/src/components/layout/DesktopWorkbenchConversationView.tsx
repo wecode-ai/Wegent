@@ -201,8 +201,11 @@ function DesktopWorkbenchConversationSurface({
     conversationTools,
     chooseConversationTool,
     nativeFallbackRuntimes,
+    conversationToolCatalogError,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
+    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     activeHarnessDisplayError,
     submitWorkbenchInput,
@@ -317,8 +320,12 @@ function DesktopWorkbenchConversationSurface({
     <WorkbenchHarnessSelector
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
+      setup={model.toolSetup}
+      onError={paneSession.setError}
       selectedToolId={selectedToolId}
       nativeFallbackRuntimes={nativeFallbackRuntimes}
+      catalogError={conversationToolCatalogError}
+      onRetryCatalog={retryConversationToolCatalog}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
@@ -669,6 +676,11 @@ function DesktopWorkbenchConversationSurface({
                                   placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
                                   variant="desktop"
                                   projectChat={projectChatWithModelSelectorSignal}
+                                  runtimeTokenMetricsAddress={
+                                    paneVisible && workbenchVisible && currentRuntimeTask
+                                      ? currentRuntimeTask
+                                      : null
+                                  }
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
                                   queuedMessages={paneQueuedMessages}
@@ -851,6 +863,9 @@ function DesktopWorkbenchConversationSurface({
                       }
                       variant="desktop"
                       projectChat={newTaskChat}
+                      runtimeTokenMetricsAddress={
+                        paneVisible && workbenchVisible ? currentRuntimeTask : null
+                      }
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={newChatToolSelector}
@@ -858,7 +873,7 @@ function DesktopWorkbenchConversationSurface({
                         presentation === 'popout' ? newChatToolSelector : undefined
                       }
                       modelSelectorOverride={
-                        requiresConversationToolSelection ? (
+                        showToolRequiredModelOverride ? (
                           <ModelSelector
                             models={[]}
                             selectedModel={null}

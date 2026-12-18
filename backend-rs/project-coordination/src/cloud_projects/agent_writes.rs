@@ -126,8 +126,8 @@ async fn write(
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             let mut meta = input.metadata(initial.clone(), creator)?;
-            if input.changes_policy() {
-                binding::validate_policies(&query, &scope, &meta).await?;
+            if input.changes_policy() && meta["runtime"] != "wegent" {
+                binding::validate_policies(&query, &scope, &meta, &meta["runtime"]).await?;
             }
             let team_backed = meta["runtime"] == "wegent";
             let project_only = meta["authorization_version"] == 3;
@@ -140,7 +140,9 @@ async fn write(
             {
                 return Err(unprocessable("Invalid project Agent authorization scope"));
             }
-            if team_backed && input.status.as_deref() != Some("archived") {
+            if team_backed
+                && (input.status.as_deref() != Some("archived") || input.changes_policy())
+            {
                 team::authorize(&query, &scope, user.id, &meta, &input, None).await?;
                 // A workspace grant must not silently undo an owner's explicit departure.
                 if let Some(team_id) = meta["wegent_team_id"].as_i64() {
@@ -193,8 +195,12 @@ async fn write(
                             &query,
                             scope.project_id,
                             scope.workspace_id,
-                            agent.bot_config().wegent_team_id(),
-                            None,
+                            team::get_supported(
+                                &query,
+                                agent.bot_config().wegent_team_id().ok_or_else(revoked)?,
+                            )
+                            .await?
+                            .ok_or_else(revoked)?,
                             project_only,
                         )
                         .await?;

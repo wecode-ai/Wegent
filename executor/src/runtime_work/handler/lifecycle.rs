@@ -128,13 +128,11 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
     ) {
         let mut changed = false;
-        let link = self.store.update_task(task_id, |link| {
+        let link = self.update_current_execution_task(task_id, execution_id, |link| {
             let Some(mut state) = native_execution_state(link) else {
                 return;
             };
-            if !self.is_current_local_task_execution(task_id, execution_id)
-                || link.thread_id.as_deref() != Some(thread_id)
-            {
+            if link.thread_id.as_deref() != Some(thread_id) {
                 return;
             }
             let starting = state.phase == NativeExecutionPhase::Starting && state.turn_id.is_none();
@@ -444,6 +442,9 @@ impl RuntimeWorkRpcHandler {
         );
         let mut changed = false;
         let mut goal_recovered = false;
+        let settling_execution_id = (!started)
+            .then(|| self.active_local_execution_id(task_id))
+            .flatten();
         let updated = self.store.update_task(task_id, |link| {
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
@@ -574,6 +575,14 @@ impl RuntimeWorkRpcHandler {
         }
         if goal_recovered {
             self.persist_active_goal_thread(task_id);
+        }
+        if let Some(execution_id) = settling_execution_id.filter(|_| {
+            native_execution_state(&link).is_some_and(|state| {
+                state.phase == NativeExecutionPhase::Idle
+                    && state.execution_outcome.as_deref() == Some("succeeded")
+            })
+        }) {
+            self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
         }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);

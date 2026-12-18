@@ -2,7 +2,10 @@
 
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
-import { handleEmbeddingRequest } from '../../../e2e/utils/mock-embedding'
+import {
+  FIXED_DIMENSION_MODEL_PREFIX,
+  handleEmbeddingRequest,
+} from '../../../e2e/utils/mock-embedding'
 
 describe('E2E embedding HTTP boundary', () => {
   let server: Server
@@ -14,8 +17,8 @@ describe('E2E embedding HTTP boundary', () => {
       request.on('data', chunk => {
         body += chunk.toString()
       })
-      request.on('end', () => {
-        if (!handleEmbeddingRequest(request, response, body)) {
+      request.on('end', async () => {
+        if (!(await handleEmbeddingRequest(request, response, body))) {
           response.writeHead(404).end()
         }
       })
@@ -59,6 +62,28 @@ describe('E2E embedding HTTP boundary', () => {
     expect(similarity).toBeGreaterThan(0)
     const second = await fetch(url, { method: 'POST', body: JSON.stringify(payload) })
     expect((await second.json()).data).toEqual(result.data)
+  })
+
+  it('returns a 32-dimensional vector when a fixed-dimension request omits dimensions', async () => {
+    const result = await fetch(url, {
+      method: 'POST',
+      body: JSON.stringify({ model: `${FIXED_DIMENSION_MODEL_PREFIX}test`, input: 'text' }),
+    })
+    expect(result.status).toBe(200)
+    expect((await result.json()).data[0].embedding).toHaveLength(32)
+  })
+
+  it.each([32, null])('rejects dimensions=%s for fixed-dimension models', async dimensions => {
+    const result = await fetch(url, {
+      method: 'POST',
+      body: JSON.stringify({
+        model: `${FIXED_DIMENSION_MODEL_PREFIX}test`,
+        input: 'text',
+        dimensions,
+      }),
+    })
+    expect(result.status).toBe(400)
+    expect(await result.text()).toContain('do not accept dimensions')
   })
 
   it('rejects invalid input rather than returning fake success', async () => {

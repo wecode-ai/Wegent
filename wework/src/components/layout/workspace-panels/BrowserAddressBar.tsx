@@ -20,6 +20,7 @@ import {
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { ArrowUpRight, Globe, Search } from 'lucide-react'
 import { useRef, useState, type Ref } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const retryHistoryValue = '__retry_browser_history__'
 
@@ -164,21 +165,21 @@ export function BrowserAddressBar({
             {entries
               .filter(entry => entry.url !== action.url)
               .map(entry => (
-                <AutocompleteItem
-                  key={entry.url}
-                  data-testid="workspace-browser-address-history-option"
-                  data-url={entry.url}
-                  value={entry.url}
-                  label={entry.url}
-                  title={entry.url}
-                  className={controlOption}
-                >
-                  <Globe className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
-                  {entry.title && <span className="max-w-[55%] truncate">{entry.title}</span>}
-                  <span className={cn('min-w-0 truncate', entry.title && 'text-text-secondary')}>
-                    {entry.url}
-                  </span>
-                </AutocompleteItem>
+                <Tooltip key={entry.url} label={entry.url ?? ''} onlyWhenTruncated="not-full">
+                  <AutocompleteItem
+                    data-testid="workspace-browser-address-history-option"
+                    data-url={entry.url}
+                    value={entry.url}
+                    label={entry.url}
+                    className={controlOption}
+                  >
+                    <Globe className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
+                    {entry.title && <span className="max-w-[55%] truncate">{entry.title}</span>}
+                    <span className={cn('min-w-0 truncate', entry.title && 'text-text-secondary')}>
+                      {entry.url}
+                    </span>
+                  </AutocompleteItem>
+                </Tooltip>
               ))}
             {action.alternateHostUrl &&
               !entries.some(entry => entry.url === action.alternateHostUrl) && (

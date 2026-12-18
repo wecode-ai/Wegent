@@ -341,6 +341,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                           }
                           side="bottom"
                           align="end"
+                          onlyWhenTruncated
                         >
                           <ControlButton
                             variant="unstyled"
@@ -372,6 +373,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             }
                             side="bottom"
                             align="end"
+                            onlyWhenTruncated
                           >
                             <ControlButton
                               variant="unstyled"
@@ -647,7 +649,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: createTodoApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               project={createTodoProject}
               deviceNamesById={deviceNamesById}
               onAddAssigneeMember={

@@ -745,10 +745,18 @@ impl CodexAppServerClient {
                 Some(process) => process.pending.lock().await.len(),
                 None => 0,
             };
-            let can_degrade = match state.active_threads.len() {
-                0 => true,
-                1 => thread_id.is_some_and(|id| state.active_threads.get(id) == Some(&1)),
-                _ => false,
+            let active_threads = state.active_threads_snapshot();
+            let can_degrade = if active_threads.is_empty() {
+                true
+            } else {
+                // A model action may restart its own thread only when it is the
+                // sole activity and has no native turn or Goal running.
+                may_restart_active_thread
+                    && thread_id.is_some_and(|expected| {
+                        active_threads.len() == 1
+                            && active_threads.get(expected) == Some(&1)
+                            && !state.thread_has_busy_native_work(expected)
+                    })
             };
             if !can_degrade {
                 return Ok(false);
@@ -1009,16 +1017,11 @@ impl CodexAppServerClient {
         self.mutate_if_idle(None, mutation).await
     }
 
-    async fn mutate_if_idle<F, Fut, T>(
+    async fn lock_idle_state(
         &self,
-        auth_mode: Option<CodexAuthMode>,
-        mutation: F,
-    ) -> Result<T, CodexIdleMutationError>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<(T, bool), String>>,
+    ) -> Result<tokio::sync::MutexGuard<'_, CodexAppServerSharedState>, CodexIdleMutationError>
     {
-        let mut state = self.state.lock().await;
+        let state = self.state.lock().await;
         let pending_request_count = match state.process.as_ref() {
             Some(process) => process.pending.lock().await.len(),
             None => 0,
@@ -1030,6 +1033,46 @@ impl CodexAppServerClient {
                 pending_request_count,
             });
         }
+        Ok(state)
+    }
+
+    /// Stop our own reader before requesting exclusive ownership of the managed Home.
+    pub(crate) async fn replace_idle_home_auth<T>(
+        &self,
+        busy: impl Fn() -> bool,
+        commit: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, CodexIdleMutationError> {
+        let mut state = self.lock_idle_state().await?;
+        // An open app retains its MCP connection even between native requests.
+        if !state.mcp_app_sessions.is_empty() || busy() {
+            return Ok(None);
+        }
+        state.thread_generations.clear();
+        state.idle_thread_generations.clear();
+        stop_codex_app_server_process(&mut state, None).await;
+        let Some(_leases) = home::exclusive_home(&wework_codex_home(), false)
+            .map_err(CodexIdleMutationError::Update)?
+        else {
+            return Ok(None);
+        };
+        if busy() {
+            return Ok(None);
+        }
+        let result = commit().map_err(CodexIdleMutationError::Update)?;
+        state.auth_mode = CodexAuthMode::default();
+        Ok(Some(result))
+    }
+
+    async fn mutate_if_idle<F, Fut, T>(
+        &self,
+        auth_mode: Option<CodexAuthMode>,
+        mutation: F,
+    ) -> Result<T, CodexIdleMutationError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(T, bool), String>>,
+    {
+        let mut state = self.lock_idle_state().await?;
         let (result, changed) = mutation().await.map_err(CodexIdleMutationError::Update)?;
         if changed {
             if let Some(auth_mode) = auth_mode {
@@ -1743,6 +1786,15 @@ impl CodexAppServerClient {
             .as_ref()
             .expect("persistent Codex app-server should be initialized")
             .handle())
+    }
+
+    async fn current_process_generation(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .await
+            .process
+            .as_ref()
+            .map(|process| process.notifications.process_generation)
     }
 }
 
@@ -3106,10 +3158,13 @@ async fn drive_codex_turn(
         );
         // A new private process has no retained thread or subscription to unload.
         // Its writer gate is already held in the owner's registry.
-        let thread_admission = if private_owner.is_none() {
-            client.prepare_thread_admission(&thread_plan, request, &launch_config).await?
+        let (thread_admission, requested_thread_reloaded) = if private_owner.is_none() {
+            client
+                .prepare_thread_admission_with_decision(&thread_plan, request, &launch_config)
+                .await?
         } else {
-            None
+            // Isolated processes receive the current launch configuration directly.
+            (None, true)
         };
         if let Some(thread_id) = thread_id_to_activate_before_start(&thread_plan) {
             // Native resume may start an active Goal before returning its RPC
@@ -3136,7 +3191,19 @@ async fn drive_codex_turn(
             }
             CodexThreadStart::Direct(_) => None,
         };
+        let previous_task_identity = match subscribed_thread_id.as_deref() {
+            Some(thread_id) => {
+                let state = client.state.lock().await;
+                state
+                    .thread_context_configurations
+                    .get(thread_id)
+                    .map(mcp_reload::task_identity_configuration)
+            }
+            None => None,
+        };
+        let process_generation = client.current_process_generation().await;
         let mut resolved_model = (None, None);
+        let mut process_restarted = false;
         let thread_id = match thread_plan.start {
             CodexThreadStart::Direct(thread_id) => {
                 if let Some(process) = client.state.lock().await.process.as_ref() {
@@ -3158,8 +3225,8 @@ async fn drive_codex_turn(
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
                 log_executor_event("codex shared thread request started", &thread_fields);
-                let response = client
-                    .request_for_launch_config_with_recovery(
+                let (response, restarted) = client
+                    .request_for_launch_config_with_recovery_decision(
                         operation,
                         params,
                         &launch_config,
@@ -3167,6 +3234,8 @@ async fn drive_codex_turn(
                         scoped_input_admission.as_ref(),
                     )
                     .await?;
+                process_restarted = restarted
+                    || client.current_process_generation().await != process_generation;
                 let thread_id = thread_id_from_response(
                     operation,
                     &response,
@@ -3216,12 +3285,18 @@ async fn drive_codex_turn(
             subscribed_thread_id = Some(thread_id.clone());
         }
         if let Some(mcp_configuration) = requested_thread_configuration {
+            let next_configuration = mcp_reload::thread_context_configuration_after_resume(
+                previous_task_identity.as_ref(),
+                mcp_configuration,
+                requested_thread_reloaded || process_restarted,
+            );
+            mcp_reload::log_thread_credential_record(&thread_id, &next_configuration);
             client
                 .state
                 .lock()
                 .await
                 .thread_context_configurations
-                .insert(thread_id.clone(), mcp_configuration);
+                .insert(thread_id.clone(), next_configuration);
         }
         drop(thread_admission);
         state.set_root_thread_id(thread_id.clone());
@@ -7534,7 +7609,7 @@ fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     }
 }
 
-fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
+pub(crate) fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
     if !codex_has_full_access(request) {
         return None;
     }

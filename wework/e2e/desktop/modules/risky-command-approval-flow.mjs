@@ -92,7 +92,9 @@ export async function selectRiskyCommandApproval(control, mode) {
   const labels =
     mode === 'manual'
       ? ['Confirm risky commands manually', '人工确认高危命令']
-      : ['Run risky commands automatically', '自动执行高危命令']
+      : mode === 'ai'
+        ? ['Review risky commands with AI', 'AI 审核高危命令']
+        : ['Run risky commands automatically', '自动执行高危命令']
   const labelSelector = labels.map(label => `${trigger}[aria-label$="${label}"]`).join(', ')
   if (Number(await control.command('getElementCount', labelSelector, { visible: true })) > 0) return
   await control.command('clickWhenEnabled', trigger)
