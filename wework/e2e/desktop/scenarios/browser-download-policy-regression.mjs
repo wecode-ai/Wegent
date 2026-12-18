@@ -1241,6 +1241,12 @@ export async function verifyAgentDownloadPolicy({ run, control, downloadsPath, u
       'Agent-attributed download bypassed the blocked site download rule'
     )
     await run('browser_select_tab', { tabId: foreground.tabId })
+    await waitForValue(
+      () => run('browser_tabs'),
+      state => state.tabs.find(tab => tab.active)?.tabId === foreground.tabId,
+      'Foreground tab did not activate before download cleanup',
+      uiTimeoutMs
+    )
     const finished = await run('browser_finish_tabs', { keep: [] })
     assert.ok(
       finished.closed.includes(agentTabId),
