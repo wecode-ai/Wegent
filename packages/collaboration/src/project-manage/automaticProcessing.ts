@@ -288,6 +288,23 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
   }
 }
 
+function changeRequestFilters(draft: AutomaticProcessingDraft, config: Record<string, unknown>) {
+  if (
+    !draft.original?.eventType?.startsWith('change_request.') ||
+    !draft.eventType.startsWith('change_request.')
+  ) {
+    return {}
+  }
+  // The scheduler treats an omitted filter as unrestricted.
+  const filters: Record<string, unknown> = {}
+  for (const key of ['sources', 'repositories', 'priorities', 'tags']) {
+    if (config[key] !== undefined) filters[key] = config[key]
+  }
+  const branches = config.target_branches ?? config.targetBranches
+  if (branches !== undefined) filters.target_branches = branches
+  return filters
+}
+
 export function externalEventConfig(draft: AutomaticProcessingDraft) {
   const original = record(draft.original?.eventConfig)
   const previousTarget = original.execution_target ?? original.executionTarget
@@ -302,6 +319,7 @@ export function externalEventConfig(draft: AutomaticProcessingDraft) {
         draft.eventType === 'change_request.merge_conflict') &&
       (original.require_head_match ?? original.requireHeadMatch) === true)
   return {
+    ...changeRequestFilters(draft, original),
     execution_target: resume ? 'continue_binding' : 'create_issue',
     subscription_id: draft.hookId,
     ...(requireHead ? { require_head_match: true } : {}),

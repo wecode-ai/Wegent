@@ -30,8 +30,14 @@ describe('statutory workday schedule drafts', () => {
     updatedAt: '',
   } as WorkspaceAutomationRule
 
-  it('keeps the stored execution scope and bindings when editing an unchanged trigger', () => {
-    const subscription = { execution_target: 'continue_binding', subscription_id: 'hook' }
+  it('keeps the stored execution scope and bindings when editing a rule', () => {
+    const subscription = {
+      execution_target: 'continue_binding',
+      subscription_id: 'hook',
+      repositories: ['org/app'],
+      targetBranches: ['main'],
+      sources: ['github'],
+    }
     const prRule: WorkspaceAutomationRule = {
       ...stored,
       triggerType: 'event',
@@ -54,8 +60,21 @@ describe('statutory workday schedule drafts', () => {
       expect(patch).not.toHaveProperty('executionDeviceId')
     }
     const changed = { ...draftFromRule(prRule), hookId: 'other' }
-    expect(automationPatch(changed, prRule).eventConfig).toEqual({
+    const scopedConfig = {
       execution_target: 'continue_binding',
+      subscription_id: 'other',
+      repositories: ['org/app'],
+      target_branches: ['main'],
+      sources: ['github'],
+    }
+    expect(automationPatch(changed, prRule).eventConfig).toEqual(scopedConfig)
+    const completed = { ...changed, eventType: 'change_request.checks_completed' as const }
+    expect(automationPatch(completed, prRule).eventConfig).toEqual({
+      ...scopedConfig,
+      require_head_match: true,
+    })
+    expect(externalEventConfig({ ...changed, eventType: 'document.changed' })).toEqual({
+      execution_target: 'create_issue',
       subscription_id: 'other',
     })
   })
