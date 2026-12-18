@@ -316,6 +316,7 @@ impl RuntimeWorkRpcHandler {
             .is_some_and(|control| control.execution_id == execution_id)
     }
 
+    // Match settlement's lock order: execution ownership before the task store.
     pub(super) fn with_current_local_task_execution<T>(
         &self,
         local_task_id: &str,
