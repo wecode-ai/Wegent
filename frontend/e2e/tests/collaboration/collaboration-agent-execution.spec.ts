@@ -170,7 +170,7 @@ test.describe('Collaboration agent execution', () => {
     if (resources) await deleteProviderNativeResources(request, resources)
   })
 
-  test('excludes unsupported Teams from discovery and project binding', async ({ request }) => {
+  test('lists unsupported Teams but rejects project binding', async ({ request }) => {
     const headers = authHeaders(resources.token)
     for (const shell of ['Dify', 'Agno']) {
       const name = `${TEST_PREFIX}-${shell.toLowerCase()}`
@@ -200,7 +200,7 @@ test.describe('Collaboration agent execution', () => {
         )
         const ids = catalog.agents.map(agent => String(agent.team_id))
         expect(ids).toContain(String(resources.teamId))
-        expect(ids).not.toContain(String(team.id))
+        expect(ids).toContain(String(team.id))
         const response = await request.post(
           `${PROVIDER_NATIVE_API_URL}/api/v1/cloud-projects/${project!.id}/chat-agents`,
           {
