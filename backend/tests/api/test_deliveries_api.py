@@ -282,6 +282,7 @@ def test_task_collaborators_require_matching_project(
     test_client: TestClient,
     test_task_token: str,
     test_token: str,
+    test_api_key,
     test_admin_user: User,
     delivery_project: CloudProject,
 ) -> None:
@@ -305,6 +306,12 @@ def test_task_collaborators_require_matching_project(
     listed = test_client.get(url, headers=headers, params=params)
     assert listed.status_code == 200
     assert test_admin_user.id in [row["user_id"] for row in listed.json()]
+    for credential in (test_token, test_api_key[0]):
+        response = test_client.get(
+            url, headers={"Authorization": f"bearer {credential}"}
+        )
+        assert response.status_code == 200
+        assert response.json() == listed.json()
 
 
 def test_completed_todo_subtree_can_be_archived_listed_and_restored(
