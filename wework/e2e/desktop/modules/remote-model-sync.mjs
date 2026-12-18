@@ -390,6 +390,8 @@ export async function verifyRemoteAntigravityModelSync({
     )
 
     // 2. Create a real Antigravity conversation on Machine B and record its persisted native session ID.
+    //    Capture the trace offset after provider discovery so assertions scope strictly to conversation turns.
+    const traceCountBeforeConversation = (await readAcpTrace(peerTracePath)).length
     const remoteTaskId = randomUUID()
     const primaryCatalogName = `acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_PRIMARY])}`
     const createRes = await fetch(`${cloud.backendUrl}/api/runtime-work/create`, {
@@ -605,33 +607,47 @@ export async function verifyRemoteAntigravityModelSync({
     )
     assert.equal(continuedHandle?.providerInstanceId, PEER_PROVIDER_ID)
 
-    const acpTrace = await readAcpTrace(peerTracePath)
-    const sessionNewEvents = acpTrace.filter(entry => entry.method === 'session/new')
+    const conversationTrace = (await readAcpTrace(peerTracePath)).slice(
+      traceCountBeforeConversation
+    )
+    const sessionNewEvents = conversationTrace.filter(entry => entry.method === 'session/new')
     assert.equal(
       sessionNewEvents.length,
       1,
-      `Expected exactly one session/new across both turns, got: ${JSON.stringify(acpTrace)}`
+      `Expected exactly one conversation session/new across both turns, got: ${JSON.stringify(conversationTrace)}`
     )
     assert.equal(sessionNewEvents[0].sessionId, initialSessionId)
     assert.ok(
-      acpTrace.some(
+      conversationTrace.some(
+        entry =>
+          entry.method === 'session/load' &&
+          entry.sessionId === initialSessionId &&
+          entry.found === true
+      ),
+      `Expected session/load on original ${initialSessionId}: ${JSON.stringify(conversationTrace)}`
+    )
+    assert.ok(
+      conversationTrace.some(
         entry =>
           entry.method === 'session/set_model' &&
           entry.sessionId === initialSessionId &&
-          entry.modelId === PEER_MODEL_SECONDARY
-      ),
-      `Expected session/set_model on ${initialSessionId} to ${PEER_MODEL_SECONDARY}: ${JSON.stringify(acpTrace)}`
-    )
-    assert.ok(
-      acpTrace.some(
-        entry =>
-          entry.method === 'session/prompt' &&
-          entry.sessionId === initialSessionId &&
           entry.modelId === PEER_MODEL_SECONDARY &&
-          entry.promptText.includes(PEER_FOLLOWUP_PROMPT)
+          entry.found === true
       ),
-      `Expected follow-up session/prompt on original ${initialSessionId}: ${JSON.stringify(acpTrace)}`
+      `Expected session/set_model on ${initialSessionId} to ${PEER_MODEL_SECONDARY}: ${JSON.stringify(conversationTrace)}`
     )
+    const promptEvents = conversationTrace.filter(entry => entry.method === 'session/prompt')
+    assert.equal(
+      promptEvents.length,
+      2,
+      `Expected exactly two session/prompt turns, got: ${JSON.stringify(conversationTrace)}`
+    )
+    assert.equal(promptEvents[0].sessionId, initialSessionId)
+    assert.equal(promptEvents[0].modelId, PEER_MODEL_PRIMARY)
+    assert.ok(promptEvents[0].promptText.includes(PEER_INITIAL_PROMPT))
+    assert.equal(promptEvents[1].sessionId, initialSessionId)
+    assert.equal(promptEvents[1].modelId, PEER_MODEL_SECONDARY)
+    assert.ok(promptEvents[1].promptText.includes(PEER_FOLLOWUP_PROMPT))
 
     const continuedTranscriptAck = await rpc(
       'runtime.tasks.transcript',
