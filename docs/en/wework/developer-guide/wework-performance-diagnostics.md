@@ -249,6 +249,8 @@ WEGENT_CODEX_STREAM_DEBUG=1          # enable raw Codex delta / classification d
 WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # enable runtime work cache/emit mapping details
 ```
 
+<a id="window-activation-logs"></a>
+
 ## Window Activation Logs
 
 Window Activation Logs is an opt-in Electron **main-process** diagnostics switch for attributing which code path presented or activated a window. It is a general attribution facility (not a one-off trace for a single bug): internal presentation requests are recorded with a bounded correlation id before the window is shown/focused, and app activation events observed by the existing application handlers are recorded alongside. An activation with no matching attributed request is recorded as uncorrelated — that means no instrumented presentation request was pending, which is consistent with (but not proof of) an external or system trigger, since not every internal path is instrumented. The primary use case is the intermittent macOS foreground switch in [#5013](https://github.com/wecode-ai/Wegent/issues/5013).

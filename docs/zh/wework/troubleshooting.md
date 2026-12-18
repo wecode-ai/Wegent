@@ -44,7 +44,7 @@ sidebar_position: 10
 如果窗口在不该出现的时候出现——例如 Wework 自行切换到前台——可以在隐藏的 Developer Commands
 菜单中开启**窗口激活日志**并复现问题。该可选开关会记录是哪条代码路径呈现了窗口、
 激活时是否存在对应的内部请求，以脱敏的单行 `[window-activation]` 记录写入 `wework-main.log`。
-详见[窗口激活日志](./developer-guide/wework-performance-diagnostics.md#窗口激活日志)。
+详见[窗口激活日志](./developer-guide/wework-performance-diagnostics.md#window-activation-logs)。
 该开关默认关闭，并跨重启保留。
 
 ## 主窗口已显示，但任务列表仍在加载

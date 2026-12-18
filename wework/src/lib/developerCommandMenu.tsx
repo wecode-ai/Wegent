@@ -1,6 +1,7 @@
 import { resolveRuntimeProviderExtension } from '@/providers'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getReadableAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
+import i18n from '@/i18n'
 import {
   isRuntimeChatStreamDebugEnabled,
   setRuntimeChatStreamDebugEnabled,
@@ -127,16 +128,20 @@ function getDeveloperCommands(): DeveloperCommand[] {
     },
     {
       id: 'toggle-window-activation-logs',
-      label:
+      label: i18n.t(
         windowActivationDiagnosticsEnabled === null
-          ? 'Toggle Window Activation Logs'
+          ? 'common:developerCommands.windowActivationLogs.toggle'
           : windowActivationDiagnosticsEnabled
-            ? 'Disable Window Activation Logs'
-            : 'Enable Window Activation Logs',
-      description:
+            ? 'common:developerCommands.windowActivationLogs.disable'
+            : 'common:developerCommands.windowActivationLogs.enable'
+      ),
+      description: i18n.t(
         windowActivationDiagnosticsEnabled === null
-          ? 'Read and toggle main-process window activation attribution logs ([window-activation] in wework-main.log).'
-          : `Main-process window activation attribution logs are currently ${windowActivationDiagnosticsEnabled ? 'enabled' : 'disabled'}.`,
+          ? 'common:developerCommands.windowActivationLogs.descriptionUnknown'
+          : windowActivationDiagnosticsEnabled
+            ? 'common:developerCommands.windowActivationLogs.descriptionEnabled'
+            : 'common:developerCommands.windowActivationLogs.descriptionDisabled'
+      ),
       run: toggleWindowActivationLogs,
     },
     {

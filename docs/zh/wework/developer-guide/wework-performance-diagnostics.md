@@ -247,6 +247,8 @@ WEGENT_CODEX_STREAM_DEBUG=1          # 开启 Codex 原始 delta / 分类详情�
 WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping 详情
 ```
 
+<a id="window-activation-logs"></a>
+
 ## 窗口激活日志
 
 窗口激活日志是一个可选的 Electron **主进程**诊断开关，用于归因是哪条代码路径呈现或激活了窗口。它是一个通用的归因设施（而非针对单一 bug 的一次性追踪）：在窗口被显示/聚焦前，先用有界关联 ID 记录内部呈现请求，同时记录既有应用处理器观察到的激活事件。没有匹配已归因请求的激活会记录为未关联（`correlated=false`）——这只说明没有待处理的已插桩呈现请求，与外部/系统触发一致但**不能作为其证明**，因为并非所有内部路径都已插桩。主要用途是排查 [#5013](https://github.com/wecode-ai/Wegent/issues/5013) 中 macOS 上偶发的前台切换问题。
