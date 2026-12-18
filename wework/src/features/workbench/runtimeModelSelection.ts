@@ -1,9 +1,11 @@
 export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
+import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { isModelPickerDefault, modelSelectionKey } from '@/lib/model-ui'
 import {
+  OPENCODE_ACP_PROVIDER_ID,
   findRuntimeProvider,
   getDefaultRuntimeProvider,
   getRuntimeProvider,
@@ -54,7 +56,13 @@ export function conversationExecutionTools(
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
     const id = getRuntimeProvider(instance.runtime).modelPolicy.resolveToolIdForInstance(instance)
-    tools.set(id, { ...instance, id, models: [], preferredModel: null })
+    tools.set(id, {
+      ...instance,
+      id,
+      providerAvailable: instance.available,
+      models: [],
+      preferredModel: null,
+    })
   }
   for (const model of models) {
     const instance = conversationExecutionTool(model)
@@ -84,6 +92,18 @@ export function conversationExecutionTools(
     }
   }
   return tools
+}
+
+export function conversationToolSetup(tools: ReadonlyMap<string, ConversationExecutionTool>) {
+  // Managed models can make Antigravity selectable without a signed-in account.
+  const antigravity = tools.get(providerExecutionToolId('antigravity'))?.providerAvailable
+  // A successful ACP inventory always includes Antigravity, but omits unconfigured OpenCode.
+  const openCode = tools.get(providerExecutionToolId(OPENCODE_ACP_PROVIDER_ID))
+  return {
+    antigravity: antigravity === false,
+    openCode: antigravity !== undefined && !openCode?.providerAvailable,
+    claudeCode: tools.get('claude_code')?.providerAvailable === false,
+  }
 }
 
 export function modelForNewChatToolSwitch(

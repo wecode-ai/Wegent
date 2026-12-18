@@ -6,15 +6,25 @@ import type { CollaborationGroup, CollaborationMember } from '../types'
 type Agent = {
   id: string
   name: string
+  status?: string
+  canUse?: unknown
+  can_use?: unknown
   teamId?: number
   team_id?: number
   wegentTeamId?: unknown
   wegent_team_id?: unknown
 }
 
-function resourceId(agent: Agent) {
+export function resourceId(agent: Agent) {
   const id = agent.teamId ?? agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id
   return id == null ? undefined : String(id)
+}
+
+export function isAssignableProjectAgent(agent: Agent) {
+  return (
+    (agent.canUse ?? agent.can_use) !== false &&
+    (!agent.status || agent.status === 'active' || agent.status === 'available')
+  )
 }
 
 // Project rosters can reference a project binding or its Wegent agent.
@@ -47,6 +57,5 @@ export function issueAgentChoices<T extends Agent>(
     return { group, name: agent?.name || leader.name || '#' + leader.id }
   })
   const standalone = agents.filter(agent => !roots.has(agent))
-  const teamIds = new Set(standalone.map(agent => agent.teamId ?? agent.team_id))
-  return { leaders, standalone, teamIds, leaderIds }
+  return { leaders, standalone, leaderIds, byTeam }
 }

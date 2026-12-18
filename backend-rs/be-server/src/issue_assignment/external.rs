@@ -210,14 +210,10 @@ pub(super) async fn assign(
     state: &AppState,
     http: &RequestHttp<'_>,
     actor: UserRow,
+    project: ProjectRow,
     item_id: &str,
     input: &AssignmentInput,
 ) -> MysqlResult<Result<Saved, FastApiError>> {
-    // The endpoint detects the provider, then assign resolves the project
-    // again by key before checking the requester’s role.
-    let Some(project) = find_external_project_on(&mut &mut *tx, item_id).await? else {
-        return Ok(Err(HttpError::todo_not_found().into_fastapi()));
-    };
     let Some((_, number)) = split_external_item_id(item_id) else {
         return Ok(Err(HttpError::todo_not_found().into_fastapi()));
     };
@@ -234,6 +230,14 @@ pub(super) async fn assign(
         role_for_priority(access.priority).filter(|r| members::has_permission(r, "Viewer"))
     else {
         return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
+    };
+    // Serialize direct owner changes before reading the provider. A concurrent
+    // assignment must observe the preceding write, even if the local journal
+    // still has an active event for someone the provider removed.
+    let existing = if input.direct_user() && members::has_permission(role, "Developer") {
+        store::locked_existing(tx, "task", item_id).await?
+    } else {
+        store::get_on(&mut &mut *tx, "task", item_id).await?
     };
     let issue = match get_issue(http, &state.auth.jwt_key, &project, number).await {
         Ok(issue) => issue,
@@ -266,7 +270,6 @@ pub(super) async fn assign(
         actor: actor.id,
     };
     let mut node = snapshot(&scope, &current);
-    let existing = store::get_on(&mut &mut *tx, "task", item_id).await?;
     if let Some(index) = &existing {
         if index.cloud_project_id != project.id {
             return Ok(Err(HttpError::todo_not_found().into_fastapi()));
@@ -297,6 +300,11 @@ pub(super) async fn assign(
             .await
             {
                 Ok(assignment) => Ok(Recipient::Group(Box::new((project_node, assignment)))),
+                Err(error)
+                    if error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
+                {
+                    Err(runner::routing_error(tx, state, actor.id, error).await?)
+                }
                 Err(_) => Err(invalid("Collaboration group is not in this project")),
             }
         }
@@ -374,11 +382,14 @@ fn update_metadata(meta: &mut Value, actor: i32, kind: &str, id: &str, name: &st
 }
 
 async fn save_index(tx: &mut Tx, node: &store::Node, exists: bool, group: bool) -> MysqlResult<()> {
+    // The in-memory projection uses zero for an absent team. The stored
+    // foreign key must reference a real Kind or be NULL.
+    let team_id = (node.assignee_team_id != 0).then_some(node.assignee_team_id);
     if !exists {
         let mut values = json!({
             "id":node.id,"cloud_project_id":node.cloud_project_id,"version":1,
             "assignee_user_id":node.assignee_user_id,"assignee_agent_id":node.assignee_agent_id,
-            "assignee_team_id":node.assignee_team_id,"metadata":node.metadata.0
+            "assignee_team_id":team_id,"metadata":node.metadata.0
         });
         if group {
             values["title"] = json!(node.title);
@@ -389,13 +400,13 @@ async fn save_index(tx: &mut Tx, node: &store::Node, exists: bool, group: bool) 
         store::insert(tx, "task", values).await?;
     } else if group {
         tx.execute(
-            "UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,metadata=?,title=?,description=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
+            "UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,metadata=?,title=?,description=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
             (Json(&node.metadata.0),node.title.as_str(),node.description.as_str(),node.priority.as_str(),node.status.as_str(),node.id.as_str()),
         ).await?;
     } else {
         tx.execute(
             "UPDATE loop_items SET assignee_user_id=?,assignee_agent_id=?,assignee_team_id=?,metadata=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
-            (node.assignee_user_id,node.assignee_agent_id.as_str(),node.assignee_team_id,Json(&node.metadata.0),node.id.as_str()),
+            (node.assignee_user_id,node.assignee_agent_id.as_str(),team_id,Json(&node.metadata.0),node.id.as_str()),
         ).await?;
     }
     Ok(())
@@ -447,7 +458,11 @@ async fn persist(
             workflow_step: input.workflow_step.as_deref().unwrap_or_default(),
             notify: input.notify_assignee,
             trigger: input.trigger.as_str(),
-            redeliver: false,
+            repeat: if input.direct_user() && previous != node.assignee_user_id {
+                journal::Repeat::ProviderChange
+            } else {
+                journal::Repeat::Reuse
+            },
         },
     )
     .await?;

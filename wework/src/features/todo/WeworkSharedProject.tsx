@@ -7,8 +7,6 @@ import { DesktopProjectSettingsPages } from './DesktopProjectSettingsPages'
 
 import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 
-import { IssueChangeRequestBadges } from '@/features/change-requests/IssueChangeRequestBadges'
-
 import { PersonalHomeIssuePanel } from './PersonalHomeIssuePanel'
 
 import { ProjectCoordinatorConversation } from './ProjectCoordinatorConversation'
@@ -20,7 +18,6 @@ import { StandInPopover } from './StandInPopover'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   CollaborationApp,
-  collaborationTestIds,
   createCollaborationTranslator,
   IssueConversationDrawers,
   type CollaborationHostAdapter,
@@ -54,11 +51,10 @@ import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 
 import { getIssueExecutionDeviceNames } from '@/lib/workbench-device'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
-import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
 import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
-import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
+import { ProjectIssueCard } from './ProjectIssueCard'
 import {
   useIssueTaskExecutionStates,
   useIssueTaskLifecycleLookup,
@@ -71,11 +67,7 @@ import {
   saveProjectSpaceCodeWorkspacePreference,
 } from './projectSpaceCodeWorkspacePreference'
 
-import {
-  toWeworkIssueTaskBinding,
-  issueExecutionAddress,
-  workspaceExecutionAddress,
-} from './weworkCollaborationRuntime'
+import { toWeworkIssueTaskBinding, issueExecutionAddress } from './weworkCollaborationRuntime'
 import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
 export function WeworkSharedProject({
   workspaceActive,
@@ -257,7 +249,7 @@ export function WeworkSharedProject({
       onInvitedIssueViewed: reportInvitedIssueViewed,
       renderBoardToolbarAction: onOpenProjectConversation
         ? () => (
-            <Tooltip label={t('workbench.project_space_chat.open')} side="bottom">
+            <Tooltip label={t('workbench.project_space_chat.open')} side="bottom" onlyWhenTruncated>
               <ControlButton
                 variant="unstyled"
                 type="button"
@@ -642,11 +634,6 @@ export function WeworkSharedProject({
                   ? 'workbench.restore_right_workspace_panel'
                   : 'workbench.expand_right_workspace_panel'
               )}
-              title={t(
-                detailExpanded
-                  ? 'workbench.restore_right_workspace_panel'
-                  : 'workbench.expand_right_workspace_panel'
-              )}
               aria-pressed={detailExpanded}
               onClick={() => setDetailExpanded(!detailExpanded)}
               className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md md:h-8 md:w-8 text-text-secondary hover:bg-muted hover:text-text-primary"
@@ -867,83 +854,36 @@ export function WeworkSharedProject({
                 issue,
                 onOpen,
                 onDelete,
-                onMarkRead,
                 taskBindings,
-              }) => {
-                const boardTaskBindings = taskBindings.map(
-                  binding =>
-                    ({
-                      id: binding.id,
-                      device_id: binding.deviceId,
-                      task_id: binding.taskId,
-                      task_title: binding.taskTitle,
-                      canReadNativeHistory:
-                        binding.taskUserId > 0 && String(binding.taskUserId) === String(userId),
-                      running:
-                        runtimeRunningByAddress.get(
-                          runtimeConversationKey({
-                            deviceId: binding.deviceId,
-                            taskId: binding.taskId,
-                          })
-                        ) ?? false,
-                      modelSelection: binding.modelSelection,
-                      executionContext: binding.executionContext,
-                      runtimeAddress: workspaceExecutionAddress(
-                        binding,
-                        runtimeWork,
-                        issue.id,
-                        project.project_store
-                      ),
-                      runtimeTask: findRuntimeTask(runtimeWork, {
-                        deviceId: binding.deviceId,
-                        taskId: binding.taskId,
-                      }),
-                    }) as CloudTodoBoardTaskBinding
-                )
-                return (
-                  <div className="w-full" data-testid={collaborationTestIds.issue(issue.id)}>
-                    <CloudTodoBoardCard
-                      className="project-workbench-card"
-                      projectStore={project.project_store}
-                      metadata={metadata}
-                      childrenAction={childrenAction}
-                      item={
-                        {
-                          ...issue,
-                          project_store: project.project_store,
-                        } as unknown as CloudLoopItem
-                      }
-                      taskBindings={boardTaskBindings}
-                      projectChatClient={detailServices?.projectChatClient}
-                      getRuntimeTranscript={services.runtimeWorkApi?.getRuntimeTranscript}
-                      unread={false}
-                      onClick={onOpen}
-                      onArchive={onDelete ?? (() => undefined)}
-                      archiveLabel={t('todo.archive_issue', '归档任务')}
-                      onMarkRead={onMarkRead}
-                      issueDetailOnly
-                      onOpenRuntimeTask={
-                        runtimePort
-                          ? address => {
-                              void openBoundTaskConversation(issue, address)
-                            }
-                          : onOpenRuntimeTask
-                      }
-                      display={display}
-                      archiveDisabled={!onDelete}
-                      progressDisplay={focused ? 'focused' : 'compact'}
-                      renderBadges={badges => (
-                        <IssueChangeRequestBadges
-                          badges={badges}
-                          monitor={issueChangeRequestMonitor}
-                          compact
-                          testId={`cloud-todo-card-badges-${issue.id}`}
-                        />
-                      )}
-                    />
-                  </div>
-                )
-              }}
+              }) => (
+                <ProjectIssueCard
+                  issue={issue}
+                  projectStore={project.project_store}
+                  userId={userId}
+                  taskBindings={taskBindings.length ? taskBindings : undefined}
+                  runtimeWork={taskBindings.length ? runtimeWork : undefined}
+                  runtimeRunningByAddress={
+                    taskBindings.length ? runtimeRunningByAddress : undefined
+                  }
+                  metadata={metadata}
+                  childrenAction={childrenAction}
+                  display={display}
+                  focused={focused}
+                  projectChatClient={detailServices?.projectChatClient}
+                  getRuntimeTranscript={services.runtimeWorkApi?.getRuntimeTranscript}
+                  onOpen={onOpen}
+                  onDelete={onDelete}
+                  archiveLabel={t('todo.archive_issue', '归档任务')}
+                  onOpenRuntimeTask={
+                    runtimePort
+                      ? address => {
+                          void openBoundTaskConversation(issue, address)
+                        }
+                      : onOpenRuntimeTask
+                  }
+                  issueChangeRequestMonitor={issueChangeRequestMonitor}
+                />
+              )}
             />
           </>
         )}

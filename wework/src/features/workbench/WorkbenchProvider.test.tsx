@@ -7793,7 +7793,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
   })
 
-  test.each(['regular', 'local troubleshooting'])(
+  test.each(['regular', 'local troubleshooting', 'standalone draft'])(
     'opens a %s chat in the destination task tab',
     async mode => {
       let activeTabId = 'task'
@@ -7840,7 +7840,15 @@ describe('WorkbenchProvider runtime tasks', () => {
       }
       window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
       try {
-        if (mode === 'local troubleshooting') {
+        if (mode === 'standalone draft') {
+          act(() => {
+            navigateTo('/')
+            requestWorkbenchNewChat({ initialInput: 'Build a workbench', standalone: true })
+          })
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('none')
+          expect(taskTab.getByTestId('composer-input')).toHaveTextContent('Build a workbench')
+          expect(pluginTab.getByTestId('composer-input')).toBeEmptyDOMElement()
+        } else if (mode === 'local troubleshooting') {
           const initialInput = 'Troubleshoot this desktop problem'
           act(() => {
             navigateTo('/')

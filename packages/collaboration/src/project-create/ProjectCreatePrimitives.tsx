@@ -66,7 +66,6 @@ export function DefaultModal({
             type="button"
             onClick={onClose}
             aria-label={closeLabel}
-            title={closeLabel}
             showTooltip={false}
             data-testid="collaboration-project-create-close"
           >

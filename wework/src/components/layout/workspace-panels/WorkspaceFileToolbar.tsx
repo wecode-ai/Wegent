@@ -38,6 +38,7 @@ import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { LocalWorkspaceOpenerIcon } from './LocalWorkspaceOpenerMenu'
 import { WorkspaceFileBreadcrumbs } from './WorkspaceFileBreadcrumbs'
 import { workspaceFilePreviewKind } from './workspaceFileTypes'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface WorkspaceFileToolbarProps {
   path: string
@@ -100,7 +101,11 @@ export function WorkspaceFileRootSelector({
       triggerClassName="flex max-w-52 items-center gap-1.5 rounded-lg border border-border px-2 text-sm text-text-primary hover:bg-muted"
       items={unique.map(candidate => ({
         testId: `workspace-file-root-option-${candidate.path}`,
-        label: <span title={candidate.path}>{label(candidate)}</span>,
+        label: (
+          <Tooltip label={candidate.path ?? ''} onlyWhenTruncated="not-full">
+            <span>{label(candidate)}</span>
+          </Tooltip>
+        ),
         icon: Folder,
         checked: candidate.deviceId === target.deviceId && candidate.path === target.path,
         onSelect: () => onSelect(candidate),
@@ -487,7 +492,6 @@ export function WorkspaceFileToolbar({
         <div
           data-testid="workspace-file-path"
           className="flex min-w-0 items-center text-sm text-text-secondary"
-          title={path}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()

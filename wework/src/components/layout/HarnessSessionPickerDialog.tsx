@@ -1,4 +1,3 @@
-import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import { useTranslation } from '@/hooks/useTranslation'
 import { localHarnessLabel, type LocalHarnessId } from '@/lib/local-harness'
@@ -76,12 +75,9 @@ export function HarnessSessionPickerDialog({
       >
         <header className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h2 id="harness-session-picker-title" className="heading-small text-text-primary">
-                {t('workbench.harness_session_picker_title', '新建编码会话')}
-              </h2>
-              <ExperimentalBadge testId="harness-session-picker-experimental-badge" />
-            </div>
+            <h2 id="harness-session-picker-title" className="heading-small text-text-primary">
+              {t('workbench.harness_session_picker_title', '新建编码会话')}
+            </h2>
             <p className="mt-1 text-sm text-text-secondary">
               {t(
                 'workbench.harness_session_picker_description',
@@ -120,7 +116,6 @@ export function HarnessSessionPickerDialog({
             >
               <SquareTerminal className="h-4 w-4 shrink-0 text-text-secondary" />
               <span className="min-w-0 flex-1 truncate">{localHarnessLabel(option.id)}</span>
-              <ExperimentalBadge testId={`harness-session-picker-option-${option.id}-badge`} />
             </ControlButton>
           ))}
         </div>

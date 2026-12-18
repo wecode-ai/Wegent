@@ -184,8 +184,7 @@ export function ReasoningSlider({
               data-testid={step.dataTestId}
               data-selected={position === index ? 'true' : 'false'}
               aria-label={step.label}
-              title={step.label}
-              showTooltip={false}
+              showTooltip={!tickVisible || step.tickLabel !== step.label}
               onFocus={clear}
               onClick={() => choose(step.value)}
               style={{

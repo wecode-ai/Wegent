@@ -820,9 +820,14 @@ class SubtaskStore(Protocol):
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
     ) -> list[Subtask]: ...
 
-    def list_pending_executor_refs_for_task(
-        self, db: Session, *, task_id: int, owner_user_id: int
-    ) -> list[tuple[str | None, str]]: ...
+    def project_deletion_runtime_refs(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        chat_executor: tuple[str, str],
+    ) -> tuple[list[tuple[str | None, str]], bool]: ...
 
     def list_ids_by_task(
         self,

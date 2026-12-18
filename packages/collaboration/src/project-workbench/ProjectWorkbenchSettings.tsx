@@ -1,7 +1,8 @@
+import { WEWORK_DOWNLOAD_URL } from '../weworkLinks'
 import { useState } from 'react'
 import { ArrowLeft, Plus, RefreshCw, Sparkles, FolderUp, Store } from 'lucide-react'
 import { useDialogRequests } from '../controls/useDialogRequests'
-import { Button } from '../markdown/Button'
+import { Button, buttonVariants } from '../markdown/Button'
 import { CreateWorkbench } from './CreateWorkbench'
 import { AddWorkbench } from './AddWorkbench'
 import type { Installation, WorkbenchClient, WorkbenchParams } from './client'
@@ -17,6 +18,7 @@ interface SettingsProps {
   nativeViews?: { id: string; label: string }[]
   onNativeView?(id: string): void
   onOpen?(id: string): void
+  onCreateWithAI?(): void
 }
 
 type Page = 'installed' | 'archived' | 'add' | Installation
@@ -25,6 +27,7 @@ export function ProjectWorkbenchSettings({
   client,
   locale,
   onOpen,
+  onCreateWithAI,
   onNativeView,
   nativeViews,
 }: SettingsProps) {
@@ -145,7 +148,6 @@ export function ProjectWorkbenchSettings({
                 variant="ghost"
                 size="icon"
                 aria-label={labels.refresh}
-                title={labels.refresh}
                 data-testid="workbench-refresh"
                 disabled={pending}
                 onClick={() => void refresh()}
@@ -187,7 +189,8 @@ export function ProjectWorkbenchSettings({
                     className="h-14 justify-start gap-3 px-4"
                     onClick={() => {
                       setError(false)
-                      setMode(kind)
+                      if (kind === 'ai' && onCreateWithAI) onCreateWithAI()
+                      else setMode(kind)
                     }}
                   >
                     <Icon />
@@ -202,9 +205,31 @@ export function ProjectWorkbenchSettings({
             </h3>
           </div>
         )}
-        {mode && (
+        {mode === 'ai' && (
+          <div className="grid gap-4">
+            <p className="text-text-secondary">{labels.aiHint}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <a
+                data-testid="workbench-open-wework"
+                className={buttonVariants({ variant: 'primary' })}
+                href={`wework://boards/${encodeURIComponent(client.projectId)}`}
+              >
+                {labels.openWework}
+              </a>
+              <a
+                data-testid="workbench-download-wework"
+                className={buttonVariants({ variant: 'link' })}
+                href={WEWORK_DOWNLOAD_URL}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {labels.downloadWework}
+              </a>
+            </div>
+          </div>
+        )}
+        {mode === 'import' && (
           <CreateWorkbench
-            mode={mode}
             locale={locale}
             client={client}
             pending={busy}

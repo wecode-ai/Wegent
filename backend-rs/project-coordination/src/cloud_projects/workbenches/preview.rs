@@ -27,10 +27,10 @@ fn keys(ticket: &str) -> Api<[String; 2]> {
     Ok([format!("{prefix}:{ticket}"), format!("{prefix}:uploads")])
 }
 
-const AVAILABLE: &str = " FROM project_workbench_releases r
- JOIN smart_apps a ON a.id=r.app_id
- LEFT JOIN project_workbench_grants g ON g.app_id=r.app_id AND g.project_id=?
- WHERE r.id=? AND r.withdrawn=0 AND r.scan_status='passed' AND r.scan_report->>'$.digest'=r.digest AND (a.owner_user_id=? OR g.enabled=1)";
+const AVAILABLE: &str = " FROM loop_items r
+ JOIN smart_apps a ON a.id=CAST(r.metadata->>'$.app' AS SIGNED)
+ LEFT JOIN loop_items g ON g.resource_type='wb_grant' AND g.storage_prefix=CONCAT('wb:g:',?,':',r.metadata->>'$.app')
+ WHERE r.resource_type='wb_release' AND r.id=? AND r.status='passed' AND r.metadata->>'$.report.digest'=r.sha256 AND (a.owner_user_id=? OR (g.status='enabled')=1)";
 
 #[derive(FromMysqlRow)]
 struct Entry {
@@ -70,7 +70,7 @@ pub(super) async fn prepare(
             .mysql
             .fetch_optional(
                 format!(
-                    "SELECT (r.manifest->>'$.entry') COLLATE utf8mb4_unicode_ci AS path {AVAILABLE}"
+                    "SELECT (r.metadata->>'$.manifest.entry') COLLATE utf8mb4_unicode_ci AS path {AVAILABLE}"
                 ),
                 (project, release, user),
             )
@@ -128,7 +128,7 @@ pub(super) async fn load(state: &ProjectState, ticket: &str, path: &str) -> Api<
         return Err(missing());
     }
     let file:assets::File=state.mysql.fetch_optional(
-        format!("SELECT f.content FROM project_workbench_assets f WHERE f.release_id=? AND f.path=? AND EXISTS (SELECT 1 {AVAILABLE})"),
+        format!("SELECT FROM_BASE64(f.metadata->>'$.content') AS content FROM loop_items f WHERE f.resource_type='wb_asset' AND f.storage_prefix=CONCAT('wb:f:',?,':',SHA2(?,256)) AND EXISTS (SELECT 1 {AVAILABLE})"),
         (release,path,project,release,user)).await.map_err(db)?.ok_or_else(missing)?;
     Ok(file.content)
 }

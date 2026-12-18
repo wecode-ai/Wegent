@@ -97,6 +97,7 @@ import {
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
@@ -199,6 +200,7 @@ export interface ProjectWorkControls {
 
 export interface ChatInputProps {
   predictionAddress?: RuntimeTaskAddress | null
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
@@ -361,6 +363,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInputBody(
   {
     value,
+    runtimeTokenMetricsAddress,
     presentation,
     onChange,
     onBlur,
@@ -713,7 +716,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
     attachments: controls.attachments,
     editorContext: sequenceEditorContext,
-    onReturn: () => window.requestAnimationFrame(() => composerRef.current?.focus()),
+    onReturn: () =>
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active !== document.documentElement) return
+        composerRef.current?.focus()
+      }),
     projectPhrases: projectQuickPhrases,
   })
 
@@ -755,16 +763,20 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const selectableModels = controls.fixedModelName ? [] : controls.models
   const fixedModel = controls.fixedModelName ? (
-    <span
-      className="min-w-0 truncate text-chat text-text-secondary"
-      data-testid="fixed-task-model"
-      title={t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+    <Tooltip
+      label={t('workbench.fixed_task_model', { model: controls.fixedModelName }) ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      <span className="sr-only">
-        {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+      <span
+        className="min-w-0 truncate text-chat text-text-secondary"
+        data-testid="fixed-task-model"
+      >
+        <span className="sr-only">
+          {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+        </span>
+        <span aria-hidden="true">{controls.fixedModelName}</span>
       </span>
-      <span aria-hidden="true">{controls.fixedModelName}</span>
-    </span>
+    </Tooltip>
   ) : undefined
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (controls.fixedModelName) return false
@@ -909,6 +921,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,
     onChange: changeComposerValue,
@@ -967,7 +980,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             size="icon"
             className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
             aria-label={t('workbench.dismiss_composer_error')}
-            title={t('workbench.dismiss_composer_error')}
             data-testid="dismiss-chat-input-error"
             onClick={dismissError}
           >
@@ -1143,6 +1155,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             attachmentErrors={controls.errors}
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
+            runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
             onSelectModel={model => requestModelSelection(model)}
             onSelectModelAndOptions={requestModelSelection}
             onSelectModelOption={controls.setSelectedModelOption}
@@ -1317,6 +1330,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           codeComments={codeComments}
           uploadingFiles={controls.uploadingFiles}
           attachmentErrors={controls.errors}
+          runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
           onDismissAttachmentError={controls.dismissAttachmentError}
           onFileSelect={files => controls.handleFileSelect(files)}
           planModeActive={planModeActive}

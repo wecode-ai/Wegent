@@ -110,6 +110,15 @@ export function usePendingProjectIssues(
     let rows: PendingProjectIssueWithAge[] | undefined
     return () => (rows ??= Array.from(visible.values()))
   }, [visible])
+  const count =
+    (snapshot.errors.local ? 0 : snapshot.assigned.local) +
+    (snapshot.errors.backend ? 0 : snapshot.assigned.backend)
+  const complete =
+    snapshot.ready.local &&
+    snapshot.ready.backend &&
+    !snapshot.errors.local &&
+    !snapshot.errors.backend
+  const assignmentCount = useMemo(() => ({ count, complete }), [count, complete])
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||
@@ -117,6 +126,7 @@ export function usePendingProjectIssues(
   return useMemo(
     () => ({
       count: visible.size,
+      assignmentCount,
       get items() {
         return items()
       },
@@ -126,6 +136,6 @@ export function usePendingProjectIssues(
       supported,
       refresh: store.refresh,
     }),
-    [visible, items, snapshot.errors, loading, ready, supported, store]
+    [visible, items, assignmentCount, snapshot.errors, loading, ready, supported, store]
   )
 }

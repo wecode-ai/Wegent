@@ -5,12 +5,14 @@ use std::collections::HashSet;
 use brz_http_server::{Query, Response, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use serde_json::json;
+use wegent_identity::auth::session_auth_error;
+use wegent_identity::flexible_auth::{TransactionFlexibleUser, flexible_user_in_transaction};
 use wegent_project_coordination::loop_tasks::issue_invitation::TEAM_INVITATION_SOURCE;
 use wegent_project_coordination::project_store::DATABASE_NOW_SQL;
 
 use super::{
-    AppState, FastApiError, Issue, Metadata, SessionUser, assignment_count, assistant, internal,
-    locked, locked_issue_node,
+    AppState, FastApiError, Issue, Metadata, assignment_count, assistant, internal, locked,
+    locked_issue_node,
 };
 
 #[derive(FromMysqlRow)]
@@ -27,19 +29,28 @@ pub(super) struct InvitationQuery {
 #[brz_http_server::delete("/api/v1/loop-items/:item_id/collaborators/:collaborator_user_id")]
 pub(super) async fn remove_collaborator(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] principal: TransactionFlexibleUser,
     item_id: &str,
     collaborator_user_id: i32,
     query: Query<InvitationQuery>,
 ) -> Result<Response, FastApiError> {
+    if !matches!(principal, TransactionFlexibleUser::Session(_))
+        && query.0.project_id.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(FastApiError::unauthorized("User session required"));
+    }
     let outcome = state
         .mysql
-        .with_transaction(async |tx| {
+        .with_transaction(async move |tx| {
+            let user = match flexible_user_in_transaction(tx, principal).await {
+                Ok(user) => user,
+                Err(error) => return Ok(Err(session_auth_error(error))),
+            };
             remove_on(
                 tx,
                 item_id,
                 collaborator_user_id,
-                user.0.id,
+                user.id,
                 query.0.project_id.as_deref(),
             )
             .await

@@ -204,16 +204,19 @@ mod tests {
             Some(credentials.clone()),
         );
         let send = |thread: &str| {
+            let body = Bytes::from(
+                json!({
+                    "model": "m", "input": "hi", "stream": false,
+                    "client_metadata": { "thread_id": thread },
+                })
+                .to_string(),
+            );
+            let identity = super::super::request_thread_identity(&body);
             super::super::handlers::handle_for_token(
                 token.clone(),
                 HeaderMap::new(),
-                Bytes::from(
-                    json!({
-                        "model": "m", "input": "hi", "stream": false,
-                        "client_metadata": { "thread_id": thread },
-                    })
-                    .to_string(),
-                ),
+                body,
+                identity,
             )
         };
 

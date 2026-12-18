@@ -26,6 +26,7 @@ import {
   SquareTerminal,
 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface LocalWorkspaceOpenerPickerProps {
   ariaLabel: string
@@ -147,9 +148,9 @@ export function LocalWorkspaceOpenerPicker({
                 iconDataUrl={opener.iconDataUrl}
                 className="h-4 w-4 shrink-0"
               />
-              <span className="min-w-0 flex-1 truncate" title={opener.label}>
-                {opener.label}
-              </span>
+              <Tooltip label={opener.label ?? ''} onlyWhenTruncated="not-full">
+                <span className="min-w-0 flex-1 truncate">{opener.label}</span>
+              </Tooltip>
               {opener.id === currentOpener && (
                 <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
               )}

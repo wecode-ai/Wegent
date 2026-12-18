@@ -1009,16 +1009,11 @@ impl CodexAppServerClient {
         self.mutate_if_idle(None, mutation).await
     }
 
-    async fn mutate_if_idle<F, Fut, T>(
+    async fn lock_idle_state(
         &self,
-        auth_mode: Option<CodexAuthMode>,
-        mutation: F,
-    ) -> Result<T, CodexIdleMutationError>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<(T, bool), String>>,
+    ) -> Result<tokio::sync::MutexGuard<'_, CodexAppServerSharedState>, CodexIdleMutationError>
     {
-        let mut state = self.state.lock().await;
+        let state = self.state.lock().await;
         let pending_request_count = match state.process.as_ref() {
             Some(process) => process.pending.lock().await.len(),
             None => 0,
@@ -1030,6 +1025,46 @@ impl CodexAppServerClient {
                 pending_request_count,
             });
         }
+        Ok(state)
+    }
+
+    /// Stop our own reader before requesting exclusive ownership of the managed Home.
+    pub(crate) async fn replace_idle_home_auth<T>(
+        &self,
+        busy: impl Fn() -> bool,
+        commit: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, CodexIdleMutationError> {
+        let mut state = self.lock_idle_state().await?;
+        // An open app retains its MCP connection even between native requests.
+        if !state.mcp_app_sessions.is_empty() || busy() {
+            return Ok(None);
+        }
+        state.thread_generations.clear();
+        state.idle_thread_generations.clear();
+        stop_codex_app_server_process(&mut state, None).await;
+        let Some(_leases) = home::exclusive_home(&wework_codex_home(), false)
+            .map_err(CodexIdleMutationError::Update)?
+        else {
+            return Ok(None);
+        };
+        if busy() {
+            return Ok(None);
+        }
+        let result = commit().map_err(CodexIdleMutationError::Update)?;
+        state.auth_mode = CodexAuthMode::default();
+        Ok(Some(result))
+    }
+
+    async fn mutate_if_idle<F, Fut, T>(
+        &self,
+        auth_mode: Option<CodexAuthMode>,
+        mutation: F,
+    ) -> Result<T, CodexIdleMutationError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(T, bool), String>>,
+    {
+        let mut state = self.lock_idle_state().await?;
         let (result, changed) = mutation().await.map_err(CodexIdleMutationError::Update)?;
         if changed {
             if let Some(auth_mode) = auth_mode {
@@ -7534,7 +7569,7 @@ fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     }
 }
 
-fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
+pub(crate) fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
     if !codex_has_full_access(request) {
         return None;
     }

@@ -6,12 +6,15 @@ sidebar_position: 40
 
 ## 从其他入口打开 Issue 的已读同步
 
-Issue 活动可见后，通过既有 `POST /v1/loop-items/{id}/read` 接口，
+Wegent 原生 Issue 活动可见后，通过既有 `POST /v1/loop-items/{id}/read` 接口，
 在同一事务中更新活动游标和当前用户关联通知的已读状态。
 关联依据是通知 payload 的 `itemId` 或 `issueId`；其他 Issue、其他用户
 及无 Issue 关联的通知保持不变，已读通知的时间戳也保持不变。
 即使 Issue 内容此前已读，再次可见时仍确认已读，以消费随后到达的通知。
 读取失败时保留未读计数；成功响应后立即刷新通知中心。
+
+对于 GitHub 和 GitLab 托管的 Issue，接口校验访问权限后返回当前事项和
+`notifications_marked_read: 0`，不更新 Wegent 活动游标或通知。
 
 现有 CI checkpoint `collaboration-issue-comment-notification` 同时运行原导航场景
 和独立的 `issue-notification-read` 场景。新增场景通过真实 Backend 建立三个

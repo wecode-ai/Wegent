@@ -87,7 +87,7 @@ export function DesktopAppSwitcher({
               data-testid={optionTestId}
               onClick={() => !option.disabled && onNavigate(option.key)}
               disabled={option.disabled}
-              title={option.availabilityLabel ?? option.description}
+              tooltip={option.availabilityLabel ?? option.description}
               aria-label={option.label}
               aria-current={active ? 'page' : undefined}
               className={cn(

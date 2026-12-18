@@ -980,18 +980,15 @@ function WorkbenchPaneTitle({
     <ControlButton
       variant="unstyled"
       type="button"
-      showTooltip={false}
       data-testid={`workbench-pane-title-${paneId}`}
       className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-medium text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
-      title={title}
-      aria-label={splitModelLabel ? `${title} ${splitModelLabel}` : undefined}
+      aria-label={splitModelLabel ? `${title} ${splitModelLabel}` : title}
       onClick={() => onFocus(paneId)}
     >
       <span className="min-w-0 truncate">{title}</span>
       {address && splitModelLabel && (
         <span
           data-testid={`runtime-local-task-split-model-${address.taskId}`}
-          title={splitModelLabel}
           className="max-w-[50%] shrink-0 truncate text-xs text-text-secondary"
         >
           {splitModelLabel}

@@ -246,7 +246,6 @@ function ProjectRow({
             variant="unstyled"
             type="button"
             className="block max-w-full truncate text-left font-medium after:absolute after:inset-0"
-            title={project.name}
             data-testid={`collaboration-projects-board-${project.id}`}
             aria-label={project.name + ' · ' + collaborationMessages[locale].board}
             onClick={() => onOpenProject(project)}
@@ -275,7 +274,6 @@ function ProjectRow({
             type="button"
             variant="ghost"
             size="icon"
-            title={messages.createIndependentIssue}
             aria-label={messages.createIndependentIssue}
             className="pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             aria-description={project.name}
