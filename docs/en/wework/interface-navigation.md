@@ -278,6 +278,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 | Personal → Quick phrases        | Reusable prompts                                                                                             | `/settings/personal/quick-phrases`      |
 | Personal → Runtime              | Runtime profiles and project defaults                                                                        | `/settings/personal/runtimes`           |
 | Personal → About                | Application version and information                                                                          | `/settings/about`                       |
+| Integrations → External systems | Manage app connections and authorized external systems | `/settings/external-systems` |
 | Integrations → Appshots         | Application snapshot configuration; desktop only                                                             | `/settings/appshots`                    |
 | Integrations → Computer use     | Computer-control configuration; desktop only                                                                 | `/settings/computer-use`                |
 | Integrations → Plugins          | Codex plugin runtime configuration. See [Plugins and Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |

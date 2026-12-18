@@ -623,7 +623,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
     rendererGate.if,
     "needs.changes.outputs.wework_desktop_renderer_profile == 'true'",
   );
-  assert.equal(rendererGate.run, "node wework/scripts/profile-renderer.mjs --check");
+  assert.equal(rendererGate.env.RUNNER_PROCESS_DIAGNOSTICS, "1");
+  assert.equal(
+    rendererGate.run,
+    "node .github/scripts/run-with-resource-logging.mjs node wework/scripts/profile-renderer.mjs --check",
+  );
   assert.equal(rendererGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(build) < job.steps.indexOf(rendererGate));
   const executorGate = job.steps.find(

@@ -196,6 +196,10 @@ export default defineConfig({
           __dirname,
           'dsh/ui-plugin-center/src/PluginSettingsPage.tsx'
         ),
+        'wework-ui-external-systems': path.resolve(
+          __dirname,
+          'dsh/ui-cloud-work/src/ExternalSystemsSettingsPage.tsx'
+        ),
         'wework-ui-connections-settings': path.resolve(
           __dirname,
           'dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx'

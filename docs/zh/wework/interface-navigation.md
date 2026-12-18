@@ -279,6 +279,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |
 | 个人 → Runtime      | 管理运行配置及项目默认配置                                                            | `/settings/personal/runtimes`           |
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
+| 集成 → 外部系统 | 管理应用连接及已授权的外部系统 | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
 | 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |

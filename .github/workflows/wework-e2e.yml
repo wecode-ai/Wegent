@@ -1562,7 +1562,9 @@ jobs:
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8
-        run: node wework/scripts/profile-renderer.mjs --check
+        env:
+          RUNNER_PROCESS_DIAGNOSTICS: "1"
+        run: node .github/scripts/run-with-resource-logging.mjs node wework/scripts/profile-renderer.mjs --check
 
       - name: Enforce Executor performance budgets
         if: ${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_renderer_profile == 'true' }}

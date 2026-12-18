@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { BrowserPinnedExtensions } from '@/features/browser-tabs/BrowserExtensions'
 import { useBrowserPageTools } from '@/features/browser-tabs/BrowserPageTools'
+import { DshBrowserPageSurface } from '@/features/dsh-runtime/DshBrowserPageSurface'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
@@ -232,6 +234,7 @@ function WorkspaceBrowserSession({
   const setFindQuery = (value: BrowserStateUpdate<'findQuery'>) => source.set('findQuery', value)
   const electronRuntime = isElectronRuntime()
   const embeddedBrowserAvailable = canUseEmbeddedBrowser()
+  const [pageCovered, setPageCovered] = useState(false)
   const activePageUrl = pageUrl ?? currentUrl
   const internalExtensionPage = Boolean(
     activePageUrl && deviceSurfaceExtension.isInternalPageUrl(activePageUrl)
@@ -736,6 +739,13 @@ function WorkspaceBrowserSession({
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-background pl-1">
+        {active && pageUrl && status === 'ready' && !invalidTlsCertificate && !navigationError && (
+          <DshBrowserPageSurface
+            url={pageUrl}
+            reload={handleReload}
+            onCoverChange={setPageCovered}
+          />
+        )}
         {!currentUrl && (
           <div className="flex h-full flex-col items-center justify-center px-6 text-center">
             <Globe2 className="mb-4 h-8 w-8 text-text-muted" />
@@ -769,6 +779,7 @@ function WorkspaceBrowserSession({
             {electronRuntime ? (
               <ElectronEmbeddedBrowserView
                 active={active}
+                contentHidden={pageCovered}
                 cursor={agentCursor}
                 cursorScale={
                   deviceToolbar.isEnabled
