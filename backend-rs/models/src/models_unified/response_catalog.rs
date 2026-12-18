@@ -188,12 +188,8 @@ const MODEL_METADATA: &str = "JSON_OBJECT('spec', JSON_OBJECT(
 ))";
 
 const CALLER_ALLOWLIST: &str = "(
-    (
-        NOT (JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled') <=> CAST('true' AS JSON))
-        AND NOT COALESCE(JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')) = 'ARRAY'
-            AND JSON_LENGTH(kinds.json, '$.spec.allowedUsers') > 0, FALSE)
-    )
-    OR EXISTS (
+    CASE WHEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled') <=> CAST('true' AS JSON)
+    THEN EXISTS (
         SELECT 1 FROM JSON_TABLE(
             CASE WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')) = 'ARRAY'
                 THEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')
@@ -205,7 +201,7 @@ const CALLER_ALLOWLIST: &str = "(
               JSON_UNQUOTE(JSON_EXTRACT(kinds.json, CONCAT('$.spec.allowedUsers[', allowed_user.position - 1, ']'))),
               '^[[:space:]]+|[[:space:]]+$', ''
           ), '') AS BINARY) = CAST(? AS BINARY)
-    )
+    ) ELSE TRUE END
 )";
 
 #[cfg(test)]

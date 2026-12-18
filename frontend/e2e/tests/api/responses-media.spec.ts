@@ -126,6 +126,7 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
     }
     const unlistedByBot = `${modelId}-outside-bot-allowlist`
     const allowed = `${modelId}-allowed-user`
+    const disabledAllowlist = `${modelId}-disabled-allowlist`
     await createMediaModel(request, headers, cleanup, unlistedByBot, {
       ...candidate,
       modelConfig: { bind_model: `${modelId}-missing` },
@@ -144,6 +145,10 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
       ...candidate,
       allowedUsersEnabled: true,
       allowedUsers: [],
+    })
+    await createMediaModel(request, headers, cleanup, disabledAllowlist, {
+      ...candidate,
+      allowedUsers: [REGULAR_USER.username],
     })
     const unauthenticated = await request.get(path, { params: { agent }, timeout: 3_000 })
     expect(unauthenticated.status(), 'model listing requires authentication').toBe(401)
@@ -188,6 +193,7 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
     expect(body.models.filter((name: string) => name.startsWith(modelId))).toEqual([
       modelId,
       allowed,
+      disabledAllowlist,
       unlistedByBot,
     ])
   } finally {

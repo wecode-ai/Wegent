@@ -49,11 +49,14 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 { "models": ["fast-model", "reasoning-model"] }
 ```
 
-The list contains candidate model IDs for the agent's Shell types. Models with a user
-allowlist are listed only for callers on that list. To select
+The list contains candidate model IDs for the agent's Shell types. It includes the caller's
+personal models, visible public models, models shared directly with the caller, and models
+available to the caller in the agent's group. Models with an enabled user allowlist are
+listed only for callers on that list. To select
 `fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
 To use the agent's configured default model, send `"model": "default#my-assistant"`.
-Creating a response validates the selected model's bindings and execution configuration.
+Creating a response validates the Bot's model override allowlist, model bindings, and
+execution configuration. It can also resolve a selected model from the caller's other groups.
 If there are no selectable models, the endpoint returns `200 OK` with `{"models":[]}`.
 
 Omitting `agent` returns `400 Bad Request` with `{"detail":"agent is required"}`.
