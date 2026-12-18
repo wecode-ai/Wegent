@@ -62,15 +62,15 @@ impl RuntimeWorkRpcHandler {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{context, seed};
+    use super::super::tests::{context_for_device, seed};
     use super::*;
 
     #[tokio::test]
     async fn scheduled_or_assistant_turn_cannot_reuse_an_owners_configuration_authority() {
         let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+        let mut handler = RuntimeWorkRpcHandler::new("control-authority-test-device", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-        let caller = context("owner");
+        let caller = context_for_device(&handler.device_id, "owner");
         let mut saved = seed(&handler, "owner");
         assert!(handler.validate_control_origin(&caller, true).is_ok());
         for metadata in [

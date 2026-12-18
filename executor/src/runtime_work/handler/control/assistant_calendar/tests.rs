@@ -1,9 +1,9 @@
-use super::super::tests::{context, seed};
+use super::super::tests::{context_for_device, seed};
 use super::*;
 use crate::runtime_work::automations::{next_run_after, AutomationRunStatus};
 use crate::workbench_control::{assert_output_contract, ControlTaskAuthority};
 
-const DEVICE: &str = "control-test-device";
+const DEVICE: &str = "assistant-calendar-test-device";
 const ROLE: &str = "recap";
 
 fn fixture(root: &std::path::Path) -> (RuntimeWorkRpcHandler, ControlContext) {
@@ -23,7 +23,7 @@ fn fixture(root: &std::path::Path) -> (RuntimeWorkRpcHandler, ControlContext) {
         Some(7),
     ));
     *handler.backend_connection.lock().unwrap() = Some(connection);
-    let mut caller = context("caller");
+    let mut caller = context_for_device(DEVICE, "caller");
     caller.request.extra.insert("user_id".into(), json!(7));
     caller.task_authority = Some(ControlTaskAuthority {
         user_id: Some(7),
