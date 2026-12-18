@@ -52,9 +52,12 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 The list contains model IDs the caller can select for this agent. To select
 `fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
 To use the agent's configured default model, send `"model": "default#my-assistant"`.
+The endpoint omits models with unresolved bindings or missing execution configuration.
 If there are no selectable models, the endpoint returns `200 OK` with `{"models":[]}`.
 
 Omitting `agent` returns `400 Bad Request` with `{"detail":"agent is required"}`.
+A pipeline agent with a missing member bot also returns `400 Bad Request`. The error
+detail identifies the missing member.
 A missing or inaccessible agent returns `404 Not Found`.
 Exceeding the request rate limit returns `429 Too Many Requests`.
 

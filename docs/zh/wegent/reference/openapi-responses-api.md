@@ -51,9 +51,11 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 返回值是当前调用方可为该智能体选择的模型 ID。显式选择 `fast-model` 时，
 在创建响应的请求中传入 `"model": "default#my-assistant#fast-model"`。
 使用智能体配置的默认模型时传入 `"model": "default#my-assistant"`。
+绑定无法解析或缺少执行配置的模型会从列表中排除。
 没有可选模型时，接口返回 `200 OK` 和 `{"models":[]}`。
 
 省略 `agent` 返回 `400 Bad Request` 和 `{"detail":"agent is required"}`。
+流水线智能体缺少成员机器人时也返回 `400 Bad Request`，错误详情中会指出缺失的成员。
 智能体不存在或调用方无权使用时返回 `404 Not Found`。
 超过请求频率限制时返回 `429 Too Many Requests`。
 
