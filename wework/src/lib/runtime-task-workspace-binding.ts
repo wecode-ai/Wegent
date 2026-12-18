@@ -16,6 +16,11 @@ export type RuntimeTaskWorkspaceBinding = Pick<
   | 'runtimeWorkspaceRoots'
 >
 
+export interface RuntimeTaskWorkspaceSelection {
+  binding: RuntimeTaskWorkspaceBinding
+  deviceId: string
+}
+
 interface ResolveRuntimeTaskWorkspaceBindingInput {
   runtimeWork: RuntimeWorkListResponse | null | undefined
   projectUiId: number | null | undefined
@@ -74,38 +79,44 @@ function resolveSelectedWorkspace({
   return workspace ? { projectWork, workspace } : null
 }
 
-export function resolveRuntimeTaskWorkspaceDeviceId(
+export function resolveRuntimeTaskWorkspaceSelection(
   input: ResolveRuntimeTaskWorkspaceBindingInput
-): string | null {
-  const resolved = resolveSelectedWorkspace(input)
-  return resolved ? executionDeviceId(resolved.workspace) : null
-}
-
-export function resolveRuntimeTaskWorkspaceBinding(
-  input: ResolveRuntimeTaskWorkspaceBindingInput
-): RuntimeTaskWorkspaceBinding | null {
+): RuntimeTaskWorkspaceSelection | null {
   const resolved = resolveSelectedWorkspace(input)
   if (!resolved) return null
   const { projectWork, workspace } = resolved
+  const deviceId = executionDeviceId(workspace)
 
   const isDeviceProject = isDeviceRuntimeProject(projectWork.project)
   const backendProjectId =
     workspace.projectId ?? (!isDeviceProject ? projectWork.project.id : undefined)
   if (backendProjectId != null) {
     return {
-      projectId: backendProjectId,
-      ...(workspace.id != null ? { deviceWorkspaceId: workspace.id } : {}),
+      binding: {
+        projectId: backendProjectId,
+        ...(workspace.id != null ? { deviceWorkspaceId: workspace.id } : {}),
+      },
+      deviceId,
     }
   }
 
   const runtimeProjectKey = getRuntimeProjectOwner(projectWork).projectKey
   if (!runtimeProjectKey) return null
   return {
-    deviceId: executionDeviceId(workspace),
-    runtimeProjectKey,
-    runtimeProjectName: projectWork.project.name,
-    runtimeWorkspaceRoots: normalizedRuntimeWorkspaceRoots(projectWork.project.roots),
+    binding: {
+      deviceId,
+      runtimeProjectKey,
+      runtimeProjectName: projectWork.project.name,
+      runtimeWorkspaceRoots: normalizedRuntimeWorkspaceRoots(projectWork.project.roots),
+    },
+    deviceId,
   }
+}
+
+export function resolveRuntimeTaskWorkspaceBinding(
+  input: ResolveRuntimeTaskWorkspaceBindingInput
+): RuntimeTaskWorkspaceBinding | null {
+  return resolveRuntimeTaskWorkspaceSelection(input)?.binding ?? null
 }
 
 export function runtimeTaskProjectUiId(

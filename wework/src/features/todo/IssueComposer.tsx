@@ -22,10 +22,7 @@ import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnersh
 import { useTranslation } from '@/hooks/useTranslation'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
-import {
-  resolveRuntimeTaskWorkspaceBinding,
-  resolveRuntimeTaskWorkspaceDeviceId,
-} from '@/lib/runtime-task-workspace-binding'
+import { resolveRuntimeTaskWorkspaceSelection } from '@/lib/runtime-task-workspace-binding'
 import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import type { ProjectExecutionMode, ProjectWithTasks } from '@/types/api'
@@ -37,7 +34,7 @@ import { TextField as ControlInput } from '@wegent/collaboration/controls/TextFi
 import { useEscapeKey, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Bot, Check, Folder, LayoutDashboard, Maximize2, Minimize2, X } from 'lucide-react'
-import { useContext, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useContext, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { collaborationExecutionMode } from './collaborationWorkspacePolicy'
 import { ConnectedIssueProjectWork } from './ConnectedIssueProjectWork'
 import {
@@ -96,22 +93,27 @@ export function IssueComposer({
   const initialMode = initialStartExecution ? 'task' : 'issue'
   const [continueCreating, setContinueCreating] = useState(false)
   const [tagDraft, setTagDraft] = useState('')
-  const projectRuntimeWork = workbench?.state?.runtimeWork ?? {
-    projects: localProjects.map(project => ({
-      project: {
-        key: `local-project-${project.id}`,
-        id: project.id,
-        name: project.name,
-        description: project.description,
-        kind: 'local',
-        source: 'local_project',
+  const workbenchRuntimeWork = workbench?.state?.runtimeWork
+  const projectRuntimeWork = useMemo(
+    () =>
+      workbenchRuntimeWork ?? {
+        projects: localProjects.map(project => ({
+          project: {
+            key: `local-project-${project.id}`,
+            id: project.id,
+            name: project.name,
+            description: project.description,
+            kind: 'local' as const,
+            source: 'local_project' as const,
+          },
+          deviceWorkspaces: [],
+          totalTasks: project.tasks?.length ?? 0,
+        })),
+        chats: [],
+        totalTasks: 0,
       },
-      deviceWorkspaces: [],
-      totalTasks: project.tasks?.length ?? 0,
-    })),
-    chats: [],
-    totalTasks: 0,
-  }
+    [workbenchRuntimeWork, localProjects]
+  )
   const runtimeTaskProjects = resolveRuntimeTaskProjects(localProjects, projectRuntimeWork)
   const makeDraftSource = () =>
     createIssueComposerDraftSource({
@@ -149,16 +151,17 @@ export function IssueComposer({
   const [localDeviceWorkspaceId, setLocalDeviceWorkspaceId] = useState<number | null>(null)
   const selectedLocalProject =
     runtimeTaskProjects.find(project => project.id === localProjectId) ?? null
-  const selectedWorkspaceBinding = resolveRuntimeTaskWorkspaceBinding({
-    runtimeWork: projectRuntimeWork,
-    projectUiId: localProjectId,
-    deviceWorkspaceId: localDeviceWorkspaceId,
-  })
-  const selectedWorkspaceDeviceId = resolveRuntimeTaskWorkspaceDeviceId({
-    runtimeWork: projectRuntimeWork,
-    projectUiId: localProjectId,
-    deviceWorkspaceId: localDeviceWorkspaceId,
-  })
+  const selectedWorkspace = useMemo(
+    () =>
+      resolveRuntimeTaskWorkspaceSelection({
+        runtimeWork: projectRuntimeWork,
+        projectUiId: localProjectId,
+        deviceWorkspaceId: localDeviceWorkspaceId,
+      }),
+    [projectRuntimeWork, localProjectId, localDeviceWorkspaceId]
+  )
+  const selectedWorkspaceBinding = selectedWorkspace?.binding ?? null
+  const selectedWorkspaceDeviceId = selectedWorkspace?.deviceId ?? null
   const selectLocalProject = (projectId: number | null) => {
     setField('localProjectId', projectId)
     setLocalDeviceWorkspaceId(null)

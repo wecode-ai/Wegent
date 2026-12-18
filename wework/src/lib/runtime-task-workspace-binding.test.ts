@@ -5,7 +5,7 @@ import type { RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import {
   resolveRuntimeTaskWorkspaceBinding,
-  resolveRuntimeTaskWorkspaceDeviceId,
+  resolveRuntimeTaskWorkspaceSelection,
   runtimeTaskProjectUiId,
 } from './runtime-task-workspace-binding'
 
@@ -127,33 +127,29 @@ describe('runtime task workspace binding', () => {
     }
 
     expect(
-      resolveRuntimeTaskWorkspaceBinding({
+      resolveRuntimeTaskWorkspaceSelection({
         runtimeWork: multiDeviceWork,
         projectUiId: 92,
         deviceWorkspaceId: 202,
       })
     ).toEqual({
-      projectId: 92,
-      deviceWorkspaceId: 202,
+      binding: {
+        projectId: 92,
+        deviceWorkspaceId: 202,
+      },
+      deviceId: 'device-b',
     })
     expect(
-      resolveRuntimeTaskWorkspaceDeviceId({
-        runtimeWork: multiDeviceWork,
-        projectUiId: 92,
-        deviceWorkspaceId: 202,
-      })
-    ).toBe('device-b')
-    expect(
-      resolveRuntimeTaskWorkspaceDeviceId({
+      resolveRuntimeTaskWorkspaceSelection({
         runtimeWork,
         projectUiId: 91,
-      })
+      })?.deviceId
     ).toBe('cloud-route')
     expect(
-      resolveRuntimeTaskWorkspaceDeviceId({
+      resolveRuntimeTaskWorkspaceSelection({
         runtimeWork,
         projectUiId: runtimeProjectUiId(runtimeWork.projects[1].project),
-      })
+      })?.deviceId
     ).toBe('cloud-executor')
   })
 })

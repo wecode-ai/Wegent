@@ -435,12 +435,21 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   )
   const providerInstances = conversationToolCatalog.instances
   const canSwitchTools = !paneContext.currentRuntimeTask
-  const toolIndex = useMemo(() => {
+  const { toolIndex, hasPreferredConversationTool } = useMemo(() => {
     const tools = conversationExecutionTools(
       paneContext.paneModelChat.models,
       providerInstances ?? [],
       canSwitchTools
     )
+    let hasPreferred = false
+    if (canSwitchTools) {
+      for (const tool of tools.values()) {
+        if (tool.preferredModel) {
+          hasPreferred = true
+          break
+        }
+      }
+    }
     for (const provider of localFallbackProviders) {
       if (!tools.has(provider.id)) {
         tools.set(provider.id, {
@@ -452,7 +461,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         })
       }
     }
-    return tools
+    return { toolIndex: tools, hasPreferredConversationTool: hasPreferred }
   }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders, canSwitchTools])
   const nativeFallbackRuntimes = useMemo(() => {
     if (
@@ -643,11 +652,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     canSwitchTools &&
     activeNewChatLauncher === 'conversation' &&
     (!selectedToolId || unavailableDraftTool)
-  const hasSelectableConversationTools = [...toolIndex.values()].some(
-    tool => tool.preferredModel || nativeFallbackRuntimes.has(tool.runtime)
-  )
   const showToolRequiredModelOverride =
-    requiresConversationToolSelection && hasSelectableConversationTools
+    requiresConversationToolSelection &&
+    (hasPreferredConversationTool || nativeFallbackRuntimes.size > 0)
   const composerSupportsGoal = paneContext.currentRuntimeTask
     ? currentRuntimeTaskSupportsGoal
     : supportsRuntimeCapability(activeNewChatRuntime, 'supportsGoal') && activeDeviceSupportsGoal

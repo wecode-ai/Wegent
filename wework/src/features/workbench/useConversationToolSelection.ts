@@ -12,6 +12,8 @@ import {
 import type { UnifiedModel } from '@/types/api'
 
 const EMPTY_MODELS: UnifiedModel[] = []
+const EMPTY_TOOLS: ConversationExecutionTool[] = []
+const EMPTY_TOOL_INDEX = new Map<string, ConversationExecutionTool>()
 
 export interface ConversationToolCatalogState {
   instances: ConversationToolInstance[] | undefined
@@ -107,13 +109,27 @@ export function useConversationToolSelection({
     readCatalog,
     enabled && (catalogEnabled || toolMenuOpen)
   )
-  const toolIndex = useMemo(
-    () =>
-      enabled
-        ? conversationExecutionTools(models, catalog.instances ?? [], canSwitchTools)
-        : new Map<string, ConversationExecutionTool>(),
-    [enabled, models, catalog.instances, canSwitchTools]
-  )
+  const { toolIndex, conversationTools, hasSelectableTools } = useMemo(() => {
+    if (!enabled) {
+      return {
+        toolIndex: EMPTY_TOOL_INDEX,
+        conversationTools: EMPTY_TOOLS,
+        hasSelectableTools: false,
+      }
+    }
+    const tools = conversationExecutionTools(models, catalog.instances ?? [], canSwitchTools)
+    const list = [...tools.values()]
+    let hasSelectable = false
+    if (canSwitchTools) {
+      for (const tool of list) {
+        if (tool.preferredModel) {
+          hasSelectable = true
+          break
+        }
+      }
+    }
+    return { toolIndex: tools, conversationTools: list, hasSelectableTools: hasSelectable }
+  }, [enabled, models, catalog.instances, canSwitchTools])
   const selectedToolId = boundToolId ?? draftToolId
   const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
   const unavailableDraftTool = Boolean(
@@ -125,8 +141,6 @@ export function useConversationToolSelection({
   const requiresToolSelection = Boolean(
     enabled && canSwitchTools && (!selectedToolId || unavailableDraftTool)
   )
-  const conversationTools = useMemo(() => [...toolIndex.values()], [toolIndex])
-  const hasSelectableTools = conversationTools.some(tool => Boolean(tool.preferredModel))
   const showToolRequiredModelOverride = Boolean(requiresToolSelection && hasSelectableTools)
   const conversationToolLabel = unavailableDraftTool
     ? undefined
