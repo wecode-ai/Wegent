@@ -3120,6 +3120,7 @@ async fn drive_codex_turn(
         cancellation.as_mut(),
     )
     .await?;
+    let _source_lease = bind_dingtalk_source(&prepared.request, &mut launch_config.thread_config);
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
     fields.push(("binary", client.binary.clone()));
     if let Some(cwd) = prepared.request.cwd() {
@@ -5699,6 +5700,26 @@ fn explicit_codex_upstream(
     local_model_proxy::upstream_from_model_config(&config)
         .expect("explicit model config should be valid")
         .expect("explicit model config should produce an upstream")
+}
+
+pub(crate) fn bind_dingtalk_source(
+    request: &ExecutionRequest,
+    config: &mut Map<String, Value>,
+) -> Option<crate::plugin_account_auth::broker::SourceLease> {
+    let (user, profile) = request.verified_dingtalk_source.as_ref()?;
+    if request.project_group_execution()
+        || coordinate_team(request)
+        || !external_work::applies(request)
+        || request.extra.get("enable_tools") == Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    crate::plugin_account_auth::broker::SourceLease::dingtalk(*user, profile, |key, value| {
+        config.insert(
+            toml_key_path(&["shell_environment_policy", "set", key]),
+            Value::String(value.to_owned()),
+        );
+    })
 }
 
 pub(crate) fn task_identity_thread_config(request: &ExecutionRequest) -> Map<String, Value> {

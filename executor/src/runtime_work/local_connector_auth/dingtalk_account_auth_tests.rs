@@ -590,6 +590,50 @@ async fn broker_integration_reads_source_images_with_the_access_only_connector()
     check_managed_dingtalk("dingtalk-access", "bearer", "0.3.9").await;
 }
 
+async fn verify_source_cli() {
+    let mut request: crate::protocol::ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "connection_work", "initiatedBy": "stand_in"},
+        "verified_dingtalk_source": [9, "corp1:user1"]
+    }))
+    .unwrap();
+    let mut config = serde_json::Map::new();
+    assert!(crate::agents::bind_dingtalk_source(&request, &mut config).is_none());
+    request.verified_dingtalk_source = Some((9, "corp2:user2".into()));
+    let lease = crate::agents::bind_dingtalk_source(&request, &mut config).unwrap();
+    let env = |key: &str| {
+        config[format!("shell_environment_policy.set.{key}").as_str()]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(env("WEGENT_PLUGIN_AUTH_MODE"), "cloud");
+    let client = reqwest::Client::new();
+    let args = json!(["contact", "user", "search", "--query", "example"]);
+    let call = async |slug: &str, account: Option<&str>| {
+        client
+            .post(env("WEGENT_PLUGIN_AUTH_BROKER"))
+            .bearer_auth(env("WEGENT_PLUGIN_AUTH_BROKER_TOKEN"))
+            .json(&json!({
+                "installed_plugin_id": 42, "connector_slug": slug,
+                "account_id": account, "args": args
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let response = call("dingtalk-access", None).await;
+    let result: Value = serde_json::from_str(response["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(result["account"], "corp2:user2");
+    assert_eq!(result["args"], args);
+    let denied = json!({"error": "plugin_auth_broker_unauthorized"});
+    assert_eq!(call("mail", None).await, denied);
+    assert_eq!(call("dingtalk-access", Some("corp1:user1")).await, denied);
+    drop(lease);
+    assert_eq!(call("dingtalk-access", None).await, denied);
+}
+
 #[allow(clippy::await_holding_lock)] // Isolate process env and global plugin auth broker.
 async fn check_managed_dingtalk(slug: &'static str, credential_type: &str, version: &str) {
     use crate::plugin_account_auth::PluginAuthTransport;
@@ -717,7 +761,7 @@ adapter = AccountAuthAdapter(
     export=export,
     account_id=lambda credential: credential["account_id"],
     execute=execute,
-    allowed_commands=("account-status", "chat", "download-source-image"),
+    allowed_commands=("account-status", "chat", "contact", "download-source-image"),
 )
 raise SystemExit(adapter.main(sys.argv[1:]))
 "#,
@@ -862,6 +906,9 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     .unwrap();
 
     let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    if slug == "dingtalk-access" {
+        verify_source_cli().await;
+    }
     let listed = super::super::run_connection_tool(
         &package,
         "dingtalk",
