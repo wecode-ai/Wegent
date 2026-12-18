@@ -47,7 +47,7 @@ pub use crate::sse_protocol::Collected;
 use crate::sse_protocol::{
     Failure, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames, TERMINAL_EVENT_TYPES,
 };
-use crate::transport::{drain_terminal_stream, stream_request, stream_transport_error};
+use crate::transport::{drain_terminal_stream, stream_request, stream_transport_failure};
 
 /// Side effects that require the gateway's execution completion and notifications.
 #[allow(async_fn_in_trait)]
@@ -367,8 +367,21 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
                 continue;
             }
         };
-        let chunk = chunk
-            .map_err(|error| Failure::persisted(stream_transport_error(&error, STREAM_TIMEOUT)))?;
+        let chunk = chunk.map_err(|error| {
+            let failure = stream_transport_failure(&error, STREAM_TIMEOUT);
+            tracing::warn!(
+                task_id = %request.task_id,
+                subtask_id = %request.subtask_id,
+                request_id,
+                event_count,
+                timeout = error.is_timeout(),
+                body = error.is_body(),
+                decode = error.is_decode(),
+                message = %failure.message,
+                "Chat Shell SSE stream transport failed"
+            );
+            Failure::classified(failure.message, failure.error_code)
+        })?;
         let Some(chunk) = chunk else { break };
         for event in frames.push(&chunk) {
             event_count += 1;
@@ -559,6 +572,10 @@ mod tests {
         assert_eq!(
             network.result(),
             Some(serde_json::json!({"error_type": "network_error"}))
+        );
+        assert_eq!(
+            Failure::classified("read failed".to_string(), "timeout_error").result(),
+            Some(serde_json::json!({"error_type": "timeout_error"}))
         );
         // A terminal error event was already persisted by its emitter, and a
         // failure without a classified code writes no result column.
