@@ -3084,6 +3084,13 @@ async function configureDesktopRuntime(): Promise<void> {
     dataDirectory: app.getPath('userData'),
     logDirectory: app.getPath('logs'),
     onStartupStep: logStartupStep,
+    onDeferredMigrationReady: () => {
+      if (isShuttingDown()) return
+      void (runtimeStartPromise ?? Promise.resolve()).finally(() => {
+        if (isShuttingDown() || !desktopRuntime?.state().executorUnavailable) return
+        scheduleCoreDshRestart()
+      })
+    },
     readWorkbenchMode: async () =>
       normalizeWorkbenchMode((await requiredPreferences().read()).workbenchMode),
     createWorkbenchHostPipe: tabId => {

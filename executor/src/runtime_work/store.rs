@@ -3908,8 +3908,9 @@ pub fn runtime_work_storage_command(
     let legacy = workbench_home.join("runtime-work/index.json");
     match (command, export) {
         ("migrate", None) => {
+            assert_no_live_home_writers(workbench_home)?;
             fs::create_dir_all(workbench_home.join("data"))?;
-            sqlite::TaskDatabase::open(&database, &legacy)?;
+            sqlite::TaskDatabase::migrate_stopped(&database, &legacy)?;
             Ok(())
         }
         ("replace-staged", None) => {
@@ -3941,6 +3942,114 @@ pub fn runtime_work_storage_command(
         }
         _ => Err(io::Error::other("Unsupported runtime work storage command")),
     }
+}
+
+fn assert_no_live_home_writers(workbench_home: &Path) -> io::Result<()> {
+    probe_existing_lock_uncontended(&workbench_home.join("app-ipc.sock.lock"))?;
+    probe_codex_home_writers(&workbench_home.join("codex"))?;
+    let agents_root = workbench_home.join("agents");
+    match fs::symlink_metadata(&agents_root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            for entry in fs::read_dir(&agents_root)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    probe_codex_home_writers(&path)?;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    #[cfg(windows)]
+    {
+        for relative in [
+            "runtime-work/index.json",
+            "data/tasks.sqlite",
+            "data/tasks.sqlite-wal",
+            "data/tasks.sqlite-shm",
+        ] {
+            probe_windows_file_unopened(&workbench_home.join(relative))?;
+        }
+    }
+    Ok(())
+}
+
+fn probe_codex_home_writers(codex_home: &Path) -> io::Result<()> {
+    probe_existing_lock_uncontended(&codex_home.join(".execution.lock"))?;
+    let locks_dir = codex_home.join("thread-writer-locks");
+    match fs::symlink_metadata(&locks_dir) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            for entry in fs::read_dir(&locks_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("lock") {
+                    probe_existing_lock_uncontended(&path)?;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+fn probe_existing_lock_uncontended(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::other(
+            "Runtime work migration lock probe requires a regular file",
+        ));
+    }
+    let file = match fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work storage migration is blocked by an active writer",
+        )
+    })?;
+    let _ = fs2::FileExt::unlock(&file);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn probe_windows_file_unopened(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(path)
+        .map(|_| ())
+        .map_err(|error| {
+            if matches!(error.raw_os_error(), Some(32 | 33)) {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Runtime work storage migration is blocked by an active writer",
+                )
+            } else {
+                error
+            }
+        })
 }
 
 fn default_index_path() -> PathBuf {

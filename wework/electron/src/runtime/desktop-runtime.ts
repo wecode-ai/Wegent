@@ -38,6 +38,43 @@ import { modelInterfaceRunnerModels } from '../host/model-interface-runtime.js'
 
 const CORE_APP_PATH = '/'
 const CORE_DSH_START_TIMEOUT_MS = 120_000
+const DEFAULT_STARTUP_MIGRATION_WAIT_MS = 8_000
+
+class StartupMigrationPendingError extends Error {
+  constructor() {
+    super('Runtime work startup migration is still in progress')
+    this.name = 'StartupMigrationPendingError'
+  }
+}
+
+function waitWithinBudget<T>(
+  promise: Promise<T>,
+  budgetMs: number
+): Promise<{ settled: true; value: T } | { settled: false }> {
+  return new Promise((resolve, reject) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      resolve({ settled: false })
+    }, budgetMs)
+    timer.unref()
+    promise.then(
+      value => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve({ settled: true, value })
+      },
+      error => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
 
 export interface DesktopRuntimeOptions {
   applicationId: string
@@ -65,6 +102,9 @@ export interface DesktopRuntimeOptions {
     signal?: AbortSignal
   ) => Promise<void>
   acquireRuntimeWorkMigrationLock?: WorkbenchMigrationLockAdapter
+  assertRuntimeWorkHomeIdle?: (executorHome: string, signal?: AbortSignal) => Promise<void>
+  startupMigrationWaitMs?: number
+  onDeferredMigrationReady?: () => void
   onStartupStep?: (
     step: string,
     status: 'started' | 'completed' | 'failed',
@@ -130,7 +170,10 @@ export class DesktopRuntime {
   private executor: ManagedExecutorHandle | null = null
   private executorUnavailable = false
   private startupMigrationAbort: AbortController | null = null
-  private startupMigrationDone: Promise<unknown> | null = null
+  private startupMigrationDone: { generation: number; promise: Promise<unknown> } | null = null
+  private startupMigrationSettledGeneration: number | null = null
+  private deferredMigrationRecoveryAttached = false
+  private deferredMigrationCompleted = false
   private coreDsh: CoreDshHandle | null = null
   private desktopDeviceId: Promise<string> | null = null
   private coreDshPlugins: CoreDshPluginManager | null = null
@@ -162,12 +205,22 @@ export class DesktopRuntime {
     try {
       const executorReady = this.startExecutor(generation)
       const coreDshPreparation = this.prepareCoreDshLaunch()
-      const [launch, executor] = await Promise.all([coreDshPreparation, executorReady])
+      const [launch, initialExecutor] = await Promise.all([coreDshPreparation, executorReady])
       if (this.lifecycleGeneration !== generation || !launch) return
+      let executor = initialExecutor
+      if (!executor && this.executorUnavailable && this.deferredMigrationCompleted) {
+        this.deferredMigrationCompleted = false
+        executor = await this.startExecutor(generation)
+        if (this.lifecycleGeneration !== generation) return
+      }
       const preparedCoreDsh = this.createPreparedCoreDsh(launch, executor)
       await this.startPreparedCoreDsh(preparedCoreDsh, generation)
       if (this.lifecycleGeneration !== generation) return
       this.started = true
+      if (this.deferredMigrationCompleted && this.executorUnavailable) {
+        this.deferredMigrationCompleted = false
+        this.options.onDeferredMigrationReady?.()
+      }
     } catch (error) {
       if (this.lifecycleGeneration === generation) {
         await this.stop().catch(stopError => {
@@ -396,8 +449,11 @@ export class DesktopRuntime {
     this.lifecycleGeneration += 1
     this.localModelSync = Promise.resolve()
     this.started = false
+    this.startupMigrationSettledGeneration = null
+    this.deferredMigrationRecoveryAttached = false
+    this.deferredMigrationCompleted = false
     this.startupMigrationAbort?.abort()
-    const migrationDone = this.startupMigrationDone
+    const migrationDone = this.startupMigrationDone?.promise
     const coreDsh = this.coreDsh
     this.coreDsh = null
     this.coreDshPlugins = null
@@ -442,34 +498,95 @@ export class DesktopRuntime {
     }
     const executorPath = this.options.environment.WEWORK_EXECUTOR_PATH?.trim()
     if (!executorPath) return null
-    const migrationAbort = new AbortController()
-    this.startupMigrationAbort = migrationAbort
-    const compatibilityAndMigration = (async () => {
-      await assertExecutorWorkbenchCompatibility(this.options.environment)
-      if (this.lifecycleGeneration !== generation || migrationAbort.signal.aborted) return
-      await ensureStartupRuntimeWorkStorageMigrated({
+    if (this.startupMigrationDone && this.startupMigrationDone.generation !== generation) {
+      await this.startupMigrationDone.promise.catch(() => {})
+      if (this.lifecycleGeneration !== generation) return null
+    }
+    const compatibilityPromise = assertExecutorWorkbenchCompatibility(this.options.environment)
+    let trackedMigration =
+      this.startupMigrationDone?.generation === generation
+        ? this.startupMigrationDone.promise
+        : null
+    if (!trackedMigration && this.startupMigrationSettledGeneration !== generation) {
+      const migrationAbort = new AbortController()
+      this.startupMigrationAbort = migrationAbort
+      this.deferredMigrationRecoveryAttached = false
+      this.deferredMigrationCompleted = false
+      const migrationTask = ensureStartupRuntimeWorkStorageMigrated({
         executorPath,
         environment: this.options.environment,
         signal: migrationAbort.signal,
+        beforeMigrate: async () => {
+          await compatibilityPromise
+        },
         migrate: this.options.migrateRuntimeWorkStorage,
         acquireLock: this.options.acquireRuntimeWorkMigrationLock,
+        assertHomeIdle: this.options.assertRuntimeWorkHomeIdle,
         onMigrationAttempt: phase => this.startupStep('executor-storage-migration', phase),
+      }).then(status => {
+        if (this.lifecycleGeneration === generation && !migrationAbort.signal.aborted) {
+          this.startupMigrationSettledGeneration = generation
+        }
+        return status
       })
-    })()
-    const trackedMigration = compatibilityAndMigration.finally(() => {
-      if (this.startupMigrationAbort === migrationAbort) this.startupMigrationAbort = null
-      if (this.startupMigrationDone === trackedMigration) this.startupMigrationDone = null
-    })
-    this.startupMigrationDone = trackedMigration
+      const entry = {
+        generation,
+        promise: migrationTask.finally(() => {
+          if (this.startupMigrationAbort === migrationAbort) this.startupMigrationAbort = null
+          if (this.startupMigrationDone === entry) this.startupMigrationDone = null
+        }),
+      }
+      // Compatibility rejections are surfaced through compatibilityPromise below.
+      void entry.promise.catch(() => {})
+      this.startupMigrationDone = entry
+      trackedMigration = entry.promise
+    }
+    // Always enforce executor schema compatibility without applying the migration wait cutoff.
     const [deviceId, deviceName, environment] = await Promise.all([
       this.resolveDesktopDeviceId(),
       resolveDesktopDeviceName({
         environment: this.options.environment,
       }),
       managedMcpExecutorEnvironment(this.options.environment, this.options.managedMcpNode),
-      trackedMigration,
+      compatibilityPromise,
     ])
     if (this.lifecycleGeneration !== generation) return null
+    if (trackedMigration) {
+      const migrationOutcome = this.options.requireExecutor
+        ? { settled: true as const, value: await trackedMigration }
+        : await waitWithinBudget(
+            trackedMigration,
+            this.options.startupMigrationWaitMs ?? DEFAULT_STARTUP_MIGRATION_WAIT_MS
+          )
+      if (this.lifecycleGeneration !== generation) return null
+      if (!migrationOutcome.settled) {
+        if (!this.deferredMigrationRecoveryAttached) {
+          this.deferredMigrationRecoveryAttached = true
+          void trackedMigration.then(
+            () => {
+              this.deferredMigrationRecoveryAttached = false
+              if (this.lifecycleGeneration !== generation) return
+              if (this.started && this.executorUnavailable) {
+                this.options.onDeferredMigrationReady?.()
+              } else {
+                this.deferredMigrationCompleted = true
+              }
+            },
+            error => {
+              this.deferredMigrationRecoveryAttached = false
+              console.warn(
+                '[runtime-work-storage] Deferred startup migration settled with error',
+                error
+              )
+            }
+          )
+        }
+        console.warn(
+          '[runtime-work-storage] Startup migration exceeded wait budget; opening workbench with local execution deferred'
+        )
+        throw new StartupMigrationPendingError()
+      }
+    }
     let executor: ManagedExecutorHandle | null = null
     const executorOptions: ManagedExecutorRuntimeOptions = {
       command: executorPath,

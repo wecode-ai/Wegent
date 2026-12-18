@@ -626,6 +626,61 @@ describe('DesktopRuntime lifecycle generation', () => {
       releaseMigration.resolve()
       await Promise.all([starting, stopping])
       expect(stopResolved).toBe(true)
+
+      const slowMigrationEntered = deferred<void>()
+      const releaseSlowMigration = deferred<void>()
+      const deferredEvents: string[] = []
+      const deferredCreateExecutor = vi.fn(() => {
+        deferredEvents.push('create-executor')
+        return new FakeExecutor()
+      })
+      const warnDeferred = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const errorDeferred = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const onDeferredMigrationReady = vi.fn(() => {
+          void deferredRuntime.restartCoreDsh()
+        })
+        const deferredRuntime = createRuntime(
+          {
+            ...EXTERNAL_DSH,
+            WEWORK_DESKTOP_DATA_SCHEMA: '3',
+            WEGENT_EXECUTOR_HOME: home,
+            WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+          },
+          {
+            createExecutor: deferredCreateExecutor,
+            acquireRuntimeWorkMigrationLock,
+            assertRuntimeWorkHomeIdle: vi.fn().mockResolvedValue(undefined),
+            startupMigrationWaitMs: 30,
+            onDeferredMigrationReady,
+            migrateRuntimeWorkStorage: async () => {
+              deferredEvents.push('migrate-start')
+              slowMigrationEntered.resolve()
+              await releaseSlowMigration.promise
+              deferredEvents.push('migrate-end')
+            },
+          }
+        )
+        await deferredRuntime.start()
+        await slowMigrationEntered.promise
+        // Workbench opens while migration is pending, without starting competing executor writes.
+        expect(deferredRuntime.state().ready).toBe(true)
+        expect(deferredRuntime.state().executorUnavailable).toBe(true)
+        expect(deferredCreateExecutor).not.toHaveBeenCalled()
+        expect(onDeferredMigrationReady).not.toHaveBeenCalled()
+
+        releaseSlowMigration.resolve()
+        await vi.waitFor(() => {
+          expect(onDeferredMigrationReady).toHaveBeenCalledOnce()
+          expect(deferredCreateExecutor).toHaveBeenCalledOnce()
+          expect(deferredRuntime.state().executorUnavailable).toBeUndefined()
+        })
+        expect(deferredEvents).toEqual(['migrate-start', 'migrate-end', 'create-executor'])
+        await deferredRuntime.stop()
+      } finally {
+        warnDeferred.mockRestore()
+        errorDeferred.mockRestore()
+      }
     } finally {
       await rm(root, { recursive: true, force: true })
     }

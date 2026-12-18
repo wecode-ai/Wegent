@@ -1,15 +1,53 @@
-import { execFile } from 'node:child_process'
-import { chmod, lstat, readFile, realpath, rm } from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { chmod, lstat, readdir, readFile, readlink, realpath, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync, backup } from 'node:sqlite'
 import { promisify } from 'node:util'
+import { Worker } from 'node:worker_threads'
+import { terminateProcessTree } from './runtime-supervisor.js'
 import {
   executorMigrationLock,
   type WorkbenchMigrationLockAdapter,
 } from './workbench-migration-lock.js'
 
 const execute = promisify(execFile)
-const SQLITE_READ_BUSY_TIMEOUT_MS = 5_000
+const SQLITE_PROBE_BUSY_TIMEOUT_MS = 250
+const SQLITE_PROBE_WORKER_TIMEOUT_MS = 2_000
+const IDLE_HOME_PROBE_TIMEOUT_MS = 5_000
+const STORAGE_COMMAND_MAX_STDOUT_BYTES = 16 * 1024
+const LINUX_HOME_WRITER_COMMS = ['wegent-executor', 'codex', 'wework', 'electron']
+
+const SQLITE_MIGRATION_PROBE_WORKER_SOURCE = `
+const { parentPort, workerData } = require('node:worker_threads')
+const { DatabaseSync } = require('node:sqlite')
+let result
+try {
+  const db = new DatabaseSync(workerData.path, { readOnly: true, timeout: workerData.timeoutMs })
+  try {
+    const migrated = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'runtime_work_import'")
+      .get()
+    if (!migrated) {
+      result = { status: 'unmigrated' }
+    } else {
+      const marker = db.prepare('SELECT version FROM runtime_work_import').get()
+      if (marker?.version !== 1) {
+        result = { status: 'error', message: 'Unsupported runtime work database format' }
+      } else {
+        result = { status: 'migrated' }
+      }
+    }
+  } finally {
+    db.close()
+  }
+} catch (error) {
+  result = {
+    status: 'error',
+    message: error instanceof Error ? error.message : String(error),
+  }
+}
+parentPort.postMessage(result)
+`
 
 export type StartupRuntimeWorkMigrationStatus =
   | 'skipped'
@@ -71,25 +109,145 @@ async function hasRegularLegacyRuntimeWorkIndex(executorHome: string): Promise<b
   return true
 }
 
+async function existingHomeActivityFiles(executorHome: string): Promise<string[]> {
+  const candidates = [
+    join(executorHome, 'app-ipc.sock'),
+    join(executorHome, 'data', 'tasks.sqlite'),
+    join(executorHome, 'data', 'tasks.sqlite-wal'),
+    join(executorHome, 'data', 'tasks.sqlite-shm'),
+    join(executorHome, 'codex', 'state_5.sqlite'),
+    join(executorHome, 'runtime-work', 'index.json'),
+  ]
+  const resolved = await Promise.all(
+    candidates.map(async candidate => {
+      try {
+        await lstat(candidate)
+        return await realpath(candidate).catch(() => candidate)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+        return candidate
+      }
+    })
+  )
+  return resolved.filter((item): item is string => Boolean(item))
+}
+
+function isCandidateLinuxHomeWriter(comm: string): boolean {
+  const normalized = comm.trim().toLowerCase()
+  return LINUX_HOME_WRITER_COMMS.some(prefix => normalized.includes(prefix))
+}
+
+/**
+ * Refuse startup migration when another process still holds Home files open.
+ * Windows writer exclusion is enforced natively in the executor migrate command.
+ */
+export async function assertRuntimeWorkHomeIdle(
+  executorHome: string,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new Error('Runtime work Home idle check aborted')
+  }
+  if (process.platform === 'darwin') {
+    const files = await existingHomeActivityFiles(executorHome)
+    if (!files.length) return
+    try {
+      const { stdout } = await execute('/usr/sbin/lsof', ['-n', '-P', '-t', '--', ...files], {
+        timeout: IDLE_HOME_PROBE_TIMEOUT_MS,
+        signal,
+      })
+      const otherPids = stdout
+        .split(/\s+/)
+        .map(entry => entry.trim())
+        .filter(entry => entry && entry !== String(process.pid))
+      if (otherPids.length > 0) {
+        throw new Error('Runtime work Home is actively held by another process')
+      }
+    } catch (error) {
+      const stdout = (error as { stdout?: string }).stdout ?? ''
+      const otherPids = stdout
+        .split(/\s+/)
+        .map(entry => entry.trim())
+        .filter(entry => entry && entry !== String(process.pid))
+      if (otherPids.length > 0) {
+        throw new Error('Runtime work Home is actively held by another process', { cause: error })
+      }
+      if ((error as { code?: unknown }).code === 1 && !stdout.trim()) return
+      throw error
+    }
+    return
+  }
+  if (process.platform === 'linux') {
+    const files = new Set(await existingHomeActivityFiles(executorHome))
+    if (!files.size) return
+    const deadline = Date.now() + IDLE_HOME_PROBE_TIMEOUT_MS
+    const selfPid = String(process.pid)
+    let entries: string[]
+    try {
+      entries = await readdir('/proc')
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
+      if (Date.now() > deadline) {
+        throw new Error('Runtime work Home idle check timed out')
+      }
+      if (entry === selfPid || !/^\d+$/.test(entry)) continue
+      let comm: string
+      try {
+        comm = await readFile(`/proc/${entry}/comm`, 'utf8')
+      } catch {
+        continue
+      }
+      if (!isCandidateLinuxHomeWriter(comm)) continue
+      let fds: string[]
+      try {
+        fds = await readdir(`/proc/${entry}/fd`)
+      } catch {
+        continue
+      }
+      for (const fd of fds) {
+        if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
+        if (Date.now() > deadline) {
+          throw new Error('Runtime work Home idle check timed out')
+        }
+        try {
+          const target = await readlink(`/proc/${entry}/fd/${fd}`)
+          if (files.has(target)) {
+            throw new Error('Runtime work Home is actively held by another process')
+          }
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('actively held')) throw error
+        }
+      }
+    }
+  }
+}
+
 /**
  * Migrate an existing legacy runtime-work index to SQLite before starting the
  * local Executor when an overwrite install bypassed the release-after-stop
- * handoff. Failures are isolated so startup remains available.
+ * handoff. Failures and active-writer conflicts are isolated so startup stays safe.
  */
 export async function ensureStartupRuntimeWorkStorageMigrated(options: {
   executorPath: string
   environment: NodeJS.ProcessEnv
   signal?: AbortSignal
+  beforeMigrate?: () => Promise<void>
   migrate?: (executor: string, executorHome: string, signal?: AbortSignal) => Promise<void>
   acquireLock?: WorkbenchMigrationLockAdapter
+  assertHomeIdle?: (executorHome: string, signal?: AbortSignal) => Promise<void>
   onMigrationAttempt?: (phase: 'started' | 'completed' | 'failed') => void
 }): Promise<StartupRuntimeWorkMigrationStatus> {
   const {
     executorPath,
     environment,
     signal,
+    beforeMigrate,
     migrate = migrateRuntimeWorkStorage,
     acquireLock,
+    assertHomeIdle = assertRuntimeWorkHomeIdle,
     onMigrationAttempt,
   } = options
   if (signal?.aborted) return 'skipped'
@@ -111,9 +269,10 @@ export async function ensureStartupRuntimeWorkStorageMigrated(options: {
   if (!hasLegacyIndex || signal?.aborted) return 'skipped'
 
   try {
-    const migrated = await migratedRuntimeWorkDatabase(executorHome)
+    const migrated = await migratedRuntimeWorkDatabase(executorHome, signal)
     if (migrated) return 'already_migrated'
   } catch (error) {
+    if (signal?.aborted) return 'skipped'
     console.warn(
       '[runtime-work-storage] Skipping startup migration because existing SQLite database is unreadable',
       {
@@ -123,9 +282,12 @@ export async function ensureStartupRuntimeWorkStorageMigrated(options: {
     return 'failed'
   }
 
+  if (beforeMigrate) {
+    await beforeMigrate()
+  }
   if (signal?.aborted) return 'skipped'
 
-  const lockHome = acquireLock ?? executorMigrationLock(executorPath, { wait: true })
+  const lockHome = acquireLock ?? executorMigrationLock(executorPath, { wait: false })
   onMigrationAttempt?.('started')
   try {
     const lock = await lockHome([executorHome])
@@ -135,11 +297,18 @@ export async function ensureStartupRuntimeWorkStorageMigrated(options: {
         return 'skipped'
       }
       lock.assertHeld()
-      // Double-check under the Home lock in case another instance completed migration while we waited.
-      if (await migratedRuntimeWorkDatabase(executorHome)) {
+      // Double-check under the Home lock in case another instance completed migration while we raced.
+      if (await migratedRuntimeWorkDatabase(executorHome, signal)) {
         onMigrationAttempt?.('completed')
         return 'already_migrated'
       }
+      // Never migrate while a legacy Executor or writer still holds files open in this Home.
+      await assertHomeIdle(executorHome, signal)
+      if (signal?.aborted) {
+        onMigrationAttempt?.('failed')
+        return 'skipped'
+      }
+      lock.assertHeld()
       await migrate(executorPath, executorHome, signal)
       lock.assertHeld()
       onMigrationAttempt?.('completed')
@@ -174,9 +343,12 @@ async function runStorageCommand(
   if (!isAbsolute(executor) || !isAbsolute(executorHome)) {
     throw new Error('Runtime work migration requires the selected executor and its absolute Home')
   }
+  if (signal?.aborted) {
+    throw new Error('Runtime work storage upgrade is incomplete')
+  }
   let result: { runtime_work_storage?: number; complete?: boolean }
   try {
-    const execution = execute(
+    const child = spawn(
       executor,
       ['--workbench-runtime-work-storage', verb, executorHome, ...args],
       {
@@ -185,22 +357,54 @@ async function runStorageCommand(
           SystemRoot: process.env.SystemRoot,
           WINDIR: process.env.WINDIR,
         },
-        // Work scales with legacy history size; only lifecycle shutdown may interrupt it.
-        timeout: 0,
-        signal,
-        maxBuffer: 16 * 1024,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
-        encoding: 'utf8',
       }
     )
-    const closed = new Promise<void>(resolve => execution.child.once('close', () => resolve()))
-    try {
-      const { stdout } = await execution
-      result = JSON.parse(stdout)
-    } finally {
-      // Abort rejects before exit. Wait until the child closes SQLite handles and leases.
-      await closed
+    let stdout = ''
+    let stdoutOverflow = false
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (stdoutOverflow) return
+      if (Buffer.byteLength(stdout) + Buffer.byteLength(chunk) > STORAGE_COMMAND_MAX_STDOUT_BYTES) {
+        stdoutOverflow = true
+        void terminateProcessTree(child, 5_000).catch(() => {})
+        return
+      }
+      stdout += chunk
+    })
+    let aborted = false
+    const onAbort = () => {
+      aborted = true
+      if (child.pid !== undefined) {
+        void terminateProcessTree(child, 5_000).catch(() => {})
+      }
     }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      let settled = false
+      const settle = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        signal?.removeEventListener('abort', onAbort)
+        fn()
+      }
+      child.once('error', error => settle(() => reject(error)))
+      child.once('close', (code, exitSignal) =>
+        settle(() => {
+          if (aborted || stdoutOverflow || exitSignal !== null) {
+            reject(new Error('Runtime work storage upgrade interrupted'))
+          } else {
+            resolve(code)
+          }
+        })
+      )
+    })
+    if (exitCode !== 0) {
+      throw new Error(`Runtime work storage command exited with code ${exitCode}`)
+    }
+    result = JSON.parse(stdout)
   } catch {
     throw new Error('Runtime work storage upgrade is incomplete')
   }
@@ -209,30 +413,104 @@ async function runStorageCommand(
   }
 }
 
-export async function migratedRuntimeWorkDatabase(home: string): Promise<string | null> {
+function probeRuntimeWorkDatabaseInWorker(
+  path: string,
+  signal?: AbortSignal
+): Promise<'migrated' | 'unmigrated'> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Runtime work SQLite probe aborted'))
+  }
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(SQLITE_MIGRATION_PROBE_WORKER_SOURCE, {
+      eval: true,
+      workerData: { path, timeoutMs: SQLITE_PROBE_BUSY_TIMEOUT_MS },
+    })
+    let settled = false
+    let outcome: { status: 'migrated' | 'unmigrated' } | { status: 'error'; error: Error } | null =
+      null
+    const finalize = (result: typeof outcome) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      if (result?.status === 'migrated' || result?.status === 'unmigrated') {
+        resolve(result.status)
+      } else if (result?.status === 'error') {
+        reject(result.error)
+      } else {
+        reject(new Error('Runtime work SQLite probe failed'))
+      }
+    }
+    const terminateAndReject = (error: Error) => {
+      if (settled) return
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      void worker
+        .terminate()
+        .catch(() => {})
+        .finally(() => finalize({ status: 'error', error }))
+    }
+    const onAbort = () => {
+      terminateAndReject(new Error('Runtime work SQLite probe aborted'))
+    }
+    const timer = setTimeout(() => {
+      terminateAndReject(new Error('Runtime work SQLite probe timed out'))
+    }, SQLITE_PROBE_WORKER_TIMEOUT_MS)
+    timer.unref()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    worker.once('message', (message: { status?: string; message?: string }) => {
+      if (message?.status === 'migrated' || message?.status === 'unmigrated') {
+        outcome = { status: message.status }
+      } else {
+        outcome = {
+          status: 'error',
+          error: new Error(message?.message || 'Runtime work SQLite probe failed'),
+        }
+      }
+    })
+    worker.once('error', error => {
+      finalize({ status: 'error', error })
+    })
+    // Wait for worker exit so SQLite handles are guaranteed closed before caller proceeds.
+    worker.once('exit', code => {
+      if (outcome) {
+        finalize(outcome)
+      } else {
+        finalize({
+          status: 'error',
+          error: new Error(`Runtime work SQLite probe exited unexpectedly (${code})`),
+        })
+      }
+    })
+  })
+}
+
+export async function migratedRuntimeWorkDatabase(
+  home: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (signal?.aborted) return null
   const dataDir = join(home, 'data')
   const path = join(dataDir, 'tasks.sqlite')
   try {
-    const [dataStat, dbStat] = await Promise.all([lstat(dataDir), lstat(path)])
-    if (!dataStat.isDirectory() || !dbStat.isFile()) {
+    const [homeStat, dataStat, dbStat] = await Promise.all([
+      lstat(home),
+      lstat(dataDir),
+      lstat(path),
+    ])
+    if (!homeStat.isDirectory() || !dataStat.isDirectory() || !dbStat.isFile()) {
       throw new Error('Runtime work requires a regular SQLite database')
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
-  const db = new DatabaseSync(path, { readOnly: true, timeout: SQLITE_READ_BUSY_TIMEOUT_MS })
-  try {
-    const migrated = db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'runtime_work_import'")
-      .get()
-    if (!migrated) return null
-    const marker = db.prepare('SELECT version FROM runtime_work_import').get()
-    if (marker?.version !== 1) throw new Error('Unsupported runtime work database format')
-    return path
-  } finally {
-    db.close()
+  const [homeReal, dbReal] = await Promise.all([realpath(home), realpath(path)])
+  if (!isWithinRealPath(homeReal, dbReal)) {
+    throw new Error('Runtime work SQLite database resolves outside executor Home')
   }
+  const status = await probeRuntimeWorkDatabaseInWorker(dbReal, signal)
+  return status === 'migrated' ? path : null
 }
 
 export async function exportDevelopmentRuntimeWork(

@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { ensureStartupRuntimeWorkStorageMigrated } from './runtime-work-storage-upgrade.js'
+import {
+  ensureStartupRuntimeWorkStorageMigrated,
+  migratedRuntimeWorkDatabase,
+} from './runtime-work-storage-upgrade.js'
 import type { WorkbenchMigrationLockAdapter } from './workbench-migration-lock.js'
 
 const tempDirectories: string[] = []
@@ -254,6 +257,7 @@ describe('ensureStartupRuntimeWorkStorageMigrated', () => {
         environment: { WEWORK_DESKTOP_DATA_SCHEMA: '3', WEGENT_EXECUTOR_HOME: home },
         migrate,
         acquireLock,
+        assertHomeIdle: vi.fn().mockResolvedValue(undefined),
       })
 
       expect(status).toBe('failed')
@@ -261,6 +265,55 @@ describe('ensureStartupRuntimeWorkStorageMigrated', () => {
       expect(releaseSpy).toHaveBeenCalledOnce()
     } finally {
       warn.mockRestore()
+    }
+  })
+
+  test('refuses to migrate when a live writer holds the Home and preserves legacy data', async () => {
+    const home = await createTempHome()
+    await seedLegacyIndex(home)
+    const migrate = vi.fn().mockResolvedValue(undefined)
+    const { acquireLock, releaseSpy } = createFakeLock()
+    const assertHomeIdle = vi
+      .fn()
+      .mockRejectedValue(new Error('Runtime work Home is actively held by another process'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const status = await ensureStartupRuntimeWorkStorageMigrated({
+        executorPath: '/usr/local/bin/wegent-executor',
+        environment: { WEWORK_DESKTOP_DATA_SCHEMA: '3', WEGENT_EXECUTOR_HOME: home },
+        migrate,
+        acquireLock,
+        assertHomeIdle,
+      })
+
+      expect(status).toBe('failed')
+      expect(assertHomeIdle).toHaveBeenCalledOnce()
+      expect(migrate).not.toHaveBeenCalled()
+      expect(releaseSpy).toHaveBeenCalledOnce()
+      expect(await readFile(join(home, 'runtime-work', 'index.json'), 'utf8')).toBe(
+        '{"tasks":{},"workspaces":{}}'
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('probes SQLite off the main thread so a locked database never stalls event loop timers', async () => {
+    const home = await createTempHome()
+    await seedSqliteDatabase(home, 'CREATE TABLE loop_items (id TEXT)')
+    const holder = new DatabaseSync(join(home, 'data', 'tasks.sqlite'))
+    holder.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;')
+    let timerTicks = 0
+    const interval = setInterval(() => {
+      timerTicks += 1
+    }, 25)
+    try {
+      await expect(migratedRuntimeWorkDatabase(home)).rejects.toThrow()
+      expect(timerTicks).toBeGreaterThan(0)
+    } finally {
+      clearInterval(interval)
+      holder.exec('ROLLBACK')
+      holder.close()
     }
   })
 })
