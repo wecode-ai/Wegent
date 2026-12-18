@@ -413,8 +413,69 @@ export async function verifyRemoteAntigravityModelSync({
       }
     )
 
-    // 6. Revoke remoteTaskAccess on Machine B and verify Machine A shows a device-scoped error
-    //    instead of misleadingly telling the user to sign in locally on Machine A.
+    // 6a. Remove Antigravity on Machine B while keeping remoteTaskAccess enabled:
+    //     Machine A must render the device-scoped empty state with retry instead of
+    //     misleadingly prompting local sign-in or leaking Machine A's local Codex models.
+    await stopProcessGroup(peerExecutor)
+    peerExecutor = null
+    const removedProvider = await requestFixtureExecutor({
+      binary: cloud.executorBinary,
+      configPath: join(peerHome, 'peer-provider-remove.json'),
+      env: {
+        ...basePeerEnv,
+        WEGENT_BACKEND_URL: '',
+        WEGENT_SOCKET_URL: '',
+        WEGENT_AUTH_TOKEN: '',
+        WEGENT_EXECUTOR_LOG_FILE: `${label}-remove-runtime.log`,
+      },
+      logPath: peerSetupLogPath,
+      method: 'runtime.runner.acp_provider.remove',
+      params: { id: PEER_PROVIDER_ID },
+      timeoutMs: workbenchReadyTimeoutMs,
+    })
+    assert.equal(removedProvider.removed, true, 'Machine B did not remove its Antigravity provider')
+    peerExecutor = await spawnPeer()
+    await until(
+      async () =>
+        (await cloud.devices()).find(
+          device =>
+            device.device_type === 'app' &&
+            device.app_device_id === peerDeviceId &&
+            device.status === 'online' &&
+            device.runtime_features?.remoteTaskAccess?.enabled === true
+        ),
+      Boolean,
+      'Machine B did not reconnect online after removing Antigravity',
+      workbenchReadyTimeoutMs
+    )
+    await control.command('refreshRuntimeWork', 'body')
+    const emptyTrigger = await openModelMenu(control, workbenchReadyTimeoutMs)
+    await control.command('waitFor', testId('remote-model-catalog-empty-state'), {
+      visible: true,
+      timeoutMs: workbenchReadyTimeoutMs,
+    })
+    await control.command('waitFor', testId('remote-model-catalog-retry'), {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(
+      Number(await control.command('getElementCount', testId('model-selector-login-cloud'))),
+      0,
+      'Remote device model picker empty state must not show the local Wegent sign-in prompt'
+    )
+    assert.equal(
+      Number(
+        await control.command(
+          'getElementCount',
+          `${testId('model-selector-menu')} [data-testid^="model-option-"]`
+        )
+      ),
+      0,
+      'Machine A local models must not leak into an empty remote Antigravity model picker'
+    )
+    await closeModelMenu(control, emptyTrigger)
+
+    // 6b. Revoke remoteTaskAccess on Machine B and verify both RPC rejection and live UI disable.
     await stopProcessGroup(peerExecutor)
     peerExecutor = null
     await writeFile(join(peerHome, 'remote-task-access.json'), JSON.stringify({ enabled: false }))
@@ -432,30 +493,19 @@ export async function verifyRemoteAntigravityModelSync({
       'Machine B did not advertise revoked remoteTaskAccess',
       workbenchReadyTimeoutMs
     )
-    // Open the model menu before refreshing device inventory so the composer stays
-    // interactive and live runtime.runner.catalog surfaces remote_control_disabled.
-    const revokedTrigger = await openModelMenu(control, uiTimeoutMs)
-    await control.command('waitFor', testId('remote-model-catalog-empty-state'), {
-      visible: true,
-      timeoutMs: workbenchReadyTimeoutMs,
-    })
+    const revokedCatalog = await rpc('runtime.runner.catalog', { includeCodex: true }, peerRoute)
+    assert.equal(revokedCatalog.ok, false, 'Revoked peer must reject runtime.runner.catalog')
     assert.equal(
-      await control.command('getAttribute', testId('remote-model-catalog-empty-state'), {
-        value: 'data-error-code',
-      }),
+      revokedCatalog.error?.code,
       'remote_control_disabled',
-      'Revoked remote app device must surface remote_control_disabled in the model picker'
+      'Revoked peer must return remote_control_disabled for runtime.runner.catalog'
     )
-    await control.command('waitFor', testId('remote-model-catalog-retry'), {
-      visible: true,
-      timeoutMs: uiTimeoutMs,
-    })
-    assert.equal(
-      Number(await control.command('getElementCount', testId('model-selector-login-cloud'))),
-      0,
-      'Remote device model picker error must not show the local Wegent sign-in empty state'
+    await control.command('refreshRuntimeWork', 'body')
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} ${testId('model-selector-button')}[disabled]`,
+      { timeoutMs: workbenchReadyTimeoutMs }
     )
-    await closeModelMenu(control, revokedTrigger)
 
     // 7. Return to a local new chat on Machine A and verify Machine A's own models remain intact.
     await control.command('click', testId('new-chat-button'))
