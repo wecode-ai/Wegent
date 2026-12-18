@@ -28,8 +28,8 @@ export function GroupTemplateActions({
   const m = templateMessages[locale]
   const savedConfigurationHint =
     locale === 'zh-CN'
-      ? '此模板使用小组已保存的配置，不包含未保存的更改。'
-      : 'This template uses the group’s saved configuration and excludes unsaved changes.'
+      ? '模板使用上次保存的角色分工和流程。'
+      : 'The template uses the last saved role assignments and workflow.'
   const [saving, setSaving] = useState<CollaborationTemplate | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -52,8 +52,8 @@ export function GroupTemplateActions({
           data-testid="group-template-saved-version-hint"
         >
           {locale === 'zh-CN'
-            ? '当前有未保存的更改。此处使用上次保存的版本；若要包含这些更改，请先保存小组。'
-            : 'There are unsaved changes. Sharing uses the last saved version; save the group first to include these changes.'}
+            ? '如需将本次更改写入模板，请先保存分工。'
+            : 'Save your changes to the assignments first to include them in the template.'}
         </p>
       ) : null}
       {error && <p role="alert">{error}</p>}

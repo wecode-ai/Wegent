@@ -431,7 +431,7 @@ export function templateFromProject(
             agent?.name ??
             (index === 0
               ? locale === 'zh-CN'
-                ? '小组负责人'
+                ? '负责人'
                 : 'Coordinator'
               : locale === 'zh-CN'
                 ? `协作成员 ${index}`

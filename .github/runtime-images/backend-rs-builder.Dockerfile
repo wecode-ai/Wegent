@@ -45,6 +45,7 @@ COPY shared/assets/calendars /source/shared/assets/calendars
 COPY --exclude=config --exclude=docs --exclude=init_data \
     --exclude=migrations/reference --exclude=scripts backend-rs/ /source/backend-rs/
 COPY shared/assets/codex-models /source/shared/assets/codex-models
+COPY shared/protocol/wework_iteration_signal.json /source/shared/protocol/wework_iteration_signal.json
 COPY shared/data/builtin-connector-apps.json /source/shared/data/builtin-connector-apps.json
 COPY shared/data/collaboration-team.sql /source/shared/data/collaboration-team.sql
 COPY packages/smart-app-sdk/wegent.js /workspace/packages/smart-app-sdk/wegent.js

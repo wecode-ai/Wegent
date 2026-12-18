@@ -102,6 +102,7 @@ export interface AutomaticProcessingDraft {
   cronExpression: string
   timezone: string
   workdayOnly: boolean
+  original?: WorkspaceAutomationRule
   hookId: string
   eventType: AutomationEventType | ''
   targetKind: TargetKind
@@ -147,12 +148,16 @@ function sourceType(hook: WorkspaceIncomingHook) {
 export function eventTypesForHook(hook: WorkspaceIncomingHook): AutomationEventType[] {
   const source = sourceType(hook)
   if (source === 'github') {
-    return [
+    const events: AutomationEventType[] = [
       'change_request.checks_failed',
       'change_request.merge_conflict',
       'change_request.review_submitted',
       'change_request.comment_created',
     ]
+    if (hook.status === 'active' && text(hook, 'collectionMode', 'collection_mode') === 'webhook') {
+      events.push('change_request.checks_completed')
+    }
+    return events
   }
   if (source === 'gitlab') {
     return [
@@ -167,6 +172,10 @@ export function eventTypesForHook(hook: WorkspaceIncomingHook): AutomationEventT
 export function eventLabel(value: string, locale: 'zh-CN' | 'en') {
   const labels: Record<string, [string, string]> = {
     'change_request.checks_failed': ['代码检查失败', 'Checks failed'],
+    'change_request.checks_completed': [
+      '当前提交的代码检查完成',
+      'Checks completed for the current commit',
+    ],
     'change_request.merge_conflict': ['发生合并冲突', 'Merge conflict'],
     'change_request.review_submitted': ['提交代码评审', 'Review submitted'],
     'change_request.comment_created': ['新增代码评论', 'Comment created'],
@@ -269,6 +278,7 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
     cronExpression: rule.cronExpression ?? '',
     timezone: rule.timezone,
     workdayOnly: rule.workdayOnly ?? false,
+    original: rule,
     hookId: String(eventConfig.subscriptionId ?? eventConfig.subscription_id ?? ''),
     eventType: trigger === 'external' ? (rule.eventType ?? '') : '',
     targetKind: rule.targetKind,
@@ -276,6 +286,64 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
     enabled: rule.enabled,
     runnerSelection: rule.runnerSelection,
   }
+}
+
+export function externalEventConfig(draft: AutomaticProcessingDraft) {
+  const original = record(draft.original?.eventConfig)
+  const previousTarget = original.execution_target ?? original.executionTarget
+  const completed = draft.eventType === 'change_request.checks_completed'
+  const resume =
+    completed ||
+    (previousTarget === 'continue_binding' && draft.eventType.startsWith('change_request.'))
+  const requireHead =
+    completed ||
+    (resume &&
+      (draft.eventType === 'change_request.checks_failed' ||
+        draft.eventType === 'change_request.merge_conflict') &&
+      (original.require_head_match ?? original.requireHeadMatch) === true)
+  return {
+    execution_target: resume ? 'continue_binding' : 'create_issue',
+    subscription_id: draft.hookId,
+    ...(requireHead ? { require_head_match: true } : {}),
+  }
+}
+
+// The editor only owns the fields it presents. Leave opaque trigger settings and
+// persisted runner bindings with the native store when their inputs did not change.
+export function automationPatch(
+  draft: AutomaticProcessingDraft,
+  input: WorkspaceAutomationInput
+): Partial<WorkspaceAutomationInput> {
+  const patch: Partial<WorkspaceAutomationInput> = { ...input }
+  if (!draft.original) return patch
+  const previous = draftFromRule(draft.original)
+  if (draft.targetKind === previous.targetKind && draft.targetId === previous.targetId) {
+    delete patch.targetKind
+    delete patch.targetId
+    delete patch.executionDeviceId
+  }
+  if (previous.trigger !== draft.trigger) return patch
+  switch (draft.trigger) {
+    case 'tag_added':
+      if (draft.tag !== previous.tag) return patch
+      break
+    case 'status_changed':
+      if (
+        draft.statusTransition !== previous.statusTransition ||
+        draft.statuses.length !== previous.statuses.length ||
+        draft.statuses.some((value, index) => value !== previous.statuses[index])
+      )
+        return patch
+      break
+    case 'external':
+      if (draft.hookId !== previous.hookId || draft.eventType !== previous.eventType) {
+        patch.eventConfig = externalEventConfig(draft)
+        return patch
+      }
+      break
+  }
+  delete patch.eventConfig
+  return patch
 }
 
 export type ProcessingTarget = {

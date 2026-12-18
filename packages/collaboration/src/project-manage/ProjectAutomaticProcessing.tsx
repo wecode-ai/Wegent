@@ -34,8 +34,10 @@ import {
   EMPTY_DRAFT,
   automaticProcessingSaveError,
   draftFromRule,
+  automationPatch,
   eventLabel,
   eventTypesForHook,
+  externalEventConfig,
   scheduleLabel,
   type AutomaticProcessingDraft,
   processingTargets,
@@ -352,10 +354,7 @@ export function ProjectAutomaticProcessing({
               ...(value.statuses.length ? { statuses: value.statuses } : {}),
             }
           : value.trigger === 'external'
-            ? {
-                executionTarget: 'create_issue',
-                subscriptionId: value.hookId,
-              }
+            ? externalEventConfig(value)
             : { executionTarget: 'existing_issue' }
     const targetName =
       targetOptions.byKey.get(processingTargetKey(value))?.name ??
@@ -401,7 +400,7 @@ export function ProjectAutomaticProcessing({
     try {
       if (draft.id && draft.version) {
         await api.automations.update(project.id, draft.id, {
-          ...input,
+          ...automationPatch(draft, input),
           version: draft.version,
         })
       } else {
@@ -430,7 +429,10 @@ export function ProjectAutomaticProcessing({
     setError('')
     try {
       await api.automations.update(project.id, rule.id, {
-        ...inputFromDraft({ ...ruleDraft, enabled: !ruleDraft.enabled }),
+        ...automationPatch(
+          ruleDraft,
+          inputFromDraft({ ...ruleDraft, enabled: !ruleDraft.enabled })
+        ),
         version: rule.version,
       })
       await reloadAfterMutation()

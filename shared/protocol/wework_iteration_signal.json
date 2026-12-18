@@ -1,0 +1,32 @@
+{
+  "area": {
+    "assistant": "个人助理",
+    "agent": "项目智能体",
+    "board": "协作看板",
+    "automation": "自动处理",
+    "execution": "任务执行",
+    "connection": "连接服务",
+    "review": "代码评审",
+    "analytics": "数据分析",
+    "workspace": "工作区"
+  },
+  "symptom": {
+    "unavailable": "功能不可用",
+    "failed": "操作失败",
+    "incorrect": "结果不符",
+    "duplicate": "重复执行",
+    "slow": "响应缓慢",
+    "lost": "数据丢失",
+    "blocked": "流程阻塞",
+    "missing": "功能缺失",
+    "stale": "状态未更新",
+    "crash": "程序崩溃"
+  },
+  "evidence": {
+    "steps": "操作步骤",
+    "log": "日志",
+    "screenshot": "截图",
+    "recording": "录屏",
+    "metric": "指标"
+  }
+}

@@ -48,6 +48,7 @@ RUN mkdir -p be-server/src \
 
 FROM rust-builder-deps AS rust-builder
 COPY shared/assets/codex-models /app/shared/assets/codex-models
+COPY shared/protocol/wework_iteration_signal.json /app/shared/protocol/wework_iteration_signal.json
 COPY backend-rs/be-server/src ./be-server/src
 RUN find be-server/src -type f -exec touch {} + \
     && if [ -n "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}" ]; then \

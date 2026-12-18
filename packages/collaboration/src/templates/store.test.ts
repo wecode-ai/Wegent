@@ -251,7 +251,12 @@ describe('scoped template store', () => {
       ownerId: 7,
       persistence: persistence(),
     })
-    expect(store.getSnapshot().records).toHaveLength(3)
+    expect(store.getSnapshot().records.map(record => record.document.metadata.name)).toEqual([
+      'product-lifecycle',
+      'research-analysis',
+      'content-creation',
+      'wework-self-iteration',
+    ])
     await store.load()
     expect(store.getSnapshot().records.every(record => record.source === 'builtin')).toBe(true)
   })
