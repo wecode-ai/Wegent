@@ -58,6 +58,26 @@ describe("native text item offsets", () => {
 });
 
 describe("positioned process text", () => {
+  it("forwards native tool argument deltas without requiring a parsed input snapshot", () => {
+    const onBlockUpdated = vi.fn();
+    emitResponseApiEvent(
+      { onBlockUpdated },
+      "response.function_call_arguments.delta",
+      {
+        data: { item_id: "tool-1", delta: "{\"command\":" },
+      },
+      createResponseApiStreamState(),
+    );
+
+    expect(onBlockUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blockId: "tool-1",
+        toolInputDelta: "{\"command\":",
+        status: "generating_arguments",
+      }),
+    );
+  });
+
   it("delivers a block attached to an update without decoding unused changes", () => {
     const read = vi.fn();
     const onBlockCreated = vi.fn();
@@ -135,5 +155,114 @@ describe("positioned process text", () => {
         contentOffset: 7,
       }),
     );
+  });
+});
+
+describe("token usage identity", () => {
+  it("forwards a native turn id with a usage-only chunk", () => {
+    const onChatChunk = vi.fn();
+    emitResponseApiEvent(
+      { onChatChunk },
+      "thread/tokenUsage/updated",
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          turnId: "turn-1",
+          tokenUsage: {
+            total: {
+              totalTokens: 120,
+              inputTokens: 100,
+              cachedInputTokens: 80,
+              outputTokens: 20,
+              reasoningOutputTokens: 0,
+            },
+            last: {
+              totalTokens: 120,
+              inputTokens: 100,
+              cachedInputTokens: 80,
+              outputTokens: 20,
+              reasoningOutputTokens: 0,
+            },
+            modelContextWindow: 100_000,
+          },
+        },
+      },
+      createResponseApiStreamState(),
+    );
+
+    expect(onChatChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "task-1",
+        deviceId: "device-1",
+        turnId: "turn-1",
+        content: "",
+        result: expect.objectContaining({
+          contextUsage: expect.objectContaining({ modelContextWindow: 100_000 }),
+        }),
+      }),
+    );
+  });
+
+  it("forwards snake_case usage fields and nested response usage", () => {
+    const breakdown = {
+      total_tokens: 120,
+      input_tokens: 100,
+      cached_input_tokens: 80,
+      output_tokens: 20,
+      reasoning_output_tokens: 0,
+    };
+
+    for (const payload of [
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          subtask_id: "2",
+          turn_id: "turn-1",
+          token_usage: {
+            total: breakdown,
+            last: breakdown,
+            model_context_window: 100_000,
+          },
+        },
+      },
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          subtask_id: "2",
+          turn_id: "turn-1",
+          response: {
+            token_usage: {
+              total: breakdown,
+              last: breakdown,
+              model_context_window: 100_000,
+            },
+          },
+        },
+      },
+    ]) {
+      const onChatChunk = vi.fn();
+      emitResponseApiEvent(
+        { onChatChunk },
+        "thread/tokenUsage/updated",
+        payload,
+        createResponseApiStreamState(),
+      );
+
+      expect(onChatChunk).toHaveBeenCalledTimes(1);
+      expect(onChatChunk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subtaskId: "2",
+          turnId: "turn-1",
+          result: expect.objectContaining({
+            contextUsage: expect.objectContaining({
+              modelContextWindow: 100_000,
+            }),
+          }),
+        }),
+      );
+    }
   });
 });

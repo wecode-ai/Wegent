@@ -1,6 +1,6 @@
 use super::*;
 use chrono::{Duration, Utc};
-pub(super) const LIVE: &str = " FROM project_workbench_sessions s JOIN project_workbench_installations i ON i.id=s.installation_id AND i.enabled=1 AND i.archived=0 AND i.revision=s.revision JOIN project_workbench_grants g ON g.project_id=i.project_id AND g.app_id=i.app_id AND g.enabled=1 AND g.revision=s.grant_revision JOIN project_workbench_releases r ON r.id=i.release_id AND r.withdrawn=0 AND r.scan_status='passed' ";
+
 #[derive(FromMysqlRow)]
 struct Launch {
     revision: i64,
@@ -38,7 +38,11 @@ async fn launch_workbench(
     body: Value,
 ) -> Result<Value, FastApiError> {
     let m = member(state, parse_project_id(project_id)?, user.0.id).await?;
-    let launch:Launch=state.mysql.fetch_optional("SELECT i.revision,g.revision AS grant_revision,i.config,r.manifest FROM project_workbench_installations i JOIN project_workbench_grants g ON g.project_id=i.project_id AND g.app_id=i.app_id JOIN project_workbench_releases r ON r.id=i.release_id WHERE i.id=? AND i.project_id=? AND i.archived=0 AND i.enabled=1 AND g.enabled=1 AND r.withdrawn=0 AND r.scan_status='passed'",(installation_id,m.project)).await.map_err(db)?.ok_or_else(missing)?;
+    let launch:Launch=state.mysql.fetch_optional(
+        format!("SELECT CAST(i.version AS SIGNED) AS revision,CAST(g.version AS SIGNED) AS grant_revision,
+                 i.metadata->'$.config' AS config,r.metadata->'$.manifest' AS manifest {ACTIVE}
+                 WHERE i.id=? AND i.parent_id=CONCAT(?)"),
+        (installation_id,m.project)).await.map_err(db)?.ok_or_else(missing)?;
     if launch.manifest.0["required"]
         .as_array()
         .is_none_or(|caps| caps.iter().any(|c| !c.as_str().is_some_and(supported)))
@@ -49,8 +53,7 @@ async fn launch_workbench(
         Some(_) if !panel_allowed(&launch.manifest.0, &launch.config.0) => return Err(denied()),
         Some(_) => {
             let id = field(&body, "issueId", 64)?;
-            operations::require_issue(state, &user, m.project, id, false).await?;
-            Some(id)
+            Some(operations::require_issue(state, &user, m.project, id, false).await?)
         }
         None => None,
     };
@@ -59,9 +62,36 @@ async fn launch_workbench(
     let origin = assets::origin(&ticket)?;
     let entry = field(&launch.manifest.0, "entry", 255)?;
     let expires = expires();
-    state.mysql.execute("DELETE FROM project_workbench_sessions WHERE expires_at<=UNIX_TIMESTAMP() ORDER BY expires_at LIMIT 32",()).await.map_err(db)?;
-    state.mysql.execute("INSERT INTO project_workbench_sessions(id,ticket,installation_id,user_id,revision,grant_revision,expires_at,issue_id) VALUES (?,?,?,?,?,?,?,?)",(id.as_str(),ticket.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id)).await.map_err(db)?;
-    let mut response = json!({"sessionId":id,"expiresAt":expires.to_rfc3339(),"entryUrl":format!("{origin}/api/v1/workbench-assets/{ticket}/{entry}"),"context":{"project":{"id":project_id,"name":m.row.name.as_deref().unwrap_or_default()},"user":{"id":m.user.to_string(),"role":m.role},"installationId":installation_id,"version":launch.manifest.0["version"],"settings":launch.config.0["settings"],"capabilities":launch.config.0["approved"]}});
+    state
+        .mysql
+        .execute(
+            "DELETE expired FROM loop_items expired JOIN (
+                SELECT id FROM loop_items FORCE INDEX(idx_loop_items_project_path)
+                WHERE cloud_project_id IS NULL AND resource_type='wb_session'
+                  AND path BETWEEN 'wb:expiry:' AND CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(),12,'0'))
+                ORDER BY path LIMIT 32
+             ) batch ON batch.id=expired.id WHERE expired.due_at<=CURRENT_TIMESTAMP()",
+            (),
+        )
+        .await
+        .map_err(db)?;
+    state.mysql.execute(
+        "INSERT INTO loop_items
+         (resource_type,description,created_at,updated_at,id,storage_prefix,parent_id,user_id,version,metadata,due_at,path,name)
+         VALUES ('wb_session','',NOW(),NOW(),?,CONCAT('wb:t:',?),?,?,?,JSON_OBJECT('grant',CAST(? AS SIGNED)),
+                 FROM_UNIXTIME(?),CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(due_at),12,'0')),?)",
+        (id.as_str(),ticket.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id.as_deref())
+    ).await.map_err(db)?;
+    let mut response = json!({
+        "sessionId":id,"expiresAt":expires.to_rfc3339(),
+        "entryUrl":format!("{origin}/api/v1/workbench-assets/{ticket}/{entry}"),
+        "context":{
+            "project":{"id":project_id,"name":m.row.name.as_deref().unwrap_or_default()},
+            "user":{"id":m.user.to_string(),"role":m.role},
+            "installationId":installation_id,"version":launch.manifest.0["version"],
+            "settings":launch.config.0["settings"],"capabilities":launch.config.0["approved"]
+        }
+    });
     if let Some(issue) = issue_id {
         response["context"]["issueId"] = json!(issue);
         response["context"]["surface"] = json!("issuePanel");
@@ -131,7 +161,20 @@ async fn workbench_operation(
     if !p.is_object() {
         return Err(invalid());
     }
-    let mut s:Session=state.mysql.fetch_optional(format!("SELECT i.project_id,i.id COLLATE utf8mb4_unicode_ci AS installation_id,s.issue_id COLLATE utf8mb4_unicode_ci AS issue_id,i.config {LIVE} WHERE s.id=? AND s.user_id=? AND s.expires_at>UNIX_TIMESTAMP()"),(session_id,user.0.id)).await.map_err(db)?.ok_or_else(missing)?;
+    let mut s: Session = state
+        .mysql
+        .fetch_optional(
+            format!(
+                "SELECT CAST(i.parent_id AS SIGNED) AS project_id,
+            i.id COLLATE utf8mb4_unicode_ci AS installation_id,
+            s.name COLLATE utf8mb4_unicode_ci AS issue_id,i.metadata->'$.config' AS config
+            {LIVE} WHERE s.id=? AND s.user_id=?"
+            ),
+            (session_id, user.0.id),
+        )
+        .await
+        .map_err(db)?
+        .ok_or_else(missing)?;
     let m = member(state, s.project_id, user.0.id).await?;
     if method != "session.close"
         && let Some(issue) = s.issue_id.as_deref()
@@ -145,7 +188,7 @@ async fn workbench_operation(
             state
                 .mysql
                 .execute(
-                    "DELETE FROM project_workbench_sessions WHERE id=? AND user_id=?",
+                    "DELETE FROM loop_items WHERE resource_type='wb_session' AND id=? AND user_id=?",
                     (session_id, m.user),
                 )
                 .await
@@ -157,8 +200,8 @@ async fn workbench_operation(
             state
                 .mysql
                 .execute(
-                    "UPDATE project_workbench_sessions SET expires_at=? WHERE id=? AND user_id=?",
-                    (expires.timestamp(), session_id, m.user),
+                    "UPDATE loop_items SET due_at=FROM_UNIXTIME(?),path=CONCAT('wb:expiry:',LPAD(?,12,'0')) WHERE resource_type='wb_session' AND id=? AND user_id=?",
+                    (expires.timestamp(), expires.timestamp(), session_id, m.user),
                 )
                 .await
                 .map_err(db)?;

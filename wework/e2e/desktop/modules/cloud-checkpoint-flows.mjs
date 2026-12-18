@@ -520,7 +520,7 @@ async function verifyCloudProjectCreationSources(
   await runChecked('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: clonedProjectPath,
   })
-  await verifyCloudSidebarGitClone(control, workspacePath, homePath)
+  await verifyCloudSidebarGitClone(control, workspacePath, homePath, projectId)
   await verifyGitCloneDeviceRecovery(control, workspacePath, cloudEnvironment)
 }
 

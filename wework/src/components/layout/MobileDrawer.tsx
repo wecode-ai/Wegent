@@ -1,3 +1,5 @@
+import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDeviceVisibility'
+import { getProjectDeviceId } from './desktopSidebarHelpers'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import {
   getRuntimeTaskLifecycleKey,
@@ -184,6 +186,7 @@ export function MobileDrawer({
   const [runtimeProjectTaskVisibleLimits, setRuntimeProjectTaskVisibleLimits] = useState<
     Record<number, number>
   >({})
+  const filter = useProjectDeviceFilter(devices)
   const runtimeProjects = runtimeWork?.projects
   const runtimeWorkByProjectId = useMemo(() => {
     const items = runtimeProjects ?? []
@@ -587,6 +590,13 @@ export function MobileDrawer({
               {projects.map(project => {
                 const runtimeProjectWork = runtimeWorkByProjectId.get(project.id)
                 const workspaces = runtimeProjectWork?.deviceWorkspaces ?? []
+                if (
+                  filter &&
+                  (runtimeProjectWork
+                    ? !filter.visible(runtimeProjectWork)
+                    : filter.isHidden(getProjectDeviceId(project)))
+                )
+                  return null
                 const selected = currentProjectId === project.id
                 const expanded = expandedProjectIds.has(project.id)
 

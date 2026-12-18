@@ -54,6 +54,10 @@ export function GeneralFixedWorkspaceTabs({
   onSave,
 }: GeneralFixedWorkspaceTabsProps) {
   const { t } = useTranslation('common')
+  const builtInLabel = (kind: (typeof BUILT_IN_FIXED_TAB_OPTIONS)[number], title?: string) =>
+    kind === 'agent'
+      ? t('workbench.workspace_tab_agent', 'Wegent')
+      : (title ?? t(`workbench.general_settings_default_workspace_tab_${kind}`))
   const routes = useDshSlotEntries(WEWORK_DSH_SLOTS.route)
   const collaborationExperienceEnabled =
     preferenceEnabled && routes.some(route => route.path === COLLABORATION_EXP_PATH)
@@ -83,7 +87,7 @@ export function GeneralFixedWorkspaceTabs({
                       : isCollaborationExpPath(tab.contentRoute ?? '')
                         ? t('workbench.workspace_tab_collaboration_exp', '协作 exp')
                         : t('workbench.workspace_tab_auxiliary', '工作区')))
-                  : (tab.title ?? t(`workbench.general_settings_default_workspace_tab_${tab.kind}`))
+                  : builtInLabel(tab.kind, tab.title)
             return (
               <div
                 key={tab.id}
@@ -209,7 +213,7 @@ export function GeneralFixedWorkspaceTabs({
                 kind => !fixedWorkspaceTabs.some(tab => tab.kind === kind)
               ).map(kind => (
                 <SelectItem key={kind} value={String(kind)}>
-                  {t(`workbench.general_settings_default_workspace_tab_${kind}`)}
+                  {builtInLabel(kind)}
                 </SelectItem>
               ))}
               {collaborationExperienceEnabled &&

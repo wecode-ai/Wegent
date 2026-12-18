@@ -45,7 +45,12 @@ const FORM_MANAGED_MODEL_ENV_KEYS = new Set([
 const FORM_MANAGED_NESTED_SPEC_KEYS: Record<string, ReadonlySet<string>> = {
   ttsConfig: new Set(['voice', 'speed', 'output_format']),
   sttConfig: new Set(['language', 'transcription_format']),
-  embeddingConfig: new Set(['dimensions', 'encoding_format', 'additional_input_modalities']),
+  embeddingConfig: new Set([
+    'dimensions',
+    'encoding_format',
+    'additional_input_modalities',
+    'send_dimensions',
+  ]),
   rerankConfig: new Set(['top_n', 'return_documents']),
   videoConfig: new Set([
     'resolution',

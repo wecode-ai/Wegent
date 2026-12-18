@@ -1,6 +1,5 @@
 import { findHarnessLaunchPolicy } from '@/providers'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   defaultLocalHarnessPreferences,
@@ -109,12 +108,7 @@ export function HarnessSettingsPage() {
   return (
     <SettingsPage data-testid="harness-settings-page">
       <SettingsPageHeader
-        title={
-          <span className="flex items-center gap-2">
-            {t('workbench.harness_settings_title', '编码工具')}
-            <ExperimentalBadge testId="harness-settings-experimental-badge" />
-          </span>
-        }
+        title={t('workbench.harness_settings_title', '编码工具')}
         description={t(
           'workbench.harness_settings_description',
           '配置本机的会话执行工具和终端编码工具。'
@@ -161,11 +155,8 @@ export function HarnessSettingsPage() {
                     aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-text-primary">
-                        {label}
-                      </span>
-                      <ExperimentalBadge testId={`harness-settings-${id}-experimental-badge`} />
+                    <span className="block truncate text-sm font-medium text-text-primary">
+                      {label}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-text-muted">
                       {detecting

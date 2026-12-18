@@ -535,8 +535,7 @@ def admit_collaboration_batch(
             turn_scope = managed_turn_scope(db, manager_execution, task_id, subtask_id)
             values.manager_runtime_task_id = str(subtask_id)
         sender_id, sender_name = manager.id, manager.title or manager.name
-        origin = manager_execution.runtime_origin_context
-        runner_selection = origin.get("runner_selection")
+        manager_intent = manager_execution.execution_intent
     else:
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
         if values.runner_selection is not None:
@@ -719,6 +718,7 @@ def admit_collaboration_batch(
                     environment="local",
                     execution_device_id=None,
                     priority=item.priority,
+                    manager_intent=manager_intent if manager else None,
                     instruction=f"任务标题：{command.title}\n\n执行要求：{command.instructions}",
                     automation_context={
                         "dispatch_kind": "collaboration_group",

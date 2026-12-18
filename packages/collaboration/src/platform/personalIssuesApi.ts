@@ -217,8 +217,8 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
         settings
       )
     },
-    assignmentCount(signal?: AbortSignal): Promise<{ count: number }> {
-      return client.get('/v1/me/issue-assignment-count', { signal })
+    independentAssignmentCount(signal?: AbortSignal): Promise<{ unlinked_count: number }> {
+      return client.get('/v1/me/issue-assignment-count?unlinked=true', { signal })
     },
     async list(
       scope: PersonalIssueScope,
