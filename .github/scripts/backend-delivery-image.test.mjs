@@ -18,6 +18,7 @@ import {
   assertRouteOwnership,
   collectAndCleanup,
   collectRustLogs,
+  containerLogs,
 } from "./verify-backend-delivery-image.mjs";
 
 test("stopped-container Rust logs are retained and secrets redacted before publication", (t) => {
@@ -250,6 +251,15 @@ test("both Legacy probes must reach Python through the gateway", () => {
   ]) {
     assert.throws(() => assertRouteOwnership([rust, route]));
   }
+});
+
+test("delivery logs retain requests on both Docker output streams", () => {
+  const logs = containerLogs("hybrid", (command, args) => {
+    assert.equal(command, "docker");
+    assert.deepEqual(args, ["logs", "hybrid"]);
+    return { stdout: "startup\n", stderr: "request : GET /api/ready  probe\n" };
+  });
+  assert.equal(logs, "startup\nrequest : GET /api/ready  probe\n");
 });
 
 test("Legacy evidence rejects bypasses, duplicate requests and local GET leakage", () => {

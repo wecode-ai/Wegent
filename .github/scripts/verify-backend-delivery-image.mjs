@@ -319,6 +319,16 @@ function assertGrouped(grouped) {
   assert.ok(Array.isArray(grouped.organization.knowledge_bases));
 }
 
+// Docker preserves the process streams. Hybrid Python can log requests to
+// stderr after worker initialization, while API-only Python uses stdout.
+export function containerLogs(name, run = spawnSync) {
+  const log = run("docker", ["logs", name], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  return (log.stdout || "") + (log.stderr || "");
+}
+
 export function assertLegacyTraffic(current, legacy) {
   const count = (log, method, path) =>
     log.split(`request : ${method} ${path} `).length - 1;
@@ -394,7 +404,7 @@ async function verifyLegacy(name, legacy, base, secret) {
     signal: AbortSignal.timeout(5000),
   });
   assert.equal(response.status, 404, "Expected the Legacy route miss");
-  assertLegacyTraffic(docker("logs", name), docker("logs", legacy));
+  assertLegacyTraffic(containerLogs(name), containerLogs(legacy));
   console.log("Backend delivery image: Rust -> Python -> Legacy passed");
   return {
     scenario: "legacy-forwarding",
@@ -615,14 +625,7 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
         for (const name of containers) {
           if (name !== mysql && name !== redis && name !== legacy)
             collectRustLogs(name, evidence, redact);
-          const log = spawnSync("docker", ["logs", name], {
-            encoding: "utf8",
-            timeout: 10_000,
-          });
-          writeFileSync(
-            `${evidence}/${name}.log`,
-            redact((log.stdout || "") + (log.stderr || "")),
-          );
+          writeFileSync(`${evidence}/${name}.log`, redact(containerLogs(name)));
           const details = spawnSync("docker", ["inspect", name], {
             encoding: "utf8",
             timeout: 10_000,
