@@ -171,7 +171,7 @@ async fn read_on(
     page: CommentPage<'_>,
 ) -> Result<Vec<Value>, FastApiError> {
     let project_number = project_id.parse().map_err(|_| cloud_project_not_found())?;
-    authorize(
+    authorize_and_check_maintainer(
         query,
         state,
         http,
@@ -194,7 +194,7 @@ async fn read_on(
     Ok(views.iter().map(activity_comment_response).collect())
 }
 
-async fn authorize(
+pub(super) async fn authorize_and_check_maintainer(
     query: &mut impl MysqlQuery,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
@@ -202,7 +202,7 @@ async fn authorize(
     project_id: &str,
     item_id: &str,
     user: &UserRow,
-) -> Result<(), FastApiError> {
+) -> Result<bool, FastApiError> {
     let point = access_point_on(query, project_number, user.id)
         .await
         .map_err(internal_error)?;
@@ -218,7 +218,7 @@ async fn authorize(
             .await
             .map_err(internal_error)?
         {
-            Ok(())
+            Ok(false)
         } else {
             Err(cloud_project_not_found())
         };
@@ -231,7 +231,7 @@ async fn authorize(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    viewer_role(point.priority)?;
+    let project_role = viewer_role(point.priority)?;
     let project_metadata = project
         .metadata
         .as_ref()
@@ -248,7 +248,7 @@ async fn authorize(
             Some(&user.user_name),
         )
         .await
-        .map(|_| ());
+        .map(|_| members::has_permission(project_role, "Maintainer"));
     }
 
     let item = issue_scope(query, item_id, Some(project_id))
@@ -266,7 +266,7 @@ async fn authorize(
             .await
             .map_err(internal_error)?
     {
-        return Ok(());
+        return Ok(false);
     }
     let security = item
         .metadata
@@ -283,7 +283,7 @@ async fn authorize(
     {
         return Err(todo_not_found());
     }
-    Ok(())
+    Ok(members::has_permission(role, "Maintainer"))
 }
 
 pub(super) async fn visible_external(

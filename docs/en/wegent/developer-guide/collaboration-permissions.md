@@ -18,6 +18,8 @@ The verified result receipt, source task and attempt, operation and target ident
 
 Reading comments on a native project Issue resolves the caller's project role once per request. The Issue check uses that result together with the current invitation and visibility rules. The next request excludes any revoked project grant. Even without project access, a user can still read comments on a specific Issue if they have a current invitation or the Issue is assigned to them personally.
 
+Deleting a project Issue comment checks Issue visibility in the same transaction as the update. The update matches project, Issue, message and author. Authors can delete their own comments and replies. Project Owners and Maintainers can also delete other members’ comments and public agent comments. Deletion preserves replies, execution records and grants. Local projects use the existing device owner authority.
+
 The Executor skips scopes with an active run, then checks candidates in queue order until it finds the first eligible run. Each authorization check reuses the Team and legacy Agent binding it has already verified. The claim transaction independently revalidates current project, Issue, Team and device grants and execution scope, so the preflight cannot bypass revocation.
 
 Device polling claims prepared executions. The post-commit wake path prepares pending assignments immediately, and the background scheduler recovers pending work. Each claim preflight and claim transaction reads the devices granted by both the workspace and the project once, then checks the bound device and the claiming device separately. The claim transaction reads current grants directly.

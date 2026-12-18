@@ -1,4 +1,5 @@
 import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
+import { TaskActivityMessages } from './taskActivityMessages'
 import { expect, test, vi } from 'vitest'
 import { createTaskActivityState, type TaskActivityInput } from './taskActivityState'
 
@@ -19,6 +20,20 @@ function terminalMessage(issueId: string, sequenceNumber: number): ProjectChatMe
     updatedAt: '2026-12-01T00:00:00Z',
   }
 }
+
+test('a late history page cannot restore a deleted comment or remove its replies', () => {
+  const messages = new TaskActivityMessages()
+  const post: ProjectChatMessage = {
+    ...terminalMessage('issue', 1),
+    type: 'text',
+    sender: { type: 'user', id: '1', name: 'Ada' },
+  }
+  const reply = { ...post, messageId: '2', sequenceNumber: 2, rootMessageId: post.messageId }
+  messages.merge([post, reply])
+  messages.remove(post.messageId)
+  messages.merge([post])
+  expect(messages.snapshot()()).toEqual([reply])
+})
 
 test('acknowledges the revision observed by the viewport before the next subscription commits', async () => {
   const task = { id: 'issue', version: 3, content_revision: 3, is_unread: true }

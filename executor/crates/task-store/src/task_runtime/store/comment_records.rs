@@ -136,6 +136,25 @@ impl LocalTaskStore {
         Ok(comment)
     }
 
+    /// Local projects are owned by the device user. Keep replies and runtime events intact.
+    pub fn delete_comment(
+        &self,
+        project: &str,
+        task: &str,
+        message: &str,
+    ) -> Result<(), TaskRuntimeError> {
+        let changed = self.connection()?.execute(
+            "UPDATE loop_item_comments SET deleted_at=?1, updated_at=?1
+             WHERE project_id=?2 AND task_id=?3 AND message_id=?4 AND deleted_at IS NULL
+             AND (sender_type='user' OR (sender_type='agent' AND json_extract(metadata, '$.execution_dispatch')='comment_only'))",
+            params![now(), project, task, message],
+        )?;
+        if changed == 0 {
+            return Err(TaskRuntimeError::TaskNotFound);
+        }
+        Ok(())
+    }
+
     pub fn list_comments(
         &self,
         project_id: &str,

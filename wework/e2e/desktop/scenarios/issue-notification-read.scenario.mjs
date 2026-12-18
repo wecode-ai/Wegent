@@ -472,6 +472,52 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         0,
         'Explicit mark-read must remain cleared after reloading the window'
       )
+
+      // A Developer can remove their own post without removing another member's reply.
+      const issue = issues[0]
+      const path = `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
+      const post = await request(path, { body: 'Withdraw my comment' })
+      const reply = await api(path, {
+        method: 'POST',
+        token: memberToken,
+        body: { body: 'Keep my response', reply_to_comment_id: post.id },
+      })
+      await api(`${path}/${reply.id}`, { method: 'DELETE', expectedStatus: 403 })
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${issue.id}`,
+      })
+      const remove = `${ACTIVE} [data-testid="issue-comment-delete-${post.id}"]`
+      const click = selector =>
+        control.command('clickWhenEnabled', selector, { timeoutMs: uiTimeoutMs })
+      await click(remove)
+      await click('[data-testid="issue-comment-delete-cancel"]')
+      assert.ok((await request(path)).some(item => item.id === post.id))
+      await click(remove)
+      await click('[data-testid="issue-comment-delete-confirm"]')
+      await waitForValue(
+        () => control.command('getElementCount', remove),
+        count => Number(count) === 0,
+        'Confirmed comment deletion must update the discussion'
+      )
+      const remaining = await request(path)
+      assert.ok(!remaining.some(item => item.id === post.id))
+      assert.ok(remaining.some(item => item.id === reply.id))
+      const response = `${ACTIVE} [data-testid="cloud-task-activity-message-${reply.id}"]`
+      await control.command('waitFor', response, { timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            `${ACTIVE} [data-testid="issue-comment-delete-${reply.id}"]`
+          )
+        ),
+        0
+      )
+
+      // The project owner can moderate another member's comment.
+      const moderated = await request(path, { body: 'Moderate this comment' })
+      await api(`${path}/${moderated.id}`, { method: 'DELETE', token: memberToken })
+      assert.ok(!(await request(path)).some(item => item.id === moderated.id))
     },
   }
 }

@@ -347,6 +347,13 @@ export function createLocalProjectChatClient(
 
   return {
     subscribe,
+    async deleteComment(projectId, taskId, messageId) {
+      await request('todos.comment.delete', {
+        project_id: projectId,
+        task_id: taskId,
+        message_id: messageId,
+      })
+    },
     send,
     async publishAssistantMessage(input) {
       return commentToMessage(

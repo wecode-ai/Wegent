@@ -95,6 +95,12 @@ export function createBackendWorkbenchServices(
     getToken: resolveToken,
   })
 
+  projectChatClient.deleteComment = async (projectId, taskId, messageId) => {
+    await client.delete(
+      `/v1/cloud-projects/${encodeURIComponent(projectId)}/loop-items/${encodeURIComponent(taskId)}/activity-comments/${encodeURIComponent(messageId)}`
+    )
+  }
+
   const teamApi = createTeamApi(client)
   const modelApi = createModelApi(client)
   const projectChatAgentApi = createProjectChatAgentApi(client)

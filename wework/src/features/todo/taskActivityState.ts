@@ -343,6 +343,7 @@ export function createTaskActivityState(
     if (!client || !input || feedVersion === input.task.version) return
     feedVersion = input.task.version
     const version = feedVersion
+    messageStore.beginSubscription()
     const epoch = ++feedGeneration
     unsubscribeFeed?.()
     unsubscribeFeed = undefined
@@ -540,6 +541,13 @@ export function createTaskActivityState(
     acceptTask: () => changeTask('accept'),
     approveTaskRun: () => changeTask('approve'),
     rejectTaskRun: (reason?: string) => changeTask('reject', reason),
+    async deleteComment(id: string) {
+      if (!client?.deleteComment) throw new Error('Comment deletion unavailable')
+      await client.deleteComment(projectId, issueId, id)
+      messageStore.remove(id)
+      messageView = structureView = orderView = messageStore.snapshot()
+      publish({})
+    },
     receiveMessages,
     reportError,
     taskUpdated(updated: CloudLoopItem) {

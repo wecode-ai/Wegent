@@ -18,7 +18,7 @@ pub(super) enum CommentPage<'a> {
     Window { after_sequence: i64, limit: i64 },
 }
 
-const DELETED_AT_UNSET: &str = "(project_chat_messages.deleted_at IS NULL OR \
+pub(super) const DELETED_AT_UNSET: &str = "(project_chat_messages.deleted_at IS NULL OR \
     project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 
 #[derive(FromMysqlRow)]
