@@ -84,6 +84,11 @@ validate_registered_checkpoint_coverage
 declare -A selected=()
 desktop_runner_changed=false
 macos_inspector_e2e=false
+pull_request=false
+if [[ "${1:-}" == "--pull-request" ]]; then
+  pull_request=true
+  shift
+fi
 
 select_target() {
   selected["$1"]=true
