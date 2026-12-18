@@ -268,6 +268,15 @@ impl<T> OrderQueue<T> {
     }
 
     #[cfg(test)]
+    pub(super) fn front_seq(&self) -> Option<i64> {
+        let mut current = self.root.as_deref()?;
+        while let Some(left) = current.left.as_deref() {
+            current = left;
+        }
+        Some(current.seq)
+    }
+
+    #[cfg(test)]
     pub(super) fn back(&self) -> Option<&T> {
         let mut current = self.root.as_deref()?;
         while let Some(right) = current.right.as_deref() {
@@ -276,18 +285,16 @@ impl<T> OrderQueue<T> {
         Some(&current.value)
     }
 
-    pub(super) fn get_by_seq(&self, seq: i64) -> Option<&T> {
-        let mut current = self.root.as_deref();
-        while let Some(node) = current {
-            match seq.cmp(&node.seq) {
-                Ordering::Less => current = node.left.as_deref(),
-                Ordering::Greater => current = node.right.as_deref(),
-                Ordering::Equal => return Some(&node.value),
-            }
+    #[cfg(test)]
+    pub(super) fn back_seq(&self) -> Option<i64> {
+        let mut current = self.root.as_deref()?;
+        while let Some(right) = current.right.as_deref() {
+            current = right;
         }
-        None
+        Some(current.seq)
     }
 
+    #[cfg(test)]
     pub(super) fn get_at(&self, mut index: usize) -> Option<&T> {
         if index >= self.len() {
             return None;
@@ -298,6 +305,24 @@ impl<T> OrderQueue<T> {
             match index.cmp(&left_size) {
                 Ordering::Less => current = current.left.as_deref()?,
                 Ordering::Equal => return Some(&current.value),
+                Ordering::Greater => {
+                    index -= left_size + 1;
+                    current = current.right.as_deref()?;
+                }
+            }
+        }
+    }
+
+    pub(super) fn seq_at(&self, mut index: usize) -> Option<i64> {
+        if index >= self.len() {
+            return None;
+        }
+        let mut current = self.root.as_deref()?;
+        loop {
+            let left_size = size(&current.left);
+            match index.cmp(&left_size) {
+                Ordering::Less => current = current.left.as_deref()?,
+                Ordering::Equal => return Some(current.seq),
                 Ordering::Greater => {
                     index -= left_size + 1;
                     current = current.right.as_deref()?;
@@ -337,6 +362,7 @@ impl<T> OrderQueue<T> {
         removed
     }
 
+    #[cfg(test)]
     pub(super) fn iter(&self) -> OrderQueueIter<'_, T> {
         let mut iter = OrderQueueIter { stack: Vec::new() };
         iter.push_left(self.root.as_deref());
@@ -350,10 +376,12 @@ impl<T> OrderQueue<T> {
     }
 }
 
+#[cfg(test)]
 pub(super) struct OrderQueueIter<'a, T> {
     stack: Vec<&'a Node<T>>,
 }
 
+#[cfg(test)]
 impl<'a, T> OrderQueueIter<'a, T> {
     fn push_left(&mut self, mut node: Option<&'a Node<T>>) {
         while let Some(current) = node {
@@ -363,6 +391,7 @@ impl<'a, T> OrderQueueIter<'a, T> {
     }
 }
 
+#[cfg(test)]
 impl<'a, T> Iterator for OrderQueueIter<'a, T> {
     type Item = &'a T;
 

@@ -466,7 +466,15 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) async fn start_quota_turn(&self, mut turn: SpawnTurnRequest) -> bool {
+    pub(super) async fn start_quota_turn(&self, turn: SpawnTurnRequest) -> bool {
+        self.start_quota_turn_with_mode(turn, false).await
+    }
+
+    pub(super) async fn start_quota_turn_with_mode(
+        &self,
+        mut turn: SpawnTurnRequest,
+        await_launch: bool,
+    ) -> bool {
         let gate = self.task_send_gate(&turn.local_task_id);
         let send = gate.lock().await;
         if !self
@@ -547,7 +555,11 @@ impl RuntimeWorkRpcHandler {
                 }
                 // The queue reservation is still owned while the native runner starts.
                 self.finish_local_task_execution(&turn.local_task_id, execution);
-                return self.start_turn(turn);
+                return if await_launch {
+                    self.launch_turn_with_restore_permit(turn, None).await
+                } else {
+                    self.start_turn(turn)
+                };
             }
             Err(error) if error.code == "quota_recovery_cancelled" => {
                 log_executor_event(

@@ -1258,4 +1258,95 @@ mod tests {
                 .is_empty());
         });
     }
+
+    #[test]
+    fn restored_platform_bind_does_not_block_on_unrelated_restored_turn_permit() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let mut handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+            handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
+            handler.turn_queue_path = root.path().join(turn_queue_store::FILE_NAME).into();
+            handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(4);
+
+            // Queue an unrelated restored turn that requires a startup permit.
+            let mut other_link = RuntimeTaskLink::new_pending(
+                "other-restored".into(),
+                "/tmp/project".into(),
+                "Other restored".into(),
+            );
+            other_link.runtime = "claude_code".into();
+            handler.upsert_local_task(other_link);
+            let mut other_req = ExecutionRequest {
+                task_id: "other-restored".into(),
+                subtask_id: "sub-other".into(),
+                ..Default::default()
+            };
+            other_req
+                .extra
+                .insert(RESTORED_TURN_MARKER.to_owned(), json!(true));
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .enqueue_queued(SpawnTurnRequest::new(
+                    "other-restored".into(),
+                    "claude_code".into(),
+                    other_req,
+                ));
+
+            // Queue a restored platform turn whose command is already in command_journal.
+            let request: ExecutionRequest = serde_json::from_value(json!({
+                "task_id": "77",
+                "subtask_id": "1",
+                "device_id": "device",
+                "user_id": 7,
+                "bot": [{"shell_type": "ClaudeCode"}]
+            }))
+            .unwrap();
+            let key = ("platform-restore".to_owned(), "cmd-77".to_owned());
+            let mut platform_turn = submission(&key.0, &key.1, request.clone());
+            platform_turn.platform_command = Some(key.1.clone());
+            platform_turn
+                .request
+                .extra
+                .insert("runtime_command_id".into(), json!(key.1.clone()));
+            let journal_cmd = command_journal::RuntimeCommand::from_turn(
+                &platform_turn,
+                command_journal::CommandState::Queued,
+            )
+            .unwrap()
+            .unwrap();
+            handler
+                .command_journal
+                .lock()
+                .unwrap()
+                .insert(journal_cmd.key(), journal_cmd);
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .enqueue_queued(platform_turn);
+
+            // Exhaust all restore startup permits so other-restored cannot acquire one yet.
+            let available = handler.restore_startup_semaphore.available_permits() as u32;
+            let _held_permits = Arc::clone(&handler.restore_startup_semaphore)
+                .acquire_many_owned(available)
+                .await
+                .unwrap();
+
+            let job = Arc::new(CountedTurn {
+                request: request.clone(),
+                ..Default::default()
+            });
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                handler.admit_platform_turn(key.0.clone(), key.1.clone(), job.clone(), job),
+            )
+            .await
+            .expect("restored platform bind must not stall waiting on unrelated restore permits")
+            .unwrap();
+            assert_eq!(result.status, crate::protocol::TaskStatus::Running);
+        });
+    }
 }

@@ -1153,6 +1153,88 @@ async fn remove_all_queued_turns_emits_work_changed_and_updates_subsequent_queue
 }
 
 #[tokio::test]
+async fn force_start_with_async_issue_grant_waits_and_returns_false_when_archived() {
+    let root =
+        temp_runtime_work_index_path("force-start-async-auth-archived").with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root
+        .join("runtime-work")
+        .join(turn_queue_store::FILE_NAME)
+        .into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-async-auth".to_owned(),
+        "/tmp/project".to_owned(),
+        "Async auth task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_queued(SpawnTurnRequest::new(
+            "task-async-auth".to_owned(),
+            "claude_code".to_owned(),
+            ExecutionRequest {
+                task_id: "task-async-auth".to_owned(),
+                subtask_id: "sub-async-auth".to_owned(),
+                ..Default::default()
+            },
+        ));
+
+    let reserved = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .force_start("task-async-auth")
+        .expect("queued task should dequeue for force start");
+    let owner = reserved.reservation_owner();
+    handler.preparing_turns.lock().unwrap().insert(
+        "task-async-auth".to_owned(),
+        PreparingTurn {
+            client_user_message_id: None,
+            owner_request: None,
+            quota_recheck: None,
+            reservation_owner: owner,
+            issue_grant_owner: owner,
+            cancellation_requested: false,
+        },
+    );
+
+    // Hold task_send_gate so finish_authorized_turn_async suspends inside the async
+    // authorization branch (turns.rs:2324) before prepare_authorized_launch runs.
+    let send_gate = handler.task_send_gate("task-async-auth");
+    let send_guard = send_gate.lock().await;
+    let launch_handler = handler.clone();
+    let launch_task =
+        tokio::spawn(async move { launch_handler.launch_force_started_turn(reserved).await });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !launch_task.is_finished(),
+        "launch_force_started_turn must await async authorization before reporting started"
+    );
+
+    // Archive intercepts before prepare_authorized_launch registers execution.
+    let _fence = handler.begin_archive_fence("task-async-auth");
+    drop(send_guard);
+
+    let started = tokio::time::timeout(Duration::from_secs(2), launch_task)
+        .await
+        .expect("async authorization launch should complete after send gate release")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !started,
+        "force start must return false when archive intercepts during async authorization"
+    );
+    assert!(!handler.is_active_local_task("task-async-auth"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");

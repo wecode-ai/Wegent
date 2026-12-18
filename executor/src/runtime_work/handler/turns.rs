@@ -42,6 +42,17 @@ pub(super) enum QueueRecord {
     Command(String),
 }
 
+pub(super) enum AuthorizedLaunchAction {
+    Finished(bool),
+    Async {
+        turn: Box<SpawnTurnRequest>,
+        restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        refresh_credentials: bool,
+        account_role: Option<super::stand_in_task_permissions::IssueAccountRole>,
+        revalidate_role: bool,
+    },
+}
+
 fn is_empty_runtime_origin(origin: &Value) -> bool {
     origin.is_null() || origin.as_object().is_some_and(|object| object.is_empty())
 }
@@ -771,112 +782,126 @@ impl RuntimeWorkRpcHandler {
             .await?;
         let operation = self.turn_queue_operation.lock().await;
         let command = turn.platform_command.clone();
-        let starting: Vec<SpawnTurnRequest> = if let Some((key, binding)) = delivery {
-            if let Some(status) = self.delivery_receipt_locked(&turn, &key).await? {
-                let pending = self
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned")
-                    .get(&command_journal::key(&key.0, &key.1))
-                    .and_then(|command| command.pending_terminal.clone());
-                let needs_delivery =
-                    matches!(pending, Some(command_journal::TerminalDelivery::Pending(_)))
-                        || (pending.is_none() && status == TaskStatus::Cancelled);
-                let claimed = needs_delivery && {
-                    let mut scheduler =
-                        self.turn_scheduler.lock().expect("turn scheduler poisoned");
-                    if !scheduler.platform_turns.contains_key(&key) {
-                        scheduler.insert_platform_turn(key.clone(), binding.clone());
-                        true
-                    } else {
-                        false
-                    }
-                };
-                drop(operation);
-                if claimed {
-                    let result =
-                        if let Some(command_journal::TerminalDelivery::Pending(event)) = pending {
+        let (restored_platform_batch, starting): (bool, Vec<SpawnTurnRequest>) =
+            if let Some((key, binding)) = delivery {
+                if let Some(status) = self.delivery_receipt_locked(&turn, &key).await? {
+                    let pending = self
+                        .command_journal
+                        .lock()
+                        .expect("command journal poisoned")
+                        .get(&command_journal::key(&key.0, &key.1))
+                        .and_then(|command| command.pending_terminal.clone());
+                    let needs_delivery =
+                        matches!(pending, Some(command_journal::TerminalDelivery::Pending(_)))
+                            || (pending.is_none() && status == TaskStatus::Cancelled);
+                    let claimed = needs_delivery && {
+                        let mut scheduler =
+                            self.turn_scheduler.lock().expect("turn scheduler poisoned");
+                        if !scheduler.platform_turns.contains_key(&key) {
+                            scheduler.insert_platform_turn(key.clone(), binding.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    drop(operation);
+                    if claimed {
+                        let result = if let Some(command_journal::TerminalDelivery::Pending(
+                            event,
+                        )) = pending
+                        {
                             self.deliver_saved_terminal(&key, binding.job.as_ref(), *event)
                                 .await
                         } else {
                             binding.deliver_queue_cancellation(self, &key).await
                         };
-                    self.close_delivery(&key.0, &key.1, 0);
-                    result?;
-                }
-                return Ok((false, status));
-            }
-            let restored = self
-                .command_journal
-                .lock()
-                .expect("command journal poisoned")
-                .contains_key(&command_journal::key(&key.0, &key.1));
-            if restored {
-                let (previous, starting, remaining) = {
-                    let _lifecycle_guard = self
-                        .stand_in_lifecycle_gate
-                        .lock()
-                        .expect("stand-in lifecycle gate poisoned");
-                    if self.turn_is_archiving_or_archived(&turn, Some(&binding)) {
-                        return Err(AppIpcError::new(
-                            "task_archived",
-                            "Restore the archived task before continuing it",
-                        ));
+                        self.close_delivery(&key.0, &key.1, 0);
+                        result?;
                     }
-                    let mut scheduler =
-                        self.turn_scheduler.lock().expect("turn scheduler poisoned");
-                    let previous = scheduler.clone();
-                    scheduler.insert_platform_turn(key, binding);
-                    scheduler.refresh_automatic_waits(&self.store, None);
-                    let starting = if self.startup_recovery_deferred.load(Ordering::Acquire) {
-                        Vec::new()
-                    } else {
-                        scheduler.take_available()
+                    return Ok((false, status));
+                }
+                let restored = self
+                    .command_journal
+                    .lock()
+                    .expect("command journal poisoned")
+                    .contains_key(&command_journal::key(&key.0, &key.1));
+                if restored {
+                    let (previous, starting, remaining) = {
+                        let _lifecycle_guard = self
+                            .stand_in_lifecycle_gate
+                            .lock()
+                            .expect("stand-in lifecycle gate poisoned");
+                        if self.turn_is_archiving_or_archived(&turn, Some(&binding)) {
+                            return Err(AppIpcError::new(
+                                "task_archived",
+                                "Restore the archived task before continuing it",
+                            ));
+                        }
+                        let mut scheduler =
+                            self.turn_scheduler.lock().expect("turn scheduler poisoned");
+                        let previous = scheduler.clone();
+                        scheduler.insert_platform_turn(key, binding);
+                        scheduler.refresh_automatic_waits(&self.store, None);
+                        let starting = if self.startup_recovery_deferred.load(Ordering::Acquire) {
+                            Vec::new()
+                        } else {
+                            scheduler.take_available()
+                        };
+                        (
+                            previous,
+                            starting,
+                            scheduler.queued_turns.snapshot_with_seq(),
+                        )
                     };
+                    self.commit_reserved_turns(previous, remaining, &starting)
+                        .await?;
+                    (true, starting)
+                } else {
                     (
-                        previous,
-                        starting,
-                        scheduler.queued_turns.snapshot_with_seq(),
+                        false,
+                        self.reserve_authorized_turn(turn, admission, false, Some((key, binding)))
+                            .await?
+                            .0
+                            .into_iter()
+                            .collect(),
                     )
-                };
-                self.commit_reserved_turns(previous, remaining, &starting)
-                    .await?;
-                starting
+                }
             } else {
-                self.reserve_authorized_turn(turn, admission, false, Some((key, binding)))
-                    .await?
-                    .0
-                    .into_iter()
-                    .collect()
-            }
-        } else {
-            if self.existing_command(&turn)?.is_some() {
-                return Ok((false, TaskStatus::Running));
-            }
-            let mut turn = turn;
-            self.begin_personal_pipeline(&mut turn)?;
-            let Some((reserved, diagnostics)) =
-                super::dispatch::boxed_rpc(|| self.reserve_local_request(turn, admission)).await?
-            else {
-                return Ok((false, TaskStatus::Running));
+                if self.existing_command(&turn)?.is_some() {
+                    return Ok((false, TaskStatus::Running));
+                }
+                let mut turn = turn;
+                self.begin_personal_pipeline(&mut turn)?;
+                let Some((reserved, diagnostics)) =
+                    super::dispatch::boxed_rpc(|| self.reserve_local_request(turn, admission))
+                        .await?
+                else {
+                    return Ok((false, TaskStatus::Running));
+                };
+                if let Some(diagnostics) = diagnostics {
+                    log_executor_event(
+                        "runtime work turn queued",
+                        &[
+                            ("local_task_id", local_task_id.clone()),
+                            ("admission", diagnostics.to_string()),
+                        ],
+                    );
+                }
+                (false, reserved.into_iter().collect())
             };
-            if let Some(diagnostics) = diagnostics {
-                log_executor_event(
-                    "runtime work turn queued",
-                    &[
-                        ("local_task_id", local_task_id.clone()),
-                        ("admission", diagnostics.to_string()),
-                    ],
-                );
-            }
-            reserved.into_iter().collect()
-        };
         drop(operation);
         let running = starting
             .iter()
             .any(|turn| turn.local_task_id == local_task_id && turn.platform_command == command);
-        for turn in starting {
-            self.launch_reserved_turn(turn).await?;
+        if restored_platform_batch {
+            // Do not serially wait for unrelated sessions woken by a platform bind restore.
+            for turn in starting {
+                self.start_queued_turn(turn);
+            }
+        } else {
+            for turn in starting {
+                self.launch_reserved_turn(turn).await?;
+            }
         }
         Ok((
             true,
@@ -1870,7 +1895,16 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn prepare_and_start_reserved_turn(
         &self,
+        turn: SpawnTurnRequest,
+    ) -> Result<bool, AppIpcError> {
+        self.prepare_and_start_reserved_turn_inner(turn, false)
+            .await
+    }
+
+    async fn prepare_and_start_reserved_turn_inner(
+        &self,
         mut turn: SpawnTurnRequest,
+        await_launch: bool,
     ) -> Result<bool, AppIpcError> {
         let workspace_policy = super::providers::unsupported_workspace_setup(&turn.runtime, || {
             self.store.read_loaded_task(&turn.local_task_id, |link| {
@@ -1938,8 +1972,17 @@ impl RuntimeWorkRpcHandler {
                 }
             };
             if proceed {
-                if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
-                    return Ok(self.acquire_restore_permit_and_start(turn).await);
+                if await_launch {
+                    if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+                        return Ok(super::dispatch::boxed_rpc(|| {
+                            self.acquire_restore_permit_and_launch(turn)
+                        })
+                        .await);
+                    }
+                    return Ok(super::dispatch::boxed_rpc(|| {
+                        self.launch_turn_with_restore_permit(turn, None)
+                    })
+                    .await);
                 }
                 return Ok(self.start_queued_turn(turn));
             }
@@ -1999,20 +2042,47 @@ impl RuntimeWorkRpcHandler {
             return Ok(false);
         }
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
-            return self.launch_restored_turn(turn).await;
-        }
-        if turn.request.extra.contains_key(quota_recovery::MARKER) {
-            return Ok(self.start_quota_turn(turn).await);
+            return Ok(self.start_queued_turn(turn));
         }
         if project_preparation::needs_preparation(&turn)
             && !turn
                 .request
                 .extra
                 .contains_key(project_preparation::DEFERRED_ENVIRONMENT)
+            && !turn.request.extra.contains_key(quota_recovery::MARKER)
         {
             return self.prepare_and_start_reserved_turn(turn).await;
         }
         Ok(self.start_queued_turn(turn))
+    }
+
+    /// Start a force-started turn and wait for restore permits and async authorization
+    /// before reporting whether execution actually registered.
+    pub(super) async fn launch_force_started_turn(
+        &self,
+        turn: SpawnTurnRequest,
+    ) -> Result<bool, AppIpcError> {
+        if self.turn_is_archiving_or_archived(&turn, None) {
+            self.cancel_unlaunched_archived_turn(turn);
+            return Ok(false);
+        }
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            return self.launch_restored_turn(turn, true).await;
+        }
+        if turn.request.extra.contains_key(quota_recovery::MARKER) {
+            return Ok(self.start_quota_turn_with_mode(turn, true).await);
+        }
+        if project_preparation::needs_preparation(&turn) {
+            if turn
+                .request
+                .extra
+                .contains_key(project_preparation::DEFERRED_ENVIRONMENT)
+            {
+                return Ok(self.start_queued_turn(turn));
+            }
+            return self.prepare_and_start_reserved_turn_inner(turn, true).await;
+        }
+        Ok(self.launch_turn_with_restore_permit(turn, None).await)
     }
 
     async fn acquire_restore_permit_and_start(&self, turn: SpawnTurnRequest) -> bool {
@@ -2036,7 +2106,33 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    async fn launch_restored_turn(&self, turn: SpawnTurnRequest) -> Result<bool, AppIpcError> {
+    async fn acquire_restore_permit_and_launch(&self, turn: SpawnTurnRequest) -> bool {
+        log_executor_event(
+            "runtime restored turn waiting for startup permit",
+            &[("local_task_id", turn.local_task_id.clone())],
+        );
+        let waits_for_issue = self.issue_grant_preparation_cancelled(&turn).is_some();
+        let permit = tokio::select! {
+            biased;
+            _ = self.wait_for_issue_grant_cancellation(&turn), if waits_for_issue => None,
+            permit = Arc::clone(&self.restore_startup_semaphore).acquire_owned() => permit.ok(),
+        };
+        if let Some(permit) = permit {
+            self.launch_turn_with_restore_permit(turn, Some(permit))
+                .await
+        } else {
+            if waits_for_issue {
+                self.finish_cancelled_issue_grant(&turn).await;
+            }
+            false
+        }
+    }
+
+    async fn launch_restored_turn(
+        &self,
+        turn: SpawnTurnRequest,
+        await_launch: bool,
+    ) -> Result<bool, AppIpcError> {
         if self.turn_is_archiving_or_archived(&turn, None) {
             self.cancel_unlaunched_archived_turn(turn);
             return Ok(false);
@@ -2062,12 +2158,18 @@ impl RuntimeWorkRpcHandler {
             return Ok(false);
         }
         if turn.request.extra.contains_key(quota_recovery::MARKER) {
-            return Ok(self.start_quota_turn(turn).await);
+            return Ok(self.start_quota_turn_with_mode(turn, await_launch).await);
         }
         if project_preparation::needs_preparation(&turn) {
-            return self.prepare_and_start_reserved_turn(turn).await;
+            return self
+                .prepare_and_start_reserved_turn_inner(turn, await_launch)
+                .await;
         }
-        Ok(self.acquire_restore_permit_and_start(turn).await)
+        if await_launch {
+            Ok(self.acquire_restore_permit_and_launch(turn).await)
+        } else {
+            Ok(self.acquire_restore_permit_and_start(turn).await)
+        }
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) -> bool {
@@ -2078,7 +2180,7 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
             let handler = self.clone();
             tokio::spawn(async move {
-                let _ = handler.launch_restored_turn(turn).await;
+                let _ = handler.launch_restored_turn(turn, false).await;
             });
             return true;
         }
@@ -2248,6 +2350,31 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
+    pub(super) async fn launch_turn_with_restore_permit(
+        &self,
+        turn: SpawnTurnRequest,
+        restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> bool {
+        if self.turn_is_archiving_or_archived(&turn, None) {
+            drop(restore_permit);
+            self.cancel_unlaunched_archived_turn(turn);
+            return false;
+        }
+        if self.issue_grant_preparation_cancelled(&turn) == Some(true) {
+            self.finish_cancelled_issue_grant(&turn).await;
+            return false;
+        }
+        if self.automatic_input_waits(&turn) {
+            self.park_waiting_prepared_turn(turn).await;
+            return false;
+        }
+        if turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true)) {
+            return super::dispatch::boxed_rpc(|| self.start_automatic_turn(turn, restore_permit))
+                .await;
+        }
+        self.launch_authorized_turn(turn, restore_permit).await
+    }
+
     fn start_turn_with_restore_permit(
         &self,
         turn: SpawnTurnRequest,
@@ -2275,7 +2402,7 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true)) {
             let handler = self.clone();
             tokio::spawn(async move {
-                handler.start_automatic_turn(turn, restore_permit).await;
+                let _ = handler.start_automatic_turn(turn, restore_permit).await;
             });
             return true;
         }
@@ -2284,9 +2411,68 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn start_authorized_turn(
         &self,
-        mut turn: SpawnTurnRequest,
+        turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
+        match self.begin_authorized_turn(turn, restore_permit) {
+            AuthorizedLaunchAction::Finished(started) => started,
+            AuthorizedLaunchAction::Async {
+                turn,
+                restore_permit,
+                refresh_credentials,
+                account_role,
+                revalidate_role,
+            } => {
+                let handler = self.clone();
+                tokio::spawn(async move {
+                    let _ = handler
+                        .finish_authorized_turn_async(
+                            *turn,
+                            restore_permit,
+                            refresh_credentials,
+                            account_role,
+                            revalidate_role,
+                        )
+                        .await;
+                });
+                true
+            }
+        }
+    }
+
+    pub(super) async fn launch_authorized_turn(
+        &self,
+        turn: SpawnTurnRequest,
+        restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> bool {
+        match self.begin_authorized_turn(turn, restore_permit) {
+            AuthorizedLaunchAction::Finished(started) => started,
+            AuthorizedLaunchAction::Async {
+                turn,
+                restore_permit,
+                refresh_credentials,
+                account_role,
+                revalidate_role,
+            } => {
+                super::dispatch::boxed_rpc(|| {
+                    self.finish_authorized_turn_async(
+                        *turn,
+                        restore_permit,
+                        refresh_credentials,
+                        account_role,
+                        revalidate_role,
+                    )
+                })
+                .await
+            }
+        }
+    }
+
+    pub(super) fn begin_authorized_turn(
+        &self,
+        mut turn: SpawnTurnRequest,
+        restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> AuthorizedLaunchAction {
         let refresh_credentials = if needs_restored_issue_credentials(&turn.request) {
             let previous = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
             self.bind_saved_task_grant_account(&mut turn, false);
@@ -2301,7 +2487,7 @@ impl RuntimeWorkRpcHandler {
                     turn,
                     super::stand_in_role_delegation::denied(),
                 );
-                return false;
+                return AuthorizedLaunchAction::Finished(false);
             }
             turn.request
                 .extra
@@ -2318,223 +2504,228 @@ impl RuntimeWorkRpcHandler {
                 Ok(required) => required,
                 Err(error) => {
                     self.fail_session_shell_preparation(turn, error);
-                    return false;
+                    return AuthorizedLaunchAction::Finished(false);
                 }
             };
         if account_role.is_some() || self.issue_grant_preparation_cancelled(&turn).is_some() {
-            let handler = self.clone();
-            tokio::spawn(async move {
-                let mut restore_permit = restore_permit;
-                let mut role_launch = None;
-                let grant = if refresh_credentials {
-                    let used_restore_permit = restore_permit.take().is_some();
-                    let mut uncredentialed = turn.request.clone();
-                    uncredentialed.clear_backend_credentials();
-                    uncredentialed
-                        .extra
-                        .remove(super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT);
-                    let refreshed = match handler
-                        .validate_saved_task_grant_account(&turn.local_task_id, &uncredentialed)
-                    {
-                        Ok(Some(connection)) => tokio::select! {
-                            biased;
-                            _ = handler.wait_for_issue_grant_cancellation(&turn) => None,
-                            result = tokio::time::timeout(
-                                ISSUE_ACCOUNT_GRANT_TIMEOUT,
-                                async {
-                                    let _permit = handler.restore_issue_materialization_semaphore.acquire().await
-                                        .map_err(|_| AppIpcError::new("runtime_unavailable", "Issue credential restoration is unavailable"))?;
-                                    handler.refresh_restored_issue_credentials(&turn, &connection).await
-                                },
-                            ) => Some(result.unwrap_or_else(|_| Err(AppIpcError::new(
-                                "cloud_unavailable", "Timed out restoring Issue credentials",
-                            )))),
-                        },
-                        Ok(None) => Some(Err(super::stand_in_role_delegation::denied())),
-                        Err(error) => Some(Err(error)),
-                    };
-                    if matches!(&refreshed, Some(Err(error)) if matches!(error.code.as_str(), CONTROL_ACCOUNT_PENDING | ISSUE_DEVICE_REGISTRATION_PENDING))
-                    {
-                        drop(restore_permit);
-                        handler.park_waiting_prepared_turn(turn).await;
-                        handler.quota_wake.notify_one();
-                        return;
-                    }
-                    let refreshed = if used_restore_permit && matches!(refreshed, Some(Ok(_))) {
-                        tokio::select! {
-                            biased;
-                            _ = handler.wait_for_issue_grant_cancellation(&turn) => None,
-                            permit = Arc::clone(&handler.restore_startup_semaphore).acquire_owned() => {
-                                match permit {
-                                    Ok(permit) => {
-                                        restore_permit = Some(permit);
-                                        refreshed
-                                    }
-                                    Err(_) => Some(Err(AppIpcError::new(
-                                        "runtime_unavailable", "Unable to acquire an Issue restore permit",
-                                    ))),
-                                }
-                            }
-                        }
-                    } else {
-                        refreshed
-                    };
-                    refreshed.map(|result| {
-                        result.map(|credentials| {
-                            turn.request.auth_token = credentials.auth_token;
-                            turn.request.runtime_auth_token = credentials.runtime_auth_token;
-                            turn.request.skill_identity_token = credentials.skill_identity_token;
-                            turn.request.backend_url = credentials.backend_url;
-                            if let Some(payload) = turn.send_payload.as_mut() {
-                                for field in ["executionRequest", "execution_request"] {
-                                    if let Some(request) =
-                                        payload.get_mut(field).and_then(Value::as_object_mut)
-                                    {
-                                        for credential in [
-                                            "auth_token",
-                                            "runtime_auth_token",
-                                            "skill_identity_token",
-                                            "backend_url",
-                                            super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT,
-                                        ] {
-                                            request.remove(credential);
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(account) = credentials
-                                .extra
-                                .get(super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT)
-                            {
-                                turn.request.extra.insert(
-                                    super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT.into(),
-                                    account.clone(),
-                                );
-                            }
-                            None
-                        })
-                    })
-                } else if revalidate_role {
-                    match handler
-                        .validate_saved_task_grant_account(&turn.local_task_id, &turn.request)
-                    {
-                        Err(error) if error.code == CONTROL_ACCOUNT_PENDING => {
-                            drop(restore_permit);
-                            handler.park_waiting_prepared_turn(turn).await;
-                            handler.quota_wake.notify_one();
-                            return;
-                        }
-                        Err(error) => Some(Err(error)),
-                        Ok(_) => Some(Ok(None)),
-                    }
-                } else if let Some(role) = account_role {
-                    tokio::select! {
-                        biased;
-                        _ = handler.wait_for_issue_grant_cancellation(&turn) => None,
-                        grant = handler.wait_for_issue_account_grant(&turn, role, &mut restore_permit) => grant,
-                    }
-                } else {
-                    Some(Ok(None))
-                };
-                // Credential restoration must not bypass the specialist's Issue check.
-                let grant = if revalidate_role && matches!(grant, Some(Ok(_))) {
-                    handler
-                        .wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
-                        .await
-                        .map(|result| {
-                            result.map(|launch| {
-                                role_launch = Some(launch);
-                                None
-                            })
-                        })
-                } else {
-                    grant
-                };
-                let task = turn.local_task_id.clone();
-                let owner = turn.reservation_owner();
-                let (proof, role_guard, send, handing_off) = match role_launch {
-                    Some(launch) => (
-                        Some(launch.proof),
-                        Some(launch.processing),
-                        launch.send,
-                        launch.handing_off,
-                    ),
-                    None => {
-                        let send = handler.task_send_gate(&task).lock_owned().await;
-                        let handing_off = handler
-                            .set_issue_reservation_handoff(&task, owner, true)
-                            .await;
-                        (None, None, send, handing_off)
-                    }
-                };
-                let cancelled = handler.issue_grant_preparation_cancelled(&turn);
-                let mut cancelled_projection = None;
-                let grant = grant
-                    .filter(|_| handing_off && cancelled == Some(false))
-                    .map(|result| {
-                        result.and_then(|grant| {
-                            if let Some(proof) = proof.as_ref() {
-                                let attempt = turn
-                                    .request
-                                    .extra
-                                    .get("standInDelegation")
-                                    .filter(|delegation| delegation.is_object())
-                                    .map(|delegation| {
-                                        delegation["attempt"].as_u64().unwrap_or_default()
-                                    });
-                                handler
-                                    .saved_issue_role_launch_still_current(&task, attempt, proof)?;
-                            }
-                            Ok(grant)
-                        })
-                    });
-                let (state, failed_projection) = match grant {
-                    Some(Ok(grant)) => {
-                        let launch = handler.prepare_authorized_launch(turn, restore_permit, grant);
-                        handler
-                            .set_issue_reservation_handoff(&task, owner, false)
-                            .await;
-                        drop(send);
-                        drop(role_guard);
-                        if let Some(launch) = launch {
-                            launch();
-                        }
-                        return;
-                    }
-                    Some(Err(error)) => {
-                        let projection = handler.store.update_task(&task, |link| {
-                            apply_local_task_failure(link, &error);
-                        });
-                        (command_journal::CommandState::Failed, projection)
-                    }
-                    None => {
-                        if handing_off && cancelled == Some(true) {
-                            cancelled_projection = handler.settle_unlaunched_issue_grant(&task);
-                        }
-                        (command_journal::CommandState::Cancelled, None)
-                    }
-                };
-                handler.take_issue_grant_preparation(&turn);
-                drop(send);
-                drop(role_guard);
-                drop(restore_permit);
-                handler.finish_prepared_command(&turn, state).await;
-                handler.publish_cancelled_issue_grant(&turn, cancelled_projection);
-                if let Some(link) = failed_projection {
-                    handler.record_unlaunched_stand_in_completion(&turn, &link, "failed");
-                }
-            });
-            true
+            AuthorizedLaunchAction::Async {
+                turn: Box::new(turn),
+                restore_permit,
+                refresh_credentials,
+                account_role,
+                revalidate_role,
+            }
         } else if revalidate_role {
             // A verified specialist must own a cancellable preparation before launch.
             self.fail_session_shell_preparation(turn, super::stand_in_role_delegation::denied());
-            false
+            AuthorizedLaunchAction::Finished(false)
         } else if let Some(launch) = self.prepare_authorized_launch(turn, restore_permit, None) {
             launch();
-            true
+            AuthorizedLaunchAction::Finished(true)
         } else {
-            false
+            AuthorizedLaunchAction::Finished(false)
         }
+    }
+
+    pub(super) async fn finish_authorized_turn_async(
+        &self,
+        mut turn: SpawnTurnRequest,
+        mut restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        refresh_credentials: bool,
+        account_role: Option<super::stand_in_task_permissions::IssueAccountRole>,
+        revalidate_role: bool,
+    ) -> bool {
+        let mut role_launch = None;
+        let grant = if refresh_credentials {
+            let used_restore_permit = restore_permit.take().is_some();
+            let mut uncredentialed = turn.request.clone();
+            uncredentialed.clear_backend_credentials();
+            uncredentialed
+                .extra
+                .remove(super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT);
+            let refreshed = match self
+                .validate_saved_task_grant_account(&turn.local_task_id, &uncredentialed)
+            {
+                Ok(Some(connection)) => tokio::select! {
+                    biased;
+                    _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                    result = tokio::time::timeout(
+                        ISSUE_ACCOUNT_GRANT_TIMEOUT,
+                        async {
+                            let _permit = self.restore_issue_materialization_semaphore.acquire().await
+                                .map_err(|_| AppIpcError::new("runtime_unavailable", "Issue credential restoration is unavailable"))?;
+                            self.refresh_restored_issue_credentials(&turn, &connection).await
+                        },
+                    ) => Some(result.unwrap_or_else(|_| Err(AppIpcError::new(
+                        "cloud_unavailable", "Timed out restoring Issue credentials",
+                    )))),
+                },
+                Ok(None) => Some(Err(super::stand_in_role_delegation::denied())),
+                Err(error) => Some(Err(error)),
+            };
+            if matches!(&refreshed, Some(Err(error)) if matches!(error.code.as_str(), CONTROL_ACCOUNT_PENDING | ISSUE_DEVICE_REGISTRATION_PENDING))
+            {
+                drop(restore_permit);
+                self.park_waiting_prepared_turn(turn).await;
+                self.quota_wake.notify_one();
+                return false;
+            }
+            let refreshed = if used_restore_permit && matches!(refreshed, Some(Ok(_))) {
+                tokio::select! {
+                    biased;
+                    _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                    permit = Arc::clone(&self.restore_startup_semaphore).acquire_owned() => {
+                        match permit {
+                            Ok(permit) => {
+                                restore_permit = Some(permit);
+                                refreshed
+                            }
+                            Err(_) => Some(Err(AppIpcError::new(
+                                "runtime_unavailable", "Unable to acquire an Issue restore permit",
+                            ))),
+                        }
+                    }
+                }
+            } else {
+                refreshed
+            };
+            refreshed.map(|result| {
+                result.map(|credentials| {
+                    turn.request.auth_token = credentials.auth_token;
+                    turn.request.runtime_auth_token = credentials.runtime_auth_token;
+                    turn.request.skill_identity_token = credentials.skill_identity_token;
+                    turn.request.backend_url = credentials.backend_url;
+                    if let Some(payload) = turn.send_payload.as_mut() {
+                        for field in ["executionRequest", "execution_request"] {
+                            if let Some(request) =
+                                payload.get_mut(field).and_then(Value::as_object_mut)
+                            {
+                                for credential in [
+                                    "auth_token",
+                                    "runtime_auth_token",
+                                    "skill_identity_token",
+                                    "backend_url",
+                                    super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT,
+                                ] {
+                                    request.remove(credential);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(account) = credentials
+                        .extra
+                        .get(super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT)
+                    {
+                        turn.request.extra.insert(
+                            super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT.into(),
+                            account.clone(),
+                        );
+                    }
+                    None
+                })
+            })
+        } else if revalidate_role {
+            match self.validate_saved_task_grant_account(&turn.local_task_id, &turn.request) {
+                Err(error) if error.code == CONTROL_ACCOUNT_PENDING => {
+                    drop(restore_permit);
+                    self.park_waiting_prepared_turn(turn).await;
+                    self.quota_wake.notify_one();
+                    return false;
+                }
+                Err(error) => Some(Err(error)),
+                Ok(_) => Some(Ok(None)),
+            }
+        } else if let Some(role) = account_role {
+            tokio::select! {
+                biased;
+                _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                grant = self.wait_for_issue_account_grant(&turn, role, &mut restore_permit) => grant,
+            }
+        } else {
+            Some(Ok(None))
+        };
+        // Credential restoration must not bypass the specialist's Issue check.
+        let grant = if revalidate_role && matches!(grant, Some(Ok(_))) {
+            self.wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
+                .await
+                .map(|result| {
+                    result.map(|launch| {
+                        role_launch = Some(launch);
+                        None
+                    })
+                })
+        } else {
+            grant
+        };
+        let task = turn.local_task_id.clone();
+        let owner = turn.reservation_owner();
+        let (proof, role_guard, send, handing_off) = match role_launch {
+            Some(launch) => (
+                Some(launch.proof),
+                Some(launch.processing),
+                launch.send,
+                launch.handing_off,
+            ),
+            None => {
+                let send = self.task_send_gate(&task).lock_owned().await;
+                let handing_off = self.set_issue_reservation_handoff(&task, owner, true).await;
+                (None, None, send, handing_off)
+            }
+        };
+        let cancelled = self.issue_grant_preparation_cancelled(&turn);
+        let mut cancelled_projection = None;
+        let grant = grant
+            .filter(|_| handing_off && cancelled == Some(false))
+            .map(|result| {
+                result.and_then(|grant| {
+                    if let Some(proof) = proof.as_ref() {
+                        let attempt = turn
+                            .request
+                            .extra
+                            .get("standInDelegation")
+                            .filter(|delegation| delegation.is_object())
+                            .map(|delegation| delegation["attempt"].as_u64().unwrap_or_default());
+                        self.saved_issue_role_launch_still_current(&task, attempt, proof)?;
+                    }
+                    Ok(grant)
+                })
+            });
+        let (state, failed_projection) = match grant {
+            Some(Ok(grant)) => {
+                let launch = self.prepare_authorized_launch(turn, restore_permit, grant);
+                self.set_issue_reservation_handoff(&task, owner, false)
+                    .await;
+                drop(send);
+                drop(role_guard);
+                if let Some(launch) = launch {
+                    launch();
+                    return true;
+                }
+                return false;
+            }
+            Some(Err(error)) => {
+                let projection = self.store.update_task(&task, |link| {
+                    apply_local_task_failure(link, &error);
+                });
+                (command_journal::CommandState::Failed, projection)
+            }
+            None => {
+                if handing_off && cancelled == Some(true) {
+                    cancelled_projection = self.settle_unlaunched_issue_grant(&task);
+                }
+                (command_journal::CommandState::Cancelled, None)
+            }
+        };
+        self.take_issue_grant_preparation(&turn);
+        drop(send);
+        drop(role_guard);
+        drop(restore_permit);
+        self.finish_prepared_command(&turn, state).await;
+        self.publish_cancelled_issue_grant(&turn, cancelled_projection);
+        if let Some(link) = failed_projection {
+            self.record_unlaunched_stand_in_completion(&turn, &link, "failed");
+        }
+        false
     }
 
     async fn refresh_restored_issue_credentials(
@@ -3833,7 +4024,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             if let Some(id) = forced_task {
-                if self.launch_reserved_turn(turn).await? {
+                if self.launch_force_started_turn(turn).await? {
                     log_executor_event(
                         "runtime work queued turn force started",
                         &[("local_task_id", id.to_owned())],

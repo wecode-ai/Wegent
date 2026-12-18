@@ -242,26 +242,61 @@ struct QueuedTask {
 
 #[derive(Clone, Default)]
 pub(super) struct QueuedTurns {
-    entries: super::order_queue::OrderQueue<SpawnTurnRequest>,
+    // Order-statistic AVL tree stores only monotonic sequence IDs; turns live in a HashMap
+    // so keyed lookups during scheduling and per-task scans stay O(1) instead of O(log N).
+    order: super::order_queue::OrderQueue<()>,
+    turns: HashMap<i64, SpawnTurnRequest>,
     tasks: HashMap<String, QueuedTask>,
     platform_keys: HashMap<platform_turns::Key, std::collections::BTreeSet<i64>>,
     by_kind: [std::collections::BTreeSet<i64>; 3],
     automatic_seqs: std::collections::BTreeSet<i64>,
 }
 
+pub(super) struct QueuedTurnsIter<'a> {
+    seqs: super::order_queue::OrderQueueSeqIter<'a, ()>,
+    turns: &'a HashMap<i64, SpawnTurnRequest>,
+}
+
+impl<'a> Iterator for QueuedTurnsIter<'a> {
+    type Item = &'a SpawnTurnRequest;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (seq, ()) = self.seqs.next()?;
+        self.turns.get(&seq)
+    }
+}
+
+pub(super) struct QueuedTurnsSeqIter<'a> {
+    seqs: super::order_queue::OrderQueueSeqIter<'a, ()>,
+    turns: &'a HashMap<i64, SpawnTurnRequest>,
+}
+
+impl<'a> Iterator for QueuedTurnsSeqIter<'a> {
+    type Item = (i64, &'a SpawnTurnRequest);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (seq, ()) = self.seqs.next()?;
+        self.turns.get(&seq).map(|turn| (seq, turn))
+    }
+}
+
 impl std::ops::Index<usize> for QueuedTurns {
     type Output = SpawnTurnRequest;
 
     fn index(&self, index: usize) -> &Self::Output {
-        self.entries
-            .get_at(index)
-            .expect("queued turn index out of bounds")
+        let seq = self
+            .order
+            .seq_at(index)
+            .expect("queued turn index out of bounds");
+        self.turns
+            .get(&seq)
+            .expect("queued turn entry missing for sequence")
     }
 }
 
 impl<'a> IntoIterator for &'a QueuedTurns {
     type Item = &'a SpawnTurnRequest;
-    type IntoIter = super::order_queue::OrderQueueIter<'a, SpawnTurnRequest>;
+    type IntoIter = QueuedTurnsIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
@@ -309,42 +344,47 @@ impl QueuedTurns {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.entries.len()
+        self.order.len()
     }
 
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.order.is_empty()
     }
 
     #[cfg(test)]
     pub(super) fn front(&self) -> Option<&SpawnTurnRequest> {
-        self.entries.front()
+        let seq = self.order.front_seq()?;
+        self.turns.get(&seq)
     }
 
     #[cfg(test)]
     pub(super) fn back(&self) -> Option<&SpawnTurnRequest> {
-        self.entries.back()
+        let seq = self.order.back_seq()?;
+        self.turns.get(&seq)
     }
 
-    pub(super) fn iter(&self) -> super::order_queue::OrderQueueIter<'_, SpawnTurnRequest> {
-        self.entries.iter()
+    pub(super) fn iter(&self) -> QueuedTurnsIter<'_> {
+        QueuedTurnsIter {
+            seqs: self.order.iter_with_seq(),
+            turns: &self.turns,
+        }
     }
 
-    pub(super) fn iter_with_seq(
-        &self,
-    ) -> super::order_queue::OrderQueueSeqIter<'_, SpawnTurnRequest> {
-        self.entries.iter_with_seq()
+    pub(super) fn iter_with_seq(&self) -> QueuedTurnsSeqIter<'_> {
+        QueuedTurnsSeqIter {
+            seqs: self.order.iter_with_seq(),
+            turns: &self.turns,
+        }
     }
 
     pub(super) fn snapshot(&self) -> VecDeque<SpawnTurnRequest> {
-        self.entries.iter().cloned().collect()
+        self.iter().cloned().collect()
     }
 
     pub(super) fn snapshot_with_seq(&self) -> QueuedTurnSnapshot {
         QueuedTurnSnapshot(
-            self.entries
-                .iter_with_seq()
+            self.iter_with_seq()
                 .map(|(seq, turn)| (seq, turn.clone()))
                 .collect(),
         )
@@ -404,7 +444,8 @@ impl QueuedTurns {
     }
 
     fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
-        let turn = self.entries.remove_by_seq(seq)?;
+        self.order.remove_by_seq(seq)?;
+        let turn = self.turns.remove(&seq)?;
         self.unindex_turn(seq, &turn);
         Some(turn)
     }
@@ -414,7 +455,8 @@ impl QueuedTurns {
         let platform_command = turn.platform_command.clone();
         let kind = turn.task_kind();
         let automatic_input = turn.is_automatic_input();
-        let seq = self.entries.push_back(turn);
+        let seq = self.order.push_back(());
+        self.turns.insert(seq, turn);
         self.index_turn(seq, task_id, platform_command, kind, automatic_input);
     }
 
@@ -423,7 +465,8 @@ impl QueuedTurns {
         let platform_command = turn.platform_command.clone();
         let kind = turn.task_kind();
         let automatic_input = turn.is_automatic_input();
-        let seq = self.entries.push_front(turn);
+        let seq = self.order.push_front(());
+        self.turns.insert(seq, turn);
         self.index_turn(seq, task_id, platform_command, kind, automatic_input);
     }
 
@@ -432,7 +475,8 @@ impl QueuedTurns {
         let platform_command = turn.platform_command.clone();
         let kind = turn.task_kind();
         let automatic_input = turn.is_automatic_input();
-        self.entries.insert_with_seq(seq, turn);
+        self.order.insert_with_seq(seq, ());
+        self.turns.insert(seq, turn);
         self.index_turn(seq, task_id, platform_command, kind, automatic_input);
     }
 
@@ -444,7 +488,7 @@ impl QueuedTurns {
         task.seqs
             .iter()
             .filter_map(|seq| {
-                let turn = self.entries.get_by_seq(*seq)?;
+                let turn = self.turns.get(seq)?;
                 let subtask = turn.request.subtask_id.as_str();
                 let ordinal = occurrences.entry(subtask).or_insert(0usize);
                 let key = json!([task_id, subtask, *ordinal]).to_string();
@@ -458,18 +502,18 @@ impl QueuedTurns {
         if position == 0 {
             return self.pop_front();
         }
-        let (seq, turn) = if position == self.entries.len().saturating_sub(1) {
-            self.entries.pop_back()?
+        let (seq, ()) = if position == self.order.len().saturating_sub(1) {
+            self.order.pop_back()?
         } else {
-            self.entries.remove_at(position)?
+            self.order.remove_at(position)?
         };
+        let turn = self.turns.remove(&seq)?;
         self.unindex_turn(seq, &turn);
         Some(turn)
     }
 
     pub(super) fn retain(&mut self, mut predicate: impl FnMut(&SpawnTurnRequest) -> bool) {
         let to_remove: Vec<i64> = self
-            .entries
             .iter_with_seq()
             .filter_map(|(seq, turn)| (!predicate(turn)).then_some(seq))
             .collect();
@@ -502,7 +546,8 @@ impl QueuedTurns {
     }
 
     pub(super) fn pop_front(&mut self) -> Option<SpawnTurnRequest> {
-        let (seq, turn) = self.entries.pop_front()?;
+        let (seq, ()) = self.order.pop_front()?;
+        let turn = self.turns.remove(&seq)?;
         self.unindex_turn(seq, &turn);
         Some(turn)
     }
@@ -527,7 +572,7 @@ impl QueuedTurns {
 
     fn local_position(&self, task: &str) -> Option<usize> {
         let seq = *self.tasks.get(task)?.local_seqs.first()?;
-        self.entries.rank_of_seq(seq)
+        self.order.rank_of_seq(seq)
     }
 
     pub(super) fn contains_task(&self, task: &str) -> bool {
@@ -540,8 +585,8 @@ impl QueuedTurns {
 
     pub(super) fn first_private(&self, task: &str) -> Option<bool> {
         let seq = *self.tasks.get(task)?.seqs.first()?;
-        self.entries
-            .get_by_seq(seq)
+        self.turns
+            .get(&seq)
             .map(|turn| super::super::util::is_private_discussion(&turn.request))
     }
 }
@@ -850,7 +895,7 @@ impl RuntimeTurnScheduler {
         let control = OnceCell::new();
         self.queued_turns.by_kind[kind as usize]
             .iter()
-            .filter_map(|seq| self.queued_turns.entries.get_by_seq(*seq))
+            .filter_map(|seq| self.queued_turns.turns.get(seq))
             .filter(move |turn| self.ready(turn, now, &control))
     }
 
@@ -872,7 +917,7 @@ impl RuntimeTurnScheduler {
             .queued_turns
             .automatic_seqs
             .iter()
-            .filter_map(|seq| self.queued_turns.entries.get_by_seq(*seq))
+            .filter_map(|seq| self.queued_turns.turns.get(seq))
             .map(|turn| turn.local_task_id.as_str())
             .chain(incoming)
             .filter(|id| {
@@ -1053,7 +1098,7 @@ impl RuntimeTurnScheduler {
             if let Some(peekable) = iterators[kind].as_mut() {
                 peekable.next();
             }
-            let Some(turn) = self.queued_turns.entries.get_by_seq(seq) else {
+            let Some(turn) = self.queued_turns.turns.get(&seq) else {
                 continue;
             };
             if !self.ready(turn, now, &control) || self.automatic_waits(turn) {
