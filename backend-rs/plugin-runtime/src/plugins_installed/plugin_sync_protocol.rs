@@ -103,7 +103,15 @@ pub(crate) async fn ensure_sync_state<M: Mysql, R: brz_redis::Redis>(
     redis: Option<&R>,
     user_id: i64,
 ) -> MysqlResult<()> {
-    let exists = mysql
+    if sync_state_exists(mysql, user_id).await? {
+        return Ok(());
+    }
+    let lease = PluginWriteLease::acquire_names(redis, user_id, vec!["@sync-init".into()]).await?;
+    initialize_sync_state(mysql, user_id, lease, None).await
+}
+
+pub(super) async fn sync_state_exists<M: Mysql>(mysql: &M, user_id: i64) -> MysqlResult<bool> {
+    mysql
         .with_transaction(async |tx| {
             let mut query = &mut *tx;
             Ok(lock_plugin_sync_state(&mut query, user_id)
@@ -111,22 +119,32 @@ pub(crate) async fn ensure_sync_state<M: Mysql, R: brz_redis::Redis>(
                 .id
                 .is_some())
         })
-        .await?;
-    if exists {
-        return Ok(());
-    }
-    let lease = PluginWriteLease::acquire_names(redis, user_id, vec!["@sync-init".into()]).await?;
-    let result = mysql
-        .with_transaction(async |tx| {
-            let mut query = &mut *tx;
-            let state = lock_plugin_sync_state(&mut query, user_id).await?;
-            if state.id.is_none() {
-                lease.verify_owned().await?;
-                write_sync_state(&mut query, user_id, &state, &state.json).await?;
-            }
-            Ok(())
-        })
-        .await;
+        .await
+}
+
+pub(super) async fn initialize_sync_state<M: Mysql, R: brz_redis::Redis>(
+    mysql: &M,
+    user_id: i64,
+    lease: PluginWriteLease<'_, R>,
+    deadline: Option<tokio::time::Instant>,
+) -> MysqlResult<()> {
+    let transaction = mysql.with_transaction(async |tx| {
+        let mut query = &mut *tx;
+        let state = lock_plugin_sync_state(&mut query, user_id).await?;
+        if state.id.is_none() {
+            lease.verify_owned().await?;
+            write_sync_state(&mut query, user_id, &state, &state.json).await?;
+        }
+        Ok(())
+    });
+    // A timed-out COMMIT is ambiguous. Keep the fence until expiry in that
+    // case, but never cancel cleanup of a confirmed outcome at the deadline.
+    let result = match deadline {
+        Some(end) => tokio::time::timeout_at(end, transaction)
+            .await
+            .map_err(|_| coordination_error("plugin_write_busy"))?,
+        None => transaction.await,
+    };
     if matches!(
         &result,
         Ok(_) | Err(brz_mysql::MysqlError::InvalidQuery { .. })

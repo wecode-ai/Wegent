@@ -27,7 +27,8 @@ use super::super::record_sync_result::{
     SyncResult, record_device_sync_result_for_installs_with_devices,
 };
 use super::super::write_coordination::{
-    PluginWriteLease, complete_plugin_write, coordination_error,
+    ACQUIRE_WAIT, BatchLeasePoll, PluginWriteLease, complete_plugin_write, coordination_error,
+    plugin_write_error_code,
 };
 use super::DesiredInstalledKind;
 use super::ensure_pending_for_installs;
@@ -41,6 +42,7 @@ const INITIAL_RECEIPT_RETRY_BACKOFF_MS: u64 = 10;
 
 struct InstallationWrite<C, F> {
     context: C,
+    poll: Arc<BatchLeasePoll>,
     attempt: F,
     sequence: u64,
     backoff_ms: u64,
@@ -78,10 +80,10 @@ async fn run_installation_write<C, F, Fut, T>(
     mut write: InstallationWrite<C, F>,
 ) -> (InstallationWrite<C, F>, MysqlResult<T>)
 where
-    F: FnMut() -> Fut,
+    F: FnMut(Arc<BatchLeasePoll>) -> Fut,
     Fut: Future<Output = MysqlResult<T>>,
 {
-    let outcome = (write.attempt)().await;
+    let outcome = (write.attempt)(Arc::clone(&write.poll)).await;
     (write, outcome)
 }
 
@@ -95,7 +97,7 @@ pub(super) async fn run_bounded_installation_writes<C, F, Fut, T>(
     retry_busy: bool,
 ) -> Vec<(C, MysqlResult<T>)>
 where
-    F: FnMut() -> Fut,
+    F: FnMut(Arc<BatchLeasePoll>) -> Fut,
     Fut: Future<Output = MysqlResult<T>>,
 {
     let mut ready: VecDeque<InstallationWrite<C, F>> = writes
@@ -103,6 +105,7 @@ where
         .enumerate()
         .map(|(sequence, (context, attempt))| InstallationWrite {
             context,
+            poll: Arc::default(),
             attempt,
             sequence: sequence as u64,
             backoff_ms: INITIAL_RECEIPT_RETRY_BACKOFF_MS,
@@ -116,7 +119,7 @@ where
             let Some(write) = ready.pop_front() else {
                 break;
             };
-            if retry_busy && Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
                 continue;
             }
@@ -126,7 +129,7 @@ where
             let Some(next_ready) = delayed.peek().map(|entry| entry.0.ready_at) else {
                 break;
             };
-            if next_ready >= deadline || Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 while let Some(Reverse(entry)) = delayed.pop() {
                     let write = entry.write;
                     outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
@@ -159,20 +162,25 @@ where
         let Some((mut write, outcome)) = settled else {
             continue;
         };
-        if retry_busy
-            && let Some(delay) = plugin_receipt_retry_delay(&outcome, true, &mut write.backoff_ms)
-        {
-            let ready_at = Instant::now() + delay;
-            if ready_at < deadline {
-                let sequence = write.sequence;
-                delayed.push(Reverse(DelayedWrite {
-                    ready_at,
-                    sequence,
-                    write,
-                }));
-            } else {
-                outcomes.push((write.context, Err(coordination_error("plugin_write_busy"))));
+        let next_poll = match &outcome {
+            Err(error) if plugin_write_error_code(error) == Some("plugin_write_busy") => {
+                write.poll.next_poll()
             }
+            _ => None,
+        };
+        let ready_at = next_poll.or_else(|| {
+            if !retry_busy {
+                return None;
+            }
+            plugin_receipt_retry_delay(&outcome, true, &mut write.backoff_ms)
+                .map(|delay| (Instant::now() + delay).min(deadline))
+        });
+        if let Some(ready_at) = ready_at {
+            delayed.push(Reverse(DelayedWrite {
+                ready_at,
+                sequence: write.sequence,
+                write,
+            }));
         } else {
             outcomes.push((write.context, outcome));
         }
@@ -332,18 +340,27 @@ pub(super) async fn ensure_sync_state_until(
     user_id: i64,
     deadline: Instant,
 ) -> MysqlResult<()> {
-    // Pool waits share the budget too. No installation lease is held here;
-    // uncertain first initialization retains its bootstrap fence until expiry.
-    timeout_at(
-        deadline,
-        super::super::plugin_sync_protocol::ensure_sync_state(
-            &state.mysql,
-            state.redis.as_ref(),
+    use super::super::plugin_sync_protocol::{initialize_sync_state, sync_state_exists};
+    if timeout_at(deadline, sync_state_exists(&state.mysql, user_id))
+        .await
+        .map_err(|_| coordination_error("plugin_write_busy"))??
+    {
+        return Ok(());
+    }
+    let mysql = state.mysql.clone();
+    let redis = state.redis.clone();
+    complete_plugin_write(&state.write_tracker, async move {
+        let lease = PluginWriteLease::acquire_names_until(
+            redis.as_ref(),
             user_id,
-        ),
-    )
+            vec!["@sync-init".into()],
+            ACQUIRE_WAIT,
+            deadline,
+        )
+        .await?;
+        initialize_sync_state(&mysql, user_id, lease, Some(deadline)).await
+    })
     .await
-    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
 }
 
 /// Reconcile catalog references and pending device rows per installation group
@@ -415,18 +432,19 @@ async fn prepare_device_plugins_for_target_until(
         binding.pin_snapshot(&mut devices);
     }
     let devices = Arc::new(devices);
+    let state = Arc::new(state.clone());
     let writes = groups.into_iter().map(|group| {
         let devices = Arc::clone(&devices);
-        let state = state.clone();
+        let state = Arc::clone(&state);
         let device_id = device_id.to_owned();
         let binding = binding.cloned();
         let group = Arc::new(group);
-        ((), move || {
+        ((), move |poll| {
             prepare_installation_group(
-                state.clone(),
+                Arc::clone(&state),
                 user_id,
                 device_id.clone(),
-                Arc::clone(&group),
+                (Arc::clone(&group), poll),
                 Arc::clone(&devices),
                 deadline,
                 binding.clone(),
@@ -448,10 +466,10 @@ async fn prepare_device_plugins_for_target_until(
 }
 
 async fn prepare_installation_group(
-    state: PluginState,
+    state: Arc<PluginState>,
     user_id: i64,
     device_id: String,
-    group_ids: Arc<Vec<i64>>,
+    (group_ids, poll): (Arc<Vec<i64>>, Arc<BatchLeasePoll>),
     devices: Arc<DeviceIdentitySnapshot>,
     deadline: Instant,
     binding: Option<DeviceBinding>,
@@ -461,14 +479,15 @@ async fn prepare_installation_group(
     // Redis write lease before its short transaction commits or rolls back and
     // releases the lease.
     complete_plugin_write(&tracker, async move {
-        let mut lease = PluginWriteLease::acquire_installed_until(
-            &state.mysql,
-            state.redis.as_ref(),
-            user_id,
-            Some(group_ids.as_slice()),
-            deadline,
-        )
-        .await?;
+        let mut lease = poll
+            .acquire(
+                &state.mysql,
+                state.redis.as_ref(),
+                user_id,
+                group_ids.as_slice(),
+                deadline,
+            )
+            .await?;
         lease.deadline = lease.deadline.min(deadline);
         let outcome = timeout_at(
             deadline,
@@ -572,6 +591,7 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
     .await
     .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
     let devices = Arc::new(devices);
+    let state = Arc::new(state.clone());
     let shared_result = Arc::new(result.clone());
     // Bound concurrent per-installation tasks so a large plugin catalog cannot
     // spawn unbounded detached Tokio tasks while independent plugins still make
@@ -580,13 +600,14 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
     let writes = target_ids.into_iter().map(|installed_id| {
         let devices = Arc::clone(&devices);
         let shared_result = Arc::clone(&shared_result);
-        let state = state.clone();
-        (installed_id, move || {
+        let state = Arc::clone(&state);
+        (installed_id, move |poll| {
             persist_installation_sync_result(
-                state.clone(),
+                Arc::clone(&state),
                 user_id,
                 Arc::clone(&shared_result),
                 installed_id,
+                poll,
                 Arc::clone(&devices),
                 deadline,
             )
@@ -609,10 +630,11 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
 }
 
 async fn persist_installation_sync_result(
-    state: PluginState,
+    state: Arc<PluginState>,
     user_id: i64,
     result: Arc<SyncResult>,
     installed_id: i64,
+    poll: Arc<BatchLeasePoll>,
     devices: Arc<DeviceIdentitySnapshot>,
     deadline: Instant,
 ) -> MysqlResult<()> {
@@ -623,14 +645,15 @@ async fn persist_installation_sync_result(
     // Run the lease-holding write inside `complete_plugin_write` so task
     // cancellation or shutdown never orphans the 180s Redis write lease.
     complete_plugin_write(&tracker, async move {
-        let mut lease = PluginWriteLease::acquire_installed_until(
-            &state.mysql,
-            state.redis.as_ref(),
-            user_id,
-            Some(&[installed_id]),
-            deadline,
-        )
-        .await?;
+        let mut lease = poll
+            .acquire(
+                &state.mysql,
+                state.redis.as_ref(),
+                user_id,
+                &[installed_id],
+                deadline,
+            )
+            .await?;
         lease.deadline = lease.deadline.min(deadline);
         let outcome = timeout_at(
             deadline,

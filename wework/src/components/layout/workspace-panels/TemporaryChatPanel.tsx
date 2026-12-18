@@ -55,9 +55,7 @@ import {
   TemporaryConversationLayout,
 } from '@wegent/collaboration/conversation'
 import { createCollaborationTranslator } from '@wegent/collaboration'
-import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
-import { ConversationFindBar } from '@/components/chat/ConversationFindBar'
-import { useConversationFind } from '@/components/chat/useConversationFind'
+import { TemporaryChatFindSurface, TemporaryChatMessages } from './TemporaryChatFindSurface'
 import { useTemporaryChatSearch } from './useTemporaryChatSearch'
 import {
   RequestUserInputCard,
@@ -1210,25 +1208,6 @@ export function TemporaryChatPanel({
   const showStarter = Boolean(
     renderStarter && (starterOpen ?? (!hasVisibleContent && !historyLoading && !historyError))
   )
-  const conversationSurfaceRef = useRef<HTMLDivElement>(null)
-  const conversationFind = useConversationFind(
-    {
-      conversationKey: address?.taskId ?? instanceId,
-      messages: presentation.messages,
-      loading: historyLoading || historyLoadingMoreBefore,
-      loadingMoreBefore: historyLoadingMoreBefore,
-      loadedTranscriptRanges,
-      hasMoreBefore: !historySource && Boolean(historyBeforeCursor),
-      onLoadMoreBefore: historySource ? undefined : loadMoreHistory,
-      searchMessages: conversationSearch.searchPage?.messages,
-      transcriptError: messages.length ? historyError : null,
-      onSearchTranscript: conversationSearch.onSearchTranscript,
-      onEnsureSearchMatch: conversationSearch.onEnsureSearchMatch,
-      onReleaseSearchPage: conversationSearch.onReleaseSearchPage,
-      findSurfaceRef: conversationSurfaceRef,
-    },
-    findActive && !starterOpen
-  )
   const showComposer =
     active &&
     scopedHistory.available &&
@@ -1458,11 +1437,9 @@ export function TemporaryChatPanel({
         )
       }
     >
-      <ScrollableMessageArea
+      <TemporaryChatMessages
         trackAssistantMessageCopy={Boolean(address) && !isAssistantView}
         showProcessingStatus={!hideProcessing}
-        findController={conversationFind}
-        showFindBar={false}
         onSearchTranscript={conversationSearch.onSearchTranscript}
         onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
         searchPage={conversationSearch.searchPage}
@@ -1574,10 +1551,23 @@ export function TemporaryChatPanel({
   )
   return (
     <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
-      <div ref={conversationSurfaceRef} data-conversation-find-surface className="contents">
+      <TemporaryChatFindSurface
+        active={findActive && !starterOpen}
+        conversationKey={address?.taskId ?? instanceId}
+        messages={presentation.messages}
+        loading={historyLoading || historyLoadingMoreBefore}
+        loadingMoreBefore={historyLoadingMoreBefore}
+        loadedTranscriptRanges={loadedTranscriptRanges}
+        hasMoreBefore={!historySource && Boolean(historyBeforeCursor)}
+        onLoadMoreBefore={historySource ? undefined : loadMoreHistory}
+        searchMessages={conversationSearch.searchPage?.messages}
+        transcriptError={messages.length ? historyError : null}
+        onSearchTranscript={conversationSearch.onSearchTranscript}
+        onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
+        onReleaseSearchPage={conversationSearch.onReleaseSearchPage}
+      >
         {layout}
-        <ConversationFindBar find={conversationFind} />
-      </div>
+      </TemporaryChatFindSurface>
     </ImageEditProvider>
   )
 }

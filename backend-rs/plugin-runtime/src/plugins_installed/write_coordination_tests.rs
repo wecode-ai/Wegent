@@ -1512,3 +1512,29 @@ async fn slow_batch_acquisition_stops_at_the_shared_deadline_and_releases_owned_
                 && command[3] == "wegent:plugin-write:23:plugin-a")
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn batch_poll_waits_for_an_applied_set_reply_inside_the_lease_window() {
+    let gate = Arc::new(RedisReplyGate::default());
+    let redis = LeaseRedis {
+        block_set_reply: Some(Arc::clone(&gate)),
+        ..LeaseRedis::default()
+    };
+    let poll = BatchLeasePoll::default();
+    let pending = scoped::PendingLease {
+        name: "delayed".into(),
+        ids: vec![7],
+        until: Instant::now() + ACQUIRE_WAIT,
+    };
+    let reply = async {
+        gate.applied.notified().await;
+        tokio::time::advance(Duration::from_millis(1500)).await;
+        tokio::task::yield_now().await;
+        gate.respond.notify_one();
+    };
+    let (outcome, ()) = tokio::join!(poll.poll_single(Some(&redis), 23, pending), reply);
+    let lease = outcome.expect("a slow SET reply must retain its ownership token");
+    assert_eq!(lease.installation_ids(), Some([7].as_slice()));
+    lease.release().await;
+    assert!(redis.owners.lock().unwrap().is_empty());
+}

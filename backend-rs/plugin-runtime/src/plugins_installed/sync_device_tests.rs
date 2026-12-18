@@ -684,7 +684,7 @@ async fn bounded_installation_writes_caps_concurrency_and_drains_all_items() {
     let writes = (0..total).map(|index| {
         let active = Arc::clone(&active);
         let peak = Arc::clone(&peak);
-        (index, move || {
+        (index, move |_| {
             let active = Arc::clone(&active);
             let peak = Arc::clone(&peak);
             async move {
@@ -733,7 +733,7 @@ async fn busy_installation_retries_release_slots_for_free_installations() {
     let writes = (0..=MAX_CONCURRENT_INSTALLATION_WRITES).map(|index| {
         let blocked_attempts = Arc::clone(&blocked_attempts);
         let free_started = Arc::clone(&free_started);
-        (index, move || {
+        (index, move |_| {
             let blocked_attempts = Arc::clone(&blocked_attempts);
             let free_started = Arc::clone(&free_started);
             async move {

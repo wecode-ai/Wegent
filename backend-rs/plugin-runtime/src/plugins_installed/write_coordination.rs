@@ -27,10 +27,11 @@ pub use native::NATIVE_LEASE_PROMOTION_SCRIPT;
 pub(crate) use native::{
     NativeAdmissionError, NativeAdmissionTiming, NativeWriteAdmission, complete_native_write,
 };
+pub(super) use scoped::BatchLeasePoll;
 pub(crate) use scoped::installation_write_revision;
 
 const LEASE_SECONDS: u64 = 180;
-const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
+pub(super) const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
 /// redis-py `Lock.acquire`'s default `sleep` (`redis/lock.py`): a blocked
 /// acquisition retries one `SET ... NX PX` every 100ms and gives up when the
 /// next attempt would pass `blocking_timeout`. The recorded source lease
