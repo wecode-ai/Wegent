@@ -1,9 +1,4 @@
-import {
-  type ComponentPropsWithRef,
-  createContext,
-  memo,
-  useContext,
-} from "react";
+import { createContext, memo, useContext } from "react";
 import {
   formatCacheHitPercent,
   type RuntimeTokenMetricsSnapshot,
@@ -72,7 +67,7 @@ export function RuntimeTokenMetricsIndicator({
     <MetricsContext.Provider
       value={{ ...metrics, summary, ariaLabel, compact }}
     >
-      <MetricsPopover translate={t} compact={compact} />
+      <MetricsPopover translate={t} />
     </MetricsContext.Provider>
   );
 }
@@ -82,24 +77,16 @@ type MetricsValue = ReturnType<typeof displayMetrics> & {
   ariaLabel: string;
   compact: boolean;
 };
-type Presentation = Omit<RuntimeTokenMetricsIndicatorProps, "snapshot">;
+type Presentation = Pick<RuntimeTokenMetricsIndicatorProps, "translate">;
 
 // Keep the popover mounted across ticks. Only visible consumers need live values.
 const MetricsPopover = memo(function MetricsPopover({
   translate: t,
-  compact,
 }: Presentation) {
   const portalTheme = useCollaborationPortalTheme();
   return (
     <Popover>
-      <PopoverTrigger
-        render={<MetricsButton />}
-        data-testid="runtime-token-metrics-trigger"
-        className={cn(
-          "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs tabular-nums text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-7",
-          compact && "md:hidden",
-        )}
-      />
+      <MetricsTrigger />
       <PopoverContent
         {...portalTheme}
         aria-label={t("workbench.runtime_token_metrics_title", "Latest call")}
@@ -120,10 +107,18 @@ const MetricsPopover = memo(function MetricsPopover({
   );
 });
 
-function MetricsButton(button: ComponentPropsWithRef<"button">) {
+function MetricsTrigger() {
   const { summary, ariaLabel, compact } = useContext(MetricsContext)!;
   return (
-    <button type="button" {...button} aria-label={ariaLabel}>
+    <PopoverTrigger
+      render={<button type="button" />}
+      aria-label={ariaLabel}
+      data-testid="runtime-token-metrics-trigger"
+      className={cn(
+        "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs tabular-nums text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-7",
+        compact && "md:hidden",
+      )}
+    >
       <span
         data-testid={
           compact ? "runtime-token-summary-compact" : "runtime-token-summary"
@@ -132,7 +127,7 @@ function MetricsButton(button: ComponentPropsWithRef<"button">) {
       >
         {summary}
       </span>
-    </button>
+    </PopoverTrigger>
   );
 }
 
