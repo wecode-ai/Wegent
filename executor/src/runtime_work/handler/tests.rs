@@ -1331,6 +1331,72 @@ async fn release_scheduled_turn_uses_delta_persistence_and_preserves_remaining_p
 }
 
 #[tokio::test]
+async fn startup_reconciliation_projects_recovering_phase_before_delta_drain() {
+    let root = temp_runtime_work_index_path("startup-reconcile-recovering-before-delta-drain")
+        .with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
+    handler.turn_queue_path = queue_path.clone().into();
+    handler.queue_restore_failed = false;
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .settings
+        .max_concurrent_tasks = 1;
+
+    for id in ["goal-1", "goal-2"] {
+        let mut link =
+            RuntimeTaskLink::new_pending(id.to_owned(), "/tmp/project".to_owned(), id.to_owned());
+        link.runtime = "codex".to_owned();
+        handler.upsert_local_task(link);
+        let mut req = ExecutionRequest {
+            task_id: id.to_owned(),
+            subtask_id: format!("sub-{id}"),
+            ..Default::default()
+        };
+        req.extra
+            .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), json!(true));
+        handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .enqueue_queued(SpawnTurnRequest::new(
+                id.to_owned(),
+                "codex".to_owned(),
+                req,
+            ));
+    }
+
+    // Startup reconciliation (previous = None) marks queue_reconciled = true and must project
+    // NativeExecutionPhase::Recovering onto restored Goal turns before delta drain admits goal-1.
+    let snapshot = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .snapshot_with_seq();
+    handler
+        .persist_turn_queue(snapshot, None, &[])
+        .await
+        .unwrap();
+    assert!(handler.queue_reconciled.load(Ordering::Acquire));
+
+    let _fence = handler.begin_archive_fence("goal-1");
+    let _ = handler.drain_queued_turns().await.unwrap();
+
+    let queued_goal = handler.local_task_link("goal-2").unwrap();
+    let state = crate::runtime_work::lifecycle::native_execution_state(&queued_goal)
+        .expect("remaining restored goal should have projected execution state");
+    assert_eq!(
+        state.phase,
+        crate::runtime_work::lifecycle::NativeExecutionPhase::Recovering
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");

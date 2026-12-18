@@ -647,8 +647,8 @@ impl RuntimeWorkRpcHandler {
                 .check(&turn.local_task_id)
                 .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?;
         }
-        let admissions = previous.map(|previous| {
-            (
+        let admissions = match previous {
+            Some(previous) => Some((
                 previous
                     .queued_turns
                     .iter()
@@ -667,8 +667,25 @@ impl RuntimeWorkRpcHandler {
                         )
                     })
                     .collect(),
-            )
-        });
+            )),
+            None if !turns.0.is_empty() => Some((
+                HashSet::new(),
+                turns
+                    .iter()
+                    .map(|turn| {
+                        (
+                            turn.local_task_id.clone(),
+                            turn.request
+                                .extra
+                                .get(RESUME_GOAL_ONLY_MARKER)
+                                .and_then(Value::as_bool)
+                                == Some(true),
+                        )
+                    })
+                    .collect(),
+            )),
+            None => None,
+        };
         let baseline = previous.filter(|_| self.queue_reconciled.load(Ordering::Acquire));
         let mut old: HashMap<_, _> = baseline
             .into_iter()
