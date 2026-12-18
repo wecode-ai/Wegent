@@ -128,14 +128,19 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
-  if (!cached?.scope?.isConnected || revisions.get(cached.scope) !== cached.revision) {
+  // Moving a subtree can collapse the range without mutating the selected container.
+  if (
+    !cached?.scope?.isConnected ||
+    range?.collapsed ||
+    revisions.get(cached.scope) !== cached.revision
+  ) {
     const raw = cached?.raw ?? anchor.selectedText
     let scope = cached?.scope
     const rangeDisconnected = Boolean(
       range && (!range.startContainer.isConnected || !range.endContainer.isConnected)
     )
     if (!scope?.isConnected || !range || rangeDisconnected || range.toString() !== raw) {
-      scope = queryAnchorSelector(anchor.selector)
+      if (!scope?.isConnected) scope = queryAnchorSelector(anchor.selector)
       range = scope
         ? (findRange(scope, raw) ??
           (raw.includes('\n') ? findRange(scope, raw.replace(/\n/g, '')) : null))
