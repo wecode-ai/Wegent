@@ -358,3 +358,34 @@ test('a delayed development save cannot publish an account replaced in another i
   expect(await first.restoreLogin({})).toEqual({ cloudConnection: profile })
   await Promise.all([first.close(), second.close()])
 })
+
+test('closing a development instance drains login publication and rejects later logout', async () => {
+  const { root, service } = await fixture()
+  const first = new DevelopmentPreferencesStore(join(root, 'first'), root)
+  const second = new DevelopmentPreferencesStore(join(root, 'second'), root)
+  const profile = { apiBaseUrl: backend, user: { id: 7 }, credentialMode: 'desktop_refresh' }
+  first.authorizationCommitted(7, service)
+  const saving = first.update({ cloudConnection: profile })
+  const closing = first.close()
+  await expect(first.update({ cloudConnection: null })).rejects.toThrow('Preferences are closed')
+  await Promise.all([saving, closing])
+  expect(await second.restoreLogin({})).toEqual({ cloudConnection: profile })
+  await second.close()
+})
+
+test('logout clears the shared login even when local preferences are unreadable', async () => {
+  const { root, service } = await fixture()
+  const local = join(root, 'first')
+  const first = new DevelopmentPreferencesStore(local, root)
+  first.authorizationCommitted(7, service)
+  await first.update({
+    cloudConnection: { apiBaseUrl: backend, user: { id: 7 }, credentialMode: 'desktop_refresh' },
+  })
+  const path = join(local, 'app-preferences.json')
+  await writeFile(path, '{')
+  await service.clear()
+  await expect(first.update({ cloudConnection: null })).rejects.toThrow()
+  expect(await readFile(path, 'utf8')).toBe('{')
+  expect(await first.restoreLogin({})).toEqual({})
+  await first.close()
+})

@@ -84,30 +84,46 @@ export class DevelopmentPreferencesStore extends PreferencesStore {
     return local
   }
 
-  override async update(patch: Record<string, unknown>, revision?: number) {
-    // Capture the authorization before queuing a local save. Older writes must
-    // never consume a later commit, even when two backends use the same user ID.
-    const pending = this.pendingAuthorization
-    const result = await super.update(patch, revision)
+  override update(patch: Record<string, unknown>, revision?: number) {
+    const local = super.update(patch, revision)
     const { cloudConnection } = patch
-    if (cloudConnection === undefined || (cloudConnection !== null && !pending)) return result
+    if (this.closed || cloudConnection === undefined) return local
+    // Logout must clear the shared profile even if local preferences are damaged.
+    if (cloudConnection === null) {
+      this.pendingAuthorization = undefined
+      return this.trackPendingWrite(local.finally(() => this.publishLogin(null, undefined)))
+    }
+    const pending = this.pendingAuthorization
+    if (!pending) return local
+    // Drain the whole save on shutdown without blocking unrelated preference reads.
+    return this.trackPendingWrite(
+      local.then(async result => {
+        await this.publishLogin(cloudConnection, pending)
+        return result
+      })
+    )
+  }
+
+  private async publishLogin(connection: unknown, pending: typeof this.pendingAuthorization) {
+    if (pending !== this.pendingAuthorization) return
     try {
-      const profile = refreshProfile(cloudConnection, pending?.owner)
+      const profile = refreshProfile(connection, pending?.owner)
       if (profile && pending) {
-        // Another development instance may already have replaced the credential.
         await pending.credentials.verifyCredentialOwner(profile.apiBaseUrl, pending.owner)
       }
-      if (this.pendingAuthorization !== pending) return result
+      if (this.pendingAuthorization !== pending) return
       this.pendingAuthorization = undefined
       await this.login.update({ cloudConnection: profile ?? null })
     } catch {
       console.warn('[development] Could not persist cloud login')
     }
-    return result
   }
 
   override async close() {
-    await super.close()
-    await this.login.close()
+    try {
+      await super.close()
+    } finally {
+      await this.login.close()
+    }
   }
 }
