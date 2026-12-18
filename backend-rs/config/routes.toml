@@ -1446,6 +1446,10 @@ methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments"
 
 [[routes]]
+methods = ["DELETE"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments/:message_id"
+
+[[routes]]
 methods = ["POST"]
 path = "/api/connector-apps/:slug/oauth/sessions"
 

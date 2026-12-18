@@ -6,6 +6,7 @@ use super::{
     NativeAuthGateway,
 };
 mod reconciliation;
+mod source;
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
@@ -14,6 +15,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+pub(crate) use source::SourceLease;
 use std::{
     collections::HashMap,
     future::Future,
@@ -62,6 +64,7 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 
 #[derive(Clone)]
 struct Endpoint {
+    sources: source::Registry,
     url: String,
     token: String,
     mode: String,
@@ -386,9 +389,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     let address = listener
         .local_addr()
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
-    let mut nonce = [0u8; 32];
-    getrandom::fill(&mut nonce).map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
-    let token: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let (token, jitter) = new_token()?;
     let (cancel, _) = watch::channel(false);
     let (reconcile, requested) = tokio::sync::mpsc::channel(64);
     let (recovery, recovery_requested) = tokio::sync::mpsc::channel(64);
@@ -418,8 +419,8 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             local_connected.clone(),
             local_cancel.clone(),
             local_capacity.clone(),
-            request,
-            (checksum, admit),
+            std::future::ready(request.map(|request| (request, checksum))),
+            admit,
         ))
     });
     let accounts_transport = transport.clone();
@@ -449,6 +450,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             })
         });
     let endpoint_value = Endpoint {
+        sources: Default::default(),
         url: format!("http://{address}/v1/run"),
         token,
         mode: if cloud { "cloud" } else { "local" }.into(),
@@ -490,7 +492,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             requested,
             recovery_requested: Some(recovery_requested),
             pending_logins,
-            interval: reconciliation::audit_interval(nonce[0]),
+            interval: reconciliation::audit_interval(jitter),
         },
     ));
     let state = BrokerState {
@@ -520,6 +522,15 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     })
 }
 
+fn new_token() -> Result<(String, u8), AuthError> {
+    let mut nonce = [0u8; 32];
+    getrandom::fill(&mut nonce).map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
+    Ok((
+        nonce.iter().map(|byte| format!("{byte:02x}")).collect(),
+        nonce[0],
+    ))
+}
+
 fn require_account_scope(
     transport: &impl super::PluginAuthTransport,
     scope: Option<Value>,
@@ -533,7 +544,7 @@ fn require_account_scope(
 async fn run<T: super::PluginAuthTransport>(
     State(state): State<BrokerState<T>>,
     headers: HeaderMap,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<ExecutionRequest>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
     let provided = headers
         .get("authorization")
@@ -548,10 +559,38 @@ async fn run<T: super::PluginAuthTransport>(
             .zip(expected)
             .fold(0u8, |difference, (left, right)| difference | (left ^ right))
             == 0;
-    let result = if !authorized || headers.contains_key("origin") {
+    let request = body
+        .map(|Json(request)| request)
+        .map_err(|_| AuthError("plugin_auth_invalid_request"));
+    let source = (!authorized).then_some(provided);
+    let result = if headers.contains_key("origin") || !source::active(&state.endpoint, source) {
         Err(AuthError("plugin_auth_broker_unauthorized"))
     } else {
-        run_authorized(state, body).await
+        let endpoint = &state.endpoint;
+        let transport = &state.transport;
+        run_authorized_request(
+            transport.clone(),
+            endpoint.home.clone(),
+            state.connected,
+            state.cancel,
+            state.capacity,
+            async {
+                let mut request = request?;
+                let checksum = match source {
+                    Some(token) => {
+                        Some(source::authorize(endpoint, token, transport, &mut request).await?)
+                    }
+                    None => None,
+                };
+                Ok((request, checksum))
+            },
+            &|| {
+                source::active(endpoint, source)
+                    .then_some(())
+                    .ok_or(AuthError("plugin_auth_broker_unauthorized"))
+            },
+        )
+        .await
     };
     let (status, result) = match result {
         Ok(stdout) => (StatusCode::OK, json!({"stdout":stdout})),
@@ -560,35 +599,14 @@ async fn run<T: super::PluginAuthTransport>(
     (status, [("cache-control", "no-store")], Json(result))
 }
 
-async fn run_authorized<T: super::PluginAuthTransport>(
-    state: BrokerState<T>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Result<String, AuthError> {
-    let request = body
-        .map_err(|_| AuthError("plugin_auth_invalid_request"))
-        .and_then(|Json(value)| {
-            serde_json::from_value(value).map_err(|_| AuthError("plugin_auth_invalid_request"))
-        });
-    run_authorized_request(
-        state.transport,
-        state.endpoint.home,
-        state.connected,
-        state.cancel,
-        state.capacity,
-        request,
-        (None, &|| Ok(())),
-    )
-    .await
-}
-
 async fn run_authorized_request<T: super::PluginAuthTransport>(
     transport: T,
     home: PathBuf,
     connected: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
     capacity: Arc<Semaphore>,
-    request: Result<ExecutionRequest, AuthError>,
-    (checksum, admit): (Option<String>, &super::execution::Admission<'_>),
+    prepare: impl Future<Output = Result<(ExecutionRequest, Option<String>), AuthError>>,
+    admit: &super::execution::Admission<'_>,
 ) -> Result<String, AuthError> {
     if !transport.available(connected.load(Ordering::Acquire)) {
         return Err(AuthError("plugin_auth_backend_unavailable"));
@@ -596,13 +614,15 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     let _permit = capacity
         .try_acquire()
         .map_err(|_| AuthError("plugin_auth_broker_busy"))?;
-    let request = request?;
     let mut cancelled = cancel.subscribe();
     if *cancelled.borrow() {
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
     tokio::select! {
-        result = super::execution::execute_checked(transport, &home, request, checksum.as_deref(), admit) => result,
+        result = async {
+            let (request, checksum) = prepare.await?;
+            super::execution::execute_checked(transport, &home, request, checksum.as_deref(), admit).await
+        } => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }
 }

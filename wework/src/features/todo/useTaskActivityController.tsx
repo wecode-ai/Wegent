@@ -280,10 +280,11 @@ export function useTaskActivityController({
     loading,
     sending,
     error: activityError,
+    badgeRefreshError,
     refreshError,
     readError,
   } = activitySnapshot
-  const error = activityError ?? refreshError
+  const error = activityError ?? refreshError ?? badgeRefreshError
   const reportError = activity.reportError
   const updateActivityTask = activity.taskUpdated
   const assignedAgent = useMemo(
