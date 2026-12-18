@@ -103,6 +103,7 @@ export interface WorkspaceBrowserPanelProps {
   suggestTabs?: (query: string) => BrowserSwitchSuggestion[]
   tabTitle?: string | null
   active: boolean
+  expanded?: boolean
   hideToolbar?: boolean
   label?: string
   ownerLabel?: string
@@ -353,6 +354,7 @@ export interface BrowserSessionRuntime {
   findRequestSequence: number
   findPageUrl: string | null
   bookmarkDialogRequestSequence: number
+  findFocusOwned: boolean
   deviceResizeState: {
     pointerId: number
     edge: BrowserDeviceResizeEdge
@@ -371,6 +373,7 @@ export interface BrowserSessionOptions extends WorkspaceBrowserPanelProps {
   geometry: GeometrySnapshot | null
 }
 export interface BrowserSessionDom {
+  readonly panel: HTMLDivElement | null
   readonly host: HTMLDivElement | null
   readonly addressInput: HTMLInputElement | null
 }
@@ -398,6 +401,7 @@ export interface BrowserSessionModel {
   hasQueuedTweaks: boolean
   originalViewEnabled: boolean
   canUsePageFind: boolean
+  scheduleReconciliation: () => void
   set: <K extends keyof BrowserSessionState>(
     key: K,
     value: BrowserSessionState[K] | ((current: BrowserSessionState[K]) => BrowserSessionState[K])
@@ -486,6 +490,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     findRequestSequence: 0,
     findPageUrl: null,
     bookmarkDialogRequestSequence: 0,
+    findFocusOwned: false,
     deviceResizeState: null,
   }
   return { state, runtime }

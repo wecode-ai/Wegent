@@ -677,6 +677,7 @@ export function createElectronCapabilityRouter(
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
       ...(source ? { source } : {}),
       ...(agentAttributed ? { agentAttributed: true } : {}),
+      pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -695,6 +696,13 @@ export function createElectronCapabilityRouter(
     )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
+  router.register('browser.setFindOpen', params =>
+    browser.setFindOpen(
+      stringParam(params, 'label'),
+      booleanParam(params, 'open') ?? false,
+      booleanParam(params, 'enabled') ?? false
+    )
+  )
   router.register('browser.setBounds', params =>
     browser.setBounds(
       stringParam(params, 'label'),

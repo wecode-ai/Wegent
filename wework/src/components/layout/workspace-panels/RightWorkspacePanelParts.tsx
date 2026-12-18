@@ -62,6 +62,7 @@ export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowse
   closeBrowserTab,
   onSelectTabIndex,
   suggestTabs,
+  expanded,
   state,
   transferFromLabel,
   codeCommentCount,
@@ -119,6 +120,7 @@ export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowse
   return (
     <WorkspaceBrowserPanel
       active={active}
+      expanded={expanded}
       hideToolbar={Boolean(state.developmentPreview)}
       label={state.label}
       ownerLabel={state.ownerLabel}

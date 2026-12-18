@@ -587,6 +587,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               initialInput={getChatInitialInput?.(tab)}
               initialAddress={getChatInitialAddress?.(tab)}
               onAddressChange={address => onChatAddressChange?.(tab, address)}
+              searchActive={visible && activeView === tab}
+              requireFindFocus={!expanded}
               expanded={expanded && activeView === tab}
               showWorkbenchBackground={showWorkbenchBackground}
               onRestoreConversation={onRestoreConversation}
@@ -626,6 +628,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             <RightWorkspaceBrowserPanelSlot
               tab={tab}
               active={visible && activeView === tab}
+              expanded={expanded}
               state={browserState}
               suggestTabs={visible && activeView === tab ? suggestTabs : undefined}
               closeBrowserTab={onCloseTab}

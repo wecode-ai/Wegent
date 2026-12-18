@@ -95,7 +95,7 @@ async fn auto_update_installed_plugins(
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
     let resolvers = state.entity_resolvers.clone();
-    complete_plugin_write(async move {
+    complete_plugin_write(&state.write_tracker, async move {
         auto_update_batch(&mysql, redis.as_ref(), &resolvers, user.id).await
     })
     .await

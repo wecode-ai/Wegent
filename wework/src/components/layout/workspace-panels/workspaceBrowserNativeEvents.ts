@@ -1,5 +1,6 @@
 import {
   readBrowserDraftImage,
+  listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserInvalidTlsCertificates,
   listenEmbeddedBrowserTabEvents,
   type EmbeddedBrowserPageState,
@@ -8,6 +9,29 @@ import { subscribeEmbeddedBrowserDownloadEvents } from '@/lib/embedded-browser-d
 import { track } from '@/telemetry/client'
 import { resetElectronEmbeddedBrowserView } from './electronEmbeddedBrowserHost'
 import type { BrowserSessionModel } from './workspaceBrowserSessionTypes'
+
+export function observeBrowserFindRequests(model: BrowserSessionModel) {
+  return listenEmbeddedBrowserFindRequests(model.options.label, request => {
+    if (!model.observed || !model.options.active) return
+    if (
+      request.label !== model.options.label ||
+      (model.runtime.nativeLabel !== null && request.nativeLabel !== model.runtime.nativeLabel)
+    ) {
+      return
+    }
+    if (!model.canUsePageFind || (model.state.annotationMode && !model.internalExtensionPage)) {
+      return
+    }
+    if (request.action === 'open') {
+      model.actions.openFindBar()
+    } else if (model.state.findOpen) {
+      if (request.action === 'close') model.actions.closeFindBar()
+      else if (request.action === 'next') model.actions.stepFind(1)
+      else if (request.action === 'previous') model.actions.stepFind(-1)
+    }
+  })
+}
+
 export interface BrowserNativeEventObserver {
   stop: () => void
   setLabel: (label: string) => void
@@ -204,11 +228,6 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel): BrowserN
       if (request.label !== model.options.label) return
       if (model.runtime.nativeLabel && request.nativeLabel !== model.runtime.nativeLabel) return
       switch (request.action) {
-        case 'find':
-          if (model.canUsePageFind && !model.state.annotationMode) {
-            model.actions.openFindBar()
-          }
-          return
         case 'focus-address':
           model.actions.focusAddressBar()
           return

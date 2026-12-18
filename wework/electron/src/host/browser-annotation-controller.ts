@@ -91,6 +91,11 @@ export class BrowserAnnotationController {
 
   constructor(private readonly options: BrowserAnnotationControllerOptions) {}
 
+  isActive(label: string): boolean {
+    const session = this.sessions.get(label)
+    return session !== undefined && session.mode !== 'off'
+  }
+
   start(
     label: string,
     mode: 'quick' | 'batch',

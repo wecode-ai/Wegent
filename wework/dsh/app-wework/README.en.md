@@ -100,10 +100,14 @@ covers every extension point above.
 
 ## Deliver trusted plugins per account
 
-Deployments may return `has_managed_plugins: true` from
-`UserViewExtension::current_user_ext` for eligible users. This hint only triggers the download.
-Each `GET /api/users/me/managed-plugins` calls `UserViewExtension::managed_plugins` to
-check server-managed grants for the authenticated user. The default returns an empty list.
+Under **System Administration → Users → Desktop plugin access**, select versions per account. Select a previous version to roll back or **No access** to revoke. Reconnect after the first grant to refresh the profile. Existing sessions pick up changes at renewal.
+
+1. Place self-contained `host.mjs`, `client.mjs` and `manifest.json` in one source directory. Example manifest: `{"id":"sample","version":"1.0.0"}`.
+2. Set `WEWORK_MANAGED_SIGNING_KEY` to the Ed25519 private key path in an isolated signing job. From the repository root run `node wework/scripts/publish-managed-plugin.mjs <source> <output>`. Each version is immutable. Publication updates the catalog and public key list.
+3. Mount the output read-only on each server and set `WEGENT_MANAGED_PLUGIN_DIR` to that path. Keep it outside publicly served directories. Build the desktop with `WEWORK_MANAGED_PUBLIC_KEYS` pointing to the reviewed `trust.json`. New keys require a desktop rebuild.
+4. All plugins on one account share the desktop response limit. Retain versions needed for rollback and check grants before pruning older versions. Revoke through the admin UI. Deleting files does not revoke active leases.
+
+Only administrators can write account grants in `kinds`. Without a configured directory the server uses `UserViewExtension`. The `has_managed_plugins` hint only triggers downloads. Each request rechecks the account grant.
 
 Cordis manages two self-contained ES modules per plugin, `host` and `client`.
 At build time, set `WEWORK_MANAGED_PUBLIC_KEYS` to the path of a JSON array containing
@@ -115,6 +119,6 @@ Updates under the same public key require no client rebuild. Keep private keys, 
 module sources and deployment configuration outside the public repository.
 
 Modules load into memory. The client rechecks access every four minutes using the current
-digests. Unchanged grants renew the lease without downloading the sources. An empty list,
+revision. Unchanged grants renew the lease without downloading the sources. An empty list,
 disconnection or failed verification unloads the modules. The host lease expires after
 five minutes without renewal.

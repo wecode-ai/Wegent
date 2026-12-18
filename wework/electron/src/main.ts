@@ -2952,6 +2952,7 @@ async function configureDesktopRuntime(): Promise<void> {
     openSchemeInMainWindow,
     desktopDownloadPolicy,
     contentsId => dshWindowLabels.get(contentsId) ?? null,
+    label => browserAnnotations?.isActive(label) === true,
     (label, next) =>
       next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
   )

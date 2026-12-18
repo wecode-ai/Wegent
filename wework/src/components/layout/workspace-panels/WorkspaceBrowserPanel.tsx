@@ -80,6 +80,7 @@ function browserFailureKey(code: number) {
 const EMPTY_COMMENT_CONTEXTS: NonNullable<WorkspaceBrowserPanelProps['codeCommentContexts']> = []
 function WorkspaceBrowserSession({
   active,
+  expanded = false,
   hideToolbar = false,
   label = 'workspace-browser',
   ownerLabel,
@@ -113,6 +114,7 @@ function WorkspaceBrowserSession({
   const { state, source, browserPanelRef, bindPanel, bindHost, bindAddressInput } =
     useWorkspaceBrowserPanelSession({
       active,
+      expanded,
       hideToolbar,
       label,
       ownerLabel,
@@ -544,8 +546,9 @@ function WorkspaceBrowserSession({
         </div>
       )}
       {pageTools.content}
-      {findOpen && (!annotationMode || internalExtensionPage) ? (
+      {active && findOpen && canUsePageFind && !annotationMode ? (
         <BrowserFindBar
+          ownerLabel={label}
           query={findQuery}
           result={findResult}
           unavailable={findUnavailable}

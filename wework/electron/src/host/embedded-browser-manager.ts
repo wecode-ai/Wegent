@@ -10,6 +10,7 @@ import {
   type BrowserViewportSize,
 } from '../shared/browser-viewport.js'
 import {
+  type BrowserFindAction,
   keybindingFromKeyboardEvent,
   normalizeKeybinding,
   rightWorkspaceBrowserToggleKey,
@@ -133,6 +134,8 @@ interface BrowserEntry extends BrowserTab {
   bounds: BrowserBounds
   visible: boolean
   rightWorkspacePanel: boolean
+  pageFindEnabled: boolean
+  findOpen: boolean
   requestedUrl: string | null
   requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
@@ -166,13 +169,13 @@ interface BrowserOpenInput {
   visible: boolean
   navigateExisting: boolean
   rightWorkspacePanel?: boolean
+  pageFindEnabled?: boolean
   viewportObserver?: { id: string; windowLabel: string }
   source?: BrowserOpenSource
   agentAttributed?: boolean
 }
 
 export type EmbeddedBrowserShortcutAction =
-  | 'find'
   | 'focus-address'
   | 'new-tab'
   | 'reopen-tab'
@@ -208,6 +211,7 @@ export interface BrowserHostEvent {
     | 'display-changed'
     | 'site-rules-cleared'
     | 'annotation-request'
+    | 'find-request'
     | 'toggle-panel-request'
     | 'close-panel-tab-request'
     | 'browser-shortcut-request'
@@ -395,6 +399,7 @@ export class EmbeddedBrowserManager {
       'apply' | 'downloadUrlAs' | 'downloadsFolder'
     >,
     private readonly windowLabelForContentsId: (id: number) => string | null = () => null,
+    private readonly annotationActive: (label: string) => boolean = () => false,
     private readonly onLabelChanged?: (label: string, next?: string) => void
   ) {
     this.profile = new BrowserProfileStore(dataDirectory)
@@ -743,6 +748,8 @@ export class EmbeddedBrowserManager {
       bounds: validBounds(input.bounds),
       visible: input.visible,
       rightWorkspacePanel: input.rightWorkspacePanel ?? false,
+      pageFindEnabled: input.pageFindEnabled ?? false,
+      findOpen: false,
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
@@ -769,9 +776,21 @@ export class EmbeddedBrowserManager {
       }
       if (input.type === 'keyDown' && input.key === 'Enter')
         this.markInteraction(entry.label, 'user')
+      if (input.type !== 'keyDown' || input.isComposing) return
       // Keep ordinary typing and Option-only text input in the guest.
-      const focused = typeof contents.isFocused === 'function' ? contents.isFocused() : false
-      if (input.type === 'keyDown' && !input.isComposing && focused) {
+      const isMac = process.platform === 'darwin'
+      const bareKey = !input.meta && !input.control && !input.alt && !input.shift
+      const isF3 =
+        !isMac &&
+        !input.meta &&
+        !input.control &&
+        !input.alt &&
+        (input.key === 'F3' || input.code === 'F3')
+      const closeFind =
+        entry.findOpen && bareKey && (input.key === 'Escape' || input.code === 'Escape')
+      const panelKey = input.meta || input.control || isF3 || closeFind
+      const navigationKey = !isMac && (input.key === 'F5' || input.alt)
+      if ((panelKey || navigationKey) && contents.isFocused()) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
           code: input.code,
@@ -780,18 +799,15 @@ export class EmbeddedBrowserManager {
           altKey: input.alt,
           shiftKey: input.shift,
         })
-        if (entry.rightWorkspacePanel && (input.meta || input.control)) {
+        if (entry.rightWorkspacePanel && panelKey) {
           const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
           const configuredShortcut = windowLabel
             ? this.rightPanelShortcuts.get(windowLabel)
             : undefined
           // Keyboard events inside a webview do not bubble to the workspace's key handler.
-          const toggle =
-            key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
-            key === configuredShortcut
+          const toggle = key === rightWorkspaceBrowserToggleKey(isMac) || key === configuredShortcut
           const close =
-            (process.platform === 'darwin' && key === 'Command+W') ||
-            (process.platform === 'win32' && key === 'Control+W')
+            (isMac && key === 'Command+W') || (process.platform === 'win32' && key === 'Control+W')
           if (toggle || close) {
             event.preventDefault()
             if (!input.isAutoRepeat) {
@@ -800,6 +816,35 @@ export class EmbeddedBrowserManager {
                 nativeLabel: entry.nativeLabel,
               })
               contents.hostWebContents?.focus()
+            }
+            return
+          }
+        }
+        if (entry.pageFindEnabled && entry.visible) {
+          const primary = isMac ? input.meta && !input.control : input.control && !input.meta
+          let findAction: BrowserFindAction | null = null
+          if (closeFind) {
+            findAction = 'close'
+          } else if (primary && !input.alt) {
+            if (!input.shift && key === (isMac ? 'Command+F' : 'Control+F')) findAction = 'open'
+            else if (entry.findOpen) {
+              if (!input.shift && key === (isMac ? 'Command+G' : 'Control+G')) findAction = 'next'
+              else if (input.shift && key === (isMac ? 'Shift+Command+G' : 'Control+Shift+G'))
+                findAction = 'previous'
+            }
+          } else if (entry.findOpen && isF3 && (key === 'F3' || key === 'Shift+F3')) {
+            findAction = key === 'Shift+F3' ? 'previous' : 'next'
+          }
+          // Annotation owns keyboard focus and handles Escape in the guest preload.
+          if (findAction && !this.annotationActive(entry.label)) {
+            event.preventDefault()
+            if (!input.isAutoRepeat) {
+              this.emit('find-request', {
+                label: entry.label,
+                nativeLabel: entry.nativeLabel,
+                action: findAction,
+              })
+              if (findAction === 'open') contents.hostWebContents?.focus()
             }
             return
           }
@@ -814,18 +859,10 @@ export class EmbeddedBrowserManager {
           if (!input.isAutoRepeat) {
             this.handleEmbeddedBrowserShortcut(entry, browserShortcut)
           }
-          return
         }
       }
       const isBareF12 =
-        input.type === 'keyDown' &&
-        (input.key === 'F12' || input.code === 'F12') &&
-        !input.isAutoRepeat &&
-        !input.isComposing &&
-        !input.alt &&
-        !input.control &&
-        !input.meta &&
-        !input.shift
+        (input.key === 'F12' || input.code === 'F12') && !input.isAutoRepeat && bareKey
       if (!isBareF12) return
       event.preventDefault()
       if (contents.isDevToolsOpened()) contents.closeDevTools()
@@ -1092,6 +1129,7 @@ export class EmbeddedBrowserManager {
     entry.bounds = validBounds(input.bounds)
     this.updateVisibility(entry, input.visible)
     entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
+    entry.pageFindEnabled = input.pageFindEnabled ?? entry.pageFindEnabled
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
       if (!this.agentActive.has(entry.label)) {
         entry.agentAttributed = input.source === 'agent' || input.agentAttributed === true
@@ -1199,6 +1237,13 @@ export class EmbeddedBrowserManager {
     if (!entry.dirty || activeIndex !== entry.lastHistoryIndex) {
       entry.dirtyHistory?.delete(logicalIndex)
     }
+  }
+
+  setFindOpen(label: string, open: boolean, enabled: boolean): void {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry) return
+    entry.pageFindEnabled = enabled
+    entry.findOpen = enabled && open
   }
 
   guestIdentity(label: string): number | null {
@@ -3357,7 +3402,6 @@ function resolveEmbeddedBrowserShortcut(
     return { kind: 'go-forward' }
   }
   if (key === `${primary}+P`) return { kind: 'print' }
-  if (key === `${primary}+F`) return { kind: 'emit', action: 'find', focusHost: true }
   if (key === `${primary}+L`) return { kind: 'emit', action: 'focus-address', focusHost: true }
   if (key === `${primary}+D`) return { kind: 'emit', action: 'bookmark', focusHost: true }
   if (key === `${primary}+Plus`) return { kind: 'emit', action: 'zoom-in', focusHost: false }

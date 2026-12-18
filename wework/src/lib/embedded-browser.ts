@@ -10,6 +10,7 @@ import { getDesktopWindowLabel, isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
 import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
+import type { BrowserFindAction } from '../../electron/src/shared/workbench-shortcut-keys'
 
 type UnlistenFn = () => void
 
@@ -33,6 +34,8 @@ export const EMBEDDED_BROWSER_AGENT_STATE_EVENT = 'wework:embedded-browser-agent
 export const EMBEDDED_BROWSER_AGENT_CURSOR_EVENT = 'wework:embedded-browser-agent-cursor'
 export const EMBEDDED_BROWSER_POPUP_EVENT = 'wework:embedded-browser-popup'
 export const EMBEDDED_BROWSER_ANNOTATION_STATE_EVENT = 'wework:embedded-browser-annotation-state'
+export const EMBEDDED_BROWSER_FIND_OPENED_EVENT = 'wework:embedded-browser-find-opened'
+export const CONVERSATION_FIND_OPENED_EVENT = 'wework:conversation-find-opened'
 
 export function browserDiagnosticUrl(value: string): string {
   try {
@@ -192,6 +195,12 @@ export interface EmbeddedBrowserInvalidTlsCertificateEvent {
   port: number
 }
 
+export interface EmbeddedBrowserFindRequest {
+  label: string
+  nativeLabel: string
+  action: BrowserFindAction
+}
+
 interface ElectronBrowserHostEvent {
   sequence: number
   type:
@@ -201,6 +210,7 @@ interface ElectronBrowserHostEvent {
     | 'annotation-request'
     | 'close-request'
     | 'download'
+    | 'find-request'
     | 'local-file-preview'
     | 'open-request'
     | 'resize-request'
@@ -212,7 +222,6 @@ interface ElectronBrowserHostEvent {
 }
 
 export type EmbeddedBrowserShortcutAction =
-  | 'find'
   | 'focus-address'
   | 'new-tab'
   | 'reopen-tab'
@@ -237,15 +246,12 @@ export interface EmbeddedBrowserShortcutRequest {
 }
 
 type ElectronBrowserEventHandler = (event: Record<string, unknown>) => void
-type BrowserEventType = ElectronBrowserHostEvent['type']
+type BrowserEventType = ElectronBrowserHostEvent['type'] | 'browser.annotation-state'
 interface ElectronBrowserEventRoute {
   all: Set<ElectronBrowserEventHandler>
   byLabel: Map<string, Set<ElectronBrowserEventHandler>>
 }
 const electronBrowserEventRoutes = new Map<BrowserEventType, ElectronBrowserEventRoute>()
-type BrowserAnnotationStateHandler = (state: BrowserAnnotationState) => void
-const browserAnnotationStateHandlers = new Map<string, Set<BrowserAnnotationStateHandler>>()
-let browserAnnotationStateUnlisten: UnlistenFn | null = null
 type BrowserPanelShortcut = 'toggle-panel-request' | 'close-panel-tab-request'
 type BrowserPanelTarget = { label: string; nativeLabel: string }
 type BrowserPanelShortcutHandler = (
@@ -307,6 +313,14 @@ export async function readBrowserDraftImage(request: BrowserDraftImageRequest) {
   if (!dataUrl.startsWith('data:image/png;base64,')) throw new Error('Unexpected draft image')
   const bytes = await (await fetch(dataUrl)).blob()
   return new File([bytes], name, { type: bytes.type })
+}
+
+export function listenEmbeddedBrowserFindRequests(
+  label: string,
+  handler: (request: EmbeddedBrowserFindRequest) => void
+): UnlistenFn | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenKeyedBrowserEvent('find-request', label, handler)
 }
 
 export function listEmbeddedBrowserDownloads() {
@@ -441,31 +455,6 @@ function removeKeyedBrowserEventHandler(
   stopElectronBrowserEventListeningIfUnused()
 }
 
-function addAnnotationStateHandler(label: string, handler: BrowserAnnotationStateHandler): void {
-  let bucket = browserAnnotationStateHandlers.get(label)
-  if (!bucket) {
-    bucket = new Set()
-    browserAnnotationStateHandlers.set(label, bucket)
-  }
-  bucket.add(handler)
-  if (browserAnnotationStateUnlisten) return
-  browserAnnotationStateUnlisten = subscribeDesktopHostEvents(event => {
-    if (event.type !== 'browser.annotation-state') return
-    const state = event.payload as unknown as BrowserAnnotationState
-    if (typeof state?.label !== 'string') return
-    browserAnnotationStateHandlers.get(state.label)?.forEach(listener => listener(state))
-  })
-}
-
-function removeAnnotationStateHandler(label: string, handler: BrowserAnnotationStateHandler): void {
-  const bucket = browserAnnotationStateHandlers.get(label)
-  bucket?.delete(handler)
-  if (bucket?.size === 0) browserAnnotationStateHandlers.delete(label)
-  if (browserAnnotationStateHandlers.size) return
-  browserAnnotationStateUnlisten?.()
-  browserAnnotationStateUnlisten = null
-}
-
 /** One native browser tab owns its event handlers; dispatch only visits that tab's label bucket. */
 export function listenEmbeddedBrowserTabEvents(
   initialLabel: string,
@@ -492,8 +481,7 @@ export function listenEmbeddedBrowserTabEvents(
   bind('page-state', handlers.pageState)
   bind('resize-request', handlers.resizeRequest)
   bind('browser-shortcut-request', handlers.shortcut)
-  const annotationState = handlers.annotationState
-  if (annotationState) addAnnotationStateHandler(label, annotationState)
+  bind('browser.annotation-state', handlers.annotationState)
 
   return {
     setLabel(nextLabel: string) {
@@ -501,10 +489,6 @@ export function listenEmbeddedBrowserTabEvents(
       for (const binding of bindings) {
         addKeyedBrowserEventHandler(binding.type, nextLabel, binding.handler)
         removeKeyedBrowserEventHandler(binding.type, label, binding.handler)
-      }
-      if (annotationState) {
-        addAnnotationStateHandler(nextLabel, annotationState)
-        removeAnnotationStateHandler(label, annotationState)
       }
       label = nextLabel
     },
@@ -515,9 +499,18 @@ export function listenEmbeddedBrowserTabEvents(
         removeKeyedBrowserEventHandler(binding.type, label, binding.handler)
       }
       bindings.length = 0
-      if (annotationState) removeAnnotationStateHandler(label, annotationState)
     },
   }
+}
+
+function listenKeyedBrowserEvent<EventPayload>(
+  type: BrowserEventType,
+  label: string,
+  handler: (event: EventPayload) => void
+): UnlistenFn {
+  const wrapped: ElectronBrowserEventHandler = event => handler(event as EventPayload)
+  addKeyedBrowserEventHandler(type, label, wrapped)
+  return () => removeKeyedBrowserEventHandler(type, label, wrapped)
 }
 
 function listenElectronBrowserEvents<EventPayload>(
@@ -525,11 +518,10 @@ function listenElectronBrowserEvents<EventPayload>(
   handler: (event: EventPayload) => void,
   label?: string
 ): Promise<UnlistenFn> {
-  const wrappedHandler: ElectronBrowserEventHandler = event => handler(event as EventPayload)
   if (label !== undefined) {
-    addKeyedBrowserEventHandler(type, label, wrappedHandler)
-    return Promise.resolve(() => removeKeyedBrowserEventHandler(type, label, wrappedHandler))
+    return Promise.resolve(listenKeyedBrowserEvent(type, label, handler))
   }
+  const wrappedHandler: ElectronBrowserEventHandler = event => handler(event as EventPayload)
   const route = browserEventRoute(type)
   route.all.add(wrappedHandler)
   startElectronBrowserEventListening()
@@ -553,6 +545,16 @@ function startElectronBrowserEventListening(): void {
   if (electronBrowserEventUnlisten !== null) return
   const stopFrameDiagnostics = observeBrowserLongFrames()
   const stopEvents = subscribeDesktopHostEvents(event => {
+    if (event.type === 'browser.annotation-state') {
+      const state = event.payload
+      if (typeof state?.label === 'string') {
+        electronBrowserEventRoutes
+          .get(event.type)
+          ?.byLabel.get(state.label)
+          ?.forEach(handler => handler(state))
+      }
+      return
+    }
     if (event.type !== 'browser.event') return
     const browserEvent = event.payload as unknown as ElectronBrowserHostEvent
     if (
@@ -681,7 +683,8 @@ export async function openEmbeddedBrowser(
   viewportObserverId?: string,
   rightWorkspacePanel = false,
   ownerLabel?: string,
-  context?: EmbeddedBrowserRequestContext
+  context?: EmbeddedBrowserRequestContext,
+  pageFindEnabled = false
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -694,6 +697,7 @@ export async function openEmbeddedBrowser(
     ownerLabel,
     ...(context?.source && { source: context.source }),
     ...(context?.agentAttributed && { agentAttributed: true }),
+    pageFindEnabled,
     ...(viewportObserverId && {
       viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
     }),
@@ -712,6 +716,14 @@ export async function setEmbeddedBrowserBounds(
     visible,
     readyWhenHidden,
   })
+}
+
+export async function setEmbeddedBrowserFindOpen(
+  open: boolean,
+  label: string,
+  enabled: boolean
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.setFindOpen', { label, open, enabled })
 }
 
 export async function setEmbeddedBrowserDeviceMetrics(

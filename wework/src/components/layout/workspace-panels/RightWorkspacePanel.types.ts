@@ -199,6 +199,7 @@ export interface RightWorkspaceBrowserPanelSlotProps {
   onSelectTabIndex?(index: number | 'last'): void
   tab: RightWorkspaceBrowserTab
   active: boolean
+  expanded?: boolean
   state: RightWorkspaceBrowserState
   transferFromLabel?: string
   codeCommentCount: number

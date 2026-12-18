@@ -41,11 +41,13 @@ function createNavigationModel() {
     options,
     observed: true,
     embeddedBrowserAvailable: true,
+    canUsePageFind: true,
+    scheduleReconciliation: vi.fn(),
     get activePageUrl() {
       return state.pageUrl ?? state.currentUrl
     },
     internalExtensionPage: false,
-    dom: { host: null, addressInput: null },
+    dom: { panel: null, host: null, addressInput: null },
     set(key, update) {
       state[key] = typeof update === 'function' ? update(state[key]) : update
     },

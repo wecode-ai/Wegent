@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { readRawRequestBody } from '../modules/response-protocol.mjs'
+import {
+  waitForHighlightedHistoryMatch,
+  waitForHistorySearchCount,
+} from '../modules/terminal-history-search.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
   DEFAULT_MODEL_ID,
@@ -114,6 +118,73 @@ async function focusBlankPane(control, paneSelector, uiTimeoutMs) {
     `[data-testid^="workbench-pane-"][data-focused="true"]:has(${paneSelector})`,
     { timeoutMs: uiTimeoutMs }
   )
+}
+
+async function verifySplitFind(control, left, right, timeoutMs) {
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const composer = '[data-testid="chat-message-input"]'
+  const side = `${right.pane} [data-testid="right-workspace-chat-panel"] ${composer}`
+  const input = '[data-testid="conversation-find-input"]'
+  const openFind = async target => {
+    await control.command('nativePress', target, { key: `${primary}+F` })
+    await control.command('waitFor', input + ':focus', { visible: true, timeoutMs })
+    assert.equal(Number(await control.command('getElementCount', input)), 1)
+  }
+
+  await control.command('nativePress', `${right.pane} ${composer}`, { key: `${primary}+Alt+S` })
+  await control.command('waitFor', side, { visible: true, timeoutMs })
+  await openFind(side)
+  await control.command('fill', input, { value: right.reply })
+  await waitForHistorySearchCount(control, '0 ', timeoutMs)
+
+  const focusSideFromLeft = async () => {
+    await focusExistingTaskPane(control, left.pane, left.taskId, timeoutMs)
+    await control.command('waitFor', input, { visible: false, timeoutMs })
+    await control.command('focus', side)
+  }
+  const waitForRight = () =>
+    waitForWorkbenchDebugState(
+      control,
+      snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === right.taskId,
+      'Expected the side chat interaction to activate its pane',
+      timeoutMs
+    )
+
+  // Keyboard focus alone must not activate a pane. A direct find request must.
+  await focusSideFromLeft()
+  await control.command('waitFor', 'section[data-focused="true"]:has(' + left.pane + ')', {
+    timeoutMs,
+  })
+  await openFind(side + ':focus')
+  await waitForRight()
+  assert.equal(await control.command('getValue', input), right.reply)
+
+  // Leave find open while switching panes. A title is outside both conversation surfaces.
+  for (const { pane, taskId, reply } of [left, right]) {
+    await focusExistingTaskPane(control, pane, taskId, timeoutMs)
+    await control.command('waitFor', input, { visible: false, timeoutMs })
+    await openFind(
+      `section[data-focused="true"]:has(${pane}) [data-testid^="workbench-pane-title-"]`
+    )
+    await control.command('fill', input, { value: reply })
+    await waitForHighlightedHistoryMatch(
+      control,
+      reply,
+      timeoutMs,
+      `${pane} [data-testid="assistant-message-content"]`
+    )
+  }
+  // A restored main search must not take focus back from the side composer.
+  await focusSideFromLeft()
+  await control.command('pointerClick', side)
+  await waitForRight()
+  await control.command('waitFor', input, { visible: true, timeoutMs })
+  assert.equal(await control.command('getValue', input), right.reply)
+  await openFind(side + ':focus')
+  assert.equal(await control.command('getValue', input), '')
+  await control.command('nativePress', input, { key: 'Escape' })
+  await control.command('waitFor', input, { visible: false, timeoutMs })
+  await control.command('waitFor', side, { visible: true, timeoutMs })
 }
 
 export function createDesktopScenario({ captureScreenshot, workspacePath, uiTimeoutMs }) {
@@ -421,6 +492,13 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
         'Right blank pane submission hijacked the left task conversation'
       )
       await captureScreenshot(control, 'split-pane-02-distinct-task-created.png', 'body')
+
+      await verifySplitFind(
+        control,
+        { pane: leftPane, taskId: leftTask.taskId, reply: `${LEFT_PLAIN_PROMPT_2}_DONE` },
+        { pane: rightTaskPane, taskId: rightTask.taskId, reply: `${RIGHT_BLANK_SEND_PROMPT}_DONE` },
+        uiTimeoutMs
+      )
 
       // 6. Failure recovery in a fresh split blank pane: first turn fails with HTTP 500,
       // left task remains clean, and retrying succeeds without hanging or losing the attachment.

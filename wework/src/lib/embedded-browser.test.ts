@@ -34,7 +34,10 @@ vi.mock('@/lib/runtime-environment', () => ({
   getDesktopWindowLabel: () => 'main',
 }))
 
-import { listenEmbeddedBrowserTabEvents } from './embedded-browser'
+import {
+  listenEmbeddedBrowserFindRequests,
+  listenEmbeddedBrowserTabEvents,
+} from './embedded-browser'
 
 test('routes tab events by label without scanning other tabs', () => {
   host.reset()
@@ -47,8 +50,11 @@ test('routes tab events by label without scanning other tabs', () => {
       annotationState: () => received.push(`annotation:${label}`),
     })
   })
+  const stopFind = listenEmbeddedBrowserFindRequests('tab-42', request =>
+    received.push(`find:${request.action}`)
+  )
   try {
-    expect(host.subscriptionCount).toBe(2)
+    expect(host.subscriptionCount).toBe(1)
     host.emit('browser.event', {
       sequence: 1,
       type: 'agent-cursor',
@@ -60,8 +66,18 @@ test('routes tab events by label without scanning other tabs', () => {
       payload: { label: 'tab-42', nativeLabel: 'native-42' },
     })
     host.emit('browser.annotation-state', { label: 'tab-7', mode: 'off' })
-    expect(received).toEqual(['cursor:tab-150', 'page:tab-42', 'annotation:tab-7'])
+    const find = (label: string) =>
+      host.emit('browser.event', {
+        type: 'find-request',
+        payload: { label, nativeLabel: 'guest', action: 'open' },
+      })
+    find('tab-7')
+    find('tab-42')
+    stopFind?.()
+    find('tab-42')
+    expect(received).toEqual(['cursor:tab-150', 'page:tab-42', 'annotation:tab-7', 'find:open'])
   } finally {
+    stopFind?.()
     for (const subscription of subscriptions) subscription?.stop()
   }
 })
