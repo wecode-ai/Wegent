@@ -5,7 +5,7 @@ import {
   CollapsibleRoot,
   CollapsibleTrigger,
 } from '../controls/Collapsible'
-import { IssueCollapsedActivity } from './IssueActivityFeed'
+import { IssueCollapsedActivity, useNewestActivityFirst } from './IssueActivityFeed'
 import { IssueActivityAvatar, IssueCreatedActivity } from './IssueActivityPresentation'
 import {
   assignmentHistoryLabels,
@@ -124,6 +124,7 @@ export function IssueActivityTimelineRows({
   const [expandedProgressIds, setExpandedProgressIds] = useState<ReadonlySet<string>>(
     () => new Set()
   )
+  const newestFirst = useNewestActivityFirst()
   const statusLabels = issueStatusHistoryLabels(translate)
   const assignmentLabels = assignmentHistoryLabels(translate)
   const displayRows: readonly GroupedIssueActivityRow[] = useMemo(
@@ -138,7 +139,8 @@ export function IssueActivityTimelineRows({
   let collapsedCount = 0
   return (
     <div className="flex flex-col">
-      {displayRows.map((row, rowIndex) => {
+      {displayRows.map((item, rowIndex) => {
+        const row = newestFirst ? displayRows[displayRows.length - 1 - rowIndex] : item
         if (row.kind === 'collapsed') {
           previousDayKey = null
           hasPreviousHistoryRow = false
