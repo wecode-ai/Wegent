@@ -11,6 +11,7 @@ import {
   bookmarkShortTermFields,
   buildLibrarySearchIndexes,
   extractShortTerms,
+  insertLibraryShortTerms,
   LIBRARY_SHORT_GRAMS_SUFFIX,
 } from './browser-library-search.js'
 import type { BrowserImportItem } from '../shared/browser-profile.js'
@@ -31,9 +32,6 @@ function importBookmarks({ path, rows }: Extract<StorageTask, { kind: 'bookmarks
     const hasShortGrams = Boolean(
       db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(shortTable)
     )
-    const insertShort = hasShortGrams
-      ? db.prepare(`INSERT OR IGNORE INTO ${shortTable}(term,item_rowid) VALUES(?,?)`)
-      : null
     let nextUpdated = Date.now()
     for (const item of rows) {
       if (!permitted(item)) continue
@@ -45,11 +43,14 @@ function importBookmarks({ path, rows }: Extract<StorageTask, { kind: 'bookmarks
       const result = insert.run(id, url.href, title, folder, updated)
       const changes = Number(result.changes)
       count += changes
-      if (changes && insertShort) {
+      if (changes && hasShortGrams) {
         const rowid = Number(result.lastInsertRowid)
-        for (const term of extractShortTerms(bookmarkShortTermFields(title, url.href, folder))) {
-          insertShort.run(term, rowid)
-        }
+        insertLibraryShortTerms(
+          db,
+          'bookmarks',
+          rowid,
+          extractShortTerms(bookmarkShortTermFields(title, url.href, folder))
+        )
       }
     }
     db.exec('COMMIT')

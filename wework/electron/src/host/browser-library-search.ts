@@ -6,6 +6,7 @@ export type LibraryCursor = { time: number; id: string; rowid?: number }
 const indexes = new WeakMap<DatabaseSync, Map<Library, Promise<void>>>()
 
 export const LIBRARY_SHORT_GRAMS_SUFFIX = '_short_grams'
+const SHORT_GRAM_INSERT_CHUNK = 200
 
 export function bookmarkShortTermFields(title: string, url: string, folder: string): string[] {
   return [title, url, folder]
@@ -25,6 +26,32 @@ export function extractShortTerms(fields: readonly string[]): Set<string> {
   return terms
 }
 
+/** Batch short-gram writes to bound SQLite round trips on main-thread saves. */
+export function insertLibraryShortTerms(
+  db: DatabaseSync,
+  table: Library,
+  itemRowid: number,
+  terms: Iterable<string>
+): void {
+  const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
+  const pending: string[] = []
+  const flush = () => {
+    if (!pending.length) return
+    const placeholders = pending.map(() => '(?,?)').join(',')
+    const values: Array<string | number> = []
+    for (const term of pending) values.push(term, itemRowid)
+    db.prepare(`INSERT OR IGNORE INTO ${shortTable}(term,item_rowid) VALUES ${placeholders}`).run(
+      ...values
+    )
+    pending.length = 0
+  }
+  for (const term of terms) {
+    pending.push(term)
+    if (pending.length >= SHORT_GRAM_INSERT_CHUNK) flush()
+  }
+  flush()
+}
+
 export function syncLibraryShortTerms(
   db: DatabaseSync,
   table: Library,
@@ -35,10 +62,7 @@ export function syncLibraryShortTerms(
   const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
   if (!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(shortTable)) return
   db.prepare(`DELETE FROM ${shortTable} WHERE item_rowid=?`).run(itemRowid)
-  const insert = db.prepare(`INSERT OR IGNORE INTO ${shortTable}(term,item_rowid) VALUES(?,?)`)
-  for (const term of extractShortTerms(fields)) {
-    insert.run(term, itemRowid)
-  }
+  insertLibraryShortTerms(db, table, itemRowid, extractShortTerms(fields))
 }
 
 export function clearLibrarySearchIndexes(db: DatabaseSync, table: Library): void {
@@ -95,9 +119,6 @@ export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): voi
       term TEXT NOT NULL,
       item_rowid INTEGER NOT NULL,
       PRIMARY KEY(term,item_rowid DESC)) WITHOUT ROWID;`)
-    const insertShort = db.prepare(
-      `INSERT OR IGNORE INTO ${shortTable}(term,item_rowid) VALUES(?,?)`
-    )
     const rows = db.prepare(`SELECT rowid,${columns} FROM ${table}`).iterate()
     for (const row of rows) {
       const values =
@@ -109,9 +130,7 @@ export function buildLibrarySearchIndexes(db: DatabaseSync, table: Library): voi
             )
           : [String(row.fileName ?? '')]
       const itemRowid = Number(row.rowid)
-      for (const term of extractShortTerms(values)) {
-        insertShort.run(term, itemRowid)
-      }
+      insertLibraryShortTerms(db, table, itemRowid, extractShortTerms(values))
     }
     // Create the reverse lookup index and delete trigger after bulk loading for faster builds and tighter pages.
     db.exec(`CREATE INDEX ${shortTable}_by_rowid ON ${shortTable}(item_rowid);
