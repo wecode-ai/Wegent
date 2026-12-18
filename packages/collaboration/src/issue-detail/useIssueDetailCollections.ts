@@ -1,5 +1,6 @@
+import { isAssignableProjectAgent } from '../platform/issueAgentChoices'
 import { useCallback, useMemo, useSyncExternalStore, type SetStateAction } from 'react'
-import type { TodoEditorProps, SharedEditorTeam } from './issueEditorSupport'
+import type { TodoEditorProps } from './issueEditorSupport'
 import type { CollaborationAttachment, CollaborationGroup, CollaborationMember } from '../types'
 import type {
   SharedIssueDetailAgent,
@@ -19,7 +20,6 @@ interface Collections {
   projectMembers: CollaborationMember[]
   projectAgents: SharedIssueDetailAgent[]
   projectGroups: CollaborationGroup[]
-  wegentTeams: SharedEditorTeam[]
 }
 interface Observation {
   invitedOnly: boolean
@@ -29,7 +29,6 @@ interface Observation {
   currentDeliveryId: string | null | undefined
   assignee: string | null | undefined
   refreshKey: string | number | undefined
-  loadTeams: TodoEditorProps['loadTeams']
 }
 const mergeGroups = (...groups: CollaborationGroup[][]) => [
   ...new Map(groups.flat().map(group => [group.id, group])).values(),
@@ -59,7 +58,6 @@ function createCollections(
     projectMembers: [],
     projectAgents: [],
     projectGroups: initial.invitedOnly ? [] : (initial.groups ?? []),
-    wegentTeams: [],
   }
   const listeners = new Set<() => void>()
   let observation = initial
@@ -212,25 +210,12 @@ function createCollections(
     void load(
       'projectAgents',
       () => port.agents.list(projectId),
-      rows =>
-        update(
-          'projectAgents',
-          rows.filter(row => row.status !== 'inactive')
-        )
+      rows => update('projectAgents', rows.filter(isAssignableProjectAgent))
     )
     void load(
       'projectGroups',
       () => port.collaborationGroups.list(projectId),
       rows => update('projectGroups', mergeGroups(observation.groups ?? [], rows))
-    )
-    void load(
-      'wegentTeams',
-      () => observation.loadTeams?.() ?? Promise.resolve([]),
-      rows =>
-        update(
-          'wegentTeams',
-          rows.filter(row => row.is_active !== false)
-        )
     )
   }
   return {
@@ -247,8 +232,7 @@ function createCollections(
         !started ||
         previous.groups !== next.groups ||
         previous.assignee !== next.assignee ||
-        previous.refreshKey !== next.refreshKey ||
-        previous.loadTeams !== next.loadTeams
+        previous.refreshKey !== next.refreshKey
       ) {
         if (!next.invitedOnly && next.groups?.length)
           update('projectGroups', mergeGroups(snapshot.projectGroups, next.groups))
@@ -309,7 +293,7 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
     item?.can_view_detail,
     item?.invited_only,
   ])
-  const { initialTaskBindings: initialTasks, loadTeams, taskRefreshKey: refreshKey } = props
+  const { initialTaskBindings: initialTasks, taskRefreshKey: refreshKey } = props
   const invitedOnly = item?.invited_only === true
   const groups = project?.collaboration_groups
   const currentDeliveryId = item?.current_delivery_id
@@ -324,7 +308,6 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
         currentDeliveryId: undefined,
         assignee: undefined,
         refreshKey: undefined,
-        loadTeams: undefined,
       }),
     [props.port, issueId, projectId, scope, invitedOnly]
   )
@@ -339,7 +322,6 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
           currentDeliveryId,
           assignee,
           refreshKey,
-          loadTeams,
         },
         listener
       ),
@@ -352,7 +334,6 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
       currentDeliveryId,
       assignee,
       refreshKey,
-      loadTeams,
     ]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)

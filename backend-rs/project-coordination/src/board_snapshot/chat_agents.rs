@@ -113,13 +113,14 @@ async fn project_chat_agents(
         .iter()
         .filter(|agent| agents::agent_visible_to_user(agent, current_user.id))
     {
-        visible_agents.push(
+        visible_agents.extend(
             agents::agent_to_view(
                 state,
                 agent,
                 current_user.id,
                 &current_user.user_name,
                 &access,
+                include_archived,
             )
             .await?,
         );

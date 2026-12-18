@@ -21,6 +21,7 @@ from app.services.workspaces.resource_mapping import (
     personal_environment_values,
 )
 from app.services.workspaces.storage import workspace_ids_for_resources
+from app.services.workspaces.team_support import supported_team
 from shared.telemetry.decorators import trace_async, trace_sync
 
 
@@ -132,7 +133,12 @@ def _list_owned_agents(
     """Project catalog metadata, resolving execution graphs only when requested."""
     if not include_readiness:
         rows = (
-            db.query(Kind.id, Kind.name, Kind.json["metadata"].label("metadata"))
+            db.query(
+                Kind.id,
+                Kind.name,
+                Kind.json["metadata"].label("metadata"),
+                supported_team(db, direct_only=True).label("direct"),
+            )
             .filter(
                 Kind.kind == "Team",
                 Kind.user_id == user_id,
@@ -141,11 +147,27 @@ def _list_owned_agents(
             .order_by(Kind.name, Kind.id)
             .all()
         )
+        candidates = [row.id for row in rows if not row.direct]
+        supported = (
+            {
+                row.id
+                for row in db.query(Kind.id).filter(
+                    Kind.id.in_(candidates),
+                    Kind.kind == "Team",
+                    Kind.user_id == user_id,
+                    Kind.is_active.is_(True),
+                    supported_team(db),
+                )
+            }
+            if candidates
+            else set()
+        )
         return [
             _AgentSummary(
                 row.id, agent_catalog_name(row.name, row.metadata), "unchecked"
             )
             for row in rows
+            if row.direct or row.id in supported
         ]
     teams = _list_owned_kinds(db, user_id, "Team")
     readiness = TeamReadinessContext(db, teams, user_id)
@@ -165,6 +187,7 @@ def _list_owned_kinds(db: Session, user_id: int, kind: str) -> list[Kind]:
         db.query(Kind)
         .filter(
             Kind.kind == kind,
+            supported_team(db) if kind == "Team" else True,
             Kind.user_id == user_id,
             Kind.is_active.is_(True),
         )
