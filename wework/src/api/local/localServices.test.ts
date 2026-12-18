@@ -3743,6 +3743,7 @@ describe('createLocalAppServices', () => {
       ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
       request,
       subscribe: vi.fn(),
+      resolveCloudDeviceId: async () => 'app-record-42',
     })
 
     await services.runtimeWorkApi?.sendRuntimeMessage({
@@ -3848,6 +3849,7 @@ describe('createLocalAppServices', () => {
             },
           },
           device_id: 'device-uuid',
+          execution_device_id: 'app-record-42',
           execution_target_type: 'local',
           workspace_source: 'local_path',
           new_session: false,

@@ -1,0 +1,205 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { createHybridWorkbenchServices } from './hybridServices'
+
+const { localModel, request, remoteRequest, status } = vi.hoisted(() => ({
+  request: vi.fn(),
+  remoteRequest: vi.fn(),
+  status: vi.fn(),
+  localModel: { name: 'local-model', type: 'runtime' },
+}))
+
+vi.mock('@/api/local/localServices', async importOriginal => {
+  const services = await importOriginal<typeof import('@/api/local/localServices')>()
+  return {
+    ...services,
+    createLocalAppServices: (options: Parameters<typeof services.createLocalAppServices>[0]) => ({
+      ...services.createLocalAppServices({
+        ...options,
+        ensure: status,
+        request,
+        subscribe: async () => () => {},
+      }),
+      modelApi: { listModels: async () => ({ data: [localModel] }) },
+    }),
+  }
+})
+
+vi.mock('@/api/backend/runtimeIpc', async importOriginal => {
+  const runtime = await importOriginal<typeof import('@/api/backend/runtimeIpc')>()
+  return {
+    ...runtime,
+    createCloudRuntimeIpcClient: (
+      options: Parameters<typeof runtime.createCloudRuntimeIpcClient>[0]
+    ) => ({
+      ...runtime.createCloudRuntimeIpcClient(options),
+      request: remoteRequest,
+      subscribe: () => () => {},
+    }),
+  }
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.resetAllMocks()
+})
+
+function createServices() {
+  return createHybridWorkbenchServices({
+    apiBaseUrl: 'https://cloud.example.test/api',
+    socketBaseUrl: 'https://cloud.example.test',
+    socketPath: '/socket.io',
+    token: 'test-token',
+    user: { id: 1, user_name: 'tester', email: 'tester@example.test' },
+  })
+}
+
+const task = {
+  deviceId: 'desktop',
+  taskId: 'task',
+  runtime: 'claude_code',
+  workspacePath: 'project',
+} as const
+
+test('routes restored project turns locally even before the device catalog loads', async () => {
+  status.mockResolvedValue({
+    running: true,
+    ready: true,
+    deviceId: task.deviceId,
+    runtimeInstanceId: 'instance',
+  })
+  request.mockImplementation(async (method: string) =>
+    method === 'runtime.stand_in.device_identity'
+      ? { deviceId: 'desktop', backendDeviceId: 'app-record-42' }
+      : { accepted: true }
+  )
+  const { runtimeWorkApi } = createServices()
+
+  for (const [field, deviceId] of [
+    ['cloudProjectId', task.deviceId],
+    ['cloud_project_id', 'instance'],
+  ]) {
+    await runtimeWorkApi!.sendRuntimeMessage({
+      address: {
+        ...task,
+        deviceId,
+        runtimeHandle: { [field]: 7, executionDeviceId: 'local-device' },
+      },
+      message: 'continue',
+    })
+  }
+
+  const turns = request.mock.calls.filter(([method]) => method === 'runtime.tasks.send')
+  expect(turns).toHaveLength(2)
+  for (const [, payload] of turns) {
+    expect(payload.executionRequest).toMatchObject({
+      cloudProjectId: '7',
+      device_id: 'desktop',
+      execution_device_id: 'app-record-42',
+    })
+  }
+  expect(remoteRequest).not.toHaveBeenCalled()
+})
+
+test('keeps an unresolved task off the relay and rediscovers the local device when it recovers', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ items: [] }))
+  )
+  status.mockRejectedValue(new Error('local executor unavailable'))
+  const { runtimeWorkApi, deviceApi } = createServices()
+
+  await expect(
+    runtimeWorkApi!.sendRuntimeMessage({ address: task, message: 'resume' })
+  ).rejects.toThrow('executor-not-found')
+  expect(remoteRequest).not.toHaveBeenCalled()
+
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  request.mockResolvedValue({ accepted: true, taskId: task.taskId, deviceId: 'desktop' })
+  await runtimeWorkApi!.createRuntimeTask({
+    ...task,
+    deviceId: 'local-device',
+    executionDeviceId: 'app-record-42',
+    title: 'Task',
+    message: 'start',
+  })
+  const created = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')?.[1]
+  expect(created.executionRequest).toMatchObject({
+    device_id: 'desktop',
+    execution_device_id: 'app-record-42',
+  })
+
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'replacement' })
+  await deviceApi.listDevices()
+  await expect(
+    runtimeWorkApi!.sendRuntimeMessage({ address: task, message: 'retry' })
+  ).rejects.toThrow('executor-not-found')
+  expect(remoteRequest).not.toHaveBeenCalled()
+})
+
+test('refreshes an offline relay on demand and reuses the recovered route', async () => {
+  status.mockResolvedValue({ running: false, deviceId: 'desktop' })
+  const remote = { id: 2, device_id: 'remote', device_type: 'remote', name: 'Remote' }
+  const devices = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ items: [{ ...remote, status: 'offline' }] }))
+    .mockResolvedValueOnce(Response.json({ items: [{ ...remote, status: 'online' }] }))
+  vi.stubGlobal('fetch', devices)
+  remoteRequest.mockResolvedValue({ accepted: true })
+  const { runtimeWorkApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+
+  const address = { ...task, deviceId: remote.device_id }
+  for (const message of ['resume', 'continue']) {
+    await expect(runtimeWorkApi!.sendRuntimeMessage({ address, message })).resolves.toMatchObject({
+      accepted: true,
+    })
+  }
+
+  expect(devices).toHaveBeenCalledTimes(2)
+  expect(
+    remoteRequest.mock.calls.filter(([method]) => method === 'runtime.tasks.send')
+  ).toHaveLength(2)
+})
+
+test('reports cloud catalog failures, shares a retry, and removes revoked models from the mixed catalog', async () => {
+  const cloudModel = {
+    name: 'cloud-model',
+    type: 'public',
+    config: { protocol: 'openai-responses' },
+  }
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data: [cloudModel] }))
+    .mockResolvedValueOnce(new Response('{}', { status: 403 }))
+  vi.stubGlobal('fetch', fetch)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const { modelApi } = createServices()
+
+  await expect(modelApi.listModels({ cloudOnly: true })).rejects.toMatchObject({ status: 503 })
+  let unsubscribe: (() => void) | undefined
+  const localReady = new Promise<void>(resolve => {
+    unsubscribe = modelApi.subscribe?.(resolve)
+  })
+  await modelApi.listModels()
+  await localReady
+  unsubscribe?.()
+  await expect(modelApi.listModels()).resolves.toEqual({ data: [localModel] })
+
+  modelApi.refresh?.({ scope: 'cloud' })
+  const retry = modelApi.listModels({ cloudOnly: true, forceRefresh: true })
+  const concurrentRead = modelApi.listModels({ cloudOnly: true })
+  await expect(Promise.all([retry, concurrentRead])).resolves.toEqual([
+    { data: [cloudModel] },
+    { data: [cloudModel] },
+  ])
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await expect(modelApi.listModels()).resolves.toEqual({ data: [localModel, cloudModel] })
+
+  await expect(modelApi.listModels({ cloudOnly: true, forceRefresh: true })).rejects.toMatchObject({
+    status: 403,
+  })
+  await expect(modelApi.listModels()).resolves.toEqual({ data: [localModel] })
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
