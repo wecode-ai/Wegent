@@ -17,7 +17,7 @@ import {
   modelForNewChatToolSwitch,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
-import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useConversationToolCatalog } from '@/features/workbench/useConversationToolSelection'
 import type { CloudIssueAddress } from '@wegent/collaboration/weworkLinks'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
@@ -91,33 +91,6 @@ import {
   createInitialBrowserWorkspaceState,
   isRightWorkspaceBrowserTab,
 } from './desktopWorkbenchMainHelpers'
-function useConversationToolCatalog(
-  deviceId: string | null | undefined,
-  readCatalog: import('@/api/standIn').StandInExecutorApi['catalog'] | undefined,
-  enabled: boolean
-) {
-  const resource = useMemo(
-    () =>
-      createAsyncResource(
-        'workbench/conversation-tool-catalog',
-        async () =>
-          deviceId && readCatalog
-            ? ((await readCatalog(deviceId, { inventoryOnly: true })).provider_instances ?? [])
-            : [],
-        { refreshOnSubscribe: true }
-      ),
-    [deviceId, readCatalog]
-  )
-  const snapshot = useSyncExternalStore(
-    enabled ? resource.subscribe : subscribeIdleResource,
-    resource.getSnapshot
-  )
-  return {
-    providerInstances: snapshot.data,
-    refreshInventory: enabled && snapshot.status !== 'loading' ? resource.reload : undefined,
-  }
-}
-
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
   recordComponentRenderDiagnostic(
@@ -449,12 +422,18 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     )
     return matched.length > 0 ? matched : EMPTY_PROVIDERS
   }, [usesLocalDevice, configuredFallbackProviders, localHarnesses])
-  const { providerInstances, refreshInventory } = useConversationToolCatalog(
+  const currentRuntime =
+    paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
+  const currentProvider = findRuntimeProvider(currentRuntime)
+  const conversationToolCatalog = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
     toolMenuOpen ||
-      (!paneContext.currentRuntimeTask && paneContext.paneActive && paneContext.paneVisible)
+      (paneContext.paneActive &&
+        paneContext.paneVisible &&
+        (!paneContext.currentRuntimeTask || Boolean(currentProvider?.capabilities.isInstanceBound)))
   )
+  const providerInstances = conversationToolCatalog.instances
   const canSwitchTools = !paneContext.currentRuntimeTask
   const toolIndex = useMemo(() => {
     const tools = conversationExecutionTools(
@@ -495,9 +474,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     }
     return runtimes.size > 0 ? runtimes : EMPTY_RUNTIME_IDS
   }, [localFallbackProviders, usesLocalDevice, configuredFallbackProviders, toolIndex])
-  const currentRuntime =
-    paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
-  const currentProvider = findRuntimeProvider(currentRuntime)
   const boundToolId = currentProvider?.modelPolicy.resolveToolIdForTask(
     paneContext.currentRuntimeTask,
     paneContext.runtimeTaskSummary
@@ -1136,10 +1112,16 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     selectedToolId,
     chooseConversationTool,
     nativeFallbackRuntimes,
+    conversationToolCatalogError: conversationToolCatalog.failed,
+    retryConversationToolCatalog: conversationToolCatalog.reload,
     setToolMenuOpen(open: boolean) {
       setMenuOpen(open)
-      if (open && usesLocalDevice && conversationToolSetup(toolIndex).claudeCode) {
-        void refreshInventory?.()
+      if (
+        open &&
+        (conversationToolCatalog.failed ||
+          (usesLocalDevice && conversationToolSetup(toolIndex).claudeCode))
+      ) {
+        conversationToolCatalog.refreshInventory?.()
       }
     },
     requiresConversationToolSelection,

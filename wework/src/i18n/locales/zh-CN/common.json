@@ -659,6 +659,7 @@
     "harness_settings_description": "配置本机的会话执行工具和终端编码工具。",
     "conversation_providers_heading": "会话执行工具",
     "conversation_tools_empty": "暂无可用会话工具",
+    "conversation_tools_load_failed_retry": "执行工具加载失败，重试",
     "conversation_tool_selection_required": "请先选择执行工具",
     "conversation_tool_model_required": "此执行工具暂无可用模型。请在设置的编码工具中检查配置，或选择其他工具。",
     "conversation_provider_timed_out": "工具未响应。请检查命令，按工具要求登录后重新保存。",

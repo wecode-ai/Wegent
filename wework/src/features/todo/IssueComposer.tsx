@@ -7,16 +7,23 @@ import {
 } from '@/api/deliveries'
 import { type ProjectChatControls, type ProjectWorkControls } from '@/components/chat/ChatInput'
 import { AttachmentBadges } from '@/components/chat/composer/AttachmentBadges'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
+import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import {
   inferRuntimeName,
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
+import { useConversationToolSelection } from '@/features/workbench/useConversationToolSelection'
 import { WorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
 import { resolveRuntimeTaskWorkspaceBinding } from '@/lib/runtime-task-workspace-binding'
+import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import type { ProjectExecutionMode, ProjectWithTasks } from '@/types/api'
 import { issueDraftFromText } from '@wegent/collaboration'
@@ -216,6 +223,43 @@ export function IssueComposer({
     draftSource.clear()
     setTagDraft('')
   }
+  const cloudConnection = useOptionalCloudConnection()
+  const ownershipKey = resolveWorkbenchOwnership(cloudConnection, workbench?.state.user ?? null).key
+  const requestedToolDeviceId =
+    selectedWorkspaceBinding?.deviceId ??
+    getPreferredStandaloneDeviceId(
+      workbench?.state.devices ?? [],
+      workbench?.state.standaloneDeviceId ?? null
+    )
+  const toolDeviceId =
+    findWorkbenchDevice(workbench?.state.devices ?? [], requestedToolDeviceId)?.device_id ??
+    resolveLocalWorkbenchDeviceId(workbench?.state.devices ?? [], requestedToolDeviceId) ??
+    requestedToolDeviceId
+  const canSwitchConversationTools = Boolean(creationMode === 'task' && workbench)
+  const toolSelectionScopeKey = `issue-composer:${boardKey}:${selectedLocalProject?.id ?? ''}:${selectedWorkspaceBinding?.deviceId ?? ''}:${localDeviceWorkspaceId ?? ''}`
+  const toolSelection = useConversationToolSelection({
+    enabled: canSwitchConversationTools,
+    catalogEnabled: canSwitchConversationTools,
+    canSwitchTools: canSwitchConversationTools,
+    scopeKey: toolSelectionScopeKey,
+    ownershipKey,
+    deviceId: toolDeviceId,
+    readCatalog: workbench?.services.standInApi?.catalog,
+    models: workbench?.projectChat.models ?? [],
+    selectedModel: workbench?.projectChat.selectedModel ?? null,
+    onSelectModel: model => workbench?.projectChat.setSelectedModel(model),
+  })
+  const conversationToolSelector = canSwitchConversationTools ? (
+    <WorkbenchHarnessSelector
+      conversationToolLabel={toolSelection.conversationToolLabel}
+      conversationTools={toolSelection.conversationTools}
+      selectedToolId={toolSelection.selectedToolId}
+      catalogError={toolSelection.catalogError}
+      onRetryCatalog={toolSelection.retryCatalog}
+      onConversationToolChange={toolSelection.chooseConversationTool}
+      onOpenChange={toolSelection.setToolMenuOpen}
+    />
+  ) : undefined
   const projectChat: ProjectChatControls = {
     ...(workbench?.projectChat ?? {
       models: [],
@@ -229,6 +273,13 @@ export function IssueComposer({
       toggleSkill: () => undefined,
       listLocalSkills: async () => [],
     }),
+    ...(canSwitchConversationTools && toolSelection.selectedToolId
+      ? {
+          models: toolSelection.models,
+          selectedModel: toolSelection.selectedModel,
+          getSelectedModel: () => toolSelection.selectedModel,
+        }
+      : {}),
     scopeKey: `issue-composer:${boardKey}`,
     attachments: stagedAttachments.map(item => item.attachment),
     uploadingFiles: new Map(),
@@ -253,7 +304,13 @@ export function IssueComposer({
           : derivedDraft.title,
       description,
     }
-    if (!boardKey || !submittedDraft.title || busy) return false
+    if (
+      !boardKey ||
+      !submittedDraft.title ||
+      busy ||
+      (creationMode === 'task' && toolSelection.requiresToolSelection)
+    )
+      return false
     const selectedModel = projectChat.getSelectedModel?.() ?? projectChat.selectedModel
     const selectedModelOptions =
       projectChat.getSelectedModelOptions?.() ?? projectChat.selectedModelOptions
@@ -399,7 +456,9 @@ export function IssueComposer({
             createIssue(submittedContent ?? content, title, false, executionMode)
           }
           disabled={busy}
-          submitDisabled={busy || !boardKey}
+          submitDisabled={
+            busy || !boardKey || (creationMode === 'task' && toolSelection.requiresToolSelection)
+          }
           error={error}
           placeholder={t('workbench.input_placeholder', '随心输入')}
           inputTestId="workspace-issue-input"
@@ -443,6 +502,8 @@ export function IssueComposer({
                 }
                 className="max-w-48"
               />
+            ) : runtimeTaskProjects.length === 0 ? (
+              conversationToolSelector
             ) : undefined
           }
           projectWorkBarMiddleContext={
@@ -455,6 +516,24 @@ export function IssueComposer({
                 onSelectProject={project =>
                   selectBoard(`${project.project_store}:${String(project.id)}`)
                 }
+              />
+            ) : undefined
+          }
+          projectWorkBarTrailingContext={
+            creationMode === 'task' && runtimeTaskProjects.length > 0
+              ? conversationToolSelector
+              : undefined
+          }
+          modelSelectorOverride={
+            creationMode === 'task' && toolSelection.showToolRequiredModelOverride ? (
+              <ModelSelector
+                models={[]}
+                selectedModel={null}
+                selectedModelOptions={{}}
+                disabled
+                emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
+                onSelectModel={() => undefined}
+                onSelectModelOption={() => undefined}
               />
             ) : undefined
           }

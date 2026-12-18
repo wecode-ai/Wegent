@@ -201,6 +201,8 @@ function DesktopWorkbenchConversationSurface({
     conversationTools,
     chooseConversationTool,
     nativeFallbackRuntimes,
+    conversationToolCatalogError,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
     selectedConversationToolUnavailable,
@@ -321,6 +323,8 @@ function DesktopWorkbenchConversationSurface({
       onError={paneSession.setError}
       selectedToolId={selectedToolId}
       nativeFallbackRuntimes={nativeFallbackRuntimes}
+      catalogError={conversationToolCatalogError}
+      onRetryCatalog={retryConversationToolCatalog}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
