@@ -609,13 +609,13 @@ test("Executor consumers pull public pins anonymously and propagate either image
     const docker = join(directory, "docker");
     writeFileSync(
       docker,
-      `#!${process.execPath}
-import { appendFileSync, readFileSync } from 'node:fs'
-const args = process.argv.slice(2)
-const config = args[0] === '--config' ? args[1] : undefined
-appendFileSync(process.env.TEST_DOCKER_LOG, JSON.stringify({ args, config: config ? JSON.parse(readFileSync(config + '/config.json')) : undefined }) + '\\n')
-const image = args.at(-1)
-if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(37)
+      `#!/bin/bash
+set -euo pipefail
+config=null
+if [[ "$1" == --config ]]; then config="$(<"$2/config.json")"; fi
+IFS=$'\\t'
+printf '%s\\t%s\\n' "$config" "$*" >> "$TEST_DOCKER_LOG"
+if [[ -n "$TEST_PULL_FAILURE" && "\${@: -1}" == *"$TEST_PULL_FAILURE"* ]]; then exit 37; fi
 `,
     );
     chmodSync(docker, 0o755);
@@ -647,11 +647,15 @@ if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(
           },
         },
       );
+      assert.ifError(result.error);
       assert.equal(result.status, failure ? 37 : 0, result.stderr);
       const calls = readFileSync(log, "utf8")
         .trim()
         .split("\n")
-        .map(JSON.parse);
+        .map((line) => {
+          const [config, ...args] = line.split("\t");
+          return { config: JSON.parse(config), args };
+        });
       for (const call of calls) {
         if (call.args[0] === "--config") {
           assert.deepEqual(call.config, { auths: {} });
@@ -1107,6 +1111,7 @@ test("download bundles are restored once and reject unexpected archive paths", (
       GITHUB_ACTOR: "fork-author",
       WEWORK_CI_DOWNLOAD_CACHE_DIR: join(directory, "cache"),
       RUNNER_TEMP: join(directory, "runner"),
+      GITHUB_OUTPUT: join(directory, "outputs"),
       TEST_IMAGE_EXISTS: "true",
       TEST_UNSAFE: "false",
       TEST_ARCHIVE: archive,
@@ -1133,11 +1138,23 @@ test("download bundles are restored once and reject unexpected archive paths", (
     assert.notEqual(broken.status, 0);
     assert.match(broken.stderr, /synthetic restore failure/);
     assert.equal(existsSync(env.TEST_RESTORE_LOG), false);
+    assert.equal(existsSync(env.GITHUB_OUTPUT), false);
     const success = run({});
     assert.equal(success.status, 0, success.stderr);
     assert.ok(existsSync(join(env.RUNNER_TEMP, "wework-minio/bin/minio")));
     assert.equal(run({}).status, 0);
     assert.equal(readFileSync(env.TEST_RESTORE_LOG, "utf8"), "restored\n");
+    assert.equal(
+      readFileSync(env.GITHUB_OUTPUT, "utf8"),
+      "cache-hit=true\ncache-hit=true\n",
+    );
+    rmSync(join(env.RUNNER_TEMP, "wework-minio/bin/minio"));
+    assert.equal(run({}).status, 0);
+    assert.ok(existsSync(join(env.RUNNER_TEMP, "wework-minio/bin/minio")));
+    assert.equal(
+      readFileSync(env.TEST_RESTORE_LOG, "utf8"),
+      "restored\nrestored\n",
+    );
     const unsafe = run({
       TEST_UNSAFE: "true",
       WEWORK_CI_DOWNLOAD_CACHE_DIR: join(directory, "unsafe-cache"),

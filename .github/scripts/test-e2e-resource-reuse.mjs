@@ -904,7 +904,7 @@ test("Windows desktop shards consume packaged dependencies without reinstalling 
   );
 });
 
-test("platform sharding uses eight runners and preserves every provider shard", () => {
+test("eight platform runners execute every browser and provider shard once", () => {
   const result = spawnSync(
     "ruby",
     [
@@ -919,14 +919,13 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   assert.equal(result.status, 0, result.stderr);
   const { matrix, services, options, steps } = JSON.parse(result.stdout);
   assert.deepEqual(Object.keys(matrix), ["include"]);
-  assert.deepEqual(
-    matrix.include.map((row) => row.shardIndex).sort(),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
-  assert.deepEqual(
-    matrix.include.map((row) => row.providerShardIndex).sort(),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
+  for (const key of ["shardIndex", "browserShardIndex", "providerShardIndex"]) {
+    assert.deepEqual(
+      matrix.include.map((row) => row[key]).sort(),
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      key,
+    );
+  }
   assert(matrix.include.every((row) => row.shardTotal === 8));
   const contracts = steps.filter((step) => /^Verify .*MySQL/.test(step.name));
   assert.equal(contracts.length, 6);
@@ -1208,11 +1207,11 @@ for (const [segments, failFirst] of [
         .map((line) => line.slice(10))
         .join("\n");
       const log = join(root, "segments");
-      const executable = join(root, "xvfb-run");
+      const executable = join(root, "node");
       writeFileSync(
         executable,
         `#!/bin/bash
-printf '%s\\n' "\${@: -1}" >> "$SEGMENT_LOG"
+printf 'node %s\\n' "$*" >> "$SEGMENT_LOG"
 if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37; fi
 `,
       );
@@ -1224,7 +1223,7 @@ if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37;
           PATH: `${root}:${process.env.PATH}`,
           SEGMENT_LOG: log,
           FAIL_FIRST: String(failFirst),
-          CODEX_BIN: executable,
+          WEWORK_E2E_CODEX_BIN: executable,
           WEWORK_E2E_APP_BIN: executable,
           WEWORK_E2E_EXECUTOR_BIN: executable,
           WEWORK_E2E_BACKEND_RS_BIN: executable,
@@ -1233,9 +1232,13 @@ if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37;
         },
       });
       assert.equal(result.status, failFirst ? 37 : 0, result.stderr);
+      const runner = JSON.parse(readFileSync("wework/package.json", "utf8"))
+        .scripts["e2e:desktop:plugins"];
       assert.deepEqual(
         readFileSync(log, "utf8").trim().split("\n"),
-        segments ? segments.split(",") : ["e2e:desktop:plugins"],
+        segments
+          ? segments.split(",").map((segment) => runner + " --segment " + segment)
+          : [runner],
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

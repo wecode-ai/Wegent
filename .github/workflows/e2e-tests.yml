@@ -707,37 +707,45 @@ jobs:
         # Each shard has its own services and consumes the same shared build artifacts.
         include:
           - shardIndex: 1
+            browserShardIndex: 1
             shardTotal: 8
             dingtalkOAuth: false
             # Leave the subscription and sandbox gateway probes on shard 1.
             providerShardIndex: 4
           - shardIndex: 2
+            browserShardIndex: 2
             shardTotal: 8
             dingtalkOAuth: false
             providerShardIndex: 2
           - shardIndex: 3
+            browserShardIndex: 3
             shardTotal: 8
             dingtalkOAuth: false
             providerShardIndex: 1
           - shardIndex: 4
+            # Pair remote indexing with the shorter API-heavy browser shard.
+            browserShardIndex: 8
             shardTotal: 8
             dingtalkOAuth: false
-            # Shard 4 already runs the serial knowledge remote index suite.
             providerShardIndex: 8
           - shardIndex: 5
+            browserShardIndex: 5
             shardTotal: 8
             dingtalkOAuth: true
             providerShardIndex: 5
           - shardIndex: 6
+            browserShardIndex: 6
             shardTotal: 8
             dingtalkOAuth: false
             providerShardIndex: 6
             subscriptionExecutionNotifications: true
           - shardIndex: 7
+            browserShardIndex: 7
             shardTotal: 8
             dingtalkOAuth: false
             providerShardIndex: 7
           - shardIndex: 8
+            browserShardIndex: 4
             shardTotal: 8
             dingtalkOAuth: false
             providerShardIndex: 3
@@ -1668,7 +1676,7 @@ jobs:
           # Dependencies are verified; retain resource logging without pnpm's exit worker pool.
           node ../.github/scripts/run-with-resource-logging.mjs \
             node ./node_modules/@playwright/test/cli.js test --project=chromium --project=api \
-            --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}
+            --shard=${{ matrix.browserShardIndex }}/${{ matrix.shardTotal }}
 
       - name: Run Provider-native E2E tests
         timeout-minutes: 15
