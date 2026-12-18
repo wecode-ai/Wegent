@@ -424,9 +424,28 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         // Cancellation uses the normal Runtime path, including queued turns and approvals.
         let results = stream::iter(tasks.into_iter().map(|task| async move {
+            let deadline = tokio::time::Instant::now() + stop_timeout;
             let result = self
                 .cancel_task_with_stop_policy(json!({"taskId":task}), stop_timeout, true, None)
                 .await;
+            // The local cancellation acknowledgement can precede Codex's
+            // turn/completed notification. Keep the stopping fence in place
+            // while the native turn drains within the original stop budget.
+            if result
+                .as_ref()
+                .is_ok_and(|reply| reply["cleanupPending"] != true)
+            {
+                while self.native_task_holds_capacity(&task) {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    tokio::time::sleep(
+                        remaining.min(execution_control::ACTIVE_TURN_STOP_POLL_INTERVAL),
+                    )
+                    .await;
+                }
+            }
             (task, result)
         }))
         .buffer_unordered(8)
@@ -705,6 +724,44 @@ mod tests {
             );
         }
         assert_eq!(store.personal_stand_in(7, "mac").unwrap(), restarted);
+    }
+
+    #[tokio::test]
+    async fn stop_waits_for_the_native_turn_boundary_after_local_acknowledgement() {
+        use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
+
+        let root = tempfile::tempdir().unwrap();
+        let (handler, store) = fixture(root.path());
+        let mut link = RuntimeTaskLink {
+            local_task_id: "worker".into(),
+            runtime: "codex".into(),
+            runtime_handle: json!({"origin":{"initiatedBy":"stand_in","userId":7}}),
+            ..Default::default()
+        };
+        begin_native_request(&mut link);
+        link.execution_state.as_mut().unwrap().process_generation = Some(1);
+        handler.upsert_local_task(link);
+        let (cancel, cancelled) = oneshot::channel();
+        let (stopped, stop) = oneshot::channel();
+        handler.start_local_task_execution("worker".into(), cancel, stop);
+        let lifecycle = handler.personal_stand_in_lifecycle(json!({"userId":7,"operation":"stop"}));
+        let provider = async {
+            cancelled.await.unwrap();
+            stopped.send(()).unwrap();
+            while handler.is_active_local_task("worker") {
+                tokio::task::yield_now().await;
+            }
+            assert!(handler.native_task_holds_capacity("worker"));
+            assert_eq!(
+                store.personal_stand_in(7, "mac").unwrap()["lifecycle"]["status"],
+                "stopping"
+            );
+            handler
+                .store
+                .update_task("worker", |link| settle_native_execution(link, "cancelled"));
+        };
+        let (result, ()) = tokio::join!(lifecycle, provider);
+        assert_eq!(result.unwrap()["lifecycle"]["status"], "stopped");
     }
 
     #[tokio::test]
