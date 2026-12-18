@@ -647,16 +647,10 @@ test('new subscription draft removes its group target before the first save', as
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
 
-    const nameInput = dialog
-      .getByText(/^(name|名称)$/i)
-      .first()
-      .locator('..')
-      .locator('input')
-    await nameInput.fill(subscriptionName)
+    await dialog.getByTestId('subscription-display-name').fill(subscriptionName)
     await dialog.getByTestId('subscription-prompt-template').fill('Draft binding E2E prompt')
 
-    const teamLabel = dialog.getByText(/^(agent|智能体)$/i).first()
-    const teamSelect = teamLabel.locator('..').getByRole('combobox')
+    const teamSelect = dialog.getByTestId('subscription-team-select')
     await expect(teamSelect).toBeEnabled()
     await teamSelect.click()
     await page.getByRole('option', { name: history.prefix + '-notification-draft' }).click()
