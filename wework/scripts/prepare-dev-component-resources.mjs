@@ -23,7 +23,6 @@ import {
   CORE_PLUGIN_DIRECTORIES,
   INTERNAL_CORE_PLUGIN_MANIFEST,
   INTERNAL_CORE_PLUGINS,
-  writeManagedKeys,
   corePluginSource,
   corePluginTarget,
 } from './lib/core-plugin-resources.mjs'
@@ -70,7 +69,6 @@ async function copyCorePlugin(weworkRoot, directory, destination) {
       (directory !== 'app-wework' ||
         (path !== appWebRoot && !path.startsWith(`${appWebRoot}${sep}`))),
   })
-  await writeManagedKeys(directory, destination)
 }
 
 async function sha256(path) {
