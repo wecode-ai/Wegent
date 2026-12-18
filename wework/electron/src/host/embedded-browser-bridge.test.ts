@@ -3,17 +3,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Agent, request } from 'node:http'
 import type { Socket } from 'node:net'
+import { buffer } from 'node:stream/consumers'
+import { ZipArchive } from 'archiver'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
   EmbeddedBrowserBridge,
   embeddedBrowserScreenshotAvailable,
 } from './embedded-browser-bridge.js'
-import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import type { BrowserPageState, EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { BrowserAgentApprovals } from './browser-agent-approvals.js'
 import type { WebContents } from 'electron'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
 import { BrowserExpressionError, BrowserScriptEvaluator } from './browser-script-evaluator.js'
 import { BrowserApprovedUploads } from './browser-approved-uploads.js'
+import { validateWorkspaceExport, workspaceExportTarget } from './browser-workspace-export.js'
+import { workspaceResponseAllowed } from './browser-document-exports.js'
 
 const bridges: EmbeddedBrowserBridge[] = []
 const uploadStores: BrowserApprovedUploads[] = []
@@ -21,6 +25,143 @@ const uploadStores: BrowserApprovedUploads[] = []
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map(bridge => bridge.stop()))
   await Promise.all(uploadStores.splice(0).map(store => store.stop()))
+})
+
+describe('Workspace export', () => {
+  const origin = 'https://docs.google.com'
+  const sheet = origin + '/spreadsheets/d/Sheet_1/'
+
+  test('binds exports to the open document and restricts gid to single-sheet formats', () => {
+    const doc = origin + '/document/u/2/d/Doc-1/'
+    const slides = origin + '/presentation/d/Deck_1/'
+    expect(workspaceExportTarget(doc + 'edit?resourcekey=private#heading', 'docx')).toEqual({
+      ok: true,
+      kind: 'document',
+      format: 'docx',
+      url: doc + 'export?format=docx',
+    })
+    expect(workspaceExportTarget(slides + 'present?slide=id.2', 'pptx')).toMatchObject({
+      kind: 'presentation',
+      url: slides + 'export/pptx',
+    })
+    const page = sheet + 'edit?gid=0&range=A1#gid=0'
+    expect(workspaceExportTarget(page, 'csv')).toMatchObject({
+      kind: 'spreadsheet',
+      url: sheet + 'export?format=csv&gid=0',
+    })
+    expect(workspaceExportTarget(sheet + 'view#gid=42', 'tsv')).toMatchObject({
+      url: sheet + 'export?format=tsv&gid=42',
+    })
+    expect(workspaceExportTarget(page, 'xlsx')).toMatchObject({ url: sheet + 'export?format=xlsx' })
+    expect(workspaceExportTarget(sheet + 'preview', 'csv')).toMatchObject({
+      url: sheet + 'export?format=csv',
+    })
+  })
+
+  test('withholds a document response on a sign-in redirect, denied CDN or mismatched file type', () => {
+    const target = workspaceExportTarget(sheet + 'edit#gid=2', 'csv')
+    if (!target.ok) throw new Error(target.error.message)
+    const final = 'https://doc-a1-05-sheets.googleusercontent.com/result'
+    const item = {
+      getURL: () => final,
+      getURLChain: () => [target.url, final],
+      getMimeType: () => 'text/csv',
+      getFilename: () => 'Example.csv',
+    }
+    const allow = (origins: ReadonlySet<string>) =>
+      origins.size === 1 && origins.has(new URL(final).origin)
+    expect(workspaceResponseAllowed(item, target, allow)).toBe(true)
+    expect(workspaceResponseAllowed(item, target, () => false)).toBe(false)
+    const pdf = { ...item, getFilename: () => 'report.pdf' }
+    const asPdf = { ...target, format: 'pdf' }
+    expect(
+      workspaceResponseAllowed({ ...pdf, getMimeType: () => 'application/pdf' }, asPdf, allow)
+    ).toBe(true)
+    expect(workspaceResponseAllowed({ ...pdf, getMimeType: () => 'text/html' }, asPdf, allow)).toBe(
+      false
+    )
+    for (const other of [
+      'https://accounts.google.com/signin',
+      'https://doc-a1-05-sheets.googleusercontent.com.invalid/file',
+      'https://doc-a1-05-docs.googleusercontent.com/file',
+    ]) {
+      expect(
+        workspaceResponseAllowed(
+          { ...item, getURLChain: () => [target.url, other, final] },
+          target,
+          () => true
+        )
+      ).toBe(false)
+    }
+    expect(
+      workspaceResponseAllowed(
+        { ...item, getURLChain: () => [target.url + '&gid=3', final] },
+        target,
+        allow
+      )
+    ).toBe(false)
+    expect(
+      workspaceResponseAllowed(
+        { ...item, getMimeType: () => 'text/html; charset=utf-8' },
+        target,
+        allow
+      )
+    ).toBe(false)
+    expect(
+      workspaceResponseAllowed({ ...item, getFilename: () => 'Example.csv.exe' }, target, allow)
+    ).toBe(false)
+  })
+
+  test('rejects ambiguous worksheets, untrusted URLs and format injection', () => {
+    for (const page of [
+      'http://docs.google.com/spreadsheets/d/Sheet/edit',
+      'https://docs.google.com.invalid/spreadsheets/d/Sheet/edit',
+      'https://user@docs.google.com/spreadsheets/d/Sheet/edit',
+      origin + '/spreadsheets/d/Other/../Sheet/edit',
+      origin + '/spreadsheets/d/Other%2fSheet/edit',
+      sheet + 'copy',
+      sheet + 'export?format=csv',
+      sheet + 'edit?gid=12#gid=34',
+      sheet + 'edit#gid=1%26format%3Dxlsx',
+    ]) {
+      expect(workspaceExportTarget(page, 'csv').ok, page).toBe(false)
+    }
+    for (const format of ['pptx', 'csv&gid=7', ['csv'], null]) {
+      expect(workspaceExportTarget(sheet + 'edit', format).ok).toBe(false)
+    }
+  })
+
+  test('checks the downloaded content and rejects login pages, wrong Office parts and partial files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-workspace-export-'))
+    const file = join(root, 'document.xlsx')
+    try {
+      const archive = new ZipArchive()
+      const bytes = buffer(archive)
+      archive.append('<workbook/>', { name: 'xl/workbook.xml' })
+      await archive.finalize()
+      await writeFile(file, await bytes)
+      expect(await validateWorkspaceExport(file, 'xlsx')).toBe(true)
+      expect(await validateWorkspaceExport(file, 'xlsx', AbortSignal.abort())).toBe(false)
+      expect(await validateWorkspaceExport(file, 'docx')).toBe(false)
+      await writeFile(file, '\uFEFF  <!DOCTYPE html><title>Sign in</title>')
+      expect(await validateWorkspaceExport(file, 'csv')).toBe(false)
+      expect(await validateWorkspaceExport(file, 'xlsx')).toBe(false)
+      await writeFile(file, '')
+      expect(await validateWorkspaceExport(file, 'txt')).toBe(false)
+      await writeFile(file, 'a'.repeat(4095) + '文字,表格')
+      expect(await validateWorkspaceExport(file, 'csv')).toBe(true)
+      const pdf = '%PDF-1.7\n' + ' '.repeat(8192)
+      await writeFile(file, pdf)
+      expect(await validateWorkspaceExport(file, 'pdf')).toBe(false)
+      await writeFile(file, pdf + '%%EOF\n')
+      expect(await validateWorkspaceExport(file, 'pdf')).toBe(true)
+      const link = join(root, 'redirect.pdf')
+      await symlink(file, link)
+      expect(await validateWorkspaceExport(link, 'pdf')).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('EmbeddedBrowserBridge', () => {
@@ -317,7 +458,8 @@ describe('EmbeddedBrowserBridge', () => {
       await vi.waitFor(() =>
         expect(browser.waitForNavigation).toHaveBeenCalledWith(
           'workspace-browser',
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(AbortSignal)
         )
       )
       expect(completed).toBe(false)
@@ -1162,6 +1304,23 @@ describe('EmbeddedBrowserBridge', () => {
       options: { kinds: ['cache'] },
     })
     expect(browser.clearData).toHaveBeenLastCalledWith(['cache'])
+    await request({
+      action: 'clearData',
+      options: { kinds: ['history', 'downloads'], range: 'hour' },
+    })
+    expect(browser.clearData).toHaveBeenLastCalledWith(['history', 'downloads'], 'hour')
+    const count = browser.clearData.mock.calls.length
+    for (const options of [
+      { kinds: [] },
+      { kinds: 'history' },
+      { kinds: ['cache'], range: 'day' },
+      { range: 'hour' },
+      { kinds: ['history'], range: null },
+    ]) {
+      const response = await request({ action: 'clearData', options })
+      expect((await response.json()).ok).toBe(false)
+    }
+    expect(browser.clearData).toHaveBeenCalledTimes(count)
 
     const invalid = await request({
       action: 'clearData',
@@ -1443,10 +1602,11 @@ describe('EmbeddedBrowserBridge', () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
     const browser = fakeBrowser()
     browser.has.mockReturnValue(true)
-    const withDebuggerSession = vi.fn(
-      async <T>(_label: string, operation: () => Promise<T>): Promise<T> => operation()
-    )
-    browser.manager.withDebuggerSession = withDebuggerSession
+    const withDebuggerSession = vi.fn()
+    browser.manager.withDebuggerSession = async (label, operation) => {
+      withDebuggerSession(label, operation)
+      return operation()
+    }
     browser.evaluate
       .mockResolvedValueOnce({ ok: true, action: 'fill' })
       .mockResolvedValueOnce({ ok: true, action: 'press' })
@@ -2252,18 +2412,26 @@ function fakeBrowser() {
     uploadedSnapshots.create(file, signal)
   )
   const activeLabel = vi.fn((label: string) => label)
-  const has = vi.fn(() => false)
+  const has = vi.fn<(label?: string) => boolean>(() => false)
   const requestOpen = vi.fn()
-  const state = vi.fn(() => ({
-    label: 'workspace-browser',
-    nativeLabel: 'workspace-browser',
-    title: null,
-    url: null,
-    isLoading: false,
-    navigationError: null,
-  }))
-  const navigate = vi.fn(async () => undefined)
-  const waitForNavigation = vi.fn(async () => undefined)
+  type FixtureState = Pick<
+    BrowserPageState,
+    'label' | 'nativeLabel' | 'title' | 'url' | 'isLoading' | 'navigationError'
+  >
+  const state = vi.fn(
+    (): FixtureState => ({
+      label: 'workspace-browser',
+      nativeLabel: 'workspace-browser',
+      title: null,
+      url: null,
+      isLoading: false,
+      navigationError: null,
+    })
+  )
+  const navigate = vi.fn<EmbeddedBrowserManager['navigate']>(async () => undefined)
+  const waitForNavigation = vi.fn<EmbeddedBrowserManager['waitForNavigation']>(
+    async () => undefined
+  )
   const evaluate = vi.fn()
   const clickAt = vi.fn<EmbeddedBrowserManager['clickAt']>(
     async (_label, _x, _y, _expected, beforeDispatch) => {
@@ -2309,8 +2477,11 @@ function fakeBrowser() {
   }))
   const hideAgentCursor = vi.fn()
   const showAgentCursor = vi.fn(() => 1)
-  const waitForAgentCursorArrival = vi.fn(async () => true)
+  const waitForAgentCursorArrival = vi.fn<EmbeddedBrowserManager['waitForAgentCursorArrival']>(
+    async () => true
+  )
   const manager = {
+    profile: { version: 0, rule: () => 'inherit' },
     activeLabel,
     has,
     guestIdentity,

@@ -1,6 +1,9 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import { browserAddressAction } from '@/lib/browser-url'
-import { searchEmbeddedBrowserHistory } from '@/lib/embedded-browser-history'
+import {
+  removeEmbeddedBrowserHistoryEntries,
+  searchEmbeddedBrowserHistory,
+} from '@/lib/embedded-browser-history'
 import { cn } from '@/lib/utils'
 import { useAsyncOptions } from '@ui-sdk/react/async-options'
 import {
@@ -18,7 +21,9 @@ import {
   controlPopup,
 } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import { ArrowUpRight, Globe, Search } from 'lucide-react'
+import type { WorkspaceBrowserPanelProps } from './workspaceBrowserSessionTypes'
+import { Button } from '@wegent/collaboration/markdown/Button'
+import { ArrowUpRight, Globe, Search, PanelsTopLeft, X } from 'lucide-react'
 import { useRef, useState, type Ref } from 'react'
 import { Tooltip } from '@/components/ui/tooltip'
 
@@ -28,6 +33,8 @@ interface BrowserAddressBarProps {
   active: boolean
   address: string
   historyAvailable: boolean
+  fullUrl?: boolean
+  suggestTabs?: WorkspaceBrowserPanelProps['suggestTabs']
   inputTestId?: string
   inputRef?: Ref<HTMLInputElement>
   onChange: (address: string) => void
@@ -40,6 +47,8 @@ export function BrowserAddressBar({
   active,
   address,
   historyAvailable,
+  fullUrl = true,
+  suggestTabs,
   inputTestId = 'workspace-browser-url-input',
   inputRef,
   onChange,
@@ -50,6 +59,9 @@ export function BrowserAddressBar({
   const { t } = useTranslation('common')
   const theme = useCollaborationPortalTheme()
   const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [removeFailed, setRemoveFailed] = useState(false)
+  const selectedTab = useRef<(() => void) | undefined>(undefined)
   const selectedUrl = useRef<string | null>(null)
   const history = useAsyncOptions(
     text => searchEmbeddedBrowserHistory(text, { maxResults: 8, distinctUrls: true }),
@@ -62,11 +74,33 @@ export function BrowserAddressBar({
   const historyErrorLabel = t('workbench.browser_history_load_error')
   const entries =
     historyAvailable && history.query === query && history.status === 'idle' ? history.items : []
+  const tabs = active && open && query && suggestTabs ? suggestTabs(query) : []
+  const displayAddress =
+    !fullUrl && !editing && /^https?:\/\//i.test(address) && URL.canParse(address)
+      ? new URL(address).origin
+      : address
+  const remove = (id: string) => {
+    setRemoveFailed(false)
+    void removeEmbeddedBrowserHistoryEntries([id]).then(
+      () => {
+        history.reload()
+      },
+      () => setRemoveFailed(true)
+    )
+  }
   const ActionIcon = action.kind === 'search' ? Search : ArrowUpRight
 
   function submit(text: string) {
     const selected = selectedUrl.current
     selectedUrl.current = null
+    const switchTab = selectedTab.current
+    selectedTab.current = undefined
+    if (switchTab) {
+      setOpen(false)
+      onBlur?.()
+      switchTab()
+      return
+    }
     if (selected === retryHistoryValue) {
       history.reload()
       return
@@ -86,14 +120,19 @@ export function BrowserAddressBar({
     >
       <Autocomplete
         name="url"
-        value={address}
+        value={displayAddress}
         open={active && open && Boolean(query)}
         filter={false}
         autoHighlight
         submitOnSelect
         onValueChange={(text, details) => {
           const { reason, item } = details
+          selectedTab.current = tabs.find(tab => '__switch__' + tab.id === item?.value)?.select
           selectedUrl.current = item?.value ?? null
+          if (selectedTab.current) {
+            details.cancel()
+            return
+          }
           if (selectedUrl.current === retryHistoryValue) {
             details.cancel()
             return
@@ -108,8 +147,10 @@ export function BrowserAddressBar({
             return
           }
           setOpen(next)
-          if (!next) history.setQuery('')
-          else if (historyAvailable && reason !== 'input-change') history.setQuery(query)
+          if (!next) {
+            history.setQuery('')
+            setRemoveFailed(false)
+          } else if (historyAvailable && reason !== 'input-change') history.setQuery(query)
         }}
         onSubmit={(text, { event }) => {
           event?.preventDefault()
@@ -125,10 +166,27 @@ export function BrowserAddressBar({
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          onFocus={onFocus}
+          onFocus={() => {
+            setEditing(true)
+            onFocus?.()
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'Delete' || !event.shiftKey) return
+            const optionId = event.currentTarget.getAttribute('aria-activedescendant')
+            const id =
+              optionId && document.getElementById(optionId)?.getAttribute('data-history-id')
+            if (id) {
+              event.preventDefault()
+              event.stopPropagation()
+              remove(id)
+            }
+          }}
           onBlur={event => {
             // Window deactivation can emit blur while this field retains DOM focus.
-            if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) onBlur?.()
+            if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
+              setEditing(false)
+              onBlur?.()
+            }
           }}
           className={cn(
             controlInput,
@@ -162,6 +220,27 @@ export function BrowserAddressBar({
                 )}
               </span>
             </AutocompleteItem>
+            {tabs.map(tab => (
+              <AutocompleteItem
+                key={tab.id}
+                data-testid="workspace-browser-switch-option"
+                value={'__switch__' + tab.id}
+                label={tab.title}
+                title={tab.url}
+                className={controlOption}
+              >
+                <PanelsTopLeft className="size-4 shrink-0 text-text-secondary" />
+                <span className="min-w-0 flex-1 truncate">{tab.title}</span>
+                <span className="shrink-0 text-xs text-text-secondary">
+                  {t('workbench.browser_bar_switch')}
+                </span>
+              </AutocompleteItem>
+            ))}
+            {removeFailed && (
+              <div role="alert" className="p-2 text-sm text-destructive">
+                {t('workbench.browser_bar_remove_failed')}
+              </div>
+            )}
             {entries
               .filter(entry => entry.url !== action.url)
               .map(entry => (
@@ -169,6 +248,7 @@ export function BrowserAddressBar({
                   <AutocompleteItem
                     data-testid="workspace-browser-address-history-option"
                     data-url={entry.url}
+                    data-history-id={entry.id}
                     value={entry.url}
                     label={entry.url}
                     className={controlOption}
@@ -178,6 +258,26 @@ export function BrowserAddressBar({
                     <span className={cn('min-w-0 truncate', entry.title && 'text-text-secondary')}>
                       {entry.url}
                     </span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      type="button"
+                      tabIndex={-1}
+                      className="ml-auto size-7 shrink-0 [@media(pointer:coarse)]:size-11"
+                      aria-label={t('workbench.browser_bar_remove')}
+                      data-testid="workspace-browser-history-remove"
+                      onPointerDown={event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                      }}
+                      onClick={event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        remove(entry.id)
+                      }}
+                    >
+                      <X className="size-4" />
+                    </Button>
                   </AutocompleteItem>
                 </Tooltip>
               ))}

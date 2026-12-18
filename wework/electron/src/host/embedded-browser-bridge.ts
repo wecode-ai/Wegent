@@ -1,3 +1,21 @@
+import { validateDataRange, RANGE_DAYS } from '../shared/browser-profile.js'
+import { BROWSER_APPROVAL_TIMEOUT_MS } from './browser-agent-approvals.js'
+import { checkSiteAccess, fileActions, siteDenied } from './browser-site-access.js'
+import { verifyDownloadedDocument } from './browser-document-exports.js'
+import { BrowserDocumentTools } from './browser-document-tools.js'
+import { workspaceExportFormats } from './browser-workspace-export.js'
+import {
+  resolveOwner,
+  routeLabel,
+  staleTab,
+  tabActions,
+  type BrowserRoute,
+} from './browser-tab-actions.js'
+import { publicPageUrl, describeTab } from './browser-tab-directory.js'
+import { captureDocument, type CaptureRect } from './web-contents-capture.js'
+import { dispatchPointer, pointerInput, pointerTargets } from './browser-pointer.js'
+import { browserTrigger, downloadTimeout } from './browser-trigger-events.js'
+import { accessibilityTree } from './browser-diagnostics.js'
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { chmod, mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -44,7 +62,7 @@ const OPEN_TIMEOUT_MS = 15_000
 const DEFAULT_EVAL_TIMEOUT_MS = 10_000
 const WAIT_DEADLINE_MESSAGE = 'Embedded browser wait deadline exceeded'
 const MAX_BODY_BYTES = 1024 * 1024
-const EMBEDDED_BROWSER_DATA_KINDS = ['cookies', 'cache', 'storage', 'history'] as const
+const EMBEDDED_BROWSER_DATA_KINDS = ['cookies', 'cache', 'storage', 'history', 'downloads'] as const
 type EmbeddedBrowserDataKind = (typeof EMBEDDED_BROWSER_DATA_KINDS)[number]
 const DEFAULT_CLEAR_DATA_KINDS: readonly EmbeddedBrowserDataKind[] = ['cookies', 'cache', 'storage']
 
@@ -52,6 +70,7 @@ interface BrowserBridgeRequest {
   action: string
   url?: string
   path?: string
+  paths?: string[]
   expression?: string
   selector?: string
   role?: string
@@ -68,6 +87,11 @@ interface BrowserBridgeRequest {
   settleMs?: number
   label?: string
   browserSessionId?: string
+  tabId?: string
+  documentId?: string
+  accessValid?: () => boolean
+  canRead?: (target?: string) => boolean
+  siteUploadAllowed?: boolean
   expectedGuestId?: number
   onResolvedTarget?: (target: { label: string; guestId: number | null }) => void
   options?: Record<string, unknown>
@@ -95,6 +119,7 @@ interface RuntimeRecord {
 }
 
 export class EmbeddedBrowserBridge {
+  private readonly documentTools = new BrowserDocumentTools()
   private server: Server | null = null
   private runtimePath: string | null = null
   private baseUrl: string | null = null
@@ -165,6 +190,7 @@ export class EmbeddedBrowserBridge {
     this.runtimePath = null
     this.baseUrl = null
     this.token = null
+    this.documentTools.dispose()
     for (const controller of this.inFlight) controller.abort()
     await Promise.allSettled([
       runtimePath ? rm(runtimePath, { force: true }) : Promise.resolve(),
@@ -236,9 +262,45 @@ export class EmbeddedBrowserBridge {
   }
 
   private async dispatch(request: BrowserBridgeRequest, signal: AbortSignal): Promise<unknown> {
-    const baseLabel = request.label?.trim() || DEFAULT_LABEL
-    const label = this.browser.activeLabel(baseLabel)
+    if (
+      [
+        'saveAssets',
+        'export',
+        'exportDocument',
+        'exportSubtitles',
+        'clipboard',
+        'webTools',
+        'callWebTool',
+      ].includes(request.action) &&
+      (!request.tabId || !request.documentId)
+    )
+      return staleTab()
+    const scope = request.label?.trim() || DEFAULT_LABEL
+    // Capture the pane before an approval can switch focus to a different task.
+    const scopedTabs = ['newTab', 'tabs', 'finishTabs'].includes(request.action)
+    if (request.documentId && !request.tabId) return staleTab()
+    const baseLabel: BrowserRoute = request.tabId
+      ? {
+          owner: resolveOwner(this.browser, scope),
+          tabId: request.tabId,
+          documentId: request.documentId,
+        }
+      : scopedTabs
+        ? resolveOwner(this.browser, scope)
+        : scope
+    const label = routeLabel(this.browser, baseLabel)
+    if (!label) return staleTab()
+    if (typeof baseLabel !== 'string') {
+      request = { ...request, expectedGuestId: this.browser.guestIdentity(label) ?? undefined }
+    }
     const action = request.action
+    const privateStep = this.browser.handoff?.(label)
+    const privacyRevision = this.browser.privacyRevision?.(label)
+    if (privateStep && !['tabs', 'status', 'finishTabs'].includes(action)) {
+      const state = { paused: true, handoff: privateStep, tabId: request.tabId }
+      if (action === 'tab' || action === 'present') return { ok: true, ...state }
+      return { ...agentControlPausedResult(action), ...state }
+    }
     const observable = isObservableAction(action)
     const mutating = isMutatingAction(action)
     const target = actionTarget(request)
@@ -270,7 +332,21 @@ export class EmbeddedBrowserBridge {
     }
 
     try {
-      const result = await this.dispatchWithApproval(baseLabel, label, request, signal)
+      if (observable || action === 'selectTab' || action === 'handoff') {
+        const waking = this.browser.wakeTab?.(label)
+        if (waking)
+          await withTimeout(
+            waking,
+            request.timeoutMs,
+            'Timed out while waking the browser tab',
+            signal
+          )
+      }
+      const response = await this.dispatchWithApproval(baseLabel, label, request, signal)
+      const result =
+        action !== 'handoff' && privacyRevision !== this.browser.privacyRevision?.(label)
+          ? agentControlPausedResult(action)
+          : response
       const object =
         result && typeof result === 'object' && !Array.isArray(result)
           ? (result as Record<string, unknown>)
@@ -316,14 +392,77 @@ export class EmbeddedBrowserBridge {
   }
 
   private async dispatchWithApproval(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal: AbortSignal,
     deadline?: number
   ): Promise<unknown> {
     const mutating = isMutatingAction(request.action)
-    if (mutating && (await this.readFullControlEnabled(signal, request.timeoutMs, deadline))) {
+    if (this.browser.handoff?.(label) && !['tabs', 'status', 'finishTabs'].includes(request.action))
+      return agentControlPausedResult(request.action)
+    if (typeof baseLabel !== 'string' && routeLabel(this.browser, baseLabel) !== label)
+      return staleTab()
+    const approvalDeadline = Math.min(
+      deadline ?? Infinity,
+      performance.now() + BROWSER_APPROVAL_TIMEOUT_MS
+    )
+    const assetNames =
+      request.action === 'saveAssets'
+        ? this.documentTools.assetSummary(this.browser, label, request)
+        : undefined
+    const access = await checkSiteAccess(
+      this.browser,
+      label,
+      request,
+      signal,
+      approvalDeadline,
+      assetNames
+    )
+    if (access.failure) return access.failure
+    request = {
+      ...request,
+      accessValid: access.valid,
+      canRead: access.canRead,
+      siteUploadAllowed: access.allowUpload,
+    }
+    const result = await this.dispatchGranted(
+      baseLabel,
+      label,
+      request,
+      signal,
+      mutating,
+      access,
+      approvalDeadline,
+      deadline
+    )
+    if (
+      request.action !== 'handoff' &&
+      request.action !== 'newTab' &&
+      request.action !== 'history' &&
+      request.canRead &&
+      !request.canRead()
+    )
+      return siteDenied('The page or site permissions changed. Check the target before continuing.')
+    return result
+  }
+
+  private async dispatchGranted(
+    baseLabel: BrowserRoute,
+    label: string,
+    request: BrowserBridgeRequest,
+    signal: AbortSignal,
+    mutating: boolean,
+    access: Awaited<ReturnType<typeof checkSiteAccess>>,
+    approvalDeadline: number,
+    deadline?: number
+  ): Promise<unknown> {
+    if (
+      mutating &&
+      !access.forceApproval &&
+      (access.allowUpload ||
+        (await this.readFullControlEnabled(signal, request.timeoutMs, deadline)))
+    ) {
       if (signal.aborted) throw new Error('Browser operation cancelled')
       if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
       return this.dispatchAction(
@@ -341,7 +480,16 @@ export class EmbeddedBrowserBridge {
     const result = await this.dispatchAction(
       baseLabel,
       label,
-      mutating ? { ...request, options: { ...request.options, riskApproved: false } } : request,
+      mutating
+        ? {
+            ...request,
+            options: {
+              ...request.options,
+              requireApproval: access.forceApproval,
+              riskApproved: false,
+            },
+          }
+        : request,
       signal
     )
     if (!mutating || !result || typeof result !== 'object' || Array.isArray(result)) return result
@@ -373,7 +521,7 @@ export class EmbeddedBrowserBridge {
           pageUrl: pendingTarget?.kind === 'dom' ? source?.pageUrl : page?.url,
           pageTitle: pendingTarget?.kind === 'dom' ? source?.pageTitle : page?.title,
         },
-        deadline
+        approvalDeadline
       )
       if (!approval) return result
       const decision = this.browser.waitForAgentApproval(label, approval.approvalId, signal)
@@ -404,7 +552,7 @@ export class EmbeddedBrowserBridge {
       }
       if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
       if (
-        this.browser.activeLabel(baseLabel) !== label ||
+        routeLabel(this.browser, baseLabel) !== label ||
         (page && !this.approvalPageMatches(label, page))
       ) {
         return approvalTargetChangedResult(
@@ -439,7 +587,7 @@ export class EmbeddedBrowserBridge {
   }
 
   private async dispatchAction(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal: AbortSignal,
@@ -447,7 +595,130 @@ export class EmbeddedBrowserBridge {
     approvedTarget?: ApprovedBrowserTarget | null,
     fullControlGrant = false
   ): Promise<unknown> {
+    if (typeof baseLabel !== 'string' && routeLabel(this.browser, baseLabel) !== label)
+      return staleTab()
+    if (request.accessValid && !request.accessValid())
+      return siteDenied('The page or website permission changed.')
     switch (request.action) {
+      case 'tabs':
+      case 'tab':
+      case 'selectTab':
+      case 'hidePanel':
+      case 'handoff':
+      case 'finishTabs':
+      case 'present':
+        if (request.action === 'present' && !this.browser.has(label)) {
+          return {
+            ok: true,
+            kind: 'browser.presentation',
+            presentation: 'closed',
+            visible: false,
+            reparent: false,
+          }
+        }
+        return tabActions(
+          this.browser,
+          typeof baseLabel === 'string' ? resolveOwner(this.browser, baseLabel) : baseLabel.owner,
+          label,
+          request
+        )
+      case 'assets':
+      case 'saveAssets':
+      case 'export':
+      case 'exportDocument':
+      case 'exportSubtitles':
+      case 'clipboard':
+      case 'webTools':
+      case 'callWebTool': {
+        const timeout = clampNumber(request.options?.timeoutMs, 100, 40000, 38000)
+        const lease = await this.acquireMutationLease(label, request.action, timeout, signal)
+        if (!lease.ok) return lease.response
+        const deadline = AbortSignal.timeout(timeout)
+        const abort = AbortSignal.any([signal, deadline])
+        const valid = () =>
+          routeLabel(this.browser, baseLabel) === label &&
+          (!request.accessValid || request.accessValid())
+        const operation = lease
+          .attach(this.documentTools.dispatch(this.browser, label, request, abort, valid))
+          .finally(lease.release)
+        const response =
+          request.action === 'exportDocument' || request.action === 'export'
+            ? operation.then(receipt =>
+                verifyDownloadedDocument(
+                  receipt,
+                  request.action === 'export' ? 'pdf' : request.options?.format,
+                  valid,
+                  abort
+                )
+              )
+            : operation
+        try {
+          return await withTimeout(
+            response,
+            undefined,
+            'Browser document operation timed out',
+            abort
+          )
+        } catch (error) {
+          if (!signal.aborted && deadline.aborted && fileActions.has(request.action))
+            return downloadTimeout()
+          throw error
+        }
+      }
+      case 'history': {
+        const actor = request.options?.actor
+        const entries = await this.browser.searchHistory({
+          text: String(request.options?.text ?? ''),
+          endTimeMs: null,
+          offset: 0,
+          maxResults: clampNumber(request.options?.limit, 1, 100, 25),
+          ...(actor === 'user' || actor === 'agent' || actor === 'unknown' ? { actor } : {}),
+        })
+        if (request.accessValid && !request.accessValid()) return siteDenied()
+        return {
+          ok: true,
+          kind: 'browser.history',
+          entries: this.browser.profile
+            .readable(entries, entry => entry.url)
+            .map(entry => ({
+              url: publicPageUrl(entry.url),
+              title: entry.title,
+              actor: entry.actor ?? 'unknown',
+              visitTimeMs: entry.visitTimeMs,
+            })),
+        }
+      }
+      case 'console':
+        return this.browser.consoleEntries(label, request.options ?? {})
+      case 'axProbe':
+        return this.browser.has(label)
+          ? accessibilityTree(
+              this.browser.webContents(label),
+              request.options ?? {},
+              signal,
+              clampNumber(request.timeoutMs, 100, 10_000, 5_000)
+            )
+          : staleTab()
+      case 'newTab': {
+        const owner = typeof baseLabel === 'string' ? baseLabel : baseLabel.owner
+        const newLabel = 'browser-agent-' + randomBytes(12).toString('hex')
+        const url = new URL(requiredString(request.url, 'url'))
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+          throw new Error('A web URL without credentials is required.')
+        await this.open(owner, newLabel, request, signal)
+        const id = this.browser.guestIdentity(newLabel)
+        const record = id == null ? undefined : this.browser.tabs.byGuest(id)
+        if (!record || (owner !== DEFAULT_LABEL && record.owner !== owner)) return staleTab()
+        this.browser.tabs.setPurpose(
+          record,
+          request.options?.temporary === true ? 'temporary' : 'deliverable',
+          request.browserSessionId
+        )
+        this.browser.publishTabState(newLabel)
+        if (request.canRead && !request.canRead(newLabel))
+          return siteDenied('The new tab redirected to a restricted site.')
+        return { ok: true, ...describeTab(record, this.browser.activeLabel(record.owner)) }
+      }
       case 'status':
         return { open: this.browser.has(label), label }
       case 'pageState':
@@ -465,7 +736,7 @@ export class EmbeddedBrowserBridge {
         if (this.browser.isAgentControlPaused(label)) {
           return agentControlPausedResult(request.action)
         }
-        if (this.browser.activeLabel(baseLabel) !== label) {
+        if (routeLabel(this.browser, baseLabel) !== label) {
           return approvalTargetChangedResult(
             request.action,
             'Active browser tab changed before reload.'
@@ -493,15 +764,52 @@ export class EmbeddedBrowserBridge {
         const viewport = await this.browser.requestViewportResize(label, size, signal)
         return { ok: true, kind: 'browser.viewport', mode: size ? 'fixed' : 'panel', ...viewport }
       }
-      case 'close':
+      case 'close': {
+        if (!riskApproved && request.options?.requireApproval === true) {
+          const page = this.browser.approvalPage(label)
+          const pending = browserApprovalRequired('close', 'Close this browser tab?', {
+            ...(request.tabId ? { tabId: request.tabId } : {}),
+            label,
+          })
+          if (page) attachPendingApprovalTarget(pending, { kind: 'page', page })
+          return pending
+        }
         await this.browser.requestClose(label)
         return { ok: true }
+      }
+      case 'closeTab': {
+        if (!request.tabId) return staleTab()
+        const page = this.browser.approvalPage(label)
+        if (!page) return staleTab()
+        const record = this.browser.tabs.byGuest(page.contentsId)
+        if (
+          !riskApproved &&
+          (request.options?.requireApproval === true ||
+            !record?.sessionId ||
+            record.sessionId !== request.browserSessionId)
+        ) {
+          const pending = browserApprovalRequired('close', 'Close this browser tab?', {
+            tabId: request.tabId,
+          })
+          attachPendingApprovalTarget(pending, { kind: 'page', page })
+          return pending
+        }
+        await this.browser.requestClose(label, true)
+        return { ok: true }
+      }
       case 'back':
-        this.browser.goBack(label)
-        return { ok: true }
-      case 'forward':
-        this.browser.goForward(label)
-        return { ok: true }
+      case 'forward': {
+        const back = request.action === 'back'
+        const state = this.browser.state(label)
+        if (!(back ? state.canGoBack : state.canGoForward)) {
+          return {
+            ok: false,
+            error: { code: 'history_boundary', message: 'No history entry in that direction.' },
+          }
+        }
+        await this.browser.navigateHistoryAndWait(label, request.action, request.timeoutMs, signal)
+        return { ok: true, action: request.action }
+      }
       case 'evaluate':
         return this.evaluateDiagnostic(
           label,
@@ -509,6 +817,13 @@ export class EmbeddedBrowserBridge {
           request.timeoutMs,
           signal
         )
+      case 'locate': {
+        const template = await loadBrowserRuntimeScript('embedded_browser_action.js')
+        const script = template.replace('__WEWORK_ACTION_INPUT__', () =>
+          JSON.stringify({ action: 'locate', options: { locator: request.options?.locator } })
+        )
+        return this.evaluate(label, script, { awaitPromise: false }, request.timeoutMs, signal)
+      }
       case 'inspect': {
         const inspectScript = (
           await loadBrowserRuntimeScript('embedded_browser_inspect.js')
@@ -540,6 +855,8 @@ export class EmbeddedBrowserBridge {
             'Active browser tab changed during inspect.'
           )
         }
+        if (typeof baseLabel !== 'string' && routeLabel(this.browser, baseLabel) !== label)
+          return staleTab()
         return inspectResult
       }
       case 'click':
@@ -569,6 +886,84 @@ export class EmbeddedBrowserBridge {
           fullControlGrant,
           approvedTarget?.kind === 'dom' ? approvedTarget : undefined
         )
+      case 'pointer': {
+        const input = pointerInput(request.options ?? {})
+        const page = this.browser.webContents(label)
+        const inspect = (point: { x: number; y: number }) =>
+          this.browser.inspectPointerTarget(label, point)
+        const targets =
+          approvedTarget?.kind === 'pointer'
+            ? approvedTarget.targets
+            : await pointerTargets(input, inspect)
+        if (!riskApproved) {
+          const start = input.points[0]
+          const end = input.points.at(-1)!
+          const pending = browserApprovalRequired(
+            'pointer',
+            `${input.kind} (${input.button}) at (${start.x}, ${start.y})${input.kind === 'drag' ? ' → (' + end.x + ', ' + end.y + ')' : ''}?`,
+            { start, end, modifiers: input.modifiers, gesture: input.kind, button: input.button }
+          )
+          attachPendingApprovalTarget(pending, { kind: 'pointer', targets })
+          return pending
+        }
+        const timeout = clampNumber(request.timeoutMs, 100, 10000, 10000)
+        const deadline = performance.now() + timeout
+        const lease = await this.acquireMutationLease(label, 'pointer', timeout, signal)
+        if (!lease.ok) return lease.response
+        try {
+          const failure = await this.checkMutationDispatchState(
+            baseLabel,
+            label,
+            'pointer',
+            signal,
+            fullControlGrant,
+            timeout,
+            undefined,
+            targets[0].contentsId
+          )
+          if (failure) return failure
+          const guard = () => {
+            if (performance.now() >= deadline) throw new Error('Pointer operation timed out')
+            this.assertApprovedDispatch(baseLabel, label, signal, targets[0].contentsId)
+            if (request.accessValid && !request.accessValid())
+              throw Object.assign(new Error('Pointer permission changed.'), {
+                code: 'approval_target_changed',
+              })
+            if (!this.approvalPageMatches(label, targets[0]))
+              throw Object.assign(new Error('The pointer document changed.'), {
+                code: 'approval_target_changed',
+              })
+          }
+          if (input.kind !== 'move') this.browser.markInteraction?.(label)
+          return await withTimeout(
+            lease.attach(
+              dispatchPointer(
+                page,
+                input,
+                targets,
+                inspect,
+                guard,
+                p => {
+                  this.browser.showAgentCursor(label, p.x, p.y)
+                },
+                signal,
+                deadline
+              )
+            ),
+            Math.max(1, deadline - performance.now()),
+            'Pointer operation timed out',
+            signal
+          )
+        } catch (error) {
+          if ((error as { code?: string }).code === 'approval_target_changed')
+            return approvalTargetChangedResult('pointer', errorMessage(error))
+          if ((error as { code?: string }).code === 'user_control')
+            return agentControlPausedResult('pointer')
+          throw error
+        } finally {
+          lease.release()
+        }
+      }
       case 'nativeClick': {
         const x = requiredCoordinate(request.x, 'x')
         const y = requiredCoordinate(request.y, 'y')
@@ -648,6 +1043,10 @@ export class EmbeddedBrowserBridge {
                     throw new Error('Timed out waiting for embedded browser native click')
                   }
                   this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+                  if (request.accessValid && !request.accessValid())
+                    throw Object.assign(new Error('Website access changed.'), {
+                      code: 'approval_target_changed',
+                    })
                 }
               )
             )
@@ -693,10 +1092,14 @@ export class EmbeddedBrowserBridge {
       case 'clearData':
         return this.clearData(label, request, riskApproved)
       case 'screenshot':
-        if (!embeddedBrowserScreenshotAvailable()) {
+        if (
+          !embeddedBrowserScreenshotAvailable() &&
+          !request.options?.fullPage &&
+          !request.options?.clip
+        ) {
           throw new Error('Embedded browser screenshots are currently supported on macOS only')
         }
-        return this.screenshot(label)
+        return this.screenshot(label, request.options)
       case 'nativeInputProbe':
         return nativeInputProbe(request)
       case 'capabilities':
@@ -707,29 +1110,33 @@ export class EmbeddedBrowserBridge {
   }
 
   private async open(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal?: AbortSignal
-  ): Promise<{ ok: true }> {
+  ): Promise<{ ok: boolean; error?: unknown }> {
     const url = requiredString(request.url, 'url')
     const timeoutMs = request.timeoutMs ?? OPEN_TIMEOUT_MS
     const openDeadline = performance.now() + timeoutMs
     let resolvedLabel = label
     if (!this.browser.has(resolvedLabel)) {
+      if (typeof baseLabel !== 'string') throw new Error('The requested browser tab was closed.')
       this.browser.requestOpen({
         id: `agent-open-${Date.now()}-${randomBytes(6).toString('hex')}`,
         url,
         baseLabel,
         source: 'agent',
-        disposition: 'current-tab',
+        disposition: request.action === 'newTab' ? 'new-tab' : 'current-tab',
+        expiresAt: Date.now() + timeoutMs,
+        ...(request.options?.background === true && { background: true }),
         targetLabel: label,
         parentLabel: null,
         browserSessionId: request.browserSessionId ?? null,
       })
       await waitFor(
         () => {
-          const activeLabel = this.browser.activeLabel(baseLabel)
+          if (request.action === 'newTab') return this.browser.has(resolvedLabel)
+          const activeLabel = routeLabel(this.browser, baseLabel)
           if (this.browser.has(activeLabel)) {
             resolvedLabel = activeLabel
             return true
@@ -756,12 +1163,20 @@ export class EmbeddedBrowserBridge {
     }
     signal?.addEventListener('abort', onExternalAbort, { once: true })
     try {
+      if (
+        request.canRead &&
+        !request.canRead(resolvedLabel) &&
+        state.url !== url &&
+        request.action === 'newTab'
+      )
+        throw new Error('New tab changed before navigation.')
       if (state.url !== url) {
         const navigateRemaining = Math.max(1, Math.ceil(openDeadline - performance.now()))
         await withTimeout(
           this.browser.navigate(resolvedLabel, url, {
             signal: navController.signal,
             deadlineEpochMs: openDeadline,
+            actor: 'agent',
           }),
           navigateRemaining,
           'Timed out waiting for embedded browser navigation',
@@ -775,7 +1190,7 @@ export class EmbeddedBrowserBridge {
       waitNavigationToken = this.browser.navigationToken?.(resolvedLabel) ?? undefined
       waitNavigationGuestId = this.browser.guestIdentity?.(resolvedLabel) ?? undefined
       await withTimeout(
-        this.browser.waitForNavigation(resolvedLabel, waitRemaining),
+        this.browser.waitForNavigation(resolvedLabel, waitRemaining, navController.signal),
         waitRemaining,
         'Timed out waiting for embedded browser navigation',
         navController.signal
@@ -796,6 +1211,9 @@ export class EmbeddedBrowserBridge {
         label: resolvedLabel,
         guestId: waitNavigationGuestId ?? this.browser.guestIdentity?.(resolvedLabel) ?? null,
       })
+    }
+    if (request.action !== 'newTab' && request.canRead && !request.canRead(resolvedLabel)) {
+      return siteDenied('The page redirected to a restricted site.')
     }
     return { ok: true }
   }
@@ -827,7 +1245,7 @@ export class EmbeddedBrowserBridge {
   }
 
   private async checkMutationDispatchState(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     action: string,
     signal: AbortSignal,
@@ -841,7 +1259,7 @@ export class EmbeddedBrowserBridge {
     }
     if (signal.aborted) throw new Error('Browser operation cancelled')
     if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(action)
-    if (this.browser.activeLabel(baseLabel) !== label) {
+    if (routeLabel(this.browser, baseLabel) !== label) {
       return approvalTargetChangedResult(action, 'Active browser tab changed before execution.')
     }
     if (
@@ -957,7 +1375,7 @@ export class EmbeddedBrowserBridge {
   }
 
   private runBatch(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal: AbortSignal
@@ -965,31 +1383,31 @@ export class EmbeddedBrowserBridge {
     return runEmbeddedBrowserBatch(
       {
         has: targetLabel => this.browser.has(targetLabel),
-        activeLabel: targetBase => this.browser.activeLabel(targetBase),
+        activeLabel: () => routeLabel(this.browser, baseLabel),
         guestIdentity: targetLabel => this.browser.guestIdentity?.(targetLabel) ?? null,
         isAgentControlPaused: targetLabel => this.browser.isAgentControlPaused(targetLabel),
         withBrowserSession: (targetLabel, operation) =>
           this.withBrowserSession(targetLabel, operation),
-        dispatchWithApproval: (targetBase, targetLabel, stepRequest, stepSignal, deadline) => {
+        dispatchWithApproval: (_targetBase, targetLabel, stepRequest, stepSignal, deadline) => {
           const request = stepRequest as BrowserBridgeRequest
           this.browser.emitAgentStepStarted(targetLabel, {
             action: request.action,
             target: actionTarget(request),
           })
-          return this.dispatchWithApproval(targetBase, targetLabel, request, stepSignal, deadline)
+          return this.dispatchWithApproval(baseLabel, targetLabel, request, stepSignal, deadline)
         },
         waitForSettle: (targetLabel, timeoutMs, quietMs, stepSignal) =>
           this.waitForBatchSettle(targetLabel, timeoutMs, quietMs, stepSignal),
         dispatchInspect: (
-          targetBase,
+          _targetBase,
           targetLabel,
           options,
           timeoutMs,
           stepSignal,
           expectedGuestId
         ) =>
-          this.dispatchAction(
-            targetBase,
+          this.dispatchWithApproval(
+            baseLabel,
             targetLabel,
             {
               action: 'inspect',
@@ -1003,7 +1421,7 @@ export class EmbeddedBrowserBridge {
         approvalTargetChangedResult,
         agentControlPausedResult,
       },
-      baseLabel,
+      typeof baseLabel === 'string' ? baseLabel : baseLabel.owner,
       label,
       request as Parameters<typeof runEmbeddedBrowserBatch>[3],
       signal
@@ -1011,7 +1429,7 @@ export class EmbeddedBrowserBridge {
   }
 
   private async runClickAction(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal: AbortSignal,
@@ -1050,7 +1468,19 @@ export class EmbeddedBrowserBridge {
       return this.runAction(
         baseLabel,
         label,
-        { ...request, timeoutMs },
+        {
+          ...request,
+          timeoutMs,
+          ...(request.options?.locator
+            ? {
+                options: {
+                  ...request.options,
+                  locatorIdentity: (preview as { target?: { locatorIdentity?: string } }).target
+                    ?.locatorIdentity,
+                },
+              }
+            : {}),
+        },
         signal,
         false,
         fullControlGrant,
@@ -1060,7 +1490,7 @@ export class EmbeddedBrowserBridge {
   }
 
   private async runAction(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal: AbortSignal,
@@ -1117,6 +1547,7 @@ export class EmbeddedBrowserBridge {
           'The approved browser document changed before execution.'
         )
       }
+      if (request.accessValid && !request.accessValid()) return siteDenied()
       const captureDomApproval = request.options?.riskApproved !== true
       const input = {
         action: request.action === 'typeText' ? 'type' : request.action,
@@ -1136,35 +1567,57 @@ export class EmbeddedBrowserBridge {
         captureDomApproval,
         ...(!previewOnly ? { deadlineEpochMs: Date.now() + remainingTimeoutMs } : {}),
       }
-      const script = scriptTemplate.replace('__WEWORK_ACTION_INPUT__', () => JSON.stringify(input))
-      const result = await this.evaluate(
-        label,
-        script,
-        // This script returns synchronously. A Promise callback can be destroyed by
-        // the navigation that the action itself dispatched.
-        {
-          awaitPromise: false,
-          captureDomApproval,
-          approvedDomTarget: approvedTarget?.target,
-          ...(approvedTarget
-            ? {
-                beforeApprovedReplay: () => {
-                  this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
-                  if (!this.approvalPageMatches(label, approvedTarget.page)) {
-                    throw Object.assign(
-                      new Error('The approved browser document changed before execution.'),
-                      { code: 'approval_target_changed' }
-                    )
-                  }
-                },
-              }
-            : {}),
-        },
-        remainingTimeoutMs,
-        signal,
-        undefined,
-        lease?.attach
-      )
+      const execute = (budgetMs = remainingTimeoutMs, onDispatched?: () => void) => {
+        const actionBudget = Math.min(budgetMs, Math.ceil(actionDeadline - performance.now()))
+        if (actionBudget <= 0) throw new Error('Timed out waiting for embedded browser evaluation')
+        if (!previewOnly) input.deadlineEpochMs = Date.now() + actionBudget
+        const script = scriptTemplate.replace('__WEWORK_ACTION_INPUT__', () =>
+          JSON.stringify(input)
+        )
+        if (!previewOnly && ['click', 'press', 'select', 'setChecked'].includes(request.action))
+          this.browser.markInteraction?.(label)
+        onDispatched?.()
+        return this.evaluate(
+          label,
+          script,
+          // This script returns synchronously. A Promise callback can be destroyed by
+          // the navigation that the action itself dispatched.
+          {
+            awaitPromise: false,
+            captureDomApproval,
+            approvedDomTarget: approvedTarget?.target,
+            ...(approvedTarget
+              ? {
+                  beforeApprovedReplay: () => {
+                    this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+                    if (!this.approvalPageMatches(label, approvedTarget.page)) {
+                      throw Object.assign(
+                        new Error('The approved browser document changed before execution.'),
+                        { code: 'approval_target_changed' }
+                      )
+                    }
+                  },
+                }
+              : {}),
+          },
+          actionBudget,
+          signal,
+          undefined,
+          lease?.attach
+        )
+      }
+      const result =
+        lease && request.action === 'click' && request.options?.expect
+          ? await lease.attach(
+              browserTrigger(this.browser, label, request.options, execute, signal, () => {
+                if (request.accessValid && !request.accessValid())
+                  throw Object.assign(new Error('Website access changed.'), {
+                    code: 'approval_target_changed',
+                  })
+                this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+              })
+            )
+          : await execute()
       if (!previewOnly && request.action !== 'click') {
         const point = actionCursorPoint(request, result)
         if (point) {
@@ -1203,7 +1656,7 @@ export class EmbeddedBrowserBridge {
       const navBudget = Math.max(1, Math.ceil(deadline - performance.now()))
       try {
         await withTimeout(
-          this.browser.waitForNavigation(label, navBudget),
+          this.browser.waitForNavigation(label, navBudget, signal),
           navBudget,
           'Timed out waiting for embedded browser navigation settle',
           signal
@@ -1309,6 +1762,7 @@ export class EmbeddedBrowserBridge {
         await pause()
         continue
       }
+      if (request.canRead && !request.canRead()) return siteDenied()
       let result: unknown
       let readOnly = false
       try {
@@ -1365,7 +1819,7 @@ export class EmbeddedBrowserBridge {
   }
 
   private async uploadFile(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     request: BrowserBridgeRequest,
     signal: AbortSignal,
@@ -1373,16 +1827,26 @@ export class EmbeddedBrowserBridge {
     approvedUploadTarget?: ApprovedUploadTarget | null,
     fullControlGrant = false
   ): Promise<Record<string, unknown>> {
-    const path = requiredString(request.path, 'path')
-    if (!isAbsolute(path)) {
-      throw new Error(`Embedded browser upload requires an absolute local file path: ${path}`)
-    }
-    const resolvedPath = await realpath(path).catch(() => null)
-    const fileStat = resolvedPath
-      ? await stat(resolvedPath, { bigint: true }).catch(() => null)
-      : null
-    if (!resolvedPath || !fileStat?.isFile()) {
-      throw new Error(`Embedded browser upload file does not exist or is not a file: ${path}`)
+    const paths = request.paths ?? [requiredString(request.path, 'path')]
+    if (!Array.isArray(paths) || !paths.length || paths.some(path => typeof path !== 'string'))
+      throw new Error('Provide at least one local file.')
+    const files: ApprovedUploadFile[] = []
+    for (const path of paths) {
+      if (!isAbsolute(path)) {
+        throw new Error(`Embedded browser upload requires an absolute local file path: ${path}`)
+      }
+      const resolvedPath = await realpath(path).catch(() => null)
+      const fileStat = resolvedPath
+        ? await stat(resolvedPath, { bigint: true }).catch(() => null)
+        : null
+      if (!resolvedPath || !fileStat?.isFile()) {
+        throw new Error(`Embedded browser upload file does not exist or is not a file: ${path}`)
+      }
+      files.push({
+        realPath: resolvedPath,
+        fileIdentity: uploadFileIdentity(fileStat),
+        size: fileStat.size,
+      })
     }
     if (request.ref || request.inspectId !== undefined || request.index !== undefined) {
       throw new Error(
@@ -1394,6 +1858,15 @@ export class EmbeddedBrowserBridge {
     if (!riskApproved) {
       const domTarget = await this.browser.inspectUploadTarget(label, selector)
       const url = domTarget.url
+      if (!domTarget.multiple && files.length > 1)
+        return {
+          ok: false,
+          error: {
+            code: 'multiple_files_not_supported',
+            message: 'Choose one file for this input.',
+          },
+        }
+      const resolvedPath = files.map(file => file.realPath).join(', ')
       const pending = browserApprovalRequired(
         request.action,
         `Allow this page to access the local file ${resolvedPath}?`,
@@ -1402,9 +1875,7 @@ export class EmbeddedBrowserBridge {
       attachPendingApprovalTarget(pending, {
         kind: 'uploadFile',
         target: {
-          realPath: resolvedPath,
-          fileIdentity: uploadFileIdentity(fileStat),
-          size: fileStat.size,
+          files,
           domTarget,
         },
       })
@@ -1420,8 +1891,12 @@ export class EmbeddedBrowserBridge {
     }
     if (approvedUploadTarget) {
       if (
-        resolvedPath !== approvedUploadTarget.realPath ||
-        uploadFileIdentity(fileStat) !== approvedUploadTarget.fileIdentity
+        files.length !== approvedUploadTarget.files.length ||
+        files.some(
+          (file, i) =>
+            file.realPath !== approvedUploadTarget.files[i].realPath ||
+            file.fileIdentity !== approvedUploadTarget.files[i].fileIdentity
+        )
       ) {
         return approvalTargetChangedResult(
           request.action,
@@ -1429,38 +1904,49 @@ export class EmbeddedBrowserBridge {
         )
       }
     }
-    let snapshot: ApprovedUploadSnapshot | undefined
+    const snapshots: ApprovedUploadSnapshot[] = []
     let dispatched = false
     try {
       const result = approvedUploadTarget
         ? await this.browser.uploadFiles(
             label,
             selector,
-            [approvedUploadTarget.realPath],
+            approvedUploadTarget.files.map(file => file.realPath),
             approvedUploadTarget.domTarget,
             async () => {
               this.assertApprovedDispatch(baseLabel, label, signal)
-              snapshot = await this.browser.stageApprovedUpload(approvedUploadTarget, signal)
-              this.assertApprovedDispatch(baseLabel, label, signal)
-              return [snapshot.path]
+              for (const file of approvedUploadTarget.files) {
+                snapshots.push(await this.browser.stageApprovedUpload(file, signal))
+                this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+              }
+              return snapshots.map(snapshot => snapshot.path)
             },
             () => {
               this.assertApprovedDispatch(baseLabel, label, signal)
+              if (request.accessValid && !request.accessValid())
+                throw Object.assign(new Error('Upload permission changed.'), {
+                  code: 'approval_target_changed',
+                })
               // The command may reach Chromium even if its response is lost.
               // Keep the private file until the browser manager stops once dispatched.
               dispatched = true
             }
           )
-        : await this.browser.uploadFiles(label, selector, [path], undefined, async () => {
+        : await this.browser.uploadFiles(label, selector, paths, undefined, async () => {
             if (
               fullControlGrant &&
+              !request.siteUploadAllowed &&
               !(await this.readFullControlEnabled(signal, request.timeoutMs))
             ) {
               throw Object.assign(new Error('Browser control settings changed before upload.'), {
                 code: 'approval_target_changed',
               })
             }
-            this.assertApprovedDispatch(baseLabel, label, signal)
+            if (request.accessValid && !request.accessValid())
+              throw Object.assign(new Error('Upload permission changed.'), {
+                code: 'approval_target_changed',
+              })
+            this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
           })
       return {
         ok: true,
@@ -1468,7 +1954,7 @@ export class EmbeddedBrowserBridge {
         action: 'uploadFile',
         backend: 'electron-cdp-setFileInputFiles',
         selector: result.selector,
-        fileCount: 1,
+        fileCount: files.length,
       }
     } catch (error) {
       if ((error as { code?: unknown })?.code === 'user_control') {
@@ -1491,20 +1977,21 @@ export class EmbeddedBrowserBridge {
       }
       throw error
     } finally {
-      if (snapshot && !dispatched) {
-        await snapshot
-          .discard()
-          .catch(() =>
-            console.warn(
-              '[embedded-browser-upload] Failed to remove an unused approved upload snapshot.'
+      if (!dispatched)
+        for (const snapshot of snapshots) {
+          await snapshot
+            .discard()
+            .catch(() =>
+              console.warn(
+                '[embedded-browser-upload] Failed to remove an unused approved upload snapshot.'
+              )
             )
-          )
-      }
+        }
     }
   }
 
   private assertApprovedDispatch(
-    baseLabel: string,
+    baseLabel: BrowserRoute,
     label: string,
     signal: AbortSignal,
     expectedGuestId?: number
@@ -1515,7 +2002,7 @@ export class EmbeddedBrowserBridge {
         code: 'user_control',
       })
     }
-    if (this.browser.activeLabel(baseLabel) !== label) {
+    if (routeLabel(this.browser, baseLabel) !== label) {
       throw Object.assign(new Error('Active browser tab changed before execution.'), {
         code: 'approval_target_changed',
       })
@@ -1536,8 +2023,15 @@ export class EmbeddedBrowserBridge {
     request: BrowserBridgeRequest,
     riskApproved: boolean
   ): Promise<Record<string, unknown>> {
-    const optionKinds = request.options?.kinds
-    const rawKinds = request.kinds ?? (Array.isArray(optionKinds) ? optionKinds : null)
+    const rawKinds = request.kinds === undefined ? request.options?.kinds : request.kinds
+    if (
+      rawKinds !== undefined &&
+      (!Array.isArray(rawKinds) ||
+        !rawKinds.length ||
+        rawKinds.some(kind => typeof kind !== 'string'))
+    ) {
+      throw new Error('Choose one or more browser data categories.')
+    }
     const kinds = rawKinds
       ?.map(kind => String(kind).trim().toLowerCase())
       .filter(kind => EMBEDDED_BROWSER_DATA_KINDS.includes(kind as EmbeddedBrowserDataKind))
@@ -1546,31 +2040,48 @@ export class EmbeddedBrowserBridge {
         `Embedded browser clearData kinds must be a subset of: ${EMBEDDED_BROWSER_DATA_KINDS.join(', ')}`
       )
     }
-    const requestedKinds = kinds && kinds.length > 0 ? kinds : [...DEFAULT_CLEAR_DATA_KINDS]
+    const requestedKinds = kinds ?? [...DEFAULT_CLEAR_DATA_KINDS]
+    const range = request.options?.range === undefined ? 'all' : request.options.range
+    validateDataRange(range, requestedKinds)
     if (!riskApproved) {
       if (!this.browser.has(label)) throw new Error(`Embedded browser is unavailable: ${label}`)
       return browserApprovalRequired(
         request.action,
         `Clear browser data: ${requestedKinds.join(', ')}?`,
-        { kinds: requestedKinds }
+        { kinds: requestedKinds, range }
       )
     }
-    await this.browser.clearData([...requestedKinds])
+    if (range === 'all') await this.browser.clearData(requestedKinds)
+    else await this.browser.clearData(requestedKinds, range)
     return {
       ok: true,
       kind: 'browser.action',
       action: 'clearData',
       cleared: requestedKinds,
+      ...(range !== 'all' && { range }),
     }
   }
 
-  private async screenshot(label: string): Promise<Record<string, unknown>> {
+  private async screenshot(
+    label: string,
+    options: Record<string, unknown> = {}
+  ): Promise<Record<string, unknown>> {
     const screenshotId = `electron-screenshot-${randomBytes(8).toString('hex')}`
-    const dataUrl = await this.browser.capture(label)
+    if (options.clip && options.fullPage) throw new Error('Choose either fullPage or clip.')
+    const initialPage = this.browser.approvalPage(label)
+    const capture =
+      options.fullPage || options.clip
+        ? await captureDocument(
+            this.browser.webContents(label),
+            options.clip as CaptureRect | undefined
+          )
+        : null
+    const dataUrl = capture?.dataUrl ?? (await this.browser.capture(label))
+    if (initialPage && !this.approvalPageMatches(label, initialPage)) return staleTab()
     const bytes = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64')
     const path = join(tmpdir(), 'wework-embedded-browser', `${screenshotId}.png`)
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, bytes)
+    await writeFile(path, bytes, { mode: 0o600, flag: 'wx' })
     const dimensions = pngDimensions(bytes)
     const page = await this.evaluate(
       label,
@@ -1592,14 +2103,14 @@ export class EmbeddedBrowserBridge {
       kind: 'browser.screenshot',
       schemaVersion: 1,
       screenshotId,
-      backend: 'electron-capture-page',
+      backend: capture ? 'chromium' : 'electron-capture-page',
       format: 'png',
-      scope: 'viewport',
+      scope: options.fullPage ? 'fullPage' : options.clip ? 'clip' : 'viewport',
       path,
       width: dimensions.width,
       height: dimensions.height,
       scale: 1,
-      region: null,
+      region: capture?.region ?? null,
       page,
       capturedAtUnixMs: Date.now(),
       warnings: [],
@@ -1672,9 +2183,26 @@ function browserCapabilities(): Record<string, unknown> {
     kind: 'browser.capabilities',
     backend: 'electron-webcontentsview',
     compatibilityBackend: 'wkwebview',
-    schemaVersion: 1,
+    schemaVersion: 2,
+    tabs: { scoped: true, documentGuard: true, background: true, handoff: true },
+    probes: { presentation: 'panel', accessibility: 'chromium', nativeInput: 'availability' },
+    console: { maxEntries: 200, maxReturned: 100 },
+    triggerEvents: ['download', 'chooser', 'navigation', 'dialog'],
+    exports: { openPdf: true, workspace: workspaceExportFormats, subtitles: ['vtt', 'srt', 'txt'] },
     inspect: {
       structuredDom: true,
+      locator: [
+        'selector',
+        'testId',
+        'has',
+        'hasText',
+        'hasNotText',
+        'role',
+        'name',
+        'nth',
+        'frame',
+        'visible',
+      ],
       indexRef: true,
       frame: 'same-origin',
       shadowDom: 'open-shadow-dom',
@@ -1692,15 +2220,18 @@ function browserCapabilities(): Record<string, unknown> {
         'scroll',
         'scrollIntoView',
       ],
-      trustedNativeInput: 'poc_only',
+      trustedNativeInput: ['move', 'click', 'doubleClick', 'drag'],
       appKitNativeInputProbe: false,
       fileUpload: {
         backend: 'electron-cdp-setFileInputFiles',
-        multiple: false,
+        multiple: true,
+        dynamicChooser: true,
       },
       dataClearing: {
         kinds: [...EMBEDDED_BROWSER_DATA_KINDS],
         defaultKinds: [...DEFAULT_CLEAR_DATA_KINDS],
+        ranges: ['all', ...Object.keys(RANGE_DAYS)],
+        timedKinds: ['history', 'downloads'],
       },
     },
     wait: {
@@ -1722,6 +2253,8 @@ function browserCapabilities(): Record<string, unknown> {
     },
     screenshot: {
       viewport: screenshotAvailable,
+      fullPage: true,
+      clip: 'document-css-pixels',
       primaryBackend: screenshotAvailable ? 'electron-capture-page' : null,
       fallbackBackend: null,
     },
@@ -1734,13 +2267,31 @@ export function embeddedBrowserScreenshotAvailable(platform = process.platform):
 
 function isObservableAction(action: string): boolean {
   return [
+    'assets',
+    'webTools',
+    'history',
+    'console',
+    'locate',
+    'axProbe',
+    'saveAssets',
+    'export',
+    'exportDocument',
+    'exportSubtitles',
+    'clipboard',
+    'callWebTool',
     'open',
+    'newTab',
+    'close',
+    'closeTab',
+    'back',
+    'forward',
     'navigate',
     'reload',
     'resize',
     'inspect',
     'click',
     'nativeClick',
+    'pointer',
     'typeText',
     'fill',
     'hover',
@@ -1760,12 +2311,24 @@ function isObservableAction(action: string): boolean {
 
 function isMutatingAction(action: string): boolean {
   return [
+    'saveAssets',
+    'export',
+    'exportDocument',
+    'exportSubtitles',
+    'clipboard',
+    'callWebTool',
     'open',
+    'newTab',
+    'close',
+    'closeTab',
+    'back',
+    'forward',
     'navigate',
     'reload',
     'resize',
     'click',
     'nativeClick',
+    'pointer',
     'typeText',
     'fill',
     'hover',
@@ -1846,11 +2409,14 @@ function actionCursorPoint(
   }
 }
 
-interface ApprovedUploadTarget extends ApprovedUploadFile {
+interface ApprovedUploadTarget {
+  files: ApprovedUploadFile[]
   domTarget: BrowserUploadTargetSnapshot
 }
 
 type ApprovedBrowserTarget =
+  | { kind: 'page'; page: BrowserTargetPage }
+  | { kind: 'pointer'; targets: BrowserNativeClickTargetSnapshot[] }
   | { kind: 'uploadFile'; target: ApprovedUploadTarget }
   | { kind: 'nativeClick'; target: BrowserNativeClickTargetSnapshot }
   | ApprovedDomAction
@@ -1934,7 +2500,9 @@ function nativeInputProbe(request: BrowserBridgeRequest): Record<string, unknown
   return {
     ok: false,
     kind: 'browser.nativeInputProbe',
-    backend: 'electron-input-poc',
+    backend: 'electron-send-input-event',
+    performed: false,
+    supportedPointerTool: 'browser_pointer',
     probeKind: typeof request.options?.kind === 'string' ? request.options.kind : 'unknown',
     permissionRequired: false,
     eventTrusted: null,
@@ -1947,12 +2515,14 @@ function nativeInputProbe(request: BrowserBridgeRequest): Record<string, unknown
     warnings: [
       {
         code: 'native_input_probe_not_executed',
-        message: 'Trusted native input is not enabled as a production path.',
+        message:
+          'This read-only probe never sends input. Use browser_pointer for a trusted pointer gesture.',
       },
     ],
     error: {
       code: 'requires_trusted_input',
-      message: 'Native input is only a PoC surface in this build.',
+      message:
+        'AppKit event injection is unavailable. The embedded web view supports approved pointer events.',
       recoverable: true,
       category: 'capability',
       suggestedNextAction: 'ask_user_to_take_control',

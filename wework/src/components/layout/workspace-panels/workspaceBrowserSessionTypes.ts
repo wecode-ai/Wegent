@@ -8,6 +8,8 @@ import {
   type EmbeddedBrowserInvalidTlsCertificateEvent,
   type EmbeddedBrowserNavigationError,
   type EmbeddedBrowserOpenRequest,
+  type EmbeddedBrowserPageState,
+  type EmbeddedBrowserRequestContext,
 } from '@/lib/embedded-browser'
 import { browserDiagnosticOrigin } from '@/lib/browser-url'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
@@ -53,6 +55,12 @@ export type BrowserOcclusionAction =
 export function isBrowserOccluded(state: BrowserOcclusionState): boolean {
   return state.overlayIds.size > 0 || state.documentOverlayOccluded
 }
+export function hasQueuedBrowserAnnotationTweaks(annotations: BrowserAnnotationComment[]): boolean {
+  return annotations.some(
+    annotation => annotation.designChanges.length > 0 || annotation.textChange
+  )
+}
+
 export function browserOcclusionReducer(
   state: BrowserOcclusionState,
   action: BrowserOcclusionAction
@@ -85,11 +93,24 @@ export function browserOcclusionReducer(
         : state.generation,
   }
 }
+export interface BrowserSwitchSuggestion {
+  id: string
+  title: string
+  url: string
+  select: () => void
+}
 export interface WorkspaceBrowserPanelProps {
+  suggestTabs?: (query: string) => BrowserSwitchSuggestion[]
+  tabTitle?: string | null
   active: boolean
   expanded?: boolean
   hideToolbar?: boolean
   label?: string
+  ownerLabel?: string
+  onCloseBrowserTab?(closedNativeLabel: string): void
+  onSelectTabIndex?(index: number | 'last'): void
+  onMediaChange?(media: EmbeddedBrowserPageState['media']): void
+  onDocumentChange?(documentId?: string, activity?: EmbeddedBrowserPageState['activity']): void
   transferFromLabel?: string
   transferredNativeLabel?: string | null
   transferredUrl?: string | null
@@ -98,6 +119,7 @@ export interface WorkspaceBrowserPanelProps {
   codeCommentCount?: number
   codeCommentContexts?: CodeCommentContext[]
   browserAnnotationCommand?: BrowserAnnotationCommand | null
+  onAttachBrowserImage?: (image: File) => void
   onAddCodeComment?: (context: CodeCommentContext) => void
   onReplaceBrowserCodeComments?: (
     scope: BrowserAnnotationScope,
@@ -129,6 +151,7 @@ export function logBrowserAnnotation(message: string, data?: Record<string, unkn
   console.info(BROWSER_ANNOTATION_LOG_PREFIX, message, data ?? {})
 }
 export function getFallbackBrowserTitle(url: string) {
+  if (/^view-source:/i.test(url)) return url
   try {
     const parsedUrl = new URL(url)
     if (parsedUrl.protocol === 'file:') {
@@ -145,6 +168,7 @@ export function getFallbackBrowserTitle(url: string) {
   }
 }
 export function getFallbackFaviconUrl(url: string) {
+  if (/^view-source:/i.test(url)) return null
   try {
     const parsedUrl = new URL(url)
     if (parsedUrl.protocol === 'file:') return null
@@ -238,6 +262,7 @@ export interface BrowserSessionState {
   occlusionCaptureRetry: number
   address: string
   currentUrl: string | null
+  documentId?: string
   browserOpenAttempt: number
   pageUrl: string | null
   status: BrowserStatus
@@ -249,6 +274,7 @@ export interface BrowserSessionState {
   annotations: BrowserAnnotationComment[]
   annotationRevision: number
   annotationRuntimeRevision: number
+  unresolvedAnnotationCount: number
   annotationOriginalView: boolean
   discardDialogOpen: boolean
   discardingAnnotations: boolean
@@ -283,6 +309,7 @@ export interface BrowserSessionState {
   findQuery: string
   findResult: BrowserFindState | null
   findUnavailable: boolean
+  bookmarkDialogRequest: { id: number; url: string; documentId?: string } | null
   deviceToolbar: BrowserDeviceToolbarState
   deviceVisualRect: {
     x: number
@@ -298,6 +325,8 @@ export interface BrowserSessionRuntime {
   nativeBrowserOpen: boolean
   nativeBrowserOpening: boolean
   pendingNavigationUrl: string | null
+  pendingBridgeOpenNavigation: boolean
+  pendingOpenContext: EmbeddedBrowserRequestContext | null
   addressEditing: boolean
   nativeLabel: string | null
   adoptedDownloadOwnerLabel: string | null
@@ -324,6 +353,7 @@ export interface BrowserSessionRuntime {
   viewportObserver: BrowserViewportObserver | null
   findRequestSequence: number
   findPageUrl: string | null
+  bookmarkDialogRequestSequence: number
   findFocusOwned: boolean
   deviceResizeState: {
     pointerId: number
@@ -391,6 +421,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     occlusionCaptureRetry: 0,
     address: initialTransferredUrl ?? '',
     currentUrl: initialTransferredUrl,
+    documentId: undefined,
     browserOpenAttempt: 0,
     pageUrl: initialTransferredUrl,
     status: initialTransferredUrl ? 'ready' : 'idle',
@@ -403,6 +434,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     annotationRevision: 0,
     annotationRuntimeRevision: 0,
     annotationOriginalView: false,
+    unresolvedAnnotationCount: 0,
     discardDialogOpen: false,
     discardingAnnotations: false,
     originalViewHeld: false,
@@ -424,6 +456,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     findQuery: '',
     findResult: null,
     findUnavailable: false,
+    bookmarkDialogRequest: null,
     deviceToolbar: defaultBrowserDeviceToolbarState(),
     deviceVisualRect: null,
   }
@@ -432,6 +465,8 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     nativeBrowserOpen: Boolean(initialTransferredUrl),
     nativeBrowserOpening: false,
     pendingNavigationUrl: null,
+    pendingBridgeOpenNavigation: false,
+    pendingOpenContext: null,
     addressEditing: false,
     nativeLabel: initialTransferredUrl ? (transferredNativeLabel ?? null) : null,
     adoptedDownloadOwnerLabel: initialTransferredUrl && transferredNativeLabel ? label : null,
@@ -454,6 +489,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     viewportObserver: null,
     findRequestSequence: 0,
     findPageUrl: null,
+    bookmarkDialogRequestSequence: 0,
     findFocusOwned: false,
     deviceResizeState: null,
   }

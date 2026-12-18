@@ -18,7 +18,10 @@ import type {
 } from '@/types/workspace-files'
 import type { BrowserAnnotationCommand, BrowserAnnotationScope } from '@/types/browser-annotation'
 
-import { type EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
+import {
+  type EmbeddedBrowserOpenRequest,
+  type EmbeddedBrowserPageState,
+} from '@/lib/embedded-browser'
 
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
@@ -67,6 +70,12 @@ export type RightWorkspacePanelView = 'launcher' | RightWorkspacePanelTab
 export interface RightWorkspaceBrowserState {
   label: string
   nativeLabel?: string | null
+  ownerLabel?: string
+  documentId?: string
+  customTitle?: string
+  pinned?: boolean
+  activity?: EmbeddedBrowserPageState['activity']
+  media?: EmbeddedBrowserPageState['media']
   browserSessionId: string
   url: string | null
   title: string | null
@@ -150,6 +159,7 @@ export interface RightWorkspacePanelProps {
   browserAnnotationCommand?: BrowserAnnotationCommand | null
   canOpenReview: boolean
   reviewViewOptions?: FileChangesReviewViewOption[]
+  onAttachBrowserImage?: (image: File) => void
   onAddCodeComment: (context: CodeCommentContext) => void
   onReplaceBrowserCodeComments?: (
     scope: BrowserAnnotationScope,
@@ -161,12 +171,17 @@ export interface RightWorkspacePanelProps {
   onSelectFileWorkspaceTarget?: (target: WorkspaceTarget) => void
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: (url?: string) => void
+  onSelectBrowser: (after?: RightWorkspaceBrowserTab, url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   onSelectPlan: () => void
   onSelectTab: (tab: RightWorkspacePanelTab) => void
-  onCloseTab: (tab: RightWorkspacePanelTab) => void
+  onCloseTab: (tab: RightWorkspacePanelTab, closedNativeLabel?: string) => void
+  canReopenClosedBrowserTab?: boolean
+  onReopenClosedBrowserTab?: () => void
+  onTogglePinBrowserTab?: (tab: RightWorkspaceBrowserTab) => void
+  onCloseOtherBrowserTabs?: (tab: RightWorkspaceBrowserTab) => void
+  onCloseBrowserTabsToRight?: (tab: RightWorkspaceBrowserTab) => void
   onHarnessSessionExit?: (sessionId: string) => void
   onRefreshReview?: () => Promise<void>
   onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
@@ -179,6 +194,9 @@ export interface RightWorkspacePanelProps {
 }
 
 export interface RightWorkspaceBrowserPanelSlotProps {
+  suggestTabs?: import('./workspaceBrowserSessionTypes').WorkspaceBrowserPanelProps['suggestTabs']
+  closeBrowserTab(tab: RightWorkspaceBrowserTab, closedNativeLabel: string): void
+  onSelectTabIndex?(index: number | 'last'): void
   tab: RightWorkspaceBrowserTab
   active: boolean
   expanded?: boolean
@@ -187,6 +205,7 @@ export interface RightWorkspaceBrowserPanelSlotProps {
   codeCommentCount: number
   codeCommentContexts: CodeCommentContext[]
   browserAnnotationCommand?: BrowserAnnotationCommand | null
+  onAttachBrowserImage?: (image: File) => void
   onAddCodeComment: (context: CodeCommentContext) => void
   onReplaceBrowserCodeComments?: (
     scope: BrowserAnnotationScope,

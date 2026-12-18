@@ -1,3 +1,4 @@
+import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
@@ -50,7 +51,11 @@ import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
 import type { OpenAiCatalogStore } from './openai-catalog-store.js'
-import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import type {
+  BrowserBounds,
+  BrowserOpenSource,
+  EmbeddedBrowserManager,
+} from './embedded-browser-manager.js'
 import type { ComputerUseService } from './computer-use-service.js'
 import type { AppshotsService } from './appshots-service.js'
 import { LocalAttachmentStore } from './local-attachment-store.js'
@@ -86,6 +91,7 @@ import {
 } from './macos-file-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
+import { printWebContents } from './browser-page-actions.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
@@ -659,13 +665,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.open', params => {
     const observer =
       params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed')
     return browser.open({
+      ownerLabel: optionalStringParam(params, 'ownerLabel') ?? undefined,
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      ...(source ? { source } : {}),
+      ...(agentAttributed ? { agentAttributed: true } : {}),
       pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
@@ -729,10 +740,112 @@ export function createElectronCapabilityRouter(
       requiredBooleanParam(params, 'observed')
     )
   )
-  router.register('browser.navigate', params =>
-    browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
+  router.register('browser.navigate', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    const actor = source === 'agent' || agentAttributed ? 'agent' : source ? 'user' : undefined
+    return browser.navigate(
+      stringParam(params, 'label'),
+      stringParam(params, 'url'),
+      actor ? { actor } : undefined
+    )
+  })
+  router.register('browser.takeDraftImage', params =>
+    browser.takeDraftImage(stringParam(params, 'label'), stringParam(params, 'id'))
   )
-  router.register('browser.reload', params => browser.reload(stringParam(params, 'label')))
+  router.register('browser.newWindow', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    const url = stringParam(params, 'url')
+    if (contents.getURL() !== url) throw new Error('The page changed before opening the window')
+    const { openBrowserWindow } = await import('./browser-window.js')
+    return openBrowserWindow(contents, url)
+  })
+  router.register('browser.stop', params => browser.stopFromToolbar(stringParam(params, 'label')))
+  router.register('browser.print', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    await printWebContents(contents)
+  })
+  router.register('browser.copyScreenshot', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    const image = await contents.capturePage()
+    if (image.isEmpty()) throw new Error('The browser view is empty.')
+    clipboard.writeImage(image)
+  })
+  router.register('browser.setMuted', params =>
+    browser.setMuted(stringParam(params, 'label'), booleanParam(params, 'muted') === true)
+  )
+  router.register('browser.profile', params => {
+    const profile = browser.profile
+    switch (stringParam(params, 'operation')) {
+      case 'extensions':
+        return browser.extensions.list()
+      case 'pinnedExtensions':
+        return browser.extensions.pinned()
+      case 'openExtension':
+        return browser.extensions.open(stringParam(params, 'key'))
+      case 'manageExtension':
+        return browser.extensions.update(
+          requiredWindow(window),
+          stringParam(params, 'action'),
+          optionalStringParam(params, 'key'),
+          booleanParam(params, 'enabled'),
+          optionalStringParam(params, 'language')
+        )
+      case 'import':
+        return browser.importBrowserData(stringParam(params, 'kind'), params.rows)
+      case 'rules':
+        return profile.listRules(stringParam(params, 'origin'))
+      case 'origins':
+        return profile.origins(optionalStringParam(params, 'after'))
+      case 'setRule':
+        return browser.setSiteRule(recordParam(params, 'rule') as unknown as BrowserRule)
+      case 'display':
+        return profile.display()
+      case 'setDisplay':
+        return browser.setDisplay(recordParam(params, 'patch'))
+      case 'bookmark':
+        return profile.bookmark(stringParam(params, 'url')) ?? null
+      case 'bookmarks':
+        return profile.bookmarks(
+          optionalStringParam(params, 'text'),
+          integerParam(params, 'limit'),
+          params.before
+            ? {
+                time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
+                id: stringParam(recordParam(params, 'before'), 'id'),
+                rowid: integerParam(recordParam(params, 'before'), 'rowid'),
+              }
+            : undefined
+        )
+      case 'saveBookmark':
+        return browser.saveBookmark(recordParam(params, 'bookmark'))
+      case 'removeBookmark':
+        return browser.removeBookmark(stringParam(params, 'id'))
+      default:
+        throw new Error('Unsupported browser profile operation.')
+    }
+  })
+  router.register('browser.searchDownloads', params =>
+    browser.downloads.search(
+      optionalStringParam(params, 'text') ?? '',
+      params.before
+        ? {
+            time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
+            id: stringParam(recordParam(params, 'before'), 'id'),
+            rowid: integerParam(recordParam(params, 'before'), 'rowid'),
+          }
+        : undefined
+    )
+  )
+  router.register('browser.reload', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    return browser.reload(
+      stringParam(params, 'label'),
+      booleanParam(params, 'ignoreCache') === true,
+      source === 'agent' || agentAttributed ? 'agent' : 'user'
+    )
+  })
   router.register('browser.goBack', params => browser.goBack(stringParam(params, 'label')))
   router.register('browser.goForward', params => browser.goForward(stringParam(params, 'label')))
   registerBrowserHistoryCapabilities(router, browser)
@@ -747,15 +860,24 @@ export function createElectronCapabilityRouter(
   router.register('browser.pageState', params => browser.state(stringParam(params, 'label')))
   router.register('browser.agentApprovalStates', () => browser.agentApprovalStates())
   router.register('browser.relabel', params =>
-    browser.relabel(stringParam(params, 'fromLabel'), stringParam(params, 'toLabel'))
+    browser.relabel(
+      stringParam(params, 'fromLabel'),
+      stringParam(params, 'toLabel'),
+      optionalStringParam(params, 'ownerLabel') ?? undefined
+    )
   )
   router.register('browser.setActiveTab', params =>
-    browser.setActiveTab(stringParam(params, 'baseLabel'), stringParam(params, 'activeTabLabel'))
+    browser.setActiveTab(
+      stringParam(params, 'baseLabel'),
+      nullableStringParam(params, 'activeTabLabel') ?? null,
+      params.foreground === true
+    )
   )
   router.register('browser.setAgentControlPaused', params =>
     browser.setAgentControlPaused(
       stringParam(params, 'label'),
-      booleanParam(params, 'paused') ?? false
+      booleanParam(params, 'paused') ?? false,
+      booleanParam(params, 'cancelHandoff') === true
     )
   )
   router.register('browser.resolveAgentApproval', params =>
@@ -778,7 +900,10 @@ export function createElectronCapabilityRouter(
     browser.closeMany(stringArrayParam(params, 'labels') ?? [])
   )
   router.register('browser.clearData', params =>
-    browser.clearData(nullableStringArrayParam(params, 'dataKinds') ?? null)
+    browser.clearData(
+      nullableStringArrayParam(params, 'dataKinds') ?? null,
+      optionalStringParam(params, 'range') as BrowserDataRange | undefined
+    )
   )
   router.register('browser.capture', params => {
     const label = stringParam(params, 'label')
@@ -2028,7 +2153,10 @@ export function registerBrowserAnnotationCapabilities(
     requiredBrowserAnnotations(annotations).stop(stringParam(params, 'label'))
   )
   router.register('browser.annotation.clear', params =>
-    requiredBrowserAnnotations(annotations).clear(stringParam(params, 'label'))
+    requiredBrowserAnnotations(annotations).clear(
+      stringParam(params, 'label'),
+      booleanParam(params, 'allPages') === true
+    )
   )
   router.register('browser.annotation.state', params =>
     requiredBrowserAnnotations(annotations).state(stringParam(params, 'label'))
@@ -2319,6 +2447,9 @@ export function registerBrowserHistoryCapabilities(
       offset: integerParam(params, 'offset') ?? 0,
       maxResults: integerParam(params, 'maxResults') ?? 100,
       ...(params.distinctUrls === true && { distinctUrls: true }),
+      ...(params.actor === 'agent' || params.actor === 'user' || params.actor === 'unknown'
+        ? { actor: params.actor }
+        : {}),
     })
   )
   router.register('browser.historyRemove', params =>
@@ -2593,6 +2724,14 @@ function browserBoundsParam(params: Record<string, unknown>): BrowserBounds {
     width: numberParam(record, 'width'),
     height: numberParam(record, 'height'),
   }
+}
+
+function browserOpenSourceParam(params: Record<string, unknown>): BrowserOpenSource | undefined {
+  const source = optionalStringParam(params, 'source')
+  if (source === undefined) return undefined
+  if (source === 'user' || source === 'agent' || source === 'popup' || source === 'restore')
+    return source
+  invalidParam('source')
 }
 
 function ownerCaptureRectParam(params: Record<string, unknown>): BrowserBounds {

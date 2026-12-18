@@ -36,6 +36,7 @@ export function createDesktopWorkbenchWorkspaceSource() {
   const paneWorkspaceStates = new Map<string, WorkbenchPaneWorkspaceState>()
   const provisionalTransfers = new Map<string, symbol>()
   const deferredBrowserOpenRequests = new Map<string, DeferredBrowserOpenRequest>()
+  const queuedByPane = new Map<string, Map<string, EmbeddedBrowserOpenRequest>>()
   const latestBrowserOpenOrder = new Map<string, number>()
   let browserOpenOrder = 0
   const paneOwnerListeners = new Set<() => void>()
@@ -65,33 +66,59 @@ export function createDesktopWorkbenchWorkspaceSource() {
     clearTimeout(entry.timer)
     deferredBrowserOpenRequests.delete(label)
   }
+  function enqueue(paneKey: string, request: EmbeddedBrowserOpenRequest, order: number) {
+    if (request.expiresAt !== undefined && request.expiresAt <= Date.now()) return
+    const latest = latestBrowserOpenOrder.get(paneKey) ?? 0
+    if (request.disposition !== 'new-tab' && latest >= order) return
+    latestBrowserOpenOrder.set(paneKey, Math.max(order, latest))
+    const pending = snapshot.pendingBrowserOpenRequests[paneKey]
+    if (!pending) {
+      update('pendingBrowserOpenRequests', current => ({ ...current, [paneKey]: request }))
+      return
+    }
+    if (pending.id === request.id) return
+    // React can batch multiple native events into one render. Keep the visible head
+    // stable until its pane acknowledges it, even for simultaneous background tabs.
+    let queued = queuedByPane.get(paneKey)
+    if (!queued) {
+      queued = new Map()
+      queuedByPane.set(paneKey, queued)
+    }
+    queued.set(request.id, request)
+  }
+  function markBrowserOpenRequestHandled(paneKey: string, requestId: string) {
+    if (snapshot.pendingBrowserOpenRequests[paneKey]?.id !== requestId) return
+    const queued = queuedByPane.get(paneKey)
+    const head = queued?.values().next().value
+    if (head) queued?.delete(head.id)
+    if (!queued?.size) queuedByPane.delete(paneKey)
+    update('pendingBrowserOpenRequests', current => {
+      const next = { ...current }
+      if (head) next[paneKey] = head
+      else delete next[paneKey]
+      return next
+    })
+  }
   function flushDeferredBrowserOpenRequests(deferPublish: boolean) {
     if (!routing || deferredBrowserOpenRequests.size === 0) return
     const matched: Array<[string, DeferredBrowserOpenRequest]> = []
-    for (const [label, entry] of deferredBrowserOpenRequests) {
+    for (const [key, entry] of deferredBrowserOpenRequests) {
       if (entry.expiresAt <= Date.now()) {
-        removeDeferredRequest(label)
+        removeDeferredRequest(key)
         continue
       }
       const paneKey = routing.resolveBrowserOpenRequestPaneKey(entry.request)
       if (!paneKey) continue
-      removeDeferredRequest(label)
+      removeDeferredRequest(key)
       matched.push([paneKey, entry])
     }
     if (matched.length === 0) return
     const apply = () => {
       if (!listeners.size) return
-      update('pendingBrowserOpenRequests', current => {
-        const next = { ...current }
-        let changed = false
-        for (const [paneKey, entry] of matched) {
-          if ((latestBrowserOpenOrder.get(paneKey) ?? 0) >= entry.order) continue
-          latestBrowserOpenOrder.set(paneKey, entry.order)
-          next[paneKey] = entry.request
-          changed = true
-        }
-        return changed ? next : current
-      })
+      for (const [paneKey, entry] of matched) {
+        if (routing?.resolveBrowserOpenRequestPaneKey(entry.request) !== paneKey) continue
+        enqueue(paneKey, entry.request, entry.order)
+      }
     }
     if (deferPublish) queueMicrotask(apply)
     else apply()
@@ -172,9 +199,7 @@ export function createDesktopWorkbenchWorkspaceSource() {
     getSnapshot: () => snapshot,
     setResourceOwnersByPane: (value: SetStateAction<WorkspaceSnapshot['resourceOwnersByPane']>) =>
       update('resourceOwnersByPane', value),
-    setPendingBrowserOpenRequests: (
-      value: SetStateAction<WorkspaceSnapshot['pendingBrowserOpenRequests']>
-    ) => update('pendingBrowserOpenRequests', value),
+    markBrowserOpenRequestHandled,
     observe(next: WorkspaceRouting) {
       return {
         subscribe(listener: () => void) {
@@ -188,6 +213,9 @@ export function createDesktopWorkbenchWorkspaceSource() {
               provisionalTransfers.delete(key)
               paneWorkspaceStates.delete(key)
               latestBrowserOpenOrder.delete(key)
+              queuedByPane.delete(key)
+              const removed = snapshot.pendingBrowserOpenRequests[key]
+              if (removed) queueMicrotask(() => markBrowserOpenRequestHandled(key, removed.id))
             }
             validPaneKeys = nextValidKeys
           }
@@ -208,25 +236,28 @@ export function createDesktopWorkbenchWorkspaceSource() {
                 request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
               const paneKey = routing?.resolveBrowserOpenRequestPaneKey(request)
               const order = ++browserOpenOrder
+              const key =
+                request.disposition === 'new-tab'
+                  ? requestBaseLabel + '\0' + request.id
+                  : requestBaseLabel
               if (paneKey) {
-                removeDeferredRequest(requestBaseLabel)
-                latestBrowserOpenOrder.set(paneKey, order)
-                update('pendingBrowserOpenRequests', current => ({
-                  ...current,
-                  [paneKey]: request,
-                }))
+                removeDeferredRequest(key)
+                enqueue(paneKey, request, order)
                 return
               }
               if (requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL) return
-              removeDeferredRequest(requestBaseLabel)
-              deferredBrowserOpenRequests.set(requestBaseLabel, {
+              removeDeferredRequest(key)
+              const now = Date.now()
+              const expiresAt = Math.min(
+                request.expiresAt ?? Infinity,
+                now + DEFERRED_BROWSER_OPEN_TTL_MS
+              )
+              if (expiresAt <= now) return
+              deferredBrowserOpenRequests.set(key, {
                 request,
                 order,
-                expiresAt: Date.now() + DEFERRED_BROWSER_OPEN_TTL_MS,
-                timer: setTimeout(
-                  () => removeDeferredRequest(requestBaseLabel),
-                  DEFERRED_BROWSER_OPEN_TTL_MS
-                ),
+                expiresAt,
+                timer: setTimeout(() => removeDeferredRequest(key), expiresAt - now),
               })
               requestRuntimeWorkRefresh()
             })

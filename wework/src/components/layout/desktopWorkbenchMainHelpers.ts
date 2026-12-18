@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
 import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
+import { browserDiagnosticOrigin } from '@/lib/browser-url'
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import { isWorkspaceFileTab, type WorkspaceFileTabs } from './workspace-panels/workspaceFileTabs'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
@@ -293,7 +294,10 @@ export function getRightWorkspaceHarnessSessionId(tab: RightWorkspaceHarnessTab)
   return tab.slice('harness:'.length)
 }
 export function logBrowserOpenDiagnostic(stage: string, detail: Record<string, unknown> = {}) {
-  console.info(`[Wework][browser-open] ${stage}`, detail)
+  console.info(`[Wework][browser-open] ${stage}`, {
+    ...detail,
+    url: typeof detail.url === 'string' ? browserDiagnosticOrigin(detail.url) : null,
+  })
 }
 export function normalizeRightWorkspaceBrowserState(
   tab: RightWorkspaceBrowserTab,
@@ -303,6 +307,8 @@ export function normalizeRightWorkspaceBrowserState(
   return {
     label: state?.label ?? label,
     nativeLabel: state?.nativeLabel ?? null,
+    ...(state?.customTitle ? { customTitle: state.customTitle } : {}),
+    ...(state?.pinned ? { pinned: true } : {}),
     browserSessionId: state?.browserSessionId ?? getRightWorkspaceBrowserLabelSuffix(tab),
     url: state?.url ?? null,
     title: state?.title ?? null,
@@ -357,6 +363,7 @@ export function createInitialBrowserWorkspaceState({
       restoredStates[tab] ?? (restoredTab === 'browser' ? restoredStates['browser:1'] : undefined),
       legacyLabel
     )
+    states[tab].ownerLabel = defaultEmbeddedBrowserLabel
     maxSequence = Math.max(maxSequence, getRightWorkspaceBrowserNumericSuffix(tab), index + 1)
   })
 
@@ -381,12 +388,8 @@ export interface DesktopWorkbenchMainProps {
   onLocalHarnessSessionClose?: (sessionId: string) => void | Promise<void>
   onLocalHarnessSessionExit?: (sessionId: string) => void
 }
-function sanitizeEmbeddedBrowserLabelSegment(value: string) {
-  return value
-    .trim()
-    .split('')
-    .map(character => (/^[a-zA-Z0-9_-]$/.test(character) ? character : '-'))
-    .join('')
+export function browserLabelForTask(value: string) {
+  return `workspace-browser-${value.trim().replace(/[^a-zA-Z0-9_-]/g, '-')}`
 }
 
 export function getWorkbenchPaneBrowserLabel(
@@ -394,7 +397,7 @@ export function getWorkbenchPaneBrowserLabel(
   paneKey = getWorkbenchPaneKey(pane)
 ): string {
   const segment = pane.currentRuntimeTask?.taskId ?? paneKey
-  return `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(segment)}`
+  return browserLabelForTask(segment)
 }
 
 export interface DesktopWorkbenchPaneProps {

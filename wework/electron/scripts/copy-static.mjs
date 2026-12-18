@@ -1,17 +1,30 @@
+import { rolldown } from 'rolldown'
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Sandboxed preloads cannot require adjacent modules. Bundle only the client and its pure helpers.
+const annotationLocales = {}
 // Native decisions consume the same immutable translations as the workbench.
 for (const language of ['en', 'zh-CN']) {
   const { workbench } = JSON.parse(
     await readFile(resolve(root, `../src/i18n/locales/${language}/common.json`), 'utf8')
   )
+  const labels = {}
+  for (const [key, value] of Object.entries(workbench)) {
+    if (key.startsWith('browser_editor_')) labels[key.slice('browser_editor_'.length)] = value
+    if (key.startsWith('browser_annotation_adjustment_'))
+      labels[key.slice('browser_annotation_'.length)] = value
+  }
+  annotationLocales[language] = labels
   const copy = Object.fromEntries(
     Object.entries(workbench).filter(
       ([key]) =>
+        key.startsWith('browser_ext_') ||
+        key.startsWith('browser_perm_') ||
+        key.startsWith('browser_device_request_') ||
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('component_cache_') ||
@@ -21,6 +34,20 @@ for (const language of ['en', 'zh-CN']) {
   )
   await mkdir(resolve(root, 'dist/locales'), { recursive: true })
   await writeFile(resolve(root, `dist/locales/${language}.json`), JSON.stringify(copy))
+}
+const annotationPreload = await rolldown({
+  input: resolve(root, 'src/browser-annotation-preload.cts'),
+  platform: 'node',
+  external: ['electron'],
+})
+try {
+  await annotationPreload.write({
+    format: 'cjs',
+    intro: 'const __BROWSER_ANNOTATION_COPY__=' + JSON.stringify(annotationLocales) + ';',
+    file: resolve(root, 'dist/browser-annotation-preload.cjs'),
+  })
+} finally {
+  await annotationPreload.close()
 }
 await mkdir(resolve(root, 'dist/runtime'), { recursive: true })
 await cp(
@@ -71,6 +98,10 @@ await cp(
 await cp(
   resolve(root, 'src/host/browser-runtime/embedded_browser_inspect.js'),
   resolve(root, 'dist/host/browser-runtime/embedded_browser_inspect.js')
+)
+await cp(
+  resolve(root, 'src/host/browser-runtime/embedded_browser_resources.js'),
+  resolve(root, 'dist/host/browser-runtime/embedded_browser_resources.js')
 )
 await cp(
   resolve(root, 'src/host/browser-runtime/embedded_browser_action.js'),

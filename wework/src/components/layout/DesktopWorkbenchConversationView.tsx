@@ -1,3 +1,7 @@
+import {
+  createBrowserMentionIndex,
+  type BrowserMentionIndex,
+} from '@/features/browser-tabs/browserMentions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -250,6 +254,15 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const browserMentionIndexRef = useRef<BrowserMentionIndex | null>(null)
+  const browserMentionCategory = t('workbench.browser_mention')
+  const findBrowserMentions = useMemo(() => {
+    const index = (browserMentionIndexRef.current ??= createBrowserMentionIndex())
+    const states = model.browserStates
+    const category = browserMentionCategory
+    index.sync(states, category)
+    return (query: string) => index.search(query)
+  }, [browserMentionCategory, model.browserStates])
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
   const paneInlineGuidanceIds = paneSession.status.isPersistentTurnActive
@@ -660,6 +673,7 @@ function DesktopWorkbenchConversationSurface({
                                   />
                                 )}
                                 <ScopedDraftChatInput
+                                  externalMentionCandidates={findBrowserMentions}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
                                   nativeEmptyCaret
@@ -817,6 +831,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <ScopedDraftChatInput
+                      externalMentionCandidates={findBrowserMentions}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus
