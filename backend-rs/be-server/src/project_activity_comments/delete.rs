@@ -2,7 +2,7 @@
 
 use super::{
     FastApiError, parse_project_id,
-    read::authorize_comments,
+    read::{CommentBadges, authorize_comments},
     read_repository::DELETED_AT_UNSET,
     repository::{lock_scope_task, mysql_literal, update_item},
     write,
@@ -29,8 +29,11 @@ async fn delete_activity_comment(
             &mut &mut *tx, state, &http, number, project_id, item_id, user,
         ).await?;
         let source = format!("activity:{message_id}");
-        let has_badges = access.issue.and_then(|item| item.metadata)
-            .is_some_and(|meta| meta.0["badge_sources"].get(&source).is_some());
+        let check_source = match access.badges {
+            CommentBadges::Native(item) => item.metadata
+                .is_some_and(|meta| meta.0["badge_sources"].get(&source).is_some()),
+            CommentBadges::External { may_have_badges } => may_have_badges,
+        };
         let permission = if access.maintainer {
             "sender_type = 'user' OR (sender_type = 'agent' AND \
              JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.execution_dispatch')) = 'comment_only')".to_owned()
@@ -48,17 +51,20 @@ async fn delete_activity_comment(
         if tx.execute(sql, ()).await?.rows_affected == 0 {
             return Err(FastApiError::forbidden("Cannot delete this comment").into());
         }
-        if has_badges
+        let mut badges_changed = false;
+        if check_source
             && let Some(mut issue) = lock_scope_task(tx, item_id, project_id).await?
             && let Some(mut metadata) = issue.metadata.take()
+            && metadata.0["badge_sources"].get(&source).is_some()
         {
             wegent_project_coordination::project_issues::update_change_request_source(
                 &mut metadata.0, &source, "",
             );
             if let Some(fields) = metadata.0.as_object() {
                 update_item(tx, &issue, item_id, fields, false, None, None).await?;
+                badges_changed = true;
             }
         }
-        Ok(json!({"deleted": true, "badges_changed": has_badges}))
+        Ok(json!({"deleted": true, "badges_changed": badges_changed}))
     }).await
 }

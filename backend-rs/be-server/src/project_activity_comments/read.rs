@@ -194,9 +194,14 @@ async fn read_on(
     Ok(views.iter().map(activity_comment_response).collect())
 }
 
+pub(super) enum CommentBadges {
+    Native(super::read_repository::IssueScope),
+    External { may_have_badges: bool },
+}
+
 pub(super) struct CommentAccess {
     pub(super) maintainer: bool,
-    pub(super) issue: Option<super::read_repository::IssueScope>,
+    pub(super) badges: CommentBadges,
 }
 
 pub(super) async fn authorize_comments(
@@ -225,7 +230,7 @@ pub(super) async fn authorize_comments(
         {
             Ok(CommentAccess {
                 maintainer: false,
-                issue: Some(item),
+                badges: CommentBadges::Native(item),
             })
         } else {
             Err(cloud_project_not_found())
@@ -256,9 +261,12 @@ pub(super) async fn authorize_comments(
             Some(&user.user_name),
         )
         .await
-        .map(|_| CommentAccess {
+        .map(|issue| CommentAccess {
             maintainer: members::has_permission(project_role, "Maintainer"),
-            issue: None,
+            badges: CommentBadges::External {
+                // Invitation-only access can hide the stored badge list.
+                may_have_badges: !issue.can_view_detail || !issue.badges.is_empty(),
+            },
         });
     }
 
@@ -279,7 +287,7 @@ pub(super) async fn authorize_comments(
     {
         return Ok(CommentAccess {
             maintainer: false,
-            issue: Some(item),
+            badges: CommentBadges::Native(item),
         });
     }
     let security = item
@@ -299,7 +307,7 @@ pub(super) async fn authorize_comments(
     }
     Ok(CommentAccess {
         maintainer: members::has_permission(role, "Maintainer"),
-        issue: Some(item),
+        badges: CommentBadges::Native(item),
     })
 }
 

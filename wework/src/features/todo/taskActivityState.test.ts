@@ -130,6 +130,50 @@ test('refreshes execution facts once for a history batch and again for a new ter
   }
 })
 
+test('a successful badge refresh clears only its own error', async () => {
+  const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
+  const getLoopItem = vi.fn(async () => task)
+  const client = {
+    subscribe: async () => ({
+      snapshot: { messages: [], latestSequence: 0, currentUserId: 'me' },
+      unsubscribe: () => {},
+    }),
+    deleteComment: async () => ({ badges_changed: true }),
+  } as unknown as Parameters<typeof createTaskActivityState>[0]
+  const source = createTaskActivityState(
+    client,
+    { getLoopItem } as unknown as Parameters<typeof createTaskActivityState>[1],
+    undefined,
+    'project',
+    'issue'
+  )
+  const stop = source.subscribe(() => {}, {
+    task,
+    bindings: [],
+    devices: [],
+    notification: null,
+    store: 'backend',
+    t: key => key,
+    onRefreshExecutionArtifacts: async () => {
+      throw new Error('Offline')
+    },
+  })
+  try {
+    source.receiveMessages([terminalMessage(task.id, 1)])
+    await vi.waitFor(() => expect(source.getSnapshot().refreshError).toBe(REFRESH_FAILED))
+    getLoopItem.mockRejectedValueOnce(new Error('Offline'))
+    await source.deleteComment('2')
+    await vi.waitFor(() =>
+      expect(source.getSnapshot().badgeRefreshError).toBe('workbench.project_chat_load_failed')
+    )
+    await source.deleteComment('3')
+    await vi.waitFor(() => expect(source.getSnapshot().badgeRefreshError).toBeNull())
+    expect(source.getSnapshot().refreshError).toBe(REFRESH_FAILED)
+  } finally {
+    stop()
+  }
+})
+
 test('keeps a failed terminal batch pending without restoring failures superseded by a newer refresh', async () => {
   const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
   const updated = { ...task, version: 2 }

@@ -43,6 +43,7 @@ interface ActivitySnapshot {
   sending: boolean
   loadedVersion: number | null
   error: string | null
+  badgeRefreshError: string | null
   refreshError: string | null
   readError: string | null
   notificationFocus: { requestId: string; commentId: string | null } | null
@@ -71,6 +72,7 @@ export function createTaskActivityState(
     loading: Boolean(client),
     loadedVersion: null,
     error: null,
+    badgeRefreshError: null,
     refreshError: null,
     readError: null,
     notificationFocus: null,
@@ -105,6 +107,7 @@ export function createTaskActivityState(
   const pendingSends = new Set<object>()
   const seenTerminalMessages = new Set<string>()
   let pendingTerminalRefresh: ProjectChatMessage | undefined
+  let badgeRefreshAttempt = 0
   let terminalRefreshAttempt = 0
   let terminalRecoveryRequired = false
   const bindingAddressFirstSeen = new Map<string, number>()
@@ -549,15 +552,18 @@ export function createTaskActivityState(
       publish({})
       if (api && active() && badges_changed) {
         const epoch = generation
+        const attempt = ++badgeRefreshAttempt
+        const current = () => active() && generation === epoch && attempt === badgeRefreshAttempt
         void api
           .getLoopItem(issueId)
           .then(updated => {
-            if (active() && generation === epoch && updated.version >= (input?.task.version ?? 0))
-              input?.onTaskUpdated?.(updated)
+            if (!current()) return
+            if (snapshot.badgeRefreshError) publish({ badgeRefreshError: null })
+            if (updated.version >= (input?.task.version ?? 0)) input?.onTaskUpdated?.(updated)
           })
           .catch(() => {
-            if (active() && generation === epoch)
-              publish({ refreshError: input?.t('workbench.project_chat_load_failed') })
+            if (current())
+              publish({ badgeRefreshError: input?.t('workbench.project_chat_load_failed') })
           })
       }
     },
