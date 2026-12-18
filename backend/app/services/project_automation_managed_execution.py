@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, make_transient
 
 from app.core.events import TaskCompletedEvent, get_event_bus
 from app.db.session import get_db_session
+from app.models.delivery import ProjectAutomationRun
 from app.models.kind import Kind
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
@@ -278,6 +279,19 @@ class ProjectAutomationManagedExecutionService:
             except (KeyError, TypeError, ValueError):
                 return False
             if labelled_subtask_id != handle.subtask_id:
+                return False
+
+            run_id = labels.get("projectAutomationRunId")
+            if (
+                run_id
+                and db.query(ProjectAutomationRun.id)
+                .filter(
+                    ProjectAutomationRun.id == run_id,
+                    ProjectAutomationRun.status == "cancel_requested",
+                )
+                .with_for_update()
+                .first()
+            ):
                 return False
 
             task_crd = Task.model_validate(task.json)

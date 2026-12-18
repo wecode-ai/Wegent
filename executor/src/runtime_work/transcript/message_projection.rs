@@ -28,6 +28,10 @@ fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
         block.insert("timestamp".to_owned(), json!(completed_at));
         return;
     }
+    // The inbox uses the question's timestamp even after its originating turn ends.
+    if block.get("tool_name").and_then(Value::as_str) == Some("request_user_input") {
+        return;
+    }
     let has_completed_at =
         block.get("completedAt").is_some() || block.get("completed_at").is_some();
     if has_completed_at {

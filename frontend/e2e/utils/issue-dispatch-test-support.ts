@@ -184,6 +184,10 @@ export async function initializeProjectExecutionEnvironment(page: Page): Promise
     'ready'
   )
   await selectCollaborationProjectView(page, 'board')
+  await expect(
+    page.getByTestId('collaboration-board'),
+    'Return to the project board after initialization'
+  ).toBeVisible({ timeout: 10000 })
   return String(device!.id)
 }
 

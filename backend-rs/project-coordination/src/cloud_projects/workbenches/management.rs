@@ -82,9 +82,6 @@ async fn edit_workbenches(
     if !m.manage() {
         return Err(denied());
     }
-    if body["action"] == "generate" {
-        return generate::draft(&body).await;
-    }
     if body["action"] == "preview" {
         return preview::prepare(state, user.0.id, Some(m.project), body).await;
     }

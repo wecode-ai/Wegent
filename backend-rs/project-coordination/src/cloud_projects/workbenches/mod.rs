@@ -14,7 +14,6 @@ use storage::{ACTIVE, AUDIT, LIVE};
 mod assets;
 mod data;
 mod durable;
-mod generate;
 pub use durable::process_pending_actions;
 mod invalidation;
 pub(crate) use invalidation::invalidate_project;

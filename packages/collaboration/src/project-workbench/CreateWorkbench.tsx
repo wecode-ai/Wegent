@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react'
-import { Textarea } from '../controls/Textarea'
+import { ShieldCheck } from 'lucide-react'
 import { TextField } from '../controls/TextField'
 import { Button } from '../markdown/Button'
 import { WorkbenchPreview } from './WorkbenchPreview'
@@ -11,7 +10,6 @@ import { appIcon } from './icons'
 import { messages } from './messages'
 
 interface Props {
-  mode: 'ai' | 'import'
   client: WorkbenchClient
   locale: string
   onPublish(bundle: ProjectBundle): Promise<boolean>
@@ -21,30 +19,12 @@ interface Props {
 function copy(zh: boolean) {
   return zh
     ? {
-        prompt: '你希望工作台帮你做什么？',
-        example:
-          '例如，客服需要集中处理投诉。按紧急程度排列待审核的反馈，点开后查看原文、AI 建议和处理记录。',
-        hint: '描述使用者、需要查看的数据和常用操作。请勿输入密钥或客户隐私信息。',
-        generate: '生成工作台',
-        regenerate: '重新生成',
-        generating: '正在生成工作台…',
-        rework: '需求已修改，请重新生成后再发布。',
-        failure: '生成失败，请检查模型配置或修改需求后重试。',
         name: '工作台名称',
         scope: '本次授权仅面向当前项目。发布后还需确认权限并安装，启用后项目成员即可使用。',
         publish: '发布并授权本项目',
         publishing: '正在发布…',
       }
     : {
-        prompt: 'What should your workbench help you do?',
-        example:
-          'For example, show support agents pending complaints by urgency. Open each one to see the original message, AI suggestion and history.',
-        hint: 'Describe the users, data and actions. Leave out secrets and private customer information.',
-        generate: 'Generate workbench',
-        regenerate: 'Regenerate',
-        generating: 'Generating workbench…',
-        rework: 'Your requirements changed. Regenerate before publishing.',
-        failure: 'Generation failed. Check the model settings or edit your request and try again.',
         name: 'Workbench name',
         scope:
           'This grant applies only to this project. Review permissions and install after publishing. Project members can use the workbench once enabled.',
@@ -54,14 +34,13 @@ function copy(zh: boolean) {
 }
 
 export function CreateWorkbench(props: Props) {
-  return <Draft key={props.client.projectId + ':' + props.mode} {...props} />
+  return <Draft key={props.client.projectId} {...props} />
 }
 
-function Draft({ mode, client, locale, onPublish, pending }: Props) {
+function Draft({ client, locale, onPublish, pending }: Props) {
   const labels = messages(locale)
   const text = copy(locale.startsWith('zh'))
-  const [prompt, setPrompt] = useState('')
-  const [result, setResult] = useState<{ bundle: ProjectBundle; prompt: string }>()
+  const [result, setResult] = useState<ProjectBundle>()
   const [name, setName] = useState('')
   const [status, setStatus] = useState<'reading' | 'publishing'>()
   const [error, setError] = useState('')
@@ -70,10 +49,7 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
     if (node) return () => operation.current?.abort()
   }, [])
   const busy = pending || !!status
-  const stale = result && result.prompt !== prompt.trim()
-  const promptTooLong = new TextEncoder().encode(prompt.trim()).length > 16384
-  const nameTooLong = new TextEncoder().encode(name.trim()).length > 100
-  const invalid = promptTooLong || (result && nameTooLong)
+  const invalid = result && new TextEncoder().encode(name.trim()).length > 100
   async function load(read: BundleReader) {
     if (pending || operation.current) return
     const controller = new AbortController()
@@ -84,10 +60,10 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
     try {
       const bundle = await read(controller.signal)
       if (controller.signal.aborted) return
-      setResult({ bundle, prompt: prompt.trim() })
+      setResult(bundle)
       setName(bundle.name)
     } catch {
-      if (!controller.signal.aborted) setError(mode === 'ai' ? text.failure : labels.invalid)
+      if (!controller.signal.aborted) setError(labels.invalid)
     } finally {
       operation.current = null
       if (!controller.signal.aborted) setStatus(undefined)
@@ -95,14 +71,18 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
   }
   async function publish() {
     const title = name.trim()
-    if (!result || invalid || stale || !title || pending || operation.current) return
+    if (!result || invalid || !title || pending || operation.current) return
     const controller = new AbortController()
     operation.current = controller
     setError('')
     setStatus('publishing')
     try {
-      const { manifest, files } = result.bundle
-      const ok = await onPublish({ name: title, manifest: { ...manifest, name: title }, files })
+      const { manifest, files } = result
+      const ok = await onPublish({
+        name: title,
+        manifest: { ...manifest, name: title },
+        files,
+      })
       if (ok && !controller.signal.aborted) setResult(undefined)
     } catch {
       if (!controller.signal.aborted) setError(labels.saveFailed)
@@ -113,55 +93,13 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
   }
   return (
     <div className="grid min-w-0 gap-5" ref={attach} data-testid="workbench-create">
-      {mode === 'ai' ? (
-        <div className="grid gap-3">
-          <label className="grid gap-2 font-medium">
-            {text.prompt}
-            <Textarea
-              rows={5}
-              className="resize-y rounded-xl border border-border p-3 font-normal leading-6"
-              data-testid="workbench-create-prompt"
-              value={prompt}
-              disabled={busy}
-              placeholder={text.example}
-              onChange={event => setPrompt(event.target.value)}
-            />
-          </label>
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <span className="mr-auto text-xs text-text-secondary">
-              {stale ? text.rework : text.hint}
-            </span>
-            <Button
-              type="button"
-              variant={result ? 'outline' : 'primary'}
-              disabled={busy || promptTooLong || !prompt.trim()}
-              data-testid="workbench-create-generate"
-              onClick={() => void load(signal => client.generate(prompt.trim(), signal))}
-            >
-              {status === 'reading' ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
-              {status === 'reading'
-                ? text.generating
-                : result
-                  ? text.regenerate
-                  : error
-                    ? labels.retry
-                    : text.generate}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <BundlePicker labels={labels} disabled={busy} load={load} />
-      )}
-      {status === 'reading' && mode === 'import' && <p role="status">{labels.reading}</p>}
+      <BundlePicker labels={labels} disabled={busy} load={load} />
+      {status === 'reading' && <p role="status">{labels.reading}</p>}
       {invalid && (
         <p role="alert" className="text-sm text-destructive">
           {locale.startsWith('zh')
-            ? promptTooLong
-              ? '需求描述过长，请精简后生成。'
-              : '工作台名称过长，请缩短至 100 字节以内。'
-            : promptTooLong
-              ? 'Please shorten your request to 16 KiB or less.'
-              : 'Please shorten the workbench name to 100 bytes or less.'}
+            ? '工作台名称过长，请缩短至 100 字节以内。'
+            : 'Please shorten the workbench name to 100 bytes or less.'}
         </p>
       )}
       {error && !invalid && (
@@ -171,7 +109,7 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
       )}
       {result && (
         <BundleReview
-          bundle={result.bundle}
+          bundle={result}
           locale={locale}
           client={client}
           disabled={busy}
@@ -188,7 +126,7 @@ function Draft({ mode, client, locale, onPublish, pending }: Props) {
           <Button
             type="button"
             variant="primary"
-            disabled={busy || !!stale || !!invalid || !name.trim()}
+            disabled={busy || !!invalid || !name.trim()}
             data-testid="workbench-create-publish"
             onClick={() => void publish()}
           >
@@ -246,7 +184,11 @@ function BundleReview({
         labels={messages(locale)}
         manifest={manifest}
         prepare={() =>
-          client.preview({ action: 'preview', manifest: { ...manifest, name: name.trim() }, files })
+          client.preview({
+            action: 'preview',
+            manifest: { ...manifest, name: name.trim() },
+            files,
+          })
         }
       />
     </section>

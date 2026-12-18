@@ -27,6 +27,7 @@ def prepare_assignment(
     automation_context: dict[str, Any] | None = None,
     instruction: str | None = None,
     session_environment_id: str | None = None,
+    manager_intent: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve current execution requirements; callers own admission and persistence."""
 
@@ -165,8 +166,17 @@ def prepare_assignment(
         from app.services.runner_routing import group_member_selection, resolve_routing
 
         if effective_context.get("dispatch_role") == "member":
+            from app.services.collaboration_group_execution import (
+                manager_runner_selection,
+            )
+
+            choices = (
+                manager_runner_selection(manager_intent, agent.id, runtime)
+                if manager_intent
+                else effective_context.get("runner_selection")
+            )
             effective_context["runner_selection"] = group_member_selection(
-                config, effective_context.get("runner_selection")
+                config, choices
             )
         routing = resolve_routing(
             db,

@@ -1,4 +1,4 @@
-import { getRuntimeProvider } from '@/providers'
+import { findRuntimeProvider, getRuntimeProvider } from '@/providers'
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
@@ -243,6 +243,12 @@ export function TemporaryChatPanel({
   >({})
   const submissionKey = (requestKey: string | null) =>
     JSON.stringify([address && runtimeConversationKey(address), requestKey])
+  const [draftModel, setDraftModel] = useState<{
+    model: UnifiedModel | null
+    options: ModelOptions
+  } | null>(null)
+  const draftSelectedModel = draftModel ? draftModel.model : projectChat.selectedModel
+  const catalogModel = modelControls ? modelControls.selectedModel : draftSelectedModel
   const catalogTranslate = useCallback((key: string) => String(t(key)), [t])
   const requestedCatalogDeviceId = address?.deviceId ?? catalogWorkspace?.deviceId
   const catalogDeviceId = useMemo(
@@ -260,7 +266,10 @@ export function TemporaryChatPanel({
             deviceId: catalogDeviceId,
             scope: 'workspace',
             workspacePath: catalogWorkspace?.workspacePath ?? null,
-            runtime: modelControls?.selectedModel?.runtime?.family ?? source?.runtime,
+            runtime:
+              source?.runtime ??
+              findRuntimeProvider(catalogModel?.runtime?.family)?.id ??
+              (catalogModel ? inferRuntimeName(catalogModel) : undefined),
           }
       : null,
     services,
@@ -404,11 +413,6 @@ export function TemporaryChatPanel({
   ) {
     setConfirmedSession(null)
   }
-  const [draftModel, setDraftModel] = useState<{
-    model: UnifiedModel | null
-    options: ModelOptions
-  } | null>(null)
-  const draftSelectedModel = draftModel ? draftModel.model : projectChat.selectedModel
   const persistentModeEnabled = usePersistentModeEnabled()
   const draftOptions = draftModel?.options ?? projectChat.selectedModelOptions
   const draftSelectedOptions = persistentModeEnabled

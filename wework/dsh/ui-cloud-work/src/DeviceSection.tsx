@@ -1,3 +1,5 @@
+import { useProjectDeviceVisibility } from '@/features/cloud-devices/useProjectDeviceVisibility'
+import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { ApiError } from '@/api/http'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -294,7 +296,9 @@ function DeviceCard({
   device,
   onChanged,
   isCurrentComputer,
+  visibility,
 }: {
+  visibility: ReturnType<typeof useProjectDeviceVisibility>
   device: DeviceInfo
   isCurrentComputer: boolean
   onChanged: (deletedRegistrationId?: number) => void | Promise<void>
@@ -509,6 +513,8 @@ function DeviceCard({
   const metrics =
     metricsEnabled && metricsSnapshot.status !== 'error' ? (metricsSnapshot.data ?? null) : null
   const displayName = deviceDisplayName(device)
+  const [savingVisibility, setSavingVisibility] = useState(false)
+  const [visibilityError, setVisibilityError] = useState(false)
   const canUseCloudLifecycleActions = supportsCloudLifecycleActions(device)
   const lifecyclePending = isCloudDevice(device) && cloudRestarts?.isRestarting(device)
   const requestRestart = () => cloudRestarts?.requestRestart([device])
@@ -689,6 +695,35 @@ function DeviceCard({
             )}
           </div>
         </div>
+        {!isCurrentComputer && (
+          <div className="mt-2">
+            <label className="flex min-h-11 items-center justify-between gap-3 text-sm text-text-secondary md:min-h-8">
+              {t('workbench.show_device_projects')}
+              <SettingsSwitch
+                data-testid={`show-device-projects-${deviceId}`}
+                aria-label={t('workbench.show_named_device_projects', { name: displayName })}
+                checked={!visibility.hidden.has(deviceId)}
+                disabled={savingVisibility}
+                onCheckedChange={async visible => {
+                  setSavingVisibility(true)
+                  setVisibilityError(false)
+                  try {
+                    await visibility.setVisible(deviceId, visible)
+                  } catch {
+                    setVisibilityError(true)
+                  } finally {
+                    setSavingVisibility(false)
+                  }
+                }}
+              />
+            </label>
+            {visibilityError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t('workbench.show_device_projects_failed')}
+              </p>
+            )}
+          </div>
+        )}
         {editing && renameError && (
           <p role="alert" className="mt-2 text-sm text-destructive">
             {t('workbench.connection_rename_failed')}
@@ -816,6 +851,7 @@ export function DeviceSection({
   icon: ComponentType<{ className?: string }>
   currentRuntimeInstanceId?: string | null
 }) {
+  const visibility = useProjectDeviceVisibility()
   return (
     <section className="space-y-2.5">
       <div className="flex items-center justify-between">
@@ -828,6 +864,7 @@ export function DeviceSection({
       <div className="space-y-3">
         {devices.map(device => (
           <DeviceCard
+            visibility={visibility}
             key={device.device_id}
             device={device}
             onChanged={onChanged}

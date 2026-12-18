@@ -200,6 +200,7 @@ export interface ProjectWorkControls {
 
 export interface ChatInputProps {
   predictionAddress?: RuntimeTaskAddress | null
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
@@ -362,6 +363,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInputBody(
   {
     value,
+    runtimeTokenMetricsAddress,
     presentation,
     onChange,
     onBlur,
@@ -919,6 +921,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,
     onChange: changeComposerValue,
@@ -1152,6 +1155,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             attachmentErrors={controls.errors}
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
+            runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
             onSelectModel={model => requestModelSelection(model)}
             onSelectModelAndOptions={requestModelSelection}
             onSelectModelOption={controls.setSelectedModelOption}
@@ -1326,6 +1330,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           codeComments={codeComments}
           uploadingFiles={controls.uploadingFiles}
           attachmentErrors={controls.errors}
+          runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
           onDismissAttachmentError={controls.dismissAttachmentError}
           onFileSelect={files => controls.handleFileSelect(files)}
           planModeActive={planModeActive}
