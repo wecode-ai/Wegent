@@ -374,6 +374,12 @@ pub(crate) async fn reconcile(
         .map_err(scope_error)?;
         candidates.push((row.clone(), turn.clone()));
     }
+    wegent_project_coordination::project_execution::lock_execution_issues(
+        transaction,
+        candidates.iter().map(|(row, _)| row.task_id.as_str()),
+    )
+    .await
+    .map_err(mysql_error)?;
     let mut changed = Vec::new();
     let mut changed_items = Vec::new();
     let mut effects = Vec::new();
@@ -506,13 +512,14 @@ async fn persist_outcome(
         if mismatched {
             return Ok(None);
         }
-        if status == "completed"
+        // A revoked execution can only publish cancellation. A member missing
+        // its report must wait for the authoritative completion. Neither may
+        // set a completed turn on the activity from the desktop snapshot.
+        let needs_report = status == "completed"
             && execution.status.as_deref() != Some("completed")
-            && is_collaboration_member(execution)
-        {
-            // Desktop snapshots carry status but omit the member report. Leave
-            // the activity identity intact for the authoritative completion.
-            apply_snapshot(
+            && is_collaboration_member(execution);
+        if execution.authorization_revoked() || needs_report {
+            if let Some(effect) = apply_snapshot(
                 transaction,
                 &super::runtime_projection::ProjectActivities,
                 execution,
@@ -520,7 +527,10 @@ async fn persist_outcome(
                 false,
                 Some(turn_status),
             )
-            .await?;
+            .await?
+            {
+                effects.push(effect);
+            }
             return Ok(None);
         }
     }
@@ -710,7 +720,7 @@ async fn update_task_ai_state<T: MysqlTransaction>(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(random_uuid_v4);
+        .unwrap_or_else(super::project_chat_messages::uuid4);
     let mut next = previous.clone();
     next.insert("run_id".into(), json!(run_id));
     next.insert("status".into(), json!(status));
@@ -789,25 +799,6 @@ async fn update_task_ai_state<T: MysqlTransaction>(
         )
         .await
         .map(|_| ())
-}
-
-/// `str(uuid.uuid4())`-shaped random identity (`uuid.uuid7` is unavailable in
-/// the source runtime this recording was made on).
-fn random_uuid_v4() -> String {
-    use std::fmt::Write as _;
-
-    let mut bytes = [0_u8; 16];
-    getrandom::getrandom(&mut bytes).expect("OS randomness is available");
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let mut out = String::with_capacity(36);
-    for (index, byte) in bytes.iter().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            out.push('-');
-        }
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// `advance_content_revision` for a task metadata document.
@@ -1003,4 +994,4 @@ pub(super) use publication::{
 #[path = "project_chat_snapshot_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::verify_snapshot_timestamp;
+pub(crate) use tests::{verify_revoked_snapshot, verify_snapshot_timestamp};

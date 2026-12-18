@@ -88,7 +88,6 @@ async fn get_loop_item_body(
         provider_is_local: provider == "local",
         // Not selected by the `db.get(CloudProject, ...)` entity read; the
         // projection does not consume it.
-        created_by_user_id: 0,
         default_issue_security: default_issue_security(&project),
     };
     let reads = crate::LoopItemReads {

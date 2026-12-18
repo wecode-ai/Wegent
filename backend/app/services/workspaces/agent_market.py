@@ -230,6 +230,7 @@ def list_agent_market(
             {
                 "id": str(row.id),
                 "team_id": row.id,
+                "technical_name": row.name if row.user_id == user_id else None,
                 # Only the owner edits the underlying Bot. Shared profiles do
                 # not need the owner's shell name, which can be a private alias.
                 "runtime": (

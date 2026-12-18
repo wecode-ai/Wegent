@@ -115,7 +115,7 @@ fn project_row(default_issue_security: Option<String>) -> ProjectListRow {
         project_key: None,
         name: None,
         description: None,
-        created_by_user_id: 6177,
+        created_by_user_id: Some(6177),
         status: "active".to_string(),
         version: 1,
         created_at: None,

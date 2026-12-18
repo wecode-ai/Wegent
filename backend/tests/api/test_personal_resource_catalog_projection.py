@@ -265,7 +265,7 @@ def test_light_catalog_keeps_scope_names_and_devices_without_unused_bindings(
     metadata: object,
 ) -> None:
     """
-    Preserve owned-resource visibility and names while retaining the legacy response.
+    Preserve owned-resource visibility, stable deletion names and display names.
     """
     monkeypatch.setattr(
         "app.core.cache.cache_manager.mget_or_raise", AsyncMock(return_value={})
@@ -289,6 +289,8 @@ def test_light_catalog_keeps_scope_names_and_devices_without_unused_bindings(
         {
             "id": str(team.id),
             "team_id": team.id,
+            "technical_name": team.name,
+            "shared": False,
             "name": (
                 "Review Agent"
                 if metadata == {"displayName": "Review Agent"}
@@ -311,6 +313,8 @@ def test_light_catalog_keeps_scope_names_and_devices_without_unused_bindings(
         )
         assert original.status_code == 200
         assert original.json()["agents"][0]["status"] == "unavailable"
+        assert original.json()["agents"][0]["technical_name"] == team.name
+        assert original.json()["agents"][0]["shared"] is False
         assert original.json()["agents"][0]["execution_environment_ids"] == [
             str(device.id)
         ]

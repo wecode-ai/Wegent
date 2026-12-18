@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.models.delivery import loop_datetime_value_is_unset
 from app.schemas.cloud_project import SnowflakeId
 from app.schemas.issue_workflow import IssueWorkflowInstance, WorkflowExecutionConfig
 from app.schemas.loop_item_position import LoopItemPosition
@@ -378,9 +379,11 @@ class LoopItemResponse(BaseModel):
     @field_validator("start_at", "due_at", "completed_at", mode="before")
     @classmethod
     def normalize_unset_datetime(cls, value: object) -> object:
-        if isinstance(value, datetime) and value == datetime(1970, 1, 1, 0, 0, 1):
+        if isinstance(value, datetime) and loop_datetime_value_is_unset(value):
             return None
-        if isinstance(value, str) and value.startswith("1970-01-01 00:00:01"):
+        if isinstance(value, str) and value.startswith(
+            ("1970-01-01 00:00:00", "1970-01-01 00:00:01")
+        ):
             return None
         return value
 

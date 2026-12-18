@@ -9,6 +9,8 @@ only repairs durable leases, detects stalls, and publishes queue metrics.
 """
 
 import logging
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 
 import socketio
 from prometheus_client import Counter, Gauge
@@ -26,7 +28,10 @@ from app.models.share_link import ResourceType
 from app.services.device.runtime_route import runtime_device_route_id
 from app.services.device_service import device_service
 from app.services.execution_permission_scope import execution_resource_scope
-from app.services.loop_item_executions.cancellation import execution_cancellation_target
+from app.services.loop_item_executions.cancellation import (
+    PendingCancellation,
+    execution_cancellation_target,
+)
 from app.services.loop_item_executions.service import loop_item_execution_service
 from app.services.runtime_cancellation import emit_runtime_cancellations
 from shared.telemetry.decorators import trace_async
@@ -58,16 +63,14 @@ def scan_robot_queue(self) -> dict:
         return {"status": "skipped", "reason": "scheduler_disabled"}
     from app.db.session import get_db_session
 
-    with distributed_lock.acquire_context(
+    with distributed_lock.acquire_watchdog_context(
         "scan_robot_queue",
         expire_seconds=ROBOT_QUEUE_SCAN_LOCK_TIMEOUT,
     ) as acquired:
         if not acquired:
             return {"status": "skipped", "reason": "lock_held_by_another_instance"}
         with get_db_session() as db:
-            from app.services.collaboration_revocation import sweep_revoked_work
-
-            emit_runtime_cancels(sweep_revoked_work(db))
+            _revalidate_and_cancel(db)
             requeued, unknown = loop_item_execution_service.recovery_scan(db)
             ROBOT_QUEUE_RECOVERED_TOTAL.labels(action="requeued").inc(requeued)
             ROBOT_QUEUE_RECOVERED_TOTAL.labels(action="unknown").inc(unknown)
@@ -103,6 +106,45 @@ def scan_robot_queue(self) -> dict:
                 "reconciled": 0,
                 "stalled": len(stalled),
             }
+
+
+def _revalidate_and_cancel(db: Session) -> None:
+    """Keep slow stop acknowledgements off the authority-checking path."""
+    from app.services.collaboration_revocation import (
+        iter_revoked_work,
+        pending_runtime_cancellations,
+    )
+
+    pending = pending_runtime_cancellations(db)
+    seen = {target.identity for target in pending}
+    # Only immutable routes leave the session thread. At most one replay and
+    # one newly committed page can be in flight, even on slow devices.
+    with ThreadPoolExecutor(max_workers=2) as worker:
+        replay = worker.submit(emit_runtime_cancellations, pending) if pending else None
+        delivery = None
+        overflow = False
+        for batch in iter_revoked_work(db):
+            fresh = [target for target in batch if target.identity not in seen]
+            if not fresh:
+                continue
+            if delivery is not None:
+                if not delivery.done():
+                    # The committed cancellation is already a durable stop request.
+                    overflow = True
+                    continue
+                delivery.result()
+            seen.update(target.identity for target in fresh)
+            delivery = worker.submit(emit_runtime_cancellations, fresh)
+        if delivery is not None:
+            delivery.result()
+        if overflow:
+            emit_runtime_cancellations(
+                target
+                for target in pending_runtime_cancellations(db)
+                if target.identity not in seen
+            )
+        if replay is not None:
+            replay.result()
 
 
 @execution_resource_scope()
@@ -353,7 +395,9 @@ def wake_executions(db: Session, executions: list[LoopItemExecution]) -> None:
         schedule_async_task(notify_execution_targets, sorted(targets))
 
 
-def emit_runtime_cancels(executions: list[LoopItemExecution]) -> set[int]:
+def emit_runtime_cancels(
+    executions: Iterable[LoopItemExecution | PendingCancellation],
+) -> set[int]:
     """Request Runtime cancellation and return executions whose RPC was accepted.
 
     The RPC ACK proves only that Runtime accepted the control request. The
