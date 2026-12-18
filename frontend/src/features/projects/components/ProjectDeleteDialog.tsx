@@ -124,6 +124,12 @@ function ProjectDeleteConfirmation({
     status === 'running' ||
     status === 'stopping' ||
     (status === 'loading' && deleteTasks && !canRetryFolderRemoval)
+  const showProgress =
+    showStop ||
+    stopped ||
+    blocked ||
+    status === 'finalizing' ||
+    (canRetryFolderRemoval && deletionError)
 
   const stopDeletion = () => {
     if (!stopSignal.current) return
@@ -275,7 +281,7 @@ function ProjectDeleteConfirmation({
             {!isDeleting && hasPendingCleanup && !progress && t('delete.pendingCleanup')}
             {!isDeleting && hasNewTasks && t('delete.newTasks', { count: deletedCount })}
             {stopped && !progress && t('delete.stopped')}
-            {progress && (showStop || stopped || blocked || status === 'finalizing') && (
+            {progress && showProgress && (
               <div className="space-y-3">
                 <p>{t('delete.confirmedScope', { count: progress.total })}</p>
                 <div className="grid grid-cols-2 gap-4">
@@ -330,7 +336,8 @@ function ProjectDeleteConfirmation({
               limitedDeletionComplete &&
               t('delete.limitedComplete', { count: deletedCount })}
             {previewError && t('delete.previewFailed')}
-            {deletionError && t('delete.requestFailed')}
+            {deletionError &&
+              t(canRetryFolderRemoval ? 'delete.folderRemovalFailed' : 'delete.requestFailed')}
             {previewChanged && t('delete.previewChanged')}
             {taskCount === null && !previewError && t('delete.loadingScope')}
           </div>

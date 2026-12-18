@@ -113,6 +113,7 @@
     "confirmLimited": "Delete {{count}} tasks this time",
     "limitedComplete": "Tasks deleted: {{count}}. The folder was kept. Open this dialog again to delete any remaining tasks.",
     "requestFailed": "The task deletion request failed. Try again.",
+    "folderRemovalFailed": "Task processing is complete. The folder deletion result is unconfirmed. You can retry deleting the folder.",
     "requestRejected": "The server rejected the deletion request. The folder and remaining tasks were kept.",
     "pendingCleanup": "Some tasks are waiting for cleanup. Confirm deletion to retry them.",
     "previewChanged": "The deletion scope changed. Review the updated action before confirming.",

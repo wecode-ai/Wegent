@@ -24,15 +24,15 @@ export interface ProjectDeletionProgress {
   unconfirmed: number
 }
 
-function waitForBatch(ms: number, stop: AbortSignal): Promise<void> {
+function waitForBatch(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     const finish = () => {
       clearTimeout(timer)
-      stop.removeEventListener('abort', finish)
+      signal.removeEventListener('abort', finish)
       resolve()
     }
     const timer = setTimeout(finish, ms)
-    stop.addEventListener('abort', finish, { once: true })
+    signal.addEventListener('abort', finish, { once: true })
   })
 }
 
@@ -69,6 +69,7 @@ export async function runProjectDeletionBatches({
   const pendingIds = new Set(targetIds)
   const retrying = new Set<string>()
   const unconfirmed = new Map<string, { checked: boolean }>()
+  const batchWait = new AbortController()
   const progress: ProjectDeletionProgress = {
     total: targetIds.length,
     deleted: 0,
@@ -87,7 +88,9 @@ export async function runProjectDeletionBatches({
   const settle = (id: string) => {
     retrying.delete(id)
     unconfirmed.delete(id)
-    return pendingIds.delete(id)
+    const settled = pendingIds.delete(id)
+    if (!pendingIds.size) batchWait.abort()
+    return settled
   }
   const acknowledge = (ids: string[]) => {
     const confirmed = ids.filter(settle)
@@ -96,8 +99,11 @@ export async function runProjectDeletionBatches({
   }
   const verification = new AbortController()
   const needsCheck = (id: string) => unconfirmed.get(id)?.checked === false
-  const stopVerification = () => verification.abort()
-  stop.addEventListener('abort', stopVerification, { once: true })
+  const stopWaiting = () => {
+    verification.abort()
+    batchWait.abort()
+  }
+  stop.addEventListener('abort', stopWaiting, { once: true })
   let checking: Promise<void> | undefined
   const reconcile = async (ids: string[], periodic: boolean) => {
     const attempts = ids.map(id => [id, unconfirmed.get(id)] as const)
@@ -154,7 +160,7 @@ export async function runProjectDeletionBatches({
         if (!canSend() || !pendingIds.size) break
         const candidates = pending.slice(start, start + batchSize)
         if (!candidates.some(id => pendingIds.has(id))) continue
-        if (batchDelay) await waitForBatch(batchDelay, stop)
+        if (batchDelay) await waitForBatch(batchDelay, batchWait.signal)
         if (!canSend()) break
 
         if (interval === RETRY_BATCH_INTERVAL_MS && candidates.some(needsCheck)) {
@@ -202,7 +208,9 @@ export async function runProjectDeletionBatches({
         }
         acknowledge(confirmedDeleted)
         progress.batchSize = 0
-        if (result) requestFailureGap = 0
+        // A cleanup service outage can return HTTP 200 with every ID failed.
+        // Busy and queued tasks already follow the paced retry schedule.
+        if (result && result.failed_task_ids.length < batch.length) requestFailureGap = 0
         else if (requestFailureGap === 0) requestFailureGap = BATCH_INTERVAL_MS
         else {
           requestFailureGap = Math.min(
@@ -226,7 +234,7 @@ export async function runProjectDeletionBatches({
     }
   } finally {
     clearInterval(progressTimer)
-    stop.removeEventListener('abort', stopVerification)
+    stop.removeEventListener('abort', stopWaiting)
     verification.abort()
     progress.batchSize = 0
     publish()

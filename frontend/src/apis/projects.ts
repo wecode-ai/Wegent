@@ -191,7 +191,17 @@ export const projectApis = {
    * @param projectId - Project ID
    */
   deleteProject: async (projectId: number, requireEmpty = false): Promise<SuccessMessage> => {
-    return apiClient.delete(`/projects/${projectId}${requireEmpty ? '?require_empty=true' : ''}`)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 60_000)
+    try {
+      return await apiClient.delete(
+        `/projects/${projectId}${requireEmpty ? '?require_empty=true' : ''}`,
+        undefined,
+        { signal: controller.signal }
+      )
+    } finally {
+      clearTimeout(timeout)
+    }
   },
 
   /**
