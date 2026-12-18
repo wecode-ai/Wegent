@@ -165,6 +165,13 @@ export function fixtureHtml() {
       const result = document.getElementById('agent-result');
       const menuSlot = document.getElementById('agent-menu-slot');
       const menuStatus = document.getElementById('agent-menu-status');
+      let escapeCount = 0;
+      document.addEventListener('keydown', event => {
+        if (event.isTrusted && event.key === 'Escape') escapeCount++;
+      });
+      Object.defineProperty(globalThis, '__weworkE2eGuestEscapes', {
+        get: () => document.hasFocus() ? String(escapeCount) : 'unfocused'
+      });
       Object.defineProperty(globalThis, '__weworkE2eEditorState', {
         get() {
           const editor = document.getElementById('script-editor');
@@ -745,6 +752,32 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     )
     await control.command('nativePress', conversationFindInput, { key: 'Escape' })
     await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+
+    const guestEscapes = () =>
+      control.command('getEmbeddedBrowserWindowValue', 'body', {
+        value: JSON.stringify({ label, key: '__weworkE2eGuestEscapes' }),
+        timeoutMs,
+      })
+    await focusGuest()
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+      await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+      assert.equal(await control.command('getValue', browserFindInput), '')
+      await control.command('fill', browserFindInput, { value: 'agent' })
+      await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+      await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      // Sending a second key can refocus the guest, so verify focus before doing so.
+      assert.equal(await guestEscapes(), String(cycle), 'Find must consume Esc and keep page focus')
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await waitForValue(
+        guestEscapes,
+        count => count === String(cycle + 1),
+        'The focused page must receive Esc when find is closed',
+        timeoutMs
+      )
+    }
   } finally {
     await control.command('setReducedMotion', 'body', { value: 'system' })
   }

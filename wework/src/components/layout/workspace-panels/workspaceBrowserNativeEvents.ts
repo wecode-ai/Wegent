@@ -202,7 +202,9 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       if (request.action === 'open') {
         model.actions.openFindBar()
       } else if (model.state.findOpen) {
-        model.actions.stepFind(request.action === 'next' ? 1 : -1)
+        if (request.action === 'close') model.actions.closeFindBar()
+        else if (request.action === 'next') model.actions.stepFind(1)
+        else if (request.action === 'previous') model.actions.stepFind(-1)
       }
     })
   )

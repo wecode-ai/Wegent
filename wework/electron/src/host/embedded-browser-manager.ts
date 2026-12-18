@@ -10,6 +10,7 @@ import {
   type BrowserViewportSize,
 } from '../shared/browser-viewport.js'
 import {
+  type BrowserFindAction,
   keybindingFromKeyboardEvent,
   normalizeKeybinding,
   rightWorkspaceBrowserToggleKey,
@@ -556,17 +557,19 @@ export class EmbeddedBrowserManager {
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.isComposing) return
       // Keep ordinary typing and Option-only text input in the guest.
       const isMac = process.platform === 'darwin'
+      const bareKey = !input.meta && !input.control && !input.alt && !input.shift
       const isF3 =
         !isMac &&
-        input.type === 'keyDown' &&
-        !input.isComposing &&
-        (input.key === 'F3' || input.code === 'F3') &&
         !input.meta &&
         !input.control &&
-        !input.alt
-      if (input.type === 'keyDown' && !input.isComposing && (input.meta || input.control || isF3)) {
+        !input.alt &&
+        (input.key === 'F3' || input.code === 'F3')
+      const closeFind =
+        entry.findOpen && bareKey && (input.key === 'Escape' || input.code === 'Escape')
+      if (input.meta || input.control || isF3 || closeFind) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
           code: input.code,
@@ -598,22 +601,17 @@ export class EmbeddedBrowserManager {
         }
         if (entry.pageFindEnabled && entry.visible && contents.isFocused()) {
           const primary = isMac ? input.meta && !input.control : input.control && !input.meta
-          let findAction: 'open' | 'next' | 'previous' | null = null
-          if (primary && !input.alt) {
+          let findAction: BrowserFindAction | null = null
+          if (closeFind) {
+            findAction = 'close'
+          } else if (primary && !input.alt) {
             if (!input.shift && key === (isMac ? 'Command+F' : 'Control+F')) findAction = 'open'
             else if (entry.findOpen) {
               if (!input.shift && key === (isMac ? 'Command+G' : 'Control+G')) findAction = 'next'
               else if (input.shift && key === (isMac ? 'Shift+Command+G' : 'Control+Shift+G'))
                 findAction = 'previous'
             }
-          } else if (
-            entry.findOpen &&
-            !isMac &&
-            !input.meta &&
-            !input.control &&
-            !input.alt &&
-            (key === 'F3' || key === 'Shift+F3')
-          ) {
+          } else if (entry.findOpen && isF3 && (key === 'F3' || key === 'Shift+F3')) {
             findAction = key === 'Shift+F3' ? 'previous' : 'next'
           }
           if (findAction) {
@@ -631,14 +629,7 @@ export class EmbeddedBrowserManager {
         }
       }
       const isBareF12 =
-        input.type === 'keyDown' &&
-        (input.key === 'F12' || input.code === 'F12') &&
-        !input.isAutoRepeat &&
-        !input.isComposing &&
-        !input.alt &&
-        !input.control &&
-        !input.meta &&
-        !input.shift
+        (input.key === 'F12' || input.code === 'F12') && !input.isAutoRepeat && bareKey
       if (!isBareF12) return
       event.preventDefault()
       if (contents.isDevToolsOpened()) contents.closeDevTools()

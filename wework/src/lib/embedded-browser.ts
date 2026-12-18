@@ -10,6 +10,7 @@ import { getDesktopWindowLabel, isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
 import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
+import type { BrowserFindAction } from '../../electron/src/shared/workbench-shortcut-keys'
 
 type UnlistenFn = () => void
 
@@ -175,7 +176,7 @@ export interface EmbeddedBrowserInvalidTlsCertificateEvent {
 export interface EmbeddedBrowserFindRequest {
   label: string
   nativeLabel: string
-  action: 'open' | 'next' | 'previous'
+  action: BrowserFindAction
 }
 
 interface ElectronBrowserHostEvent {

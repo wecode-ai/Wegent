@@ -1187,9 +1187,11 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         control: !isMac,
       }
       const previousKey = { ...nextKey, shift: true }
+      const escape = { key: 'Escape', code: 'Escape' }
       const findEvents = () => events.filter(event => event.type === 'find-request')
 
-      // Match navigation stays available to the page while page find is closed.
+      // The page owns Escape and match navigation while page find is closed.
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
       if (!isMac) {
@@ -1231,7 +1233,32 @@ describe('EmbeddedBrowserManager lifecycle', () => {
           emitBeforeInput(contents, { key: 'F3', code: 'F3' }).preventDefault
         ).not.toHaveBeenCalled()
       }
+      expect(emitBeforeInput(contents, escape).preventDefault).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...escape, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expectedFindEvents.push({
+        label: input.label,
+        nativeLabel: state.nativeLabel,
+        action: 'close',
+      })
       expect(findEvents().map(event => event.payload)).toEqual(expectedFindEvents)
+      expect(contents.hostWebContents.focus).toHaveBeenCalledTimes(1)
+      manager.setFindOpen(input.label, false)
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      manager.setFindOpen(input.label, true)
+      for (const extra of [
+        { isComposing: true },
+        { shift: true },
+        { alt: true },
+        { meta: true },
+        { control: true },
+        { type: 'keyUp' },
+      ]) {
+        expect(
+          emitBeforeInput(contents, { ...escape, ...extra }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
 
       for (const extra of [
         { isComposing: true },
@@ -1250,18 +1277,21 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       }
 
       manager.setBounds(input.label, input.bounds, false)
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
 
       manager.setBounds(input.label, input.bounds, true)
       contents.isFocused.mockReturnValue(false)
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
 
       contents.isFocused.mockReturnValue(true)
       await manager.open({ ...input, pageFindEnabled: false })
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
