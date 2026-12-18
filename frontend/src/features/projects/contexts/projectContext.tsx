@@ -18,7 +18,7 @@ import { ProjectWithTasks, ProjectTask } from '@/types/api'
 import { projectApis, CreateProjectRequest, UpdateProjectRequest } from '@/apis/projects'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import { ApiError } from '@/apis/client'
+import { ApiError, apiClient } from '@/apis/client'
 import { getRuntimeConfigSync } from '@/lib/runtime-config'
 import { useUser } from '@/features/common/UserContext'
 import { useSocket } from '@/contexts/SocketContext'
@@ -320,17 +320,18 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   const deleteProject = useCallback(
     async (id: number, requireEmpty = false): Promise<boolean> => {
       const requestAccount = accountRef.current
+      const requestScope = apiClient.getCacheScope()
+      const isCurrentRequest = () =>
+        accountRef.current === requestAccount && apiClient.getCacheScope() === requestScope
       try {
-        if (requireEmpty) {
-          try {
-            await projectApis.deleteProject(id, true)
-          } catch (error) {
-            if (!(error instanceof ApiError && error.status === 404)) throw error
-          }
-        } else {
-          await projectApis.deleteProject(id)
+        try {
+          if (requireEmpty) await projectApis.deleteProject(id, true)
+          else await projectApis.deleteProject(id)
+        } catch (error) {
+          // A previous request can commit even if the browser times out.
+          if (!(error instanceof ApiError && error.status === 404)) throw error
         }
-        if (accountRef.current !== requestAccount) return false
+        if (!isCurrentRequest()) return false
         // Remove from local state
         updateProjects(prev => prev.filter(p => p.id !== id))
         resetProjectTasks(new Set(projectsRef.current.map(project => project.id)))
@@ -340,7 +341,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         })
         return true
       } catch (err) {
-        if (accountRef.current !== requestAccount) return false
+        if (!isCurrentRequest()) return false
         if (err instanceof ApiError && err.status === 409) throw err
         const message = err instanceof Error ? err.message : 'Failed to delete project'
         toast({
