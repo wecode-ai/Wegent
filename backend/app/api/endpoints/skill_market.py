@@ -20,6 +20,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.core import security
+from app.core.config import settings
 from app.models.user import User
 from app.services.skill_market import (
     ISkillMarketProvider,
@@ -142,7 +143,6 @@ async def list_providers(
     )
 
 
-@router.get("/available", response_model=AvailableResponse)
 async def check_availability(
     current_user: User = Depends(security.get_current_user),
 ) -> AvailableResponse:
@@ -169,6 +169,16 @@ async def check_availability(
     except Exception as e:
         logger.error("[SkillMarket] Error checking availability: %s", str(e))
         return AvailableResponse(available=False)
+
+
+# Keep the single-provider API local until a dedicated Legacy service is enabled.
+if settings.LEGACY_API_ONLY or not settings.LEGACY_BACKEND_URL:
+    router.add_api_route(
+        "/available",
+        check_availability,
+        methods=["GET"],
+        response_model=AvailableResponse,
+    )
 
 
 @router.get("/search", response_model=SearchResultResponse)

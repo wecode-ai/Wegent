@@ -97,6 +97,33 @@ for route in admin-password/setup login; do
       --data-binary @- "http://127.0.0.1:8000/api/auth/$route" |
     jq -e '.token_type == "bearer" and (.access_token | length > 0)' >/dev/null
 done
+
+# Only single-provider availability should leave the active skill-market router.
+export LEGACY_TEST_PASSWORD="$password"
+docker exec -i -e LEGACY_TEST_PASSWORD -e LEGACY_API_ONLY=false \
+  -e LEGACY_BACKEND_URL=http://127.0.0.1:8000 "$api" uv run --offline --no-project python - <<'PY'
+import os
+
+from fastapi.testclient import TestClient
+
+from app.main import _fastapi_app
+
+path = "/api/skill-market/available"
+local = {route.path for route in _fastapi_app.routes}
+assert path not in local
+assert "/api/skill-market/providers" in local
+client = TestClient(_fastapi_app)
+assert client.get(path).status_code == 401
+login = client.post("/api/auth/login", json={
+    "user_name": "admin", "password": os.environ["LEGACY_TEST_PASSWORD"],
+})
+login.raise_for_status()
+token = login.json()["access_token"]
+response = client.get(path, headers={"Authorization": f"Bearer {token}"})
+assert response.status_code == 200
+assert response.json() == {"available": False, "market_name": None, "market_url": None}
+PY
+
 docker exec -e MYSQL_PWD "$db" mysql -uroot legacy -N -e 'SELECT version_num FROM alembic_version'
 docker stop -t 60 "$api" >/dev/null
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$api") == 0 ]]
