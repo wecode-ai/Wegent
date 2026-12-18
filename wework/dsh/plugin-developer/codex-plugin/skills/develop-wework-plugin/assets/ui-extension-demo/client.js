@@ -107,6 +107,20 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DemoBrowserPage() {
+      const [dismissed, setDismissed] = React.useState(false)
+      if (dismissed) return null
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'dsh-extension-demo-browser-dismiss',
+          onClick: () => setDismissed(true),
+        },
+        'Show the example page'
+      )
+    }
+
     function DemoSettingsSection() {
       return createElement(DemoPanel, {
         testId: 'dsh-extension-demo-settings-section',
@@ -575,6 +589,14 @@ window.__ModuleLoader__.load({
           mac: 'Command+Shift+D',
           when: DEMO_CONTEXT,
         })
+
+        ctx.slots.inject('wework.browser.page', () =>
+          ctx.wework.contributions.register(ctx, 'wework.browser.page', {
+            id: 'dsh-extension-demo.browser',
+            pages: ['https://example.org/dsh-demo'],
+            component: DemoBrowserPage,
+          })
+        )
 
         for (const contribution of contributions) {
           ctx.slots.inject(contribution.slot, function* () {
