@@ -156,6 +156,27 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
             .n,
         0
     );
+    // Even the first registration must pass the shutdown gate before creating
+    // PluginSyncState. Use a separate tracker to leave the server running.
+    let mut stopped = state.plugin_runtime_state();
+    stopped.write_tracker = Arc::default();
+    stopped.write_tracker.close();
+    assert_eq!(
+        wegent_plugin_runtime::prepare_plugins_for_registered_device(&stopped, 81001, "native")
+            .await,
+        wegent_plugin_runtime::PluginPreparation::Deferred
+    );
+    assert_eq!(
+        mysql
+            .fetch_one::<_, _, Count>(
+                "SELECT COUNT(*) AS n FROM kinds WHERE user_id=81001 AND kind='PluginSyncState'",
+                (),
+            )
+            .await?
+            .n,
+        0,
+        "shutdown admitted a new bootstrap transaction"
+    );
     let read = || {
         post(
             81001,

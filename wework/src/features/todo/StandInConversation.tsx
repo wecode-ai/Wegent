@@ -65,6 +65,7 @@ export function StandInConversation({
   roleId,
   onOpenTask,
   active = true,
+  searchActive = active,
   hasPendingWork = false,
   draftRequest,
   onDraftRequestConsumed,
@@ -91,6 +92,7 @@ export function StandInConversation({
   roleId?: string
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   active?: boolean
+  searchActive?: boolean
   hasPendingWork?: boolean
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
@@ -479,6 +481,7 @@ export function StandInConversation({
         modelControls={hasComposerModel ? conversationModelControls : undefined}
         expanded
         active={active}
+        searchActive={searchActive}
         placeholder={t(
           scope === 'collaboration'
             ? 'personalHome.conversationPrompt'

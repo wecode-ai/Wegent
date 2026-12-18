@@ -82,11 +82,17 @@ const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
 const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
-  // The plain AST has only text, paragraphs, and unordered list elements.
+  // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
+  // walking the entire list for links on every append.
   // Use the same Block and element components so streaming preserves row identity.
   const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
   return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
-    <Block {...props} remarkPlugins={plainRemarkPlugins} rehypePlugins={plainRehypePlugins} />
+    <Block
+      {...props}
+      remarkPlugins={plainRemarkPlugins}
+      rehypePlugins={plainRehypePlugins}
+      urlTransform={undefined}
+    />
   ) : (
     <Block {...props} />
   )

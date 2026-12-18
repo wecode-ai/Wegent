@@ -208,7 +208,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
   const ensureNativeBrowser = () => {
     if (!model.observed || !model.embeddedBrowserAvailable || !model.state.currentUrl) return
     if (model.runtime.nativeBrowserOpen) {
-      model.actions.schedulePostOpenBoundsSync(model.options.active)
+      model.actions.schedulePostOpenBoundsSync()
       return
     }
     if (model.runtime.nativeBrowserOpening) return
@@ -272,8 +272,9 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       model.actions.updatePageUrl(
         bridgeNavigationPending ? openingUrl : pageState.url || requestedUrl
       )
-      model.actions.schedulePostOpenBoundsSync(model.options.active)
+      model.actions.schedulePostOpenBoundsSync()
       model.actions.applyNativePageStatus(pageState)
+      model.scheduleReconciliation()
       return true
     }
     const recoverBrowserFromPageState = async () => {
@@ -332,7 +333,8 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
           visible || !model.options.active,
           !requestId,
           observer?.id,
-          model.options.browserTabId.startsWith('browser:')
+          model.options.browserTabId.startsWith('browser:'),
+          model.canUsePageFind
         )
         const pageState = await (observer?.trackOpen(opening) ?? opening)
         if (isAbandoned()) {
@@ -420,9 +422,10 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         model.runtime.viewportObserver?.register()
         model.set('currentUrl', pageState.url)
         model.actions.updatePageUrl(pageState.url, pageState.title)
+        model.scheduleReconciliation()
         model.runtime.pendingNavigationUrl = null
         model.actions.applyNativePageStatus(pageState)
-        model.actions.schedulePostOpenBoundsSync(model.options.active)
+        model.actions.schedulePostOpenBoundsSync()
       } catch {
         // No existing native browser for this label.
       }

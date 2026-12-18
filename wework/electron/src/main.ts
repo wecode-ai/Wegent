@@ -2868,7 +2868,8 @@ async function configureDesktopRuntime(): Promise<void> {
     },
     openSchemeInMainWindow,
     desktopDownloadPolicy,
-    contentsId => dshWindowLabels.get(contentsId) ?? null
+    contentsId => dshWindowLabels.get(contentsId) ?? null,
+    label => browserAnnotations?.isActive(label) === true
   )
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,

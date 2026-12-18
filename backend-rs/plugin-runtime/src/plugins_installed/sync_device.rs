@@ -690,7 +690,10 @@ use sync_device_flush::{flush_timestamp, pending_row_times};
 #[path = "sync_device_writes.rs"]
 mod sync_device_writes;
 #[cfg(test)]
-use sync_device_writes::group_preparation_installations;
+use sync_device_writes::{
+    MAX_CONCURRENT_INSTALLATION_WRITES, group_preparation_installations,
+    run_bounded_installation_writes,
+};
 pub(super) use sync_device_writes::{
     prepare_bound_device_plugins_until, prepare_device_plugins_until, record_sync_result_until,
 };

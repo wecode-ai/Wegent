@@ -976,14 +976,15 @@ export function createDesktopScenario({
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
         const legacyConclusion = `${legacyActivity} [data-testid="task-activity-content-${conclusion.message_id}"]`
-        await control.command('waitFor', legacyConclusion, {
-          text: PUBLIC,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
         const scroller = `${legacyDetail} [data-testid="cloud-todo-detail-scroll"]`
         const scrollMetrics = `${scroller}, ${legacyConclusion}`
-        const beforeScroll = await control.command('getElementMetrics', scrollMetrics)
-        await control.command('scrollIntoViewAsUser', legacyConclusion, { text: PUBLIC })
+        // The activity view can remount between commands. Measure and scroll on the same match.
+        const beforeScroll = await control.command('scrollIntoViewAsUser', legacyConclusion, {
+          visible: true,
+          text: PUBLIC,
+          value: JSON.stringify({ beforeScrollMetrics: scrollMetrics }),
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
         try {
           await control.command('waitFor', legacyConclusion, {
             visible: true,

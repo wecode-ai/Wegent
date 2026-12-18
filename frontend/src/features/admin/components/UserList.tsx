@@ -26,7 +26,7 @@ import {
   CheckCircleIcon,
 } from '@heroicons/react/24/outline'
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/24/solid'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Puzzle } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -50,6 +50,10 @@ import {
 import { adminApis, AdminUser, AdminUserCreate, AdminUserUpdate, UserRole } from '@/apis/admin'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 
+const ManagedPluginDialog = React.lazy(() =>
+  import('./ManagedPluginDialog').then(m => ({ default: m.ManagedPluginDialog }))
+)
+
 const UserList: React.FC = () => {
   const { t } = useTranslation()
   const { toast } = useToast()
@@ -70,6 +74,8 @@ const UserList: React.FC = () => {
     }, 300)
     return () => clearTimeout(timer)
   }, [searchQuery])
+
+  const [pluginUser, setPluginUser] = useState<AdminUser | null>(null)
 
   // Dialog states
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
@@ -372,6 +378,17 @@ const UserList: React.FC = () => {
                     <Button
                       variant="ghost"
                       size="icon"
+                      data-testid={`managed-plugins-${user.id}`}
+                      className="h-11 w-11 md:h-8 md:w-8"
+                      onClick={() => setPluginUser(user)}
+                      title={t('admin:managed_plugins.title')}
+                      aria-label={t('admin:managed_plugins.title')}
+                    >
+                      <Puzzle className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       data-testid={`edit-user-${user.id}`}
                       className="h-8 w-8"
                       onClick={() => openEditDialog(user)}
@@ -470,6 +487,15 @@ const UserList: React.FC = () => {
         )}
       </div>
 
+      {pluginUser && (
+        <React.Suspense fallback={<Loader2 className="animate-spin" />}>
+          <ManagedPluginDialog
+            key={pluginUser.id}
+            user={pluginUser}
+            close={() => setPluginUser(null)}
+          />
+        </React.Suspense>
+      )}
       {/* Create User Dialog */}
       <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
         <DialogContent>

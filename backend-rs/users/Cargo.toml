@@ -7,7 +7,7 @@ license.workspace = true
 description = "User profiles, account settings, runtime configuration, and directory routes"
 
 [dependencies]
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 wegent-backend-config = { workspace = true }
 wegent-backend-persistence = { workspace = true }
 wegent-identity = { workspace = true }
