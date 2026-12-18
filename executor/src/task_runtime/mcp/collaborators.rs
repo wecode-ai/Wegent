@@ -8,11 +8,20 @@ pub(super) const LIST: &str = "list_board_item_collaborators";
 pub(super) const ADD: &str = "add_board_item_collaborator";
 pub(super) const REMOVE: &str = "remove_board_item_collaborator";
 
+pub(super) const INVITATION_GUIDE: &str = "resource_participants is read-only and lists agents and groups, not invited users. For a cloud Issue, resolve a username or email with search_board_item_collaborator_candidates, pass the confirmed numeric user_id to add_board_item_collaborator or remove_board_item_collaborator, then verify with list_board_item_collaborators. If those tools are unavailable, report that limitation; do not change project membership or assignment.";
+
+pub(super) fn writes_participants(arguments: &Value) -> bool {
+    let item = arguments.get("item").unwrap_or(arguments);
+    ["resource_participants", "participants", "collaborators"]
+        .iter()
+        .any(|field| item.get(*field).is_some())
+}
+
 pub(super) fn tools() -> impl Iterator<Item = Value> {
     [
         (SEARCH, "Search active accounts by username or email for a cloud project Issue invitation, including users outside the project. Check existing participants separately."),
-        (LIST, "List explicit participants of one cloud project Issue. This is separate from the assignee and project roster."),
-        (ADD, "Invite a user to one cloud project Issue without adding project membership. Resolve user_id with search_board_item_collaborator_candidates. Clarify ambiguous matches."),
+        (LIST, "List invited users (Issue 参与者) for one cloud Issue. Verify additions and removals here by user_id, not in get_board_item.resource_participants or the project roster."),
+        (ADD, "Add an Issue participant (添加参与者) without adding project membership. Resolve user_id with search_board_item_collaborator_candidates. Clarify ambiguous matches. Verify with list_board_item_collaborators."),
         (REMOVE, "Remove an explicit invitation to one cloud project Issue by user_id from list_board_item_collaborators. Other access, including assignment and project membership, is unchanged."),
     ].into_iter().map(|(name, description)| {
         let mut schema = json!({

@@ -59,6 +59,7 @@ export interface TemporaryChatPanelProps {
   markReadWhenActive?: boolean
   nativeConversation?: boolean
   allowExecutionToolSwitch?: boolean
+  allowConversationToolSelection?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean

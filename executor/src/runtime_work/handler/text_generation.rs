@@ -2,6 +2,7 @@ use super::tasks::indexed_codex_turn_id;
 use super::*;
 
 const MAX_STATELESS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const SETTLING_LOCAL_TASK_PREDICTION_WAIT: Duration = Duration::from_secs(5);
 
 struct TextGenerationGuard {
     requests: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
@@ -41,11 +42,29 @@ impl RuntimeWorkRpcHandler {
         ))
     }
 
+    async fn wait_for_settling_local_task_for_prediction(
+        &self,
+        local_task_id: &str,
+        cancellation: &mut oneshot::Receiver<()>,
+    ) -> bool {
+        let mut settled = match self.active_local_execution_settlement(local_task_id) {
+            ActiveLocalExecutionSettlement::Inactive => return true,
+            ActiveLocalExecutionSettlement::Running => return false,
+            ActiveLocalExecutionSettlement::Settling(settled) => settled,
+        };
+        tokio::select! {
+            biased;
+            _ = cancellation => return false,
+            _ = tokio::time::timeout(SETTLING_LOCAL_TASK_PREDICTION_WAIT, settled.changed()) => {}
+        }
+        !self.is_active_local_task(local_task_id)
+    }
+
     pub(super) async fn predict_reply(&self, payload: Value) -> Result<Value, AppIpcError> {
         let request_id = string_field(&payload, "requestId")
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
-        let (_guard, cancellation) = self.register_text_generation(request_id)?;
+        let (_guard, mut cancellation) = self.register_text_generation(request_id)?;
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
@@ -53,7 +72,10 @@ impl RuntimeWorkRpcHandler {
             runtime_session_id_from_payload(&payload).as_deref(),
         )?;
         let local_task_id = self.canonical_local_task_id(&task_id);
-        if self.is_active_local_task(&local_task_id) {
+        if !self
+            .wait_for_settling_local_task_for_prediction(&local_task_id, &mut cancellation)
+            .await
+        {
             return Ok(json!({"suggestion": null}));
         }
         let prediction = self.store.read_loaded_task(&local_task_id, |source| {

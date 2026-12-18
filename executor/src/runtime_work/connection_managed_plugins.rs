@@ -21,6 +21,13 @@ use std::{
 
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 
+pub(crate) async fn dingtalk_installation(account: &Value) -> Option<(u64, String)> {
+    let plugins = ManagedPlugins::load(Some(account.clone())).await.ok()?;
+    let plugin = plugins.dingtalk_plugin().ok()??;
+    let installation = plugins.installation(&plugin).ok()?;
+    Some((installation.id, installation.checksum))
+}
+
 pub(super) struct ManagedPlugins {
     manifest: Arc<Value>,
     manifest_path: PathBuf,
@@ -134,6 +141,13 @@ impl ManagedPlugins {
     pub(super) fn dingtalk_reply_root(
         &self,
     ) -> Result<Option<(PathBuf, ManagedInstallation)>, AppIpcError> {
+        let Some(plugin) = self.dingtalk_plugin()? else {
+            return Ok(None);
+        };
+        Ok(Some((self.resolve(&plugin)?, self.installation(&plugin)?)))
+    }
+
+    fn dingtalk_plugin(&self) -> Result<Option<ManagedPlugin<'_>>, AppIpcError> {
         let mut matches = ["wework", "wegent"].into_iter().filter_map(|marketplace| {
             self.lookup(&json!({"marketplaceId": marketplace, "pluginId": format!("dingtalk@{marketplace}")}))
         });
@@ -146,8 +160,7 @@ impl ManagedPlugins {
                 "Multiple managed installations match the DingTalk connection",
             ));
         }
-        let plugin = plugin?;
-        Ok(Some((self.resolve(&plugin)?, self.installation(&plugin)?)))
+        plugin.map(Some)
     }
 
     pub(super) fn installation(

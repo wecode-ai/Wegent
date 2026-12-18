@@ -890,6 +890,7 @@ export function createDesktopScenario({
                   ...role,
                   collaboration: {
                     ...role.collaboration,
+                    projectCommentMode: 'off',
                     policy: {
                       ...role.collaboration.policy,
                       askBeforeAct: false,
@@ -911,7 +912,7 @@ export function createDesktopScenario({
         participantToken: participantSession.access_token,
       })
       const afterResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
-      const previousPolicy = beforeResume.roles.find(role => role.id === ROLE).collaboration.policy
+      const previous = beforeResume.roles.find(role => role.id === ROLE).collaboration
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {
@@ -922,9 +923,10 @@ export function createDesktopScenario({
                   ...role,
                   collaboration: {
                     ...role.collaboration,
+                    projectCommentMode: previous.projectCommentMode,
                     policy: {
                       ...role.collaboration.policy,
-                      askBeforeAct: previousPolicy.askBeforeAct,
+                      askBeforeAct: previous.policy.askBeforeAct,
                     },
                   },
                 }
