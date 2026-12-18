@@ -72,9 +72,9 @@ export class BrowserTabDirectory {
   }
 
   moveSelection(label: string, next?: string) {
-    if (!next) this.select(label)
     const owners = this.selectedBy.get(label)
-    if (owners) for (const owner of owners) this.select(owner, next)
+    if (!owners) return
+    for (const owner of [...owners]) this.select(owner, next)
   }
 
   setPurpose(record: BrowserTabRecord, purpose: TabPurpose, sessionId = record.sessionId) {

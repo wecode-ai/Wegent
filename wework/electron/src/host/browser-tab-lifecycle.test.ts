@@ -20,7 +20,7 @@ import { checkSiteAccess } from './browser-site-access.js'
 import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 import { prepareSubtitles, SUBTITLE_MAX_BYTES } from './browser-subtitles.js'
 import { resolveOwner, routeLabel, tabActions } from './browser-tab-actions.js'
-import { tabDocumentId, type BrowserTab } from './browser-tab-directory.js'
+import { BrowserTabDirectory, tabDocumentId, type BrowserTab } from './browser-tab-directory.js'
 
 function subtitlePage(href: string, document: object) {
   return async (options: Record<string, unknown>) => {
@@ -919,4 +919,29 @@ test('preserves temporary purpose and session ownership when moving a tab to a n
     await manager.stop()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('keeps a surviving selected tab when closing a tab whose label matches its owner', () => {
+  const directory = new BrowserTabDirectory()
+  const owner = 'browser-owner'
+  const base: BrowserTab = {
+    label: owner,
+    nativeLabel: 'base',
+    navigationRevision: 0,
+    visible: false,
+    contents: new FakeWebContents() as unknown as WebContents,
+  }
+  const second: BrowserTab = {
+    ...base,
+    label: 'browser-owner-2',
+    nativeLabel: 'second',
+    contents: new FakeWebContents() as unknown as WebContents,
+  }
+  directory.add(base, owner)
+  const record = directory.add(second, owner)
+  directory.select(owner, second.label)
+  directory.remove(base)
+  directory.moveSelection(owner)
+  expect(directory.selected(owner)).toBe(second.label)
+  expect(directory.get(owner, second.nativeLabel)).toBe(record)
 })
