@@ -496,11 +496,11 @@ export async function verifyRemoteAntigravityModelSync({
     )
 
     const envPopover = testId('environment-info-popover')
-    const envButton = `${ACTIVE_WORKBENCH_SELECTOR} ${testId('environment-info-button')}`
+    const envButton = testId('environment-info-button')
     const openedEnvPopover =
       Number(await control.command('getElementCount', envPopover, { visible: true })) === 0
     if (openedEnvPopover) {
-      await control.command('clickWhenEnabled', envButton, { timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', envButton, { visible: true, timeoutMs: uiTimeoutMs })
     }
     await control.command('waitFor', envPopover, {
       text: PEER_GIT_BRANCH,
@@ -519,7 +519,7 @@ export async function verifyRemoteAntigravityModelSync({
       `Peer App conversation Environment panel must not fail with remote_control_disabled: ${envText}`
     )
     if (openedEnvPopover) {
-      await control.command('clickWhenEnabled', envButton, { timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', envButton, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', envPopover, { visible: false, timeoutMs: uiTimeoutMs })
     }
 
