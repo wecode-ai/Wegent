@@ -176,6 +176,8 @@ class DockerExecutor(Executor):
         self,
         task: Union[Dict[str, Any], ExecutionRequest],
         callback: Optional[callable] = None,
+        *,
+        sandbox_recovery_name: str | None = None,
     ) -> Dict[str, Any]:
         """
         Submit a Docker container for the given task.
@@ -183,6 +185,7 @@ class DockerExecutor(Executor):
         Args:
             task: Task information as dict or ExecutionRequest.
             callback: Optional callback function.
+            sandbox_recovery_name: Container name from the task's Docker binding.
 
         Returns:
             Dict[str, Any]: Submission result with unified structure.
@@ -248,12 +251,7 @@ class DockerExecutor(Executor):
                 else:
                     self._execute_in_existing_container(task_dict, execution_status)
             else:
-                # Generate new container name
-                recovery_name = (
-                    get_metadata_field(task_dict, "sandbox_recovery_name")
-                    if is_sandbox_task
-                    else None
-                )
+                recovery_name = sandbox_recovery_name if is_sandbox_task else None
                 execution_status["executor_name"] = (
                     recovery_name
                     or generate_executor_name(task_id, subtask_id, user_name)

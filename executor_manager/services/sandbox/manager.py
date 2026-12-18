@@ -704,21 +704,27 @@ class SandboxManager(metaclass=SingletonMeta):
         else:
 
             def submit_if_owned():
-                if lease.lost.is_set() or not self._lifecycle_lock.renew_owned(
-                    lease.lock_name, lease.owner_token, SANDBOX_TASK_LOCK_TTL
-                ):
+                if lease.lost.is_set():
                     return None
+                recovery_name = None
                 if retry_pending_docker:
                     try:
                         binding = self._sandbox_cleanup_binding(int(sandbox.sandbox_id))
-                    except RedisError:
+                        recovery_name = binding.get("executor_name")
+                    except (RedisError, ValueError, AttributeError):
                         return {
                             "status": "failed",
                             "retryable": True,
                             "error_msg": "Docker Sandbox binding is unavailable",
                         }
-                    if binding.get("executor_name"):
-                        task_data["sandbox_recovery_name"] = binding["executor_name"]
+                if lease.lost.is_set() or not self._lifecycle_lock.renew_owned(
+                    lease.lock_name, lease.owner_token, SANDBOX_TASK_LOCK_TTL
+                ):
+                    return None
+                if recovery_name:
+                    return executor.submit_executor(
+                        task_data, None, sandbox_recovery_name=recovery_name
+                    )
                 return executor.submit_executor(task_data, None)
 
             result = await asyncio.to_thread(submit_if_owned)
