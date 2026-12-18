@@ -454,17 +454,72 @@ fn persist_private_file(
     Ok(())
 }
 
+fn auth_has_usable_credentials(auth: &Value) -> bool {
+    let has_api_key = normalized_string(auth.get("OPENAI_API_KEY")).is_some();
+    let has_tokens = ["/tokens/access_token", "/tokens/refresh_token"]
+        .iter()
+        .any(|key| normalized_string(auth.pointer(key)).is_some());
+    match auth.get("auth_mode").and_then(Value::as_str) {
+        Some("chatgpt") | Some("chatgptAuthTokens") => !has_api_key && has_tokens,
+        Some("apikey") | Some("apiKey") => has_api_key,
+        Some(_) | None => has_api_key || has_tokens,
+    }
+}
+
+pub(super) fn codex_account_response_has_login(response: &Value) -> bool {
+    response
+        .get("account")
+        .and_then(Value::as_object)
+        .is_some_and(|account| normalized_string(account.get("type")).is_some())
+}
+
+pub(super) fn codex_official_auth_configured() -> bool {
+    if let Ok(auth_bytes) = fs::read(current_auth_path()) {
+        if let Ok(auth) = serde_json::from_slice::<Value>(&auth_bytes) {
+            if auth_has_usable_credentials(&auth) {
+                return true;
+            }
+        }
+    }
+    env::var("OPENAI_API_KEY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+#[cfg(test)]
 pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
     let provider = model["provider"].as_str().unwrap_or_default();
     if provider != CODEX_OFFICIAL_PROVIDER_ID {
         return true;
     }
-    if current_codex_account_type().ok().flatten().is_some() {
-        return true;
-    }
-    env::var("OPENAI_API_KEY")
+    codex_official_auth_configured()
+}
+
+const CODEX_ACCOUNT_READ_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl RuntimeWorkRpcHandler {
+    pub(crate) async fn codex_official_auth_available(&self) -> bool {
+        if codex_official_auth_configured() {
+            return true;
+        }
+        tokio::time::timeout(
+            CODEX_ACCOUNT_READ_AUTH_TIMEOUT,
+            self.codex_app_server
+                .request("account/read", json!({"refreshToken": false})),
+        )
+        .await
         .ok()
-        .is_some_and(|value| !value.trim().is_empty())
+        .and_then(Result::ok)
+        .is_some_and(|response| codex_account_response_has_login(&response))
+    }
+
+    pub(crate) async fn native_codex_default_is_usable_async(&self, model: &Value) -> bool {
+        let provider = model["provider"].as_str().unwrap_or_default();
+        if provider != CODEX_OFFICIAL_PROVIDER_ID {
+            return true;
+        }
+        self.codex_official_auth_available().await
+    }
 }
 
 #[cfg(test)]
@@ -676,5 +731,35 @@ mod tests {
         assert_eq!(account.email.as_deref(), Some("one@example.com"));
         assert_eq!(account.plan_type.as_deref(), Some("pro"));
         assert_eq!(account.token_account_id.as_deref(), Some("workspace-1"));
+    }
+
+    #[test]
+    fn official_auth_requires_usable_credentials_not_just_auth_mode() {
+        for invalid in [
+            json!({"auth_mode": "chatgpt"}),
+            json!({"auth_mode": "chatgpt", "tokens": {}}),
+            json!({"auth_mode": "chatgpt", "tokens": {"access_token": "   "}}),
+            json!({"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-conflict"}),
+            json!({"auth_mode": "apikey"}),
+            json!({"auth_mode": "apiKey", "OPENAI_API_KEY": ""}),
+            json!({}),
+        ] {
+            assert!(
+                !auth_has_usable_credentials(&invalid),
+                "expected no usable credentials for {invalid}"
+            );
+        }
+        for valid in [
+            json!({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}),
+            json!({"auth_mode": "chatgpt", "tokens": {"refresh_token": "rt"}}),
+            json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "tok"}}),
+            json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-valid"}),
+            json!({"OPENAI_API_KEY": "sk-valid"}),
+        ] {
+            assert!(
+                auth_has_usable_credentials(&valid),
+                "expected usable credentials for {valid}"
+            );
+        }
     }
 }

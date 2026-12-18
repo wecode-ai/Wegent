@@ -4,7 +4,13 @@ import {
   resolveAntigravityCommandApprovals,
 } from './antigravityCatalogModels'
 import type { ModelApi } from '@/api/models'
-import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
+import type {
+  DeviceModelCatalogError,
+  ModelOptions,
+  ModelSelectionConfig,
+  UnifiedModel,
+  UnifiedModelListResponse,
+} from '@/types/api'
 import { isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
 import {
   logModelLoading,
@@ -31,6 +37,9 @@ import {
 
 export interface ModelSnapshot {
   availableModels: UnifiedModel[]
+  providerInstances?: UnifiedModelListResponse['providerInstances']
+  deviceCatalogLoading: boolean
+  deviceCatalogError: DeviceModelCatalogError | null
   selectionRevision: number
   hasCompletedModelLoad: boolean
   isLoading: boolean
@@ -54,6 +63,8 @@ export interface ModelCatalog {
 export interface WorkbenchModelInput {
   enabled: boolean
   selectionReady: boolean
+  deviceId?: string | null
+  cloudOnly?: boolean
   scopeKey: string
   models: UnifiedModel[]
   config: ModelSelectionConfig | null
@@ -69,6 +80,9 @@ export interface WorkbenchModelInput {
 export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   let snapshot: ModelSnapshot = {
     availableModels: [],
+    providerInstances: undefined,
+    deviceCatalogLoading: false,
+    deviceCatalogError: null,
     selectionRevision: 0,
     hasCompletedModelLoad: false,
     isLoading: false,
@@ -299,7 +313,14 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     emit()
     try {
       const response = await traceModelLoading(loadTraceId, 'workbench.catalog', () =>
-        api.listModels()
+        api.listModels(
+          input?.deviceId || input?.cloudOnly
+            ? {
+                ...(input.deviceId ? { deviceId: input.deviceId } : {}),
+                ...(input.cloudOnly ? { cloudOnly: true } : {}),
+              }
+            : undefined
+        )
       )
       logModelLoading(loadTraceId, 'workbench.catalog_received', {
         modelCount: response.data.length,
@@ -313,6 +334,9 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           ...models,
           ...antigravityCatalogModels(models, antigravityCommandApprovals),
         ],
+        providerInstances: response.providerInstances,
+        deviceCatalogLoading: Boolean(response.deviceCatalogLoading),
+        deviceCatalogError: response.deviceCatalogError ?? null,
       })
     } catch (error) {
       if (revision === loadRevision && listeners.size)
@@ -341,9 +365,25 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   function configure(next: WorkbenchModelInput) {
     const previous = input
     input = next
+    const sourceTargetChanged =
+      (previous?.deviceId ?? null) !== (next.deviceId ?? null) ||
+      Boolean(previous?.cloudOnly) !== Boolean(next.cloudOnly)
     const catalogChanged =
-      previous?.enabled !== next.enabled || previous.filterModel !== next.filterModel
+      previous?.enabled !== next.enabled ||
+      previous.filterModel !== next.filterModel ||
+      sourceTargetChanged
     if (catalogChanged && catalogAttached) detachCatalog()
+    if (sourceTargetChanged && previous && (previous.enabled || next.enabled)) {
+      validated = null
+      antigravityCommandApprovals = undefined
+      patch({
+        availableModels: [],
+        providerInstances: undefined,
+        deviceCatalogLoading: Boolean(next.deviceId && !next.cloudOnly),
+        deviceCatalogError: null,
+        hasCompletedModelLoad: false,
+      })
+    }
     if (next.enabled && !catalogAttached) {
       catalogAttached = true
       queueMicrotask(() => {
@@ -352,9 +392,12 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     }
     if (next.enabled && !apiAttached) {
       apiAttached = true
-      stopApi = api.subscribe?.(() => {
-        void loadModels()
-      })
+      stopApi = api.subscribe?.(
+        () => {
+          void loadModels()
+        },
+        next.deviceId ? { deviceId: next.deviceId } : undefined
+      )
     }
     if (previous?.enabled !== next.enabled || previous.selectionReady !== next.selectionReady)
       logModelLoading(traceId, 'workbench.gates', {
@@ -413,7 +456,13 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     loadModels,
     refreshModels: () => {
       if (input?.enabled) {
-        api.refresh?.()
+        api.refresh?.(
+          input.cloudOnly
+            ? { scope: 'cloud' }
+            : input.deviceId
+              ? { deviceId: input.deviceId }
+              : undefined
+        )
         void loadModels()
       }
     },

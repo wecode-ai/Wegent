@@ -56,6 +56,7 @@ import { type ProjectChatControls, type ProjectWorkControls } from '@/components
 
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
 import { useScopedComposerAttachments } from '@/features/workbench/useScopedComposerAttachments'
 import {
   getRuntimeTaskLifecycleKey,
@@ -305,9 +306,18 @@ export function useTaskActivityController({
     [assignedAgent]
   )
   const [modelSelectionOverridden, setModelSelectionOverridden] = useState(false)
+  const commentModelDeviceId = useMemo(
+    () =>
+      projectLocation === 'local'
+        ? resolveRemoteModelDeviceId(state.devices, task.ai_state?.runtime_device_id)
+        : null,
+    [projectLocation, state.devices, task.ai_state?.runtime_device_id]
+  )
   const modelSelection = useWorkbenchModels({
     api: services.modelApi,
     locked: false,
+    cloudOnly: projectLocation === 'cloud',
+    deviceId: commentModelDeviceId,
     scopeKey: `task-activity-${project.id}`,
     persistSelection: false,
     selectionConfig: assignedAgentModelSelection,

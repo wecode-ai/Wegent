@@ -847,6 +847,11 @@ mod tests {
         .map(|key| crate::test_env::ScalarEnv::set(key, root.path().to_str().unwrap()))
         .collect();
         let mut handler = RuntimeWorkRpcHandler::new("cloud-device", "unused");
+        fs::write(
+            root.path().join("auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"test-token"}}"#,
+        )
+        .unwrap();
         let native = root.path().join("native");
         super::super::tests::native_history_test_support::install_native_model_discovery(
             &mut handler,
@@ -947,5 +952,96 @@ mod tests {
             .unwrap()
             .contains(&json!("codex_catalog_unavailable")));
         assert!(!missing_home.exists());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Isolate CODEX_HOME, OPENAI_API_KEY, and native fixture.
+    async fn runner_catalog_omits_unauthenticated_official_codex_models_while_keeping_runtime_and_local_models(
+    ) {
+        let _lock = crate::test_env::lock();
+        let root = tempfile::tempdir().unwrap();
+        let _homes: Vec<_> = [
+            "WEGENT_EXECUTOR_HOME",
+            "CODEX_HOME",
+            "WEGENT_CODEX_HOME",
+            "WEGENT_WORKBENCH_HOME",
+            "WEGENT_CLAUDE_HOME",
+        ]
+        .into_iter()
+        .map(|key| crate::test_env::ScalarEnv::set(key, root.path().to_str().unwrap()))
+        .collect();
+        let _api_key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "");
+        let mut handler = RuntimeWorkRpcHandler::new("cloud-device", "unused");
+        let native = root.path().join("native");
+        super::super::tests::native_history_test_support::install_native_model_discovery(
+            &mut handler,
+            &native,
+        );
+        handler
+            .replace_local_runner_models(json!({"models":[local_model("secret-token")]}))
+            .unwrap();
+
+        let unauthenticated = handler.runner_catalog().await.unwrap();
+        assert!(unauthenticated["runtimes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex")));
+        let models = unauthenticated["models"].as_array().unwrap();
+        assert!(
+            !models
+                .iter()
+                .any(|model| model["runtime"] == "codex" && model["provider"] == "openai"),
+            "Unauthenticated cloud/remote runner catalog must not expose official OpenAI GPT models"
+        );
+        assert!(
+            models.iter().any(|model| {
+                model["runtime"] == "codex" && model["model_id"] == "local-model:company"
+            }),
+            "Local custom Codex models must remain visible without OpenAI login"
+        );
+
+        fs::write(root.path().join("auth.json"), r#"{"auth_mode":"chatgpt"}"#).unwrap();
+        let mode_only = handler.runner_catalog().await.unwrap();
+        assert!(
+            !mode_only["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["runtime"] == "codex" && model["provider"] == "openai"),
+            "auth.json with only auth_mode and no credentials must not expose official OpenAI models"
+        );
+
+        // Keychain-only Codex login (no auth.json / OPENAI_API_KEY) surfaces via account/read.
+        let _ = fs::remove_file(root.path().join("auth.json"));
+        fs::write(
+            native.join("account_read.json"),
+            r#"{"account":{"type":"chatgpt","email":"keychain@example.test"}}"#,
+        )
+        .unwrap();
+        let keychain_authenticated = handler.runner_catalog().await.unwrap();
+        assert!(
+            keychain_authenticated["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["runtime"] == "codex" && model["provider"] == "openai"),
+            "Keychain-backed Codex login must preserve official OpenAI models in runner catalog"
+        );
+        fs::write(native.join("account_read.json"), r#"{"account":null}"#).unwrap();
+
+        fs::write(
+            root.path().join("auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"test-token"}}"#,
+        )
+        .unwrap();
+        let authenticated = handler.runner_catalog().await.unwrap();
+        assert!(
+            authenticated["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["runtime"] == "codex" && model["provider"] == "openai"),
+            "Authenticated Codex runner catalog must include official OpenAI models"
+        );
     }
 }

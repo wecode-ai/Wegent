@@ -946,6 +946,7 @@ export interface DeviceCommandRequest {
   command_key: string
   path?: string
   cwd?: string
+  task_id?: string
   args?: string[]
   env?: Record<string, unknown>
   timeout_seconds?: number
@@ -1866,8 +1867,26 @@ export interface ChatGuidanceExpiredPayload {
   guidance_ids: string[]
 }
 
+export interface DeviceModelCatalogError {
+  code?: string
+  message: string
+}
+
 export interface UnifiedModelListResponse {
   data: UnifiedModel[]
+  /** Provider instances reported by a remote/cloud device catalog when device-scoped. */
+  providerInstances?: Array<{
+    id: string
+    label: string
+    runtime: 'codex' | 'claude_code' | 'acp'
+    available?: boolean
+    managed_model_available?: boolean
+    error?: string
+  }>
+  /** True while the target remote/cloud device catalog read is still in flight. */
+  deviceCatalogLoading?: boolean
+  /** Non-fatal device catalog discovery error when reading a remote/cloud device. */
+  deviceCatalogError?: DeviceModelCatalogError | null
 }
 
 export interface UnifiedSkill {

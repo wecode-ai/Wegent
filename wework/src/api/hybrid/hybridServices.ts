@@ -23,6 +23,7 @@ import {
   type ProjectDevicePluginApi,
 } from '@/providers'
 import {
+  AmbiguousExecutorIdentityError,
   attachDeletedDeviceIds,
   attachRegisteredDeviceIds,
   createWorkbenchDeviceResolver,
@@ -31,6 +32,7 @@ import {
   readDeletedDeviceIds,
   readRegisteredDeviceIds,
   workbenchDevicesShareRuntimeIdentity,
+  type WorkbenchDeviceResolver,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
@@ -55,11 +57,29 @@ import type { ChatStreamHandlers } from '@/stream/chatStream'
 import { createCloudProjectSpaceApi } from './cloudProjectSpaceApi'
 import { createCloudArchiveCache } from './cloudArchiveCache'
 import { createModelCatalog } from './modelCatalog'
+import { createRemoteDeviceCatalogRegistry } from './remoteDeviceCatalog'
 import {
   canonicalCloudTaskPort,
   registeredCloudDeviceId,
   registeredCloudDeviceIdentity,
 } from './canonicalCloudTaskPort'
+
+const PEER_APP_WORKSPACE_READ_COMMAND_KEYS = new Set([
+  'workspace_tree',
+  'workspace_read_text_file',
+  'workspace_read_file_chunk',
+  'git_branch',
+  'git_branch_list',
+  'git_is_worktree',
+  'git_branch_diff',
+  'git_branch_diff_shortstat',
+  'git_diff_unstaged',
+  'git_diff_staged',
+  'git_diff_last_commit',
+  'git_status_porcelain',
+  'git_remote_url',
+  'turn_file_changes_review',
+])
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   notifyWorkbenchArchivesChanged,
@@ -67,6 +87,7 @@ import {
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
+import { LOCAL_MODEL_NAME_PREFIX } from '@/features/model-settings/localModelSettings'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import {
   isAppDeviceRegistration,
@@ -476,12 +497,34 @@ export function createHybridWorkbenchServices(
   const cloudSearchRequests = new Map<string, Promise<void>>()
   const cloudArchives = createCloudArchiveCache(notifyWorkbenchArchivesChanged)
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
+  let cachedKnownDeviceResolver: WorkbenchDeviceResolver | null = null
+  let cachedCurrentAppDeviceIds: Set<string> | null = null
+  const invalidateKnownDeviceLookups = () => {
+    cachedKnownDeviceResolver = null
+    cachedCurrentAppDeviceIds = null
+  }
+  const getCurrentAppDeviceIds = () => {
+    if (!cachedCurrentAppDeviceIds) {
+      const ids = new Set<string>()
+      for (const device of currentAppDeviceRegistrations()) {
+        for (const id of getWorkbenchDeviceIds(device)) ids.add(id)
+      }
+      cachedCurrentAppDeviceIds = ids
+    }
+    return cachedCurrentAppDeviceIds
+  }
+  const getKnownDeviceResolver = () => {
+    if (!cachedKnownDeviceResolver) {
+      cachedKnownDeviceResolver = createWorkbenchDeviceResolver([
+        ...rememberedLocalDevices,
+        ...currentAppDeviceRegistrations(),
+        ...rememberedCloudDevices,
+      ])
+    }
+    return cachedKnownDeviceResolver
+  }
   const observeProjectPluginDevices = () => {
-    const resolver = createWorkbenchDeviceResolver([
-      ...rememberedLocalDevices,
-      ...currentAppDeviceRegistrations(),
-      ...rememberedCloudDevices,
-    ])
+    const resolver = getKnownDeviceResolver()
     const localResolver = createWorkbenchDeviceResolver(rememberedLocalDevices)
     projectDevicePluginApis.forEach((api, id) => {
       const localSource = localResolver.resolve(id)
@@ -503,6 +546,7 @@ export function createHybridWorkbenchServices(
       localRuntimeProjectKeys.clear()
     }
     rememberedLocalDevices = devices
+    invalidateKnownDeviceLookups()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -516,6 +560,7 @@ export function createHybridWorkbenchServices(
   }
   const revokeLocalRuntimeIdentity = () => {
     rememberedLocalDevices = []
+    invalidateKnownDeviceLookups()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -554,6 +599,7 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
+    invalidateKnownDeviceLookups()
     appDeviceRegistrationIndex.clear()
     for (const registration of appDeviceRegistrations) {
       for (const id of new Set(getWorkbenchDeviceIds(registration))) {
@@ -584,7 +630,7 @@ export function createHybridWorkbenchServices(
       deviceId &&
       (deviceId === 'local-device' ||
         localDeviceIds.has(deviceId) ||
-        currentAppDeviceRegistrations().some(device => deviceMatchesId(device, deviceId)))
+        getCurrentAppDeviceIds().has(deviceId))
     )
   const isKnownCloudDeviceId = (deviceId?: string | null) =>
     Boolean(deviceId && rememberedCloudDevices.some(device => deviceMatchesId(device, deviceId)))
@@ -1074,11 +1120,49 @@ export function createHybridWorkbenchServices(
       if (isLocalDeviceId(deviceId)) {
         return localServices.deviceApi.executeCommand(deviceId, data)
       }
-      if (shouldUseCloudDeviceCommand(data.command_key)) {
-        return cloudServices.deviceApi.executeCommand(deviceId, data)
+      const resolvedDevice = getKnownDeviceResolver().resolve(deviceId)
+      const isPeerApp =
+        (resolvedDevice?.device_type === 'app' && !isLocalDeviceId(resolvedDevice.device_id)) ||
+        (!resolvedDevice && deviceId.startsWith('app-record-'))
+      const workspacePath = data.path ?? data.cwd
+      if (
+        isPeerApp &&
+        PEER_APP_WORKSPACE_READ_COMMAND_KEYS.has(data.command_key) &&
+        workspacePath
+      ) {
+        const peerRouteId =
+          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || deviceId
+        return cloudRuntimeIpc
+          .request<DeviceCommandResponse>(
+            'runtime.workspace.read',
+            {
+              root: workspacePath,
+              path: workspacePath,
+              ...(data.task_id ? { taskId: data.task_id } : {}),
+              commandKey: data.command_key,
+              ...(data.args?.length ? { args: data.args } : {}),
+            },
+            peerRouteId
+          )
+          .catch((error: unknown) => {
+            if (
+              error &&
+              typeof error === 'object' &&
+              'code' in error &&
+              error.code === 'device_offline'
+            ) {
+              throw new Error(`executor-offline:${deviceId}`, { cause: error })
+            }
+            throw error
+          })
+      }
+      const commandData: typeof data = { ...data }
+      delete commandData.task_id
+      if (shouldUseCloudDeviceCommand(commandData.command_key)) {
+        return cloudServices.deviceApi.executeCommand(deviceId, commandData)
       }
       return cloudRuntimeIpc
-        .request<DeviceCommandResponse>('device.execute_command', { ...data }, deviceId)
+        .request<DeviceCommandResponse>('device.execute_command', { ...commandData }, deviceId)
         .catch((error: unknown) => {
           if (
             error &&
@@ -1148,6 +1232,89 @@ export function createHybridWorkbenchServices(
         : cloudServices.standInApi
     if (!api) throw new Error('Executor settings are unavailable')
     return api
+  }
+  const resolveRemoteCatalogDeviceId = (deviceId?: string | null): string | null => {
+    const trimmed = deviceId?.trim()
+    if (!trimmed || isLocalDeviceId(trimmed)) return null
+    let resolved: ReturnType<WorkbenchDeviceResolver['resolve']> = null
+    try {
+      resolved = getKnownDeviceResolver().resolve(trimmed)
+    } catch (error) {
+      if (!(error instanceof AmbiguousExecutorIdentityError)) throw error
+    }
+    if (resolved && (resolved.device_type === 'local' || isLocalDeviceId(resolved.device_id))) {
+      return null
+    }
+    return resolved?.device_id ?? trimmed
+  }
+  const remoteDeviceCatalogs = createRemoteDeviceCatalogRegistry(async deviceId => {
+    const api = await standInApiForDevice(deviceId, true)
+    return api.catalog(deviceId, { includeCodex: true })
+  })
+
+  const EMPTY_MODELS: UnifiedModel[] = []
+  let cachedPortableLocal: { source: UnifiedModel[]; models: UnifiedModel[] } | null = null
+  const getPortableLocalModels = (models: UnifiedModel[]): UnifiedModel[] => {
+    if (cachedPortableLocal && cachedPortableLocal.source === models) {
+      return cachedPortableLocal.models
+    }
+    const filtered = models.filter(model => model.name.startsWith(LOCAL_MODEL_NAME_PREFIX))
+    const previous = cachedPortableLocal?.models ?? EMPTY_MODELS
+    const stable =
+      filtered.length === 0
+        ? EMPTY_MODELS
+        : filtered.length === previous.length &&
+            filtered.every((model, index) => model === previous[index])
+          ? previous
+          : filtered
+    cachedPortableLocal = { source: models, models: stable }
+    return stable
+  }
+  let cachedLocalMerged: {
+    local: UnifiedModel[]
+    cloud: UnifiedModel[]
+    merged: UnifiedModel[]
+  } | null = null
+  const getLocalMergedModels = (local: UnifiedModel[], cloud: UnifiedModel[]): UnifiedModel[] => {
+    if (
+      cachedLocalMerged &&
+      cachedLocalMerged.local === local &&
+      cachedLocalMerged.cloud === cloud
+    ) {
+      return cachedLocalMerged.merged
+    }
+    const merged = mergeModelCatalogs(local, cloud)
+    cachedLocalMerged = { local, cloud, merged }
+    return merged
+  }
+  const cachedRemoteMerged = new WeakMap<
+    ReturnType<typeof remoteDeviceCatalogs.getOrCreate>,
+    {
+      remote: UnifiedModel[]
+      portableLocal: UnifiedModel[]
+      cloud: UnifiedModel[]
+      merged: UnifiedModel[]
+    }
+  >()
+  const getRemoteMergedModels = (
+    entry: ReturnType<typeof remoteDeviceCatalogs.getOrCreate>,
+    remote: UnifiedModel[],
+    local: UnifiedModel[],
+    cloud: UnifiedModel[]
+  ): UnifiedModel[] => {
+    const portableLocal = getPortableLocalModels(local)
+    const cached = cachedRemoteMerged.get(entry)
+    if (
+      cached &&
+      cached.remote === remote &&
+      cached.portableLocal === portableLocal &&
+      cached.cloud === cloud
+    ) {
+      return cached.merged
+    }
+    const merged = mergeModelCatalogs(mergeModelCatalogs(remote, portableLocal), cloud)
+    cachedRemoteMerged.set(entry, { remote, portableLocal, cloud, merged })
+    return merged
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
@@ -1859,31 +2026,83 @@ export function createHybridWorkbenchServices(
       listProjects: localServices.projectApi.listProjects,
     },
     modelApi: {
-      subscribe(listener) {
-        const unsubscribeLocal = localModels.subscribe(listener)
+      subscribe(listener, subscribeOptions) {
+        const remoteDeviceId = resolveRemoteCatalogDeviceId(subscribeOptions?.deviceId)
+        const unsubscribeRemote = remoteDeviceId
+          ? remoteDeviceCatalogs.getOrCreate(remoteDeviceId).subscribe(listener)
+          : null
+        let lastPortableLocal = remoteDeviceId
+          ? getPortableLocalModels(localModels.getModels())
+          : null
+        const unsubscribeLocal = localModels.subscribe(() => {
+          if (remoteDeviceId) {
+            const nextPortableLocal = getPortableLocalModels(localModels.getModels())
+            if (nextPortableLocal === lastPortableLocal) return
+            lastPortableLocal = nextPortableLocal
+          }
+          listener()
+        })
         const unsubscribeCloud = cloudModels.subscribe(listener)
         return () => {
+          unsubscribeRemote?.()
           unsubscribeLocal()
           unsubscribeCloud()
         }
       },
-      refresh(options) {
-        const scope = options?.scope
+      refresh(refreshOptions) {
+        const scope = refreshOptions?.scope
+        const remoteDeviceId = resolveRemoteCatalogDeviceId(refreshOptions?.deviceId)
+        if (scope === 'device' || remoteDeviceId) {
+          remoteDeviceCatalogs.refresh(remoteDeviceId, scope === 'device')
+          if (scope !== 'device' && scope !== 'local') cloudModels.refresh()
+          return
+        }
         if (scope !== 'cloud') {
           localModels.refresh({ invalidate: scope === 'local' })
         }
         if (scope !== 'local') cloudModels.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
-      async listModels(options): Promise<UnifiedModelListResponse> {
-        if (options?.cloudOnly) {
-          return { data: await cloudModels.read(options.forceRefresh) }
+      async listModels(listOptions): Promise<UnifiedModelListResponse> {
+        if (listOptions?.cloudOnly) {
+          return { data: await cloudModels.read(listOptions.forceRefresh) }
+        }
+        const remoteDeviceId = resolveRemoteCatalogDeviceId(listOptions?.deviceId)
+        if (remoteDeviceId) {
+          const remoteCatalog = remoteDeviceCatalogs.getOrCreate(remoteDeviceId)
+          if (listOptions?.forceRefresh) {
+            await Promise.allSettled([
+              remoteCatalog.refresh(),
+              localModels.loadIfNeeded(),
+              cloudModels.loadIfNeeded(),
+            ])
+          } else {
+            await Promise.race([
+              remoteCatalog.loadIfNeeded(),
+              localModels.loadIfNeeded(),
+              cloudModels.loadIfNeeded(),
+            ])
+          }
+          const remoteState = remoteCatalog.getState()
+          return {
+            data: remoteState.authBlocked
+              ? EMPTY_MODELS
+              : getRemoteMergedModels(
+                  remoteCatalog,
+                  remoteState.models,
+                  localModels.getModels(),
+                  cloudModels.getModels()
+                ),
+            providerInstances: remoteState.providerInstances,
+            deviceCatalogLoading: remoteState.loading || !remoteState.settled,
+            deviceCatalogError: remoteState.error,
+          }
         }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
         return {
-          data: mergeModelCatalogs(localModels.getModels(), cloudModels.getModels()),
+          data: getLocalMergedModels(localModels.getModels(), cloudModels.getModels()),
         }
       },
     },

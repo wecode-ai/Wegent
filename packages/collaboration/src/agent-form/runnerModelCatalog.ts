@@ -1,5 +1,8 @@
 import type { UnifiedModel } from '@wegent/chat-core/models'
-import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
+import {
+  codexPickerDisplayName,
+  localCodexModelSource
+} from '@wegent/chat-core/runtime-model-catalog'
 import {
   foldProviderModelFamilies,
   providerModelDisplayName,
@@ -40,7 +43,7 @@ export function runnerModelCatalog(
     .map((nativeModel) => {
       const modelRuntime = nativeModel.runtime
       const providerFields = providerRunnerModelFields(nativeModel)
-      const source =
+      const codexSource =
         modelRuntime === 'codex'
           ? localCodexModelSource({
               providerId: nativeModel.provider,
@@ -49,6 +52,32 @@ export function runnerModelCatalog(
               defaultReasoningEffort: nativeModel.default_reasoning_effort,
               supportedReasoningEfforts: nativeModel.supported_reasoning_efforts ?? undefined
             })
+          : null
+      const rawDisplayName = runnerModelDisplayName(nativeModel)
+      const displayName =
+        modelRuntime === 'codex' && !nativeModel.model_id.startsWith('local-model:')
+          ? codexPickerDisplayName(rawDisplayName)
+          : rawDisplayName
+      const source =
+        codexSource !== null
+          ? {
+              ...codexSource,
+              config: {
+                protocol: 'openai-responses',
+                apiFormat: 'responses',
+                ...codexSource.config,
+                ...(nativeModel.provider === 'openai' ? { codexAuthConfigured: true } : {}),
+                codexOfficialModelId: nativeModel.model_id,
+                codexIsDefault: nativeModel.is_default,
+                ui: {
+                  ...codexSource.config.ui,
+                  modelLabel: displayName
+                },
+                ...(nativeModel.model_id.startsWith('local-model:') && nativeModel.provider
+                  ? { runnerModelProvider: nativeModel.provider }
+                  : {})
+              }
+            }
           : {
               provider: 'local',
               ...(providerFields && { config: providerFields.config })
@@ -58,12 +87,13 @@ export function runnerModelCatalog(
           ...source,
           name: providerFields?.name ?? nativeModel.model_id,
           type: 'runtime',
-          displayName: runnerModelDisplayName(nativeModel),
+          displayName,
           modelId: nativeModel.model_id,
           runtime: {
             family: modelRuntime,
             provider: providerFields?.runtimeProvider ?? nativeModel.provider
-          }
+          },
+          isActive: true
         },
         identity: runnerModelIdentity(nativeModel),
         isDefault: nativeModel.is_default
