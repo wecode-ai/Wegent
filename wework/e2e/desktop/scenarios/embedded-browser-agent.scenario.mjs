@@ -290,12 +290,21 @@ function annotationFixtureHtml(next = false) {
     <style>
       body { margin: 0; padding: 96px 24px 24px; font-family: system-ui, sans-serif; }
       #annotation-text { margin: 0 0 24px; font-size: 18px; }
-      #annotation-button { display: block; font: inherit; padding: 8px 12px; }
+      #annotation-button, #annotation-button-replaced { display: block; font: inherit; padding: 8px 12px; }
     </style>
   </head>
   <body>
     <p id="annotation-text">${text}</p>
     <button id="annotation-button" type="button">Annotation design target</button>
+    <script>
+      if (sessionStorage.getItem('annotation-target-replaced') === '1') {
+        const replacement = document.createElement('button')
+        replacement.id = 'annotation-button-replaced'
+        replacement.type = 'button'
+        replacement.textContent = 'Updated annotation target'
+        document.getElementById('annotation-button').replaceWith(replacement)
+      }
+    </script>
   </body>
 </html>`
 }
@@ -613,6 +622,22 @@ async function clearBrowserData(control, clickSelector, timeoutMs) {
     timeoutMs: 35_000,
   })
   return notice
+}
+
+async function openLocalFileViaAddressBar(control, bridgeCall, url, timeoutMs) {
+  const before = await bridgeCall({ action: 'pageState', timeoutMs: 5_000 })
+  await control.command('waitFor', BROWSER_INPUT_SELECTOR, { visible: true, timeoutMs })
+  await control.command('submit', BROWSER_INPUT_SELECTOR, { value: url })
+  await waitForValue(
+    () => bridgeCall({ action: 'pageState', timeoutMs: 5_000 }),
+    state =>
+      state &&
+      state.url === url &&
+      state.documentId !== before.documentId &&
+      state.isLoading === false,
+    'The local file did not finish loading: ' + url,
+    timeoutMs
+  )
 }
 
 async function waitForControlValue(control, selector, expected, timeoutMs, message) {
@@ -3332,19 +3357,15 @@ export function createDesktopScenario({
         assert.equal(hiddenEdits.value, '0')
       })
 
-      // file:// local file support: the bridge renders a local HTML page, and
+      // file:// local file support: the UI opens local previews while the bridge renders them,
       // an un-previewable local file surfaces a notice instead of downloading.
       const localHtmlPath = join(resultDir, 'local-file-fixture.html')
       await writeFile(localHtmlPath, localFixtureHtml(), 'utf8')
-      const localOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localHtmlPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localOpenResult.ok,
-        true,
-        `Bridge file:// open failed: ${JSON.stringify(localOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localHtmlPath).href,
+        uiTimeoutMs
       )
       const localFileWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3365,15 +3386,11 @@ export function createDesktopScenario({
 
       const localMarkdownPath = join(resultDir, 'local-markdown-fixture.md')
       await writeFile(localMarkdownPath, `# ${LOCAL_MARKDOWN_TEXT}\n`, 'utf8')
-      const localMarkdownOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localMarkdownPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localMarkdownOpenResult.ok,
-        true,
-        `Bridge file:// markdown open failed: ${JSON.stringify(localMarkdownOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localMarkdownPath).href,
+        uiTimeoutMs
       )
       const localMarkdownWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3394,15 +3411,11 @@ export function createDesktopScenario({
 
       const localPlainTextPath = join(resultDir, 'local-plain-text-fixture')
       await writeFile(localPlainTextPath, `${LOCAL_PLAINTEXT_TEXT}\n第二行`, 'utf8')
-      const localPlainTextOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localPlainTextPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localPlainTextOpenResult.ok,
-        true,
-        `Bridge file:// plain text open failed: ${JSON.stringify(localPlainTextOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localPlainTextPath).href,
+        uiTimeoutMs
       )
       const localPlainTextWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3426,15 +3439,11 @@ export function createDesktopScenario({
       await mkdir(nestedDirectoryPath, { recursive: true })
       await writeFile(join(localDirectoryPath, LOCAL_DIRECTORY_TEXT), 'directory fixture', 'utf8')
       await writeFile(join(nestedDirectoryPath, 'nested-entry.txt'), 'nested fixture', 'utf8')
-      const localDirectoryOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localDirectoryPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localDirectoryOpenResult.ok,
-        true,
-        `Bridge file:// directory open failed: ${JSON.stringify(localDirectoryOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localDirectoryPath).href,
+        uiTimeoutMs
       )
       const localDirectoryWaitResult = await bridgeCall({
         action: 'waitFor',

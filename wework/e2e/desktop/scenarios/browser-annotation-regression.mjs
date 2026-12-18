@@ -25,6 +25,23 @@ function findNodeByTestId(node, testId) {
   return null
 }
 
+function collectNodesWithAttribute(node, name, result = []) {
+  if (!node) return result
+  const attributes = node.attributes ?? []
+  for (let index = 0; index < attributes.length; index += 2) {
+    if (attributes[index] === name) {
+      result.push(node)
+      break
+    }
+  }
+  for (const child of node.children ?? []) collectNodesWithAttribute(child, name, result)
+  for (const shadowRoot of node.shadowRoots ?? []) {
+    collectNodesWithAttribute(shadowRoot, name, result)
+  }
+  if (node.contentDocument) collectNodesWithAttribute(node.contentDocument, name, result)
+  return result
+}
+
 function countNodesWithAttribute(node, name) {
   if (!node) return 0
   let count = 0
@@ -251,11 +268,11 @@ export async function verifyBrowserAnnotationWorkflow({
         callOnObject(objectId, 'function () { return this.value }')
       )
 
-    const readButtonStyle = () =>
+    const readButtonStyle = (selector = '#annotation-button') =>
       evalPage(
         [
           '(() => {',
-          '  const element = document.getElementById("annotation-button")',
+          '  const element = document.querySelector(' + JSON.stringify(selector) + ')',
           '  if (!element) return null',
           '  return {',
           '    design: element.getAttribute("data-wework-browser-design"),',
@@ -276,6 +293,20 @@ export async function verifyBrowserAnnotationWorkflow({
         uiTimeoutMs
       )
 
+    const readMarkerPositions = async () => {
+      const { root } = await cdp('DOM.getDocument', { depth: -1, pierce: true })
+      return collectNodesWithAttribute(root, 'data-wework-browser-annotation-marker')
+        .map(node => {
+          const attributes = node.attributes ?? []
+          const styleIndex = attributes.indexOf('style')
+          const style = styleIndex >= 0 ? attributes[styleIndex + 1] : ''
+          const left = Number(/left:\s*(-?[\d.]+)px/.exec(style)?.[1])
+          const top = Number(/top:\s*(-?[\d.]+)px/.exec(style)?.[1])
+          return Number.isFinite(left) && Number.isFinite(top) ? { left, top } : null
+        })
+        .filter(Boolean)
+    }
+
     const waitForEditorSettled = async () => {
       await waitForShadowNode('browser-annotation-editor-surface')
       await waitForValue(
@@ -292,9 +323,9 @@ export async function verifyBrowserAnnotationWorkflow({
       )
     }
 
-    const waitForButtonStyle = (expected, message) =>
+    const waitForButtonStyle = (expected, message, selector = '#annotation-button') =>
       waitForValue(
-        readButtonStyle,
+        () => readButtonStyle(selector),
         style => {
           if (!style) return false
           if (expected === 'applied') return Boolean(style.design) && style.color === DESIGN_COLOR
@@ -464,6 +495,113 @@ export async function verifyBrowserAnnotationWorkflow({
       timeoutMs: uiTimeoutMs,
     })
 
+    const markersBeforeMove = await readMarkerPositions()
+    assert.equal(markersBeforeMove.length, 2, 'Expected two annotation markers before moving text')
+    await evalPage(
+      [
+        '(() => {',
+        '  const text = document.getElementById("annotation-text")',
+        '  document.body.append(text)',
+        '  return true',
+        '})()',
+      ].join('\n')
+    )
+    await waitForValue(
+      readMarkerPositions,
+      positions =>
+        positions.length === 2 &&
+        positions.some(
+          position =>
+            !markersBeforeMove.some(
+              before => before.left === position.left && before.top === position.top
+            )
+        ),
+      'Moving the annotated text did not update its marker',
+      uiTimeoutMs
+    )
+
+    await evalPage(
+      [
+        '(() => {',
+        '  const text = document.getElementById("annotation-text")',
+        '  const node = [...text.childNodes].find(child => child.nodeType === Node.TEXT_NODE)',
+        '  node.replaceWith(document.createTextNode("Replaced annotation text"))',
+        '  return true',
+        '})()',
+      ].join('\n')
+    )
+    await control.command('waitFor', panel + ' [data-testid="browser-annotation-unresolved"]', {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await evalPage(
+      [
+        '(() => {',
+        '  const text = document.getElementById("annotation-text")',
+        '  const node = [...text.childNodes].find(child => child.nodeType === Node.TEXT_NODE)',
+        '  node.replaceWith(document.createTextNode(' + JSON.stringify(ANNOTATION_TEXT) + '))',
+        '  return true',
+        '})()',
+      ].join('\n')
+    )
+    await control.command('waitFor', panel + ' [data-testid="browser-annotation-unresolved"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+    await waitForMarkerCount(2)
+
+    await evalPage(
+      [
+        '(() => {',
+        '  const original = document.getElementById("annotation-button")',
+        '  const replacement = document.createElement("button")',
+        '  replacement.id = "annotation-button-replaced"',
+        '  replacement.type = "button"',
+        '  replacement.textContent = "Annotation design target"',
+        '  original.replaceWith(replacement)',
+        '  sessionStorage.setItem("annotation-target-replaced", "1")',
+        '  return true',
+        '})()',
+      ].join('\n')
+    )
+    await waitForMarkerCount(2)
+    await waitForButtonStyle(
+      'applied',
+      'The saved annotation design did not survive replacing the target node',
+      '#annotation-button-replaced'
+    )
+    await control.command('waitFor', panel + ' [data-testid="browser-annotation-unresolved"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    const reloaded = await bridgeCall({ action: 'reload', timeoutMs: 8_000 })
+    assert.equal(
+      reloaded.ok,
+      true,
+      'Annotation same-URL reload failed: ' + JSON.stringify(reloaded)
+    )
+    const reloadedTarget = await bridgeCall({
+      action: 'waitFor',
+      options: { condition: { selectorVisible: '#annotation-button-replaced' } },
+      timeoutMs: 5_000,
+    })
+    assert.equal(
+      reloadedTarget.ok,
+      true,
+      'The replaced annotation target did not reload: ' + JSON.stringify(reloadedTarget)
+    )
+    await waitForMarkerCount(2)
+    await waitForButtonStyle(
+      'applied',
+      'The saved annotation design did not survive a same-URL reload',
+      '#annotation-button-replaced'
+    )
+    await control.command('waitFor', panel + ' [data-testid="browser-annotation-unresolved"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+
     const nextUrl = annotationFixtureUrl + '?next=1'
     const navigated = await bridgeCall({ action: 'navigate', url: nextUrl, timeoutMs: 8_000 })
     assert.equal(navigated.ok, true, 'Annotation navigation failed: ' + JSON.stringify(navigated))
@@ -494,7 +632,11 @@ export async function verifyBrowserAnnotationWorkflow({
       true,
       'Original annotation page did not return: ' + JSON.stringify(originalLoaded)
     )
-    await waitForButtonStyle('applied', 'The annotation design did not survive navigation back')
+    await waitForButtonStyle(
+      'applied',
+      'The annotation design did not survive navigation back',
+      '#annotation-button-replaced'
+    )
 
     await control.command('clickWhenEnabled', annotateButton, { timeoutMs: uiTimeoutMs })
     await waitForShadowNode('browser-annotation-toolbar')
@@ -504,7 +646,12 @@ export async function verifyBrowserAnnotationWorkflow({
     await control.command('click', confirmClear)
     await control.command('waitFor', count, { visible: false, timeoutMs: uiTimeoutMs })
     await waitForMarkerCount(0)
-    await waitForButtonStyle(originalColor, 'Clearing annotations did not restore the page style')
+    await waitForButtonStyle(
+      originalColor,
+      'Clearing annotations did not restore the page style',
+      '#annotation-button-replaced'
+    )
+    await evalPage('sessionStorage.removeItem("annotation-target-replaced"); true')
     await control.command('clickWhenEnabled', closeButton, { timeoutMs: uiTimeoutMs })
     await waitForShadowNode('browser-annotation-toolbar', false)
     await control.command('waitFor', annotateButton, { visible: true, timeoutMs: uiTimeoutMs })

@@ -345,7 +345,10 @@ classify_workbench_path() {
     wework/electron/src/host/embedded-browser-manager* | \
       wework/electron/src/host/download-target-policy* | \
       wework/e2e/desktop/modules/native-download-dialogs.mjs | \
+      wework/e2e/desktop/scenarios/browser-annotation-regression.mjs | \
+      wework/e2e/desktop/scenarios/browser-document-exports.mjs | \
       wework/e2e/desktop/scenarios/browser-download-policy-regression.mjs | \
+      wework/e2e/desktop/scenarios/browser-profile-boundaries.mjs | \
       wework/e2e/desktop/scenarios/embedded-browser-agent.scenario.mjs)
       select_target "core:embedded-browser"
       return
