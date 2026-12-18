@@ -22,7 +22,10 @@ import { createBrowserViewport } from './workspaceBrowserViewport'
 import { createBrowserViewportObserver } from './workspaceBrowserViewportObserver'
 import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
-import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
+import {
+  observeBrowserFindRequests,
+  observeBrowserNativeEvents,
+} from './workspaceBrowserNativeEvents'
 import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
 import {
   browserOcclusionReducer,
@@ -57,6 +60,7 @@ export function createWorkspaceBrowserSession(
   let previousState: BrowserSessionState | null = null
   let previousOptions: BrowserSessionOptions | null = null
   let registeredVisibleLabel: string | null = null
+  let stopFindRequests: (() => void) | null = null
   let observedAgentLabel: string | null = null
   let stopAgentState: (() => void) | null = null
   const syncAgentStateObservation = (label: string | null) => {
@@ -71,6 +75,8 @@ export function createWorkspaceBrowserSession(
   }
   const syncVisibleBrowserLabel = (nextLabel: string | null) => {
     if (registeredVisibleLabel === nextLabel) return
+    stopFindRequests?.()
+    stopFindRequests = nextLabel ? observeBrowserFindRequests(model) : null
     if (registeredVisibleLabel) {
       browserAgentApprovalSource.unregisterVisibleBrowserLabel(registeredVisibleLabel)
     }

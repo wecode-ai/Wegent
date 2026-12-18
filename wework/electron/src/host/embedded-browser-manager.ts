@@ -250,7 +250,8 @@ export class EmbeddedBrowserManager {
       DownloadTargetPolicy,
       'apply' | 'downloadUrlAs' | 'downloadsFolder'
     >,
-    private readonly windowLabelForContentsId: (id: number) => string | null = () => null
+    private readonly windowLabelForContentsId: (id: number) => string | null = () => null,
+    private readonly annotationActive: (label: string) => boolean = () => false
   ) {
     this.downloads = new BrowserDownloads(dataDirectory, event =>
       this.emit('download', { ...event })
@@ -567,8 +568,12 @@ export class EmbeddedBrowserManager {
         !input.control &&
         !input.alt &&
         (input.key === 'F3' || input.code === 'F3')
+      // Annotation mode hides the find bar and handles Escape in the guest preload.
       const closeFind =
-        entry.findOpen && bareKey && (input.key === 'Escape' || input.code === 'Escape')
+        entry.findOpen &&
+        bareKey &&
+        (input.key === 'Escape' || input.code === 'Escape') &&
+        !this.annotationActive(entry.label)
       if (input.meta || input.control || isF3 || closeFind) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,

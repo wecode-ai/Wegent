@@ -209,6 +209,8 @@ type BrowserPanelShortcutHandler = (
   shortcut: BrowserPanelShortcut
 ) => void
 const browserPanelShortcutHandlers = new Map<string, BrowserPanelShortcutHandler>()
+type BrowserFindHandler = (request: EmbeddedBrowserFindRequest) => void
+const browserFindHandlers = new Map<string, Set<BrowserFindHandler>>()
 let electronBrowserEventUnlisten: UnlistenFn | null = null
 
 export function listenEmbeddedBrowserInvalidTlsCertificates(
@@ -248,10 +250,18 @@ export function listenEmbeddedBrowserAnnotationRequests(
 }
 
 export function listenEmbeddedBrowserFindRequests(
-  handler: (request: EmbeddedBrowserFindRequest) => void
-): Promise<UnlistenFn> | null {
+  label: string,
+  handler: BrowserFindHandler
+): UnlistenFn | null {
   if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('find-request', handler)
+  const handlers = browserFindHandlers.get(label) ?? new Set<BrowserFindHandler>()
+  handlers.add(handler)
+  browserFindHandlers.set(label, handlers)
+  startElectronBrowserEventListening()
+  return () => {
+    if (handlers.delete(handler) && !handlers.size) browserFindHandlers.delete(label)
+    stopElectronBrowserEventListeningIfUnused()
+  }
 }
 
 export function listenEmbeddedBrowserAnnotationState(
@@ -370,7 +380,12 @@ function listenElectronBrowserEvents<EventPayload>(
 }
 
 function stopElectronBrowserEventListeningIfUnused(): void {
-  if (electronBrowserEventHandlers.size || browserPanelShortcutHandlers.size) return
+  if (
+    electronBrowserEventHandlers.size ||
+    browserPanelShortcutHandlers.size ||
+    browserFindHandlers.size
+  )
+    return
   electronBrowserEventUnlisten?.()
   electronBrowserEventUnlisten = null
 }
@@ -381,6 +396,11 @@ function startElectronBrowserEventListening(): void {
   const stopEvents = subscribeDesktopHostEvents(event => {
     if (event.type !== 'browser.event') return
     const browserEvent = event.payload as unknown as ElectronBrowserHostEvent
+    if (browserEvent.type === 'find-request') {
+      const request = browserEvent.payload as unknown as EmbeddedBrowserFindRequest
+      browserFindHandlers.get(request.label)?.forEach(handler => handler(request))
+      return
+    }
     if (
       browserEvent.type === 'toggle-panel-request' ||
       browserEvent.type === 'close-panel-tab-request'

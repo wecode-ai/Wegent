@@ -765,6 +765,21 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       assert.equal(await control.command('getValue', browserFindInput), '')
       await control.command('fill', browserFindInput, { value: 'agent' })
       await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+      // An annotation temporarily owns Escape while the find bar is hidden.
+      await control.command('click', shell + ' [data-testid="workspace-browser-annotate-button"]')
+      await control.command(
+        'waitFor',
+        shell + ' [data-testid="workspace-browser-annotation-close-button"]',
+        {
+          visible: true,
+          timeoutMs,
+        }
+      )
+      await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+      assert.equal(await control.command('getValue', browserFindInput), 'agent')
       await focusGuest()
       await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
       await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
