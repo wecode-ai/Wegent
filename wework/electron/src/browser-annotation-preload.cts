@@ -63,6 +63,7 @@ const design = new AnnotationPreview()
 let invalidTargets = new Set<string>()
 let geometryFrame: number | undefined
 let structuralChange = false
+let anchorsRevision = 0
 
 function emit(type: string, payload: Record<string, unknown> = {}) {
   ipcRenderer.send('wework:browser-annotation-event', {
@@ -364,6 +365,7 @@ const {
 function render() {
   renderTimer = null
   if (selecting) return
+  anchorsRevision += 1
   const root = ensureRoot()
   const focusSnapshot = editorFocusSnapshot(root)
   root.replaceChildren()
@@ -404,6 +406,10 @@ function render() {
 }
 
 const markers = new Map<string, { group: HTMLElement; rects: Rect[]; element?: Element }>()
+const anchorCache = new Map<
+  string,
+  { element: Element; commentAnchor: Anchor; revision: number; anchor: Anchor }
+>()
 function drawMarker(rects: Rect[], comment?: RuntimeComment, anchor?: Anchor, element?: Element) {
   const key = comment?.id ?? 'draft'
   const previous = markers.get(key)
@@ -442,6 +448,68 @@ function hasLivePreviews() {
   )
 }
 
+function canonicalAnchorUrl(value: string) {
+  try {
+    const url = new URL(value)
+    url.hash = ''
+    return url.toString()
+  } catch {
+    return value
+  }
+}
+
+function sameStringArray(left: string[], right: string[]) {
+  return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+function sameAnchorIdentity(left: Anchor, right: Anchor): boolean {
+  if (left.kind === 'text' || right.kind === 'text') {
+    return (
+      left.kind === 'text' &&
+      right.kind === 'text' &&
+      left.textId === right.textId &&
+      left.selectedText === right.selectedText
+    )
+  }
+  return (
+    canonicalAnchorUrl(left.pageUrl) === canonicalAnchorUrl(right.pageUrl) &&
+    left.frameUrl === right.frameUrl &&
+    sameStringArray(left.framePath, right.framePath) &&
+    left.selector === right.selector &&
+    sameStringArray(left.elementPath, right.elementPath) &&
+    left.tagName === right.tagName &&
+    left.role === right.role &&
+    left.name === right.name &&
+    left.title === right.title &&
+    left.immediateText === right.immediateText &&
+    left.nearbyText === right.nearbyText &&
+    left.fixedPosition === right.fixedPosition &&
+    sameStringArray(
+      left.scrollContainers.map(container => container.selector),
+      right.scrollContainers.map(container => container.selector)
+    )
+  )
+}
+
+function resolvedElementAnchor(comment: RuntimeComment, element: Element): Anchor {
+  const cached = anchorCache.get(comment.id)
+  if (
+    cached &&
+    cached.element === element &&
+    cached.commentAnchor === comment.anchor &&
+    cached.revision === anchorsRevision
+  )
+    return cached.anchor
+  const anchor = anchorFor(element)
+  anchorCache.set(comment.id, {
+    element,
+    commentAnchor: comment.anchor,
+    revision: anchorsRevision,
+    anchor,
+  })
+  return anchor
+}
+
 function refreshMarkers(notify: boolean) {
   if (!markerLayer?.isConnected) return
   const activeRanges = new Set<string>()
@@ -461,6 +529,8 @@ function refreshMarkers(notify: boolean) {
     else removeMarker('draft')
   }
   const unresolved: string[] = []
+  const resolved: Array<{ commentId: string; anchor: Anchor }> = []
+  let anchorsChanged = false
   const showMarkers = state.mode !== 'off' && !hiddenMarkers && !interacting
   for (const comment of state.comments) {
     const { anchor } = comment
@@ -473,6 +543,10 @@ function refreshMarkers(notify: boolean) {
         continue
       }
       if (showMarkers) drawMarker(current.selectionRects, comment, current)
+      if (notify) {
+        resolved.push({ commentId: comment.id, anchor: current })
+        if (!sameAnchorIdentity(anchor, current)) anchorsChanged = true
+      }
       continue
     }
     const element = design.element(comment.id)
@@ -481,19 +555,30 @@ function refreshMarkers(notify: boolean) {
       removeMarker(comment.id)
       continue
     }
-    if (!showMarkers) continue
-    const { x, y, width, height } = element.getBoundingClientRect()
-    const updated = { ...anchor, rect: { x, y, width, height } }
-    drawMarker([updated.rect], comment, updated, element)
+    if (showMarkers) {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      const updated = { ...anchor, rect: { x, y, width, height } }
+      drawMarker([updated.rect], comment, updated, element)
+    }
+    if (notify) {
+      const current = resolvedElementAnchor(comment, element)
+      resolved.push({ commentId: comment.id, anchor: current })
+      if (!sameAnchorIdentity(anchor, current)) anchorsChanged = true
+    }
+  }
+  if (notify) {
+    const activeIds = new Set(state.comments.map(comment => comment.id))
+    for (const id of Array.from(anchorCache.keys())) {
+      if (!activeIds.has(id)) anchorCache.delete(id)
+    }
   }
   releaseUnusedRanges(activeRanges)
-  if (
-    notify &&
-    (invalidTargets.size !== unresolved.length || unresolved.some(id => !invalidTargets.has(id)))
-  ) {
-    invalidTargets = new Set(unresolved)
-    emit('anchors-updated', { unresolvedIds: unresolved, anchors: [] })
-  }
+  if (!notify) return
+  const unresolvedChanged =
+    invalidTargets.size !== unresolved.length || unresolved.some(id => !invalidTargets.has(id))
+  if (!anchorsChanged && !unresolvedChanged) return
+  invalidTargets = new Set(unresolved)
+  emit('anchors-updated', { unresolvedIds: unresolved, anchors: resolved })
 }
 
 function scheduleRender() {
@@ -706,6 +791,7 @@ if (window.top === window) {
 }
 
 function scheduleGeometry(event?: Event) {
+  if (event?.type === 'resize') anchorsRevision += 1
   if (!draftAnchor && state.mode === 'off' && !hasLivePreviews()) return
   if (event && !draftAnchor && (state.mode === 'off' || hiddenMarkers || interacting)) return
   if (geometryFrame !== undefined || selecting || (!state.comments.length && !draftAnchor)) return
@@ -789,6 +875,7 @@ function observePage() {
   if (observer) return
   observer = new MutationObserver(mutations => {
     if (!mutations.some(shouldRenderForMutation)) return
+    anchorsRevision += 1
     invalidateTextLocations(mutations)
     if (mutations.some(mutation => mutation.type === 'childList')) structuralChange = true
     scheduleGeometry()

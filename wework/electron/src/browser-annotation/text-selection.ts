@@ -131,7 +131,10 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   if (!cached?.scope?.isConnected || revisions.get(cached.scope) !== cached.revision) {
     const raw = cached?.raw ?? anchor.selectedText
     let scope = cached?.scope
-    if (!scope?.isConnected || !range || range.toString() !== raw) {
+    const rangeDisconnected = Boolean(
+      range && (!range.startContainer.isConnected || !range.endContainer.isConnected)
+    )
+    if (!scope?.isConnected || !range || rangeDisconnected || range.toString() !== raw) {
       scope = queryAnchorSelector(anchor.selector)
       range = scope
         ? (findRange(scope, raw) ??
