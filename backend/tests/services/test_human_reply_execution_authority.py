@@ -179,7 +179,13 @@ async def test_cp15_queued_answer_preserves_original_assigner_and_current_revoca
     s.db.refresh(queued)
     if revoke:
         assert queued.status == "cancelled"
-        assert queued.execution_note == "Execution authorization revoked"
+        assert queued.execution_note == (
+            "Collaboration authorization revoked: issue_or_resource_unavailable"
+        )
+        activity = loop_item_execution_service._linked_activity(s.db, queued)
+        assert activity is not None
+        assert activity.status == "cancelled"
+        assert not activity.content
     else:
         assert queued.status == "queued"
         assert not queued.assignment_pending
