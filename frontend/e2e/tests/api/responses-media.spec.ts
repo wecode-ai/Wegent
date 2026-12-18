@@ -112,19 +112,35 @@ async function createMediaAgent(
   return `default#${name}`
 }
 
-test('lists model IDs that can override an agent model in the Responses API', async ({
-  request,
-}) => {
+test('lists shell model candidates with a caller-scoped whitelist', async ({ request }) => {
   const cleanup: string[] = []
   const headers = await mediaTestHeaders(request)
   const path = '/api/v1/agent-models'
   try {
     const agent = await createMediaAgent(request, 'image', headers, cleanup, undefined, true)
     const modelId = agent.slice('default#'.length)
-    await createMediaModel(request, headers, cleanup, `${modelId}-outside-allowlist`, {
+    const candidate = {
       modelType: 'image',
       isCustomConfig: true,
       modelConfig: { bind_model: modelId },
+    }
+    const unlistedByBot = `${modelId}-outside-bot-allowlist`
+    const allowed = `${modelId}-allowed-user`
+    await createMediaModel(request, headers, cleanup, unlistedByBot, candidate)
+    await createMediaModel(request, headers, cleanup, allowed, {
+      ...candidate,
+      allowedUsersEnabled: true,
+      allowedUsers: [ADMIN_USER.username],
+    })
+    await createMediaModel(request, headers, cleanup, `${modelId}-denied-user`, {
+      ...candidate,
+      allowedUsersEnabled: true,
+      allowedUsers: [REGULAR_USER.username],
+    })
+    await createMediaModel(request, headers, cleanup, `${modelId}-empty-allowlist`, {
+      ...candidate,
+      allowedUsersEnabled: true,
+      allowedUsers: [],
     })
     const unauthenticated = await request.get(path, { params: { agent }, timeout: 3_000 })
     expect(unauthenticated.status(), 'model listing requires authentication').toBe(401)
@@ -166,12 +182,16 @@ test('lists model IDs that can override an agent model in the Responses API', as
     })
     expect(listing.status(), 'model listing resolves the requested agent with an API key').toBe(200)
     const body = await listing.json()
-    expect(body).toEqual({ models: [modelId] })
+    expect(body.models.filter((name: string) => name.startsWith(modelId))).toEqual([
+      modelId,
+      allowed,
+      unlistedByBot,
+    ])
 
     const response = await request.post('/api/v1/responses', {
       headers,
       data: {
-        model: `${agent}#${body.models[0]}`,
+        model: `${agent}#${modelId}`,
         input: 'Draw a red square.',
         stream: true,
         wegent_options: { generation: { size: '1536x1024' } },
@@ -197,7 +217,7 @@ test('lists model IDs that can override an agent model in the Responses API', as
   }
 })
 
-test('filters out broken model bindings from the Responses model catalog', async ({ request }) => {
+test('lists shell candidates before Responses validates model bindings', async ({ request }) => {
   const cleanup: string[] = []
   const privateCleanup: string[] = []
   const headers = await mediaTestHeaders(request)
@@ -242,7 +262,9 @@ test('filters out broken model bindings from the Responses model catalog', async
     })
     expect(listing.status(), await listing.text()).toBe(200)
     const { models } = await listing.json()
-    expect(models.filter((name: string) => name.startsWith(prefix))).toEqual([prefix, valid])
+    expect(models.filter((name: string) => name.startsWith(prefix))).toEqual(
+      [prefix, valid, missing, cycle, inaccessible, emptyConfig, emptyConfigAlias].sort()
+    )
 
     for (const [model, reason] of [
       [missing, 'which was not found'],

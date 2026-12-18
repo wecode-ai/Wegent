@@ -45,13 +45,14 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 ```
 
 ```json
-{"models":["fast-model","reasoning-model"]}
+{ "models": ["fast-model", "reasoning-model"] }
 ```
 
-返回值是当前调用方可为该智能体选择的模型 ID。显式选择 `fast-model` 时，
+返回值是按智能体的 Shell 类型筛选的候选模型 ID。配置了用户白名单的模型仅对名单内的调用方列出。
+显式选择 `fast-model` 时，
 在创建响应的请求中传入 `"model": "default#my-assistant#fast-model"`。
 使用智能体配置的默认模型时传入 `"model": "default#my-assistant"`。
-绑定无法解析或缺少执行配置的模型会从列表中排除。
+模型绑定和执行配置由创建响应的接口校验。
 没有可选模型时，接口返回 `200 OK` 和 `{"models":[]}`。
 
 省略 `agent` 返回 `400 Bad Request` 和 `{"detail":"agent is required"}`。

@@ -2,14 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashSet;
-
 use brz_http_server::StatusCode;
 use wegent_execution_preparation::{dependency, resolution};
 use wegent_http_compat::FastApiError;
 use wegent_responses_api::auth::ResponsesUser;
 
-use crate::{AppState, task_skills::kinds::KindCacheStore};
+use crate::{AppState, models_unified::response_catalog, task_skills::kinds::KindCacheStore};
 
 pub(crate) async fn list_models(
     state: &AppState,
@@ -51,39 +49,47 @@ pub(crate) async fn list_models(
     if bots.is_empty() {
         return Ok(Vec::new());
     }
-    let allowed = resolution::team_model_overrides(
+    let shell_refs: Vec<_> = bots
+        .iter()
+        .filter_map(|bot| {
+            let reference = &bot.json.0["spec"]["shellRef"];
+            let name = if reference.is_null() {
+                "Chat"
+            } else {
+                reference["name"].as_str().filter(|name| !name.is_empty())?
+            };
+            let namespace = reference["namespace"].as_str().unwrap_or("default");
+            Some((team.user_id, name.to_owned(), namespace.to_owned()))
+        })
+        .collect();
+    let resolvers = state.entity_resolvers.for_execution();
+    let shells = wegent_capabilities::shell_lookup::resolve_shells(
         &state.mysql,
-        &state.entity_resolvers,
+        &resolvers,
         state.redis.as_ref(),
-        i64::from(user.id),
-        &bots,
+        &shell_refs,
     )
     .await
     .map_err(dependency)?;
-    if allowed.as_ref().is_some_and(HashSet::is_empty) {
-        return Ok(Vec::new());
-    }
-    let resolvers = state.entity_resolvers.for_execution();
-    let candidates = crate::models_unified::response_catalog::list_models(
+    let shell_filters = shells
+        .values()
+        .map(|shell| {
+            let shell_json = &shell.json.0;
+            let (shell_type, _) = wegent_execution_request::shell::shell_info(shell_json);
+            response_catalog::ShellFilter::new(&shell_type, shell_json)
+        })
+        .collect();
+    response_catalog::list_models(
         &state.mysql,
         state.redis.as_ref(),
         &resolvers,
         (user.id, &user.user_name),
         namespace,
-        allowed.as_ref(),
+        &shell_filters,
     )
     .await
     .map_err(|error| {
         tracing::error!(%error, "Responses model catalog lookup failed");
         FastApiError::internal()
-    })?;
-    resolution::executable_model_names(
-        &state.mysql,
-        &resolvers,
-        state.redis.as_ref(),
-        i64::from(user.id),
-        candidates,
-    )
-    .await
-    .map_err(dependency)
+    })
 }

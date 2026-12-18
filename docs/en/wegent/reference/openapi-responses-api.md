@@ -46,13 +46,14 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 ```
 
 ```json
-{"models":["fast-model","reasoning-model"]}
+{ "models": ["fast-model", "reasoning-model"] }
 ```
 
-The list contains model IDs the caller can select for this agent. To select
+The list contains candidate model IDs for the agent's Shell types. Models with a user
+allowlist are listed only for callers on that list. To select
 `fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
 To use the agent's configured default model, send `"model": "default#my-assistant"`.
-The endpoint omits models with unresolved bindings or missing execution configuration.
+Creating a response validates the selected model's bindings and execution configuration.
 If there are no selectable models, the endpoint returns `200 OK` with `{"models":[]}`.
 
 Omitting `agent` returns `400 Bad Request` with `{"detail":"agent is required"}`.
