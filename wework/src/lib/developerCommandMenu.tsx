@@ -31,6 +31,7 @@ let codexStreamDebugEnabled: boolean | null = null
 let codexStreamDebugLoad: Promise<void> | null = null
 let windowActivationDiagnosticsEnabled: boolean | null = null
 let windowActivationDiagnosticsLoad: Promise<void> | null = null
+let windowActivationLogsToggle: Promise<void> = Promise.resolve()
 const roots = new Map<string, { root: Root; container: HTMLDivElement }>()
 function mount(id: string, element: ReactNode) {
   const container = document.createElement('div')
@@ -244,16 +245,23 @@ async function toggleWindowActivationLogs() {
     console.warn('[Wework dev] Window activation log state is unavailable; toggle skipped.')
     return
   }
-  const previous = windowActivationDiagnosticsEnabled
-  const enabled = !previous
-  windowActivationDiagnosticsEnabled = enabled
-  try {
-    await updateAppPreferences({ windowActivationDiagnosticsEnabled: enabled })
-    console.info(`[Wework dev] Window activation logs ${enabled ? 'enabled' : 'disabled'}.`)
-  } catch (error) {
-    windowActivationDiagnosticsEnabled = previous
-    console.error('[Wework dev] Failed to toggle window activation logs', error)
+  // Serialize toggles so an overlapping invocation cannot capture a stale
+  // previous value and restore it after a later toggle already settled.
+  const settled = windowActivationLogsToggle
+  const run = async () => {
+    const previous = windowActivationDiagnosticsEnabled
+    const enabled = !previous
+    windowActivationDiagnosticsEnabled = enabled
+    try {
+      await updateAppPreferences({ windowActivationDiagnosticsEnabled: enabled })
+      console.info(`[Wework dev] Window activation logs ${enabled ? 'enabled' : 'disabled'}.`)
+    } catch (error) {
+      windowActivationDiagnosticsEnabled = previous
+      console.error('[Wework dev] Failed to toggle window activation logs', error)
+    }
   }
+  windowActivationLogsToggle = settled.then(run, run)
+  await windowActivationLogsToggle
 }
 
 async function toggleCodexStreamDebug() {

@@ -91,7 +91,9 @@ export function createWindowActivationDiagnostics(
   const pending: PendingRequest[] = []
   const isAppActive = options.isAppActive ?? (() => false)
   const isDockVisible = options.isDockVisible ?? (() => false)
-  const now = options.now ?? (() => Date.now())
+  // Monotonic clock: a backward wall-clock step must not make a stale
+  // request's age negative (which would keep it eligible past the TTL).
+  const now = options.now ?? (() => performance.now())
 
   function write(record: WindowActivationRecord): void {
     if (!enabled) return
