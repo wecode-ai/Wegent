@@ -37,7 +37,9 @@ pub(super) async fn render(
     let user = scope.user;
     let config = agent.bot_config();
     let team_id = config.wegent_team_id();
+    let active = agent.status.as_deref() == Some("active");
     let loaded = match team_id {
+        Some(id) if !active => team::get(mysql, id).await?,
         Some(id) => team::get_supported(mysql, id).await?,
         None => None,
     };
@@ -78,7 +80,6 @@ pub(super) async fn render(
         .require_cloud_project_role(scope.project_id, user.id)
         .await
         .map_err(internal_error)?;
-    let active = agent.status.as_deref() == Some("active");
     let mut can_use = active
         && access
             .as_ref()

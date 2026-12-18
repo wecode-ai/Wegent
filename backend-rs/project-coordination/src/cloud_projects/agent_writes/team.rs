@@ -15,7 +15,7 @@ pub(super) fn approved(grant: &members::MembershipRow) -> bool {
     grant.status == "approved"
         && matches!(grant.role.as_str(), "Owner" | "Maintainer" | "Developer")
 }
-async fn get(mysql: &impl Mysql, id: i64) -> Result<Option<KindRow>, FastApiError> {
+pub(super) async fn get(mysql: &impl Mysql, id: i64) -> Result<Option<KindRow>, FastApiError> {
     mysql
         .fetch_optional(
             format!("SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {id}"),
