@@ -39,14 +39,6 @@ enum StandInSendAdmission {
     ScopedFollowup(ScopedFollowupAdmission),
 }
 
-struct AbortRoleDispatch(tokio::task::AbortHandle);
-
-impl Drop for AbortRoleDispatch {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 enum MessageDispatch {
     Schedule {
         turn: Box<SpawnTurnRequest>,
@@ -1601,19 +1593,13 @@ impl RuntimeWorkRpcHandler {
             // The admitted attempt has a durable receipt. Poll native turn
             // admission separately from the MCP stack while retaining the send gate.
             let handler = self.clone();
-            let dispatch = tokio::spawn(super::dispatch::boxed_rpc(move || async move {
+            return super::dispatch::isolated_admission(move || async move {
                 let _guard = guard;
                 handler
                     .send_message_with_activity_checks(payload, context)
                     .await
-            }));
-            let _abort_on_drop = AbortRoleDispatch(dispatch.abort_handle());
-            return dispatch.await.map_err(|error| {
-                AppIpcError::new(
-                    "dispatch_rejected",
-                    format!("Assistant turn admission: {error}"),
-                )
-            })?;
+            })
+            .await;
         }
         let _guard = guard;
         self.send_message_with_activity_checks(payload, context)

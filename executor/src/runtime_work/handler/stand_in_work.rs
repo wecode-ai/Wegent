@@ -513,7 +513,7 @@ impl RuntimeWorkRpcHandler {
         let mut recovery = store.stand_in_work(user, work_id).map_err(settings_error)?;
         self.reconcile_connection_dispatch(&store, user, &mut recovery)?;
         let gate = self.task_send_gate(&format!("dingtalk-dispatch:{work_id}"));
-        let _guard = gate.lock().await;
+        let dispatch_guard = Arc::new(gate.lock_owned().await);
         let work = store.stand_in_work(user, work_id).map_err(settings_error)?;
         if let Some(role) = work["roleId"].as_str() {
             if store
@@ -640,9 +640,17 @@ impl RuntimeWorkRpcHandler {
             .update_stand_in_dispatch(user, work_id, &ids, "sending", None)
             .map_err(settings_error)?;
         let result = if self.local_task_link(task_id).is_some() {
-            self.send_message_from_event(payload.take()).await
+            let handler = self.clone();
+            // Cancellation requests an abort but the sender can still be writing
+            // its receipt. Exclude recovery until both sides have finished.
+            let sender_guard = Arc::clone(&dispatch_guard);
+            super::dispatch::isolated_admission(move || async move {
+                let _guard = sender_guard;
+                handler.send_message_from_event(payload).await
+            })
+            .await
         } else {
-            self.create_task(payload.take()).await
+            self.create_task(payload).await
         };
         if result.as_ref().is_ok_and(|value| value["pending"] == true) {
             store

@@ -565,6 +565,15 @@ async fn connection_work_followup_keeps_coordinator_instructions_out_of_visible_
         .map(|message| message["recordId"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(followup_ids.len(), 1);
+    // A running task also owns a scheduler reservation. Keep the queued
+    // continuation behind it when the coordinator yields to the dispatcher.
+    let active = SpawnTurnRequest::new(id.clone(), original.runtime.clone(), request);
+    assert!(handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue(active)
+        .is_some());
     handler.upsert_local_task(original);
     let (cancel, _cancelled) = tokio::sync::oneshot::channel();
     let (_stopped, stopped) = tokio::sync::oneshot::channel();
@@ -607,4 +616,10 @@ async fn connection_work_followup_keeps_coordinator_instructions_out_of_visible_
     }
     assert!(handler.remove_queued_turn(&id).await.unwrap());
     assert!(handler.finish_local_task_execution(&id, execution));
+    assert!(handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .finish(&id)
+        .is_empty());
 }
