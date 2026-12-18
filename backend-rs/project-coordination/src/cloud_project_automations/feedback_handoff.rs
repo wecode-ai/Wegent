@@ -91,7 +91,7 @@ pub fn approved(
         || metadata["trigger_type"] != "event"
         || metadata["event_type"] != "task.created"
         || grant["revision"] != revision
-        || grant["source_project_id"] != source.to_string()
+        || grant["source_project_id"].as_str()? != source.to_string()
         || grant["source_rule_id"] != rule
         || grant["destination"] != *config
     {
@@ -209,6 +209,11 @@ mod tests {
         assert_eq!(approved(&metadata, 1, "rule-a", revision).unwrap().0, 7);
         assert!(approved(&metadata, 3, "rule-a", revision).is_none());
         assert!(approved(&metadata, 1, "copy", revision).is_none());
+        for malformed in [json!(1), json!("01")] {
+            metadata["feedback_handoff_grant"]["source_project_id"] = malformed;
+            assert!(approved(&metadata, 1, "rule-a", revision).is_none());
+        }
+        metadata["feedback_handoff_grant"] = grant.clone();
         metadata["event_config"]["feedback_handoff"]["project_id"] = json!("4");
         assert!(approved(&metadata, 1, "rule-a", revision).is_none());
         metadata["event_config"] = config;
