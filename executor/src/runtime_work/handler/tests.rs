@@ -475,6 +475,7 @@ async fn archive_drains_queued_turns_and_waits_for_active_turn_stop() {
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
@@ -559,6 +560,7 @@ async fn archive_refuses_to_archive_when_active_turn_stop_times_out() {
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
@@ -615,6 +617,7 @@ async fn archive_blocks_already_dequeued_turn_from_launching_even_after_unarchiv
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
@@ -681,6 +684,7 @@ async fn archive_cancellation_clears_worktree_preparation_for_subsequent_archive
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
@@ -758,6 +762,7 @@ async fn archive_still_checks_codex_after_draining_queued_turns() {
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    handler.queue_restore_failed = false;
     native_history_test_support::install_native_history(
         &mut handler,
         &root,
@@ -837,6 +842,7 @@ async fn force_start_returns_not_queued_when_fenced_by_archive() {
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.turn_queue_path = root.join("runtime-work").join("turn-queue.json").into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-force".to_owned(),
         "/tmp/project".to_owned(),
@@ -903,6 +909,7 @@ async fn remove_all_queued_turns_front_removal_preserves_remaining_sqlite_positi
     handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     let queue_path = root.join("runtime-work").join(turn_queue_store::FILE_NAME);
     handler.turn_queue_path = queue_path.clone().into();
+    handler.queue_restore_failed = false;
     {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler.settings.max_concurrent_tasks = 1;
@@ -1000,6 +1007,7 @@ async fn force_start_restored_turn_waits_for_permit_and_returns_false_when_archi
         .join("runtime-work")
         .join(turn_queue_store::FILE_NAME)
         .into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-restored".to_owned(),
         "/tmp/project".to_owned(),
@@ -1092,6 +1100,7 @@ async fn remove_all_queued_turns_emits_work_changed_and_updates_subsequent_queue
         .join("runtime-work")
         .join(turn_queue_store::FILE_NAME)
         .into();
+    handler.queue_restore_failed = false;
     {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler.settings.max_concurrent_tasks = 1;
@@ -1162,6 +1171,7 @@ async fn force_start_with_async_issue_grant_waits_and_returns_false_when_archive
         .join("runtime-work")
         .join(turn_queue_store::FILE_NAME)
         .into();
+    handler.queue_restore_failed = false;
     let mut link = RuntimeTaskLink::new_pending(
         "task-async-auth".to_owned(),
         "/tmp/project".to_owned(),

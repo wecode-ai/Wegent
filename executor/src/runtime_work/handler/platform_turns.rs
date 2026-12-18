@@ -1261,12 +1261,8 @@ mod tests {
 
     #[test]
     fn restored_platform_bind_does_not_block_on_unrelated_restored_turn_permit() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let mut handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
-            handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
-            handler.turn_queue_path = root.path().join(turn_queue_store::FILE_NAME).into();
+        crate::test_env::run_with_executor_home(async {
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
             handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(4);
 
             // Queue an unrelated restored turn that requires a startup permit.
