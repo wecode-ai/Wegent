@@ -900,13 +900,15 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   let resolveStream!: (stream: { getTracks: () => unknown[] }) => void
   interface FakeTrackSettings {
     deviceId?: string
+    groupId?: string
     displaySurface?: string
   }
+  const canvasTracks = new WeakSet<object>()
   class FakeMediaStreamTrack extends EventTarget {
     kind: string
     readyState = 'live'
     constructor(
-      private readonly settings: FakeTrackSettings = { deviceId: 'camera-1' },
+      readonly settings: FakeTrackSettings = { deviceId: 'camera-1', groupId: 'camera-group-1' },
       kind = 'video'
     ) {
       super()
@@ -920,8 +922,22 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
       this.readyState = 'ended'
       stoppedCount++
     }
-    clone() {
-      return new FakeMediaStreamTrack(this.settings, this.kind)
+    clone(): FakeMediaStreamTrack {
+      const Track = this.constructor as new (
+        settings: FakeTrackSettings,
+        kind: string
+      ) => FakeMediaStreamTrack
+      return new Track(this.settings, this.kind)
+    }
+  }
+  class FakeCanvasCaptureMediaStreamTrack extends FakeMediaStreamTrack {
+    constructor(settings: FakeTrackSettings = { deviceId: 'canvas-1' }, kind = 'video') {
+      super(settings, kind)
+      canvasTracks.add(this)
+    }
+    get canvas() {
+      if (!canvasTracks.has(this)) throw new TypeError('Illegal invocation')
+      return {}
     }
   }
   class FakeMediaStream {
@@ -933,7 +949,15 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
       return this.items
     }
     clone() {
-      return new FakeMediaStream(this.items.map(() => new FakeMediaStreamTrack()))
+      return new FakeMediaStream(
+        this.items.map(item => {
+          const Track = item.constructor as new (
+            settings: FakeTrackSettings,
+            kind: string
+          ) => FakeMediaStreamTrack
+          return new Track(item.settings, item.kind)
+        })
+      )
     }
   }
   let nextStreamFactory: () => Promise<FakeMediaStream> = () =>
@@ -994,6 +1018,7 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     MediaStream: FakeMediaStream,
     HTMLDivElement: FakeDiv,
     MediaStreamTrack: FakeMediaStreamTrack,
+    CanvasCaptureMediaStreamTrack: FakeCanvasCaptureMediaStreamTrack,
     EventTarget,
     CustomEvent,
     DOMException,
@@ -1039,10 +1064,17 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   })
   // Cross-frame clone: foreign-realm track/stream cloned through this frame's prototypes (even after setPrototypeOf).
   class ForeignTrack extends EventTarget {
-    kind = 'video'
+    kind: string
     readyState = 'live'
-    constructor(private readonly settings: FakeTrackSettings = { deviceId: 'foreign-camera' }) {
+    constructor(
+      readonly settings: FakeTrackSettings = {
+        deviceId: 'foreign-camera',
+        groupId: 'foreign-group',
+      },
+      kind = 'video'
+    ) {
       super()
+      this.kind = kind
     }
     getSettings() {
       return this.settings
@@ -1053,7 +1085,7 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
       stoppedCount++
     }
     clone() {
-      return new ForeignTrack()
+      return new ForeignTrack(this.settings, this.kind)
     }
   }
   const foreignTrack = new ForeignTrack()
@@ -1084,18 +1116,28 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     ) as FakeMediaStream
   ).getTracks()[0]!
 
-  // Canvas and display-capture clones are not camera devices and must survive camera revocation.
-  const canvasTrack = new FakeMediaStreamTrack({})
-  const canvasClone = canvasTrack.clone() as FakeMediaStreamTrack
+  // Canvas, WebAudio, remote, and display tracks expose a deviceId but are not capture devices.
+  const canvasTrack = new FakeCanvasCaptureMediaStreamTrack({ deviceId: 'canvas-1' })
+  const canvasClone = canvasTrack.clone()
   const canvasStream = new FakeMediaStream([canvasTrack])
   const canvasStreamClone = canvasStream.clone().getTracks()[0]!
-  const foreignCanvasTrack = new ForeignTrack({})
+  // A canvas track keeps its canvas identity even if settings include a groupId.
+  const groupedCanvasTrack = new FakeCanvasCaptureMediaStreamTrack({
+    deviceId: 'canvas-2',
+    groupId: 'canvas-group-2',
+  })
   const crossFrameCanvasClone = FakeMediaStreamTrack.prototype.clone.call(
-    foreignCanvasTrack as unknown as FakeMediaStreamTrack
+    groupedCanvasTrack
   ) as FakeMediaStreamTrack
   const displayTrack = new ForeignTrack({ deviceId: 'screen-1', displaySurface: 'monitor' })
   const displayClone = FakeMediaStreamTrack.prototype.clone.call(
     displayTrack as unknown as FakeMediaStreamTrack
+  ) as FakeMediaStreamTrack
+  const webAudioTrack = new FakeMediaStreamTrack({ deviceId: 'WebAudio-1' }, 'audio')
+  const webAudioClone = webAudioTrack.clone()
+  const remoteTrack = new ForeignTrack({ deviceId: 'remote-1' })
+  const remoteClone = FakeMediaStreamTrack.prototype.clone.call(
+    remoteTrack as unknown as FakeMediaStreamTrack
   ) as FakeMediaStreamTrack
 
   const cameraTracks = [
@@ -1112,8 +1154,12 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     canvasTrack,
     canvasClone,
     canvasStreamClone,
+    groupedCanvasTrack,
     crossFrameCanvasClone,
     displayClone,
+    webAudioTrack,
+    webAudioClone,
+    remoteClone,
   ]
   const allTracks = [...cameraTracks, ...nonCameraTracks]
   expect(allTracks.every(track => track.readyState === 'live')).toBe(true)
@@ -1159,6 +1205,17 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
     )
     if (origDetailDesc) Object.defineProperty(CustomEvent.prototype, 'detail', origDetailDesc)
   }
+
+  // 1c. Microphone revocation stops captured audio tracks and clones without touching WebAudio tracks.
+  const micTrack = new FakeMediaStreamTrack({ deviceId: 'mic-1', groupId: 'mic-group-1' }, 'audio')
+  nextStreamFactory = async () => new FakeMediaStream([micTrack])
+  await (
+    mediaDevices.getUserMedia as unknown as (constraints: unknown) => Promise<FakeMediaStream>
+  )({ audio: true })
+  const micClone = micTrack.clone()
+  ipcHandlers.get('wework:browser-revoke-device')?.({}, 'microphone')
+  expect([micTrack.readyState, micClone.readyState]).toEqual(['ended', 'ended'])
+  expect([webAudioTrack.readyState, webAudioClone.readyState]).toEqual(['live', 'live'])
 
   // 2. Trusted form edit followed by BFCache pageshow(persisted=true) must re-emit dirty state.
   const trustedInput = new Event('input')

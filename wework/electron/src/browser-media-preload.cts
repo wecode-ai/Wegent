@@ -132,6 +132,10 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
         ? Object.getOwnPropertyDescriptor(trackProto, 'kind')?.get
         : undefined
       const nativeTrackGetSettings = trackProto?.getSettings
+      const nativeCanvasTrackGetter =
+        typeof CanvasCaptureMediaStreamTrack === 'function'
+          ? Object.getOwnPropertyDescriptor(CanvasCaptureMediaStreamTrack.prototype, 'canvas')?.get
+          : undefined
       const nativeTrackStateGetter = trackProto
         ? Object.getOwnPropertyDescriptor(trackProto, 'readyState')?.get
         : undefined
@@ -151,9 +155,22 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
         else track.stop()
       }
 
-      // Cross-realm wrappers cannot share closure state. Device-bearing tracks identify
-      // camera/microphone capture without treating canvas, WebAudio or remote clones as devices.
+      // Cross-realm wrappers cannot share closure state. Camera and microphone tracks expose both
+      // a deviceId and a groupId, while canvas, WebAudio, display and remote tracks expose only a
+      // deviceId. Canvas tracks are also identified by their native canvas getter.
+      const hasNonEmptyString = (record: Record<string, unknown>, key: string): boolean =>
+        nativeApply(nativeHasOwn, record, [key]) &&
+        typeof record[key] === 'string' &&
+        (record[key] as string).length > 0
       const isDeviceTrack = (track: MediaStreamTrack): boolean => {
+        if (nativeCanvasTrackGetter) {
+          try {
+            nativeApply(nativeCanvasTrackGetter, track, [])
+            return false
+          } catch {
+            // Not a CanvasCaptureMediaStreamTrack.
+          }
+        }
         if (typeof nativeTrackGetSettings !== 'function') return false
         try {
           const settings = nativeApply(nativeTrackGetSettings, track, []) as Record<
@@ -161,16 +178,10 @@ if (navigator.mediaDevices && isSameOriginAsTop()) {
             unknown
           > | null
           if (!settings || typeof settings !== 'object') return false
-          if (
-            nativeApply(nativeHasOwn, settings, ['displaySurface']) &&
-            typeof settings.displaySurface === 'string' &&
-            settings.displaySurface.length > 0
-          )
-            return false
           return (
-            nativeApply(nativeHasOwn, settings, ['deviceId']) &&
-            typeof settings.deviceId === 'string' &&
-            settings.deviceId.length > 0
+            !hasNonEmptyString(settings, 'displaySurface') &&
+            hasNonEmptyString(settings, 'deviceId') &&
+            hasNonEmptyString(settings, 'groupId')
           )
         } catch {
           return false
