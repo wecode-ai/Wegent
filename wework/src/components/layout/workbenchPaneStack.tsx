@@ -678,6 +678,11 @@ function WorkbenchPaneView({
 }) {
   const identity = pane.paneKey ? resolvePane(pane.paneKey) : null
   const host = pane.paneKey ? getPaneHost(pane.paneKey) : null
+  // Portal content bubbles through a different React tree from the pane header.
+  useDOMEvent(host, 'pointerdown', () => onFocus(pane.id), {
+    capture: true,
+    enabled: !focused,
+  })
   const revealFocusedPane = useCallback((element: HTMLElement | null) => {
     if (!element) return
     const frame = requestAnimationFrame(() =>
@@ -695,8 +700,8 @@ function WorkbenchPaneView({
         'relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
         showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
       )}
-      onPointerDown={() => {
-        if (!focused) onFocus(pane.id)
+      onPointerDown={event => {
+        if (!focused && !host?.contains(event.target as Node)) onFocus(pane.id)
       }}
     >
       {totalPanes > 1 ? (

@@ -140,10 +140,19 @@ async function verifySplitFind(control, left, right, timeoutMs) {
   // Switching without a new search preserves the side query without taking focus.
   await focusExistingTaskPane(control, left.pane, left.taskId, timeoutMs)
   await control.command('waitFor', input, { visible: false, timeoutMs })
-  await focusExistingTaskPane(control, right.pane, right.taskId, timeoutMs)
+  await control.command('pointerClick', side)
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === right.taskId,
+    'Expected a direct click in the side chat to activate its pane',
+    timeoutMs
+  )
   await control.command('waitFor', input, { visible: true, timeoutMs })
   assert.equal(await control.command('getValue', input), right.reply)
   assert.equal(Number(await control.command('getElementCount', input + ':focus')), 0)
+
+  await openFind(side)
+  assert.equal(await control.command('getValue', input), right.reply)
 
   // Leave find open while switching panes. A title is outside both conversation surfaces.
   for (const { pane, taskId, reply } of [left, right]) {
