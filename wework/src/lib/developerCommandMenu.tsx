@@ -1,6 +1,6 @@
 import { resolveRuntimeProviderExtension } from '@/providers'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
+import { getReadableAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import {
   isRuntimeChatStreamDebugEnabled,
   setRuntimeChatStreamDebugEnabled,
@@ -183,8 +183,11 @@ function getDeveloperCommands(): DeveloperCommand[] {
 }
 
 async function refreshDeveloperCommandStatus(onLoaded?: () => void) {
-  await Promise.all([refreshCodexStreamDebugStatus(), refreshWindowActivationLogsStatus()])
-  onLoaded?.()
+  // Publish each status independently so a slow read does not delay the other.
+  await Promise.all([
+    refreshCodexStreamDebugStatus(onLoaded),
+    refreshWindowActivationLogsStatus(onLoaded),
+  ])
 }
 
 async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
@@ -210,7 +213,7 @@ async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
 async function refreshWindowActivationLogsStatus(onLoaded?: () => void) {
   if (!isElectronRuntime()) return
   if (!windowActivationDiagnosticsLoad) {
-    windowActivationDiagnosticsLoad = getAppPreferences()
+    windowActivationDiagnosticsLoad = getReadableAppPreferences()
       .then(preferences => {
         windowActivationDiagnosticsEnabled = preferences.windowActivationDiagnosticsEnabled
       })

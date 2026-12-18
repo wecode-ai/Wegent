@@ -131,6 +131,23 @@ describe('window activation diagnostics', () => {
     expect(active).toContain('correlated=false')
   })
 
+  test('supersedes remaining queued requests when an activation correlates one request', () => {
+    const { diagnostics } = createHarness()
+    diagnostics.enable()
+
+    diagnostics.recordPresentRequest('first', 'main')
+    diagnostics.recordPresentRequest('second', 'main')
+    diagnostics.recordDidBecomeActive()
+    diagnostics.recordDidBecomeActive()
+
+    const superseded = lines().find(line => line.includes('superseded=true'))
+    const activations = lines().filter(line => line.includes('event="app-did-become-active"'))
+    expect(superseded).toContain('requestId=2')
+    // The second activation has no request left to claim.
+    expect(activations[0]).toContain('correlated=true')
+    expect(activations[1]).toContain('correlated=false')
+  })
+
   test('samples the current app activity state at record time', () => {
     const harness = createHarness()
     const { diagnostics } = harness
