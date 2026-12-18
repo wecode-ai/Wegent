@@ -175,6 +175,7 @@ test('browser find releases shortcuts on internal pages and discards late replie
     })
     expect(url).toBe(target)
   }
+  const outside = document.body.appendChild(document.createElement('textarea'))
   const selection = Promise.withResolvers<string>()
   const step = Promise.withResolvers<unknown>()
   try {
@@ -188,9 +189,17 @@ test('browser find releases shortcuts on internal pages and discards late replie
       const input = view.getByTestId('workspace-browser-find-input')
       expect(input).toHaveValue('')
       fireEvent.change(input, { target: { value: 'query' } })
+      const next = {
+        key: 'g',
+        ...(getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }),
+      }
+      outside.focus()
+      expect(fireEvent.keyDown(outside, next)).toBe(true)
+      expect(fireEvent.keyDown(outside, { key: 'F3' })).toBe(true)
+      input.focus()
       if (cycle === 1) {
         evaluate.mockReturnValueOnce(step.promise)
-        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(fireEvent.keyDown(input, next)).toBe(false)
         expect(evaluate.mock.results.at(-1)?.value).toBe(step.promise)
       }
       await navigate(internal)
@@ -211,6 +220,7 @@ test('browser find releases shortcuts on internal pages and discards late replie
     fireEvent.change(current, { target: { value: 'new' } })
     expect(view.getByTestId('workspace-browser-find-next-button')).toBeDisabled()
   } finally {
+    outside.remove()
     selection.resolve('')
     step.resolve(null)
     view.unmount()

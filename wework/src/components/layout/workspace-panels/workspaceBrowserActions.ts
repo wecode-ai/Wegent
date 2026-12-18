@@ -366,29 +366,25 @@ export function createBrowserActions(model: BrowserSessionModel) {
       return
     }
     if (!model.state.findOpen) return
-    if (
+    const step =
       (primary && !event.altKey && event.key.toLowerCase() === 'g') ||
       (platform !== 'mac' &&
         !event.metaKey &&
         !event.ctrlKey &&
         !event.altKey &&
         event.key === 'F3')
-    ) {
-      event.preventDefault()
-      event.stopPropagation()
-      model.actions.stepFind(event.shiftKey ? -1 : 1)
-    } else if (event.key === 'Escape') {
-      if (target?.closest('[role="menu"], [role="listbox"]')) return
-      const ownsBrowser = Boolean(
-        model.runtime.findFocusOwned ||
-        isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) ||
-        isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
-      )
-      if (!ownsBrowser) return
-      event.preventDefault()
-      event.stopPropagation()
-      model.actions.closeFindBar()
-    }
+    if (!step && event.key !== 'Escape') return
+    if (target?.closest('[role="menu"], [role="listbox"]')) return
+    if (
+      !model.runtime.findFocusOwned &&
+      !isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) &&
+      !isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
+    )
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    if (step) model.actions.stepFind(event.shiftKey ? -1 : 1)
+    else model.actions.closeFindBar()
   }
   return {
     clearBrowserData,
