@@ -13,10 +13,12 @@ import { join } from "node:path";
 import {
   deliveryImageRequired,
   assertHealthy,
+  assertLegacyTraffic,
   assertStopped,
   assertRouteOwnership,
   collectAndCleanup,
   collectRustLogs,
+  containerLogs,
 } from "./verify-backend-delivery-image.mjs";
 
 test("stopped-container Rust logs are retained and secrets redacted before publication", (t) => {
@@ -239,6 +241,40 @@ test("probes fail if route selection no longer covers both real implementations"
       { methods: ["GET"], path: "/api/knowledge-bases/:id" },
     ]),
   );
+});
+
+test("both Legacy probes must reach Python through the gateway", () => {
+  const rust = { methods: ["GET"], path: "/api/users/me" };
+  for (const route of [
+    { methods: ["GET"], path: "/api/legacy-delivery/*path" },
+    { methods: ["POST"], path: "/api/knowledge-bases/:id" },
+  ]) {
+    assert.throws(() => assertRouteOwnership([rust, route]));
+  }
+});
+
+test("delivery logs retain requests on both Docker output streams", () => {
+  const logs = containerLogs("hybrid", (command, args) => {
+    assert.equal(command, "docker");
+    assert.deepEqual(args, ["logs", "hybrid"]);
+    return { stdout: "startup\n", stderr: "request : GET /api/ready  probe\n" };
+  });
+  assert.equal(logs, "startup\nrequest : GET /api/ready  probe\n");
+});
+
+test("Legacy evidence rejects bypasses, duplicate requests and local GET leakage", () => {
+  const local = "request : GET /api/knowledge-bases/all-grouped  local\n";
+  const get =
+    "request : GET /api/legacy-delivery/knowledge-bases/all-grouped  get\n";
+  const post = "request : POST /api/knowledge-bases/all-grouped  post\n";
+  const current = local + get + post;
+  const legacy = get + post;
+  assert.doesNotThrow(() => assertLegacyTraffic(current, legacy));
+  assert.throws(() => assertLegacyTraffic(local, legacy));
+  assert.throws(() => assertLegacyTraffic(current, get));
+  assert.throws(() => assertLegacyTraffic(current, post));
+  assert.throws(() => assertLegacyTraffic(current, legacy + get));
+  assert.throws(() => assertLegacyTraffic(current, legacy + local));
 });
 
 test("independent runtime and delivery jobs retain their deadlines and required summary gates", () => {
