@@ -265,6 +265,13 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
           : rule.eventType === 'task.created'
             ? 'created'
             : 'external'
+  // Both schedulers interpret older status rules without a list as entry
+  // into the processing phase, even before the first edit or toggle.
+  const processingBoundary =
+    eventConfig.transition === 'entered_processing' ||
+    (trigger === 'status_changed' &&
+      eventConfig.transition === undefined &&
+      eventConfig.statuses === undefined)
   return {
     id: rule.id,
     version: rule.version,
@@ -273,8 +280,7 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
     trigger,
     tag: typeof tags[0] === 'string' ? tags[0] : '',
     statuses: statuses.filter((status): status is string => typeof status === 'string'),
-    statusTransition:
-      eventConfig.transition === 'entered_processing' ? 'entered_processing' : 'any',
+    statusTransition: processingBoundary ? 'entered_processing' : 'any',
     cronExpression: rule.cronExpression ?? '',
     timezone: rule.timezone,
     workdayOnly: rule.workdayOnly ?? false,
@@ -345,14 +351,15 @@ export function automationPatch(
     case 'tag_added':
       if (draft.tag !== previous.tag) return patch
       break
-    case 'status_changed':
-      if (
-        draft.statusTransition !== previous.statusTransition ||
-        draft.statuses.length !== previous.statuses.length ||
-        draft.statuses.some((value, index) => value !== previous.statuses[index])
-      )
-        return patch
-      break
+    case 'status_changed': {
+      // Status toggles must carry the entire selection. Keep filters that the
+      // editor does not display, but never restore a cleared status list.
+      const config = { ...draft.original.eventConfig, ...input.eventConfig }
+      if (!draft.statuses.length) delete config.statuses
+      delete config.execution_target
+      patch.eventConfig = config
+      return patch
+    }
     case 'external':
       if (draft.hookId !== previous.hookId || draft.eventType !== previous.eventType) {
         patch.eventConfig = externalEventConfig(draft)

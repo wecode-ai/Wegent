@@ -79,6 +79,41 @@ describe('statutory workday schedule drafts', () => {
     })
   })
 
+  it('infers the processing boundary only for status rules without a transition or statuses', () => {
+    const status = (eventConfig: Record<string, unknown>) =>
+      draftFromRule({
+        ...stored,
+        triggerType: 'event',
+        eventType: 'task.status_changed',
+        eventConfig,
+      }).statusTransition
+    expect(status({})).toBe('entered_processing')
+    expect(status({ transition: 'any' })).toBe('any')
+    expect(status({ statuses: ['review'] })).toBe('any')
+  })
+
+  it('keeps hidden status filters when switching to the processing boundary', () => {
+    const rule: WorkspaceAutomationRule = {
+      ...stored,
+      triggerType: 'event',
+      eventType: 'task.status_changed',
+      eventConfig: {
+        execution_target: 'existing_issue',
+        transition: 'any',
+        statuses: ['review'],
+        tags: ['feedback-candidate'],
+      },
+    }
+    const draft = draftFromRule(rule)
+    draft.statuses = []
+    draft.statusTransition = 'entered_processing'
+    const eventConfig = { executionTarget: 'existing_issue', transition: 'entered_processing' }
+    expect(automationPatch(draft, { ...rule, eventConfig }).eventConfig).toEqual({
+      ...eventConfig,
+      tags: ['feedback-candidate'],
+    })
+  })
+
   it('resumes only a matching commit for completed check webhooks', () => {
     const hook = {
       id: 'hook',
