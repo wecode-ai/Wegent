@@ -257,9 +257,25 @@ test("delivery logs retain requests on both Docker output streams", () => {
   const logs = containerLogs("hybrid", (command, args) => {
     assert.equal(command, "docker");
     assert.deepEqual(args, ["logs", "hybrid"]);
-    return { stdout: "startup\n", stderr: "request : GET /api/ready  probe\n" };
+    return {
+      status: 0,
+      stdout: "startup\n",
+      stderr: "request : GET /api/ready  probe\n",
+    };
   });
   assert.equal(logs, "startup\nrequest : GET /api/ready  probe\n");
+});
+
+test("incomplete Docker logs cannot prove routing even when markers are present", () => {
+  const stdout =
+    "request : GET /api/legacy-delivery/knowledge-bases/all-grouped  probe\n";
+  for (const result of [
+    { status: 1 },
+    { status: null, signal: "SIGTERM" },
+    { status: 0, error: new Error("ENOBUFS") },
+  ]) {
+    assert.throws(() => containerLogs("legacy", () => ({ ...result, stdout })));
+  }
 });
 
 test("Legacy evidence rejects bypasses, duplicate requests and local GET leakage", () => {

@@ -325,7 +325,14 @@ export function containerLogs(name, run = spawnSync) {
   const log = run("docker", ["logs", name], {
     encoding: "utf8",
     timeout: 10_000,
+    maxBuffer: 16 * 1024 * 1024,
   });
+  if (log.error) throw log.error;
+  assert.equal(
+    log.status,
+    0,
+    `Failed to read complete Docker logs for ${name}`,
+  );
   return (log.stdout || "") + (log.stderr || "");
 }
 
@@ -625,7 +632,14 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
         for (const name of containers) {
           if (name !== mysql && name !== redis && name !== legacy)
             collectRustLogs(name, evidence, redact);
-          writeFileSync(`${evidence}/${name}.log`, redact(containerLogs(name)));
+          // Keep collecting diagnostics for other containers on startup failure.
+          let logs;
+          try {
+            logs = containerLogs(name);
+          } catch (error) {
+            logs = `Log collection failed: ${error.message}`;
+          }
+          writeFileSync(`${evidence}/${name}.log`, redact(logs));
           const details = spawnSync("docker", ["inspect", name], {
             encoding: "utf8",
             timeout: 10_000,

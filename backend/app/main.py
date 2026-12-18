@@ -20,13 +20,16 @@ import signal
 import sys
 import time
 import uuid
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 import redis
 import socketio
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import QueryParams
+from starlette.types import Message
 
 from app.api.api import api_router
 from app.api.endpoints.health import probe_router
@@ -55,6 +58,10 @@ from app.services.execution.package_runtime import IMAGE_EXECUTION_PATH
 from app.services.jobs import start_background_jobs, stop_background_jobs
 from app.services.plugin_write_resources import close_plugin_write_resources
 from shared.telemetry.context.large_data import log_json_body
+
+if TYPE_CHECKING:
+    from opentelemetry.trace import Span
+
 
 # Redis lock key for startup operations (migrations + YAML init)
 # Only used to prevent concurrent initialization, not to skip initialization
@@ -154,6 +161,34 @@ def _should_capture_http_body(path: str) -> bool:
         path.startswith(f"{settings.API_PREFIX}/sites/")
         and "/environment-variables" in path
     )
+
+
+async def _capture_response_body(
+    chunks: AsyncIterable[bytes | memoryview | Message], span: "Span", limit: int
+) -> AsyncIterator[bytes | memoryview | Message]:
+    """Observe a bounded prefix while forwarding each original chunk immediately."""
+    preview = bytearray()
+    total = 0
+    async for chunk in chunks:
+        if isinstance(chunk, dict):
+            # Starlette can pass through an ASGI http.response.pathsend message.
+            yield chunk
+            continue
+        total += len(chunk)
+        if len(preview) < limit:
+            preview.extend(chunk[: limit - len(preview)])
+        yield chunk
+
+    if total:
+        body = preview.decode("utf-8", errors="replace")
+        if total > limit:
+            body += f"... [truncated, total size: {total} bytes]"
+        try:
+            span.set_attribute("http.response.body", body)
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Failed to record response body", exc_info=True
+            )
 
 
 def _load_system_initialization_state(logger: logging.Logger) -> None:
@@ -766,8 +801,6 @@ def create_app():
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-        from starlette.responses import StreamingResponse
-
         # Skip logging for health check/probe requests (root path)
         if request.url.path == "/":
             return await call_next(request)
@@ -881,48 +914,20 @@ def create_app():
                                 f"http.response.header.{header_name}", header_value
                             )
 
-                    # Capture response body (only for non-streaming responses)
-                    if otel_config.capture_response_body and _should_capture_http_body(
-                        request.url.path
+                    # call_next wraps even ordinary responses in a stream. Preserve
+                    # the original headers, backpressure and disconnect handling.
+                    if (
+                        otel_config.capture_response_body
+                        and _should_capture_http_body(request.url.path)
+                        and not response.headers.get("content-type", "")
+                        .lower()
+                        .startswith("text/event-stream")
                     ):
-                        if not isinstance(response, StreamingResponse):
-                            try:
-                                # For regular responses, we need to read and reconstruct the body
-                                response_body_chunks = []
-                                async for chunk in response.body_iterator:
-                                    response_body_chunks.append(chunk)
-
-                                response_body = b"".join(response_body_chunks)
-
-                                # Limit body size
-                                max_body_size = otel_config.max_body_size
-                                if response_body:
-                                    if len(response_body) <= max_body_size:
-                                        body_str = response_body.decode(
-                                            "utf-8", errors="replace"
-                                        )
-                                    else:
-                                        body_str = (
-                                            response_body[:max_body_size].decode(
-                                                "utf-8", errors="replace"
-                                            )
-                                            + f"... [truncated, total size: {len(response_body)} bytes]"
-                                        )
-                                    current_span.set_attribute(
-                                        "http.response.body", body_str
-                                    )
-
-                                # Reconstruct the response with the body
-                                from starlette.responses import Response
-
-                                response = Response(
-                                    content=response_body,
-                                    status_code=response.status_code,
-                                    headers=dict(response.headers),
-                                    media_type=response.media_type,
-                                )
-                            except Exception as e:
-                                logger.debug(f"Failed to capture response body: {e}")
+                        response.body_iterator = _capture_response_body(
+                            response.body_iterator,
+                            current_span,
+                            otel_config.max_body_size,
+                        )
 
         # Post-request logging with request ID
         response_log_message = (

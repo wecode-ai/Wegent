@@ -11,8 +11,11 @@ redis="$network-redis"
 api="$network-api"
 
 cleanup() {
-  docker rm -fv "$api" "$redis" "$db" >/dev/null
-  docker network rm "$network" >/dev/null
+  local status=$? cleanup_status=0
+  # Some containers may not exist yet if startup failed.
+  docker rm -fv "$api" "$redis" "$db" >/dev/null || cleanup_status=1
+  docker network rm "$network" >/dev/null || cleanup_status=1
+  exit "$((status ? status : cleanup_status))"
 }
 docker network create --internal "$network" >/dev/null
 trap cleanup EXIT

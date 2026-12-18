@@ -2,6 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import httpx
@@ -10,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pytest_httpx import HTTPXMock, IteratorStream
+from starlette.types import Message
 
 from app.core.legacy_backend import install_legacy_backend
 
@@ -185,3 +189,91 @@ def test_active_backend_installs_forwarding_only_when_configured(
     assert client.get("/api/retired").json() == {"legacy": True}
     assert client.get("/health").json() == {"status": "healthy"}
     assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "media_type", ["text/event-stream", "application/octet-stream"]
+)
+async def test_response_capture_delivers_legacy_chunks_before_eof(
+    monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock, media_type: str
+) -> None:
+    import app.main as main
+    from shared.telemetry import config, core, instrumentation
+
+    otel = replace(
+        config.get_otel_config(),
+        enabled=True,
+        capture_response_body=True,
+        max_body_size=4,
+    )
+    span = MagicMock()
+    monkeypatch.setattr(config, "get_otel_config", lambda *_: otel)
+    monkeypatch.setattr(core, "init_telemetry", MagicMock())
+    monkeypatch.setattr(core, "is_telemetry_enabled", lambda: True)
+    monkeypatch.setattr(
+        instrumentation, "setup_opentelemetry_instrumentation", MagicMock()
+    )
+    monkeypatch.setattr("opentelemetry.trace.get_current_span", lambda: span)
+    monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", ORIGIN)
+    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", False)
+    app = main.create_app()
+    delivered = asyncio.Event()
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"first"
+            await asyncio.wait_for(delivered.wait(), timeout=2)
+            yield b"last"
+
+    path = "/api/retired"
+    httpx_mock.add_response(
+        url=ORIGIN + path,
+        stream=Stream(),
+        headers=[
+            ("content-type", media_type),
+            ("set-cookie", "a=1"),
+            ("set-cookie", "b=2"),
+        ],
+    )
+    messages: list[Message] = []
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+        if message.get("body") == b"first":
+            delivered.set()
+
+    requests = [{"type": "http.request", "body": b""}]
+
+    async def receive() -> Message:
+        if requests:
+            return requests.pop()
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    await app(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": [],
+            "query_string": b"",
+        },
+        receive,
+        send,
+    )
+    assert messages[0]["status"] == 200
+    assert [value for key, value in messages[0]["headers"] if key == b"set-cookie"] == [
+        b"a=1",
+        b"b=2",
+    ]
+    assert [m["body"] for m in messages if m.get("body")] == [b"first", b"last"]
+    if media_type == "application/octet-stream":
+        span.set_attribute.assert_any_call(
+            "http.response.body", "firs... [truncated, total size: 9 bytes]"
+        )
+    else:
+        assert all(
+            call.args[0] != "http.response.body"
+            for call in span.set_attribute.call_args_list
+        )
