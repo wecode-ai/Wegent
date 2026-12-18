@@ -49,6 +49,7 @@ mod project_coordinator;
 pub mod project_router_store;
 mod project_status;
 mod project_tags;
+mod project_team;
 
 use super::credentials::{encrypt_provider_config, update_provider_config};
 use super::model::{
@@ -150,7 +151,7 @@ mod coordination_arrangements;
 pub mod stand_in_telemetry;
 
 const LOCAL_SCHEMA_VERSION: i64 = 11;
-const DEFAULT_WORK_ITEM_PROJECT_ID: &str = "default-work-items";
+pub const DEFAULT_WORK_ITEM_PROJECT_ID: &str = "default-work-items";
 const DEFAULT_WORK_ITEM_PROJECT_KEY: &str = "WORK";
 const RUNTIME_PROJECTION_METADATA_KEY: &str = "runtime_projection";
 static LOCAL_TASK_STORE_INITIALIZATION: Mutex<()> = Mutex::new(());
@@ -169,6 +170,10 @@ pub enum TaskRuntimeError {
     TaskNotFound,
     #[error("task changed")]
     VersionConflict,
+    #[error("Local automation history is being prepared. Retry the same request after indexing.")]
+    AutomationHistoryIndexing,
+    #[error("Review the existing default assistant proposal before proposing another change")]
+    StandInProposalPending,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
     StandInRoleTurnIncomplete,
     #[error("The task that produced this result has advanced to a new attempt. Wait for its latest result before continuing other tasks. Changing requestId cannot refresh this result.")]

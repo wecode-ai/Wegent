@@ -2,12 +2,27 @@
 use super::*;
 
 pub(super) fn applies(request: &ExecutionRequest) -> bool {
-    request.extra.get("origin").is_some_and(|origin| {
-        origin["type"] == "stand_in_schedule" && origin["memoryReview"] == true
-    })
+    review_tools(request).is_some()
 }
 
-pub(super) fn configure(config: &mut CodexLaunchConfig) -> Result<(), String> {
+fn review_tools(request: &ExecutionRequest) -> Option<&'static [&'static str]> {
+    request
+        .extra
+        .get("origin")
+        .and_then(crate::task_runtime::memory_policy::isolated_review_tools)
+}
+
+pub(super) fn configure(
+    request: &ExecutionRequest,
+    config: &mut CodexLaunchConfig,
+) -> Result<(), String> {
+    let Some(permitted) = review_tools(request) else {
+        return Ok(());
+    };
+    restrict(config, permitted)
+}
+
+fn restrict(config: &mut CodexLaunchConfig, permitted: &[&str]) -> Result<(), String> {
     super::text_generation::configure_no_execution_tools(config);
     // Native Code Mode composes the allowed MCP calls; it is not a shell.
     config
@@ -39,11 +54,10 @@ pub(super) fn configure(config: &mut CodexLaunchConfig) -> Result<(), String> {
     // Only this run-bound endpoint's reviewed evidence capabilities may execute
     // unattended. Unknown tools stay excluded and default to native prompting.
     if let Some(endpoint) = servers.get_mut("wework_stand_in") {
-        let allowed = crate::task_runtime::memory_policy::MEMORY_REVIEW_TOOLS;
-        endpoint["enabled_tools"] = json!(allowed);
+        endpoint["enabled_tools"] = json!(permitted);
         endpoint["default_tools_approval_mode"] = json!("prompt");
         endpoint["tools"] = json!({});
-        for name in allowed {
+        for name in permitted {
             endpoint["tools"][*name] = json!({"approval_mode":"approve"});
         }
     }
@@ -96,7 +110,11 @@ mod tests {
             "mcp_servers.wework_stand_in.http_headers.X-Task".into(),
             json!("review"),
         );
-        configure(&mut config).unwrap();
+        restrict(
+            &mut config,
+            crate::task_runtime::memory_policy::MEMORY_REVIEW_TOOLS,
+        )
+        .unwrap();
         let mut params = Map::new();
         append_thread_launch_params(&mut params, &config);
         assert!(config.user_developer_instructions.is_empty());
@@ -169,9 +187,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            configure(&mut config).unwrap_err(),
+            restrict(
+                &mut config,
+                crate::task_runtime::memory_policy::MEMORY_REVIEW_TOOLS
+            )
+            .unwrap_err(),
             "Invalid memory review MCP configuration"
         );
+    }
+
+    #[test]
+    fn rolling_review_cannot_inherit_memory_writes_or_project_access() {
+        let request = serde_json::from_value(json!({"origin":{
+            "type":"stand_in_schedule","scheduledHistoryRead":true,"scheduledHistoryWindowHours":12
+        }}))
+        .unwrap();
+        let mut config = CodexLaunchConfig {
+            config_overrides: vec![
+                "mcp_servers.wework_stand_in.url=\"http://bound\"".into(),
+                "mcp_servers.wework_space.url=\"http://space\"".into(),
+            ],
+            ..Default::default()
+        };
+        assert!(applies(&request));
+        configure(&request, &mut config).unwrap();
+        let mut params = Map::new();
+        append_thread_launch_params(&mut params, &config);
+        let servers = &params["config"]["mcp_servers"];
+        assert_eq!(servers.as_object().unwrap().len(), 1);
+        assert_eq!(
+            servers["wework_stand_in"]["enabled_tools"],
+            json!(["list_tasks", "read_task"])
+        );
+        assert_eq!(params["config"]["features.shell_tool"], false);
     }
 
     #[test]

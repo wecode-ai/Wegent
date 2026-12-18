@@ -12,6 +12,7 @@ for (const language of ['en', 'zh-CN']) {
   const copy = Object.fromEntries(
     Object.entries(workbench).filter(
       ([key]) =>
+        key.startsWith('assistant_schedule_native_') ||
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('component_cache_') ||

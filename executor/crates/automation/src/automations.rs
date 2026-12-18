@@ -35,7 +35,14 @@ static AUTOMATION_STATE_REGISTRY: OnceLock<AutomationStateRegistry> = OnceLock::
 pub struct AutomationStore {
     path: PathBuf,
     state: Arc<Mutex<AutomationState>>,
-    calendar_owner: Option<i64>,
+    scope: ScheduleScope,
+}
+
+#[derive(Clone, Copy)]
+enum ScheduleScope {
+    Runtime,
+    Personal,
+    Calendar(i64),
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -295,27 +302,39 @@ impl AutomationStore {
         Self {
             path,
             state,
-            calendar_owner: None,
+            scope: ScheduleScope::Runtime,
         }
     }
 
     /// Scope remote operations to the verified owner's assistant calendars.
     pub fn for_assistant_calendar(&self, owner: i64) -> Self {
         Self {
-            calendar_owner: Some(owner),
+            scope: ScheduleScope::Calendar(owner),
+            ..self.clone()
+        }
+    }
+
+    /// Assistant calendars must use the verified role's calendar operations.
+    pub fn for_personal_automations(&self) -> Self {
+        Self {
+            scope: ScheduleScope::Personal,
             ..self.clone()
         }
     }
 
     fn permits(&self, automation: &Automation) -> bool {
-        self.calendar_owner.is_none_or(|owner| {
-            let identity = &automation.task_request["standInOwner"];
-            automation.task_request["standInCalendar"].is_object()
-                && identity["userId"].as_i64() == Some(owner)
-                && identity["roleId"].as_str().is_some_and(|id| !id.is_empty())
-                && matches!(automation.conversation_mode, ConversationMode::Independent)
-                && automation.continuation_payload.is_none()
-        })
+        match self.scope {
+            ScheduleScope::Runtime => true,
+            ScheduleScope::Personal => !automation.task_request["standInOwner"].is_object(),
+            ScheduleScope::Calendar(owner) => {
+                let identity = &automation.task_request["standInOwner"];
+                automation.task_request["standInCalendar"].is_object()
+                    && identity["userId"].as_i64() == Some(owner)
+                    && identity["roleId"].as_str().is_some_and(|id| !id.is_empty())
+                    && matches!(automation.conversation_mode, ConversationMode::Independent)
+                    && automation.continuation_payload.is_none()
+            }
+        }
     }
 
     fn require_permitted(&self, automation: &Automation) -> Result<(), String> {
@@ -328,7 +347,7 @@ impl AutomationStore {
         let Ok(state) = self.state.lock() else {
             return Vec::new();
         };
-        let mut items: Vec<_> = if let Some(owner) = self.calendar_owner {
+        let mut items: Vec<_> = if let ScheduleScope::Calendar(owner) = self.scope {
             state
                 .calendar_index()
                 .by_owner
@@ -340,7 +359,12 @@ impl AutomationStore {
                 .cloned()
                 .collect()
         } else {
-            state.automations.values().cloned().collect()
+            state
+                .automations
+                .values()
+                .filter(|entry| self.permits(entry))
+                .cloned()
+                .collect()
         };
         items.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
         items
@@ -694,7 +718,7 @@ impl AutomationStore {
     }
 
     pub fn list_runs(&self, automation_id: Option<&str>) -> Vec<AutomationRun> {
-        if let Some(owner) = self.calendar_owner {
+        if let ScheduleScope::Calendar(owner) = self.scope {
             let (Some(id), Ok(state)) = (automation_id, self.state.lock()) else {
                 return Vec::new();
             };
@@ -722,7 +746,10 @@ impl AutomationStore {
             runs.sort_by_key(|run| std::cmp::Reverse(run.created_at));
             return runs;
         }
-        self.list_matching_runs(|run| automation_id.is_none_or(|id| run.automation_id == id))
+        self.list_matching_runs(|run| {
+            automation_id.is_none_or(|id| run.automation_id == id)
+                && (!matches!(self.scope, ScheduleScope::Personal) || run.coordination.is_none())
+        })
     }
 
     pub fn reconcile_interrupted_runs(

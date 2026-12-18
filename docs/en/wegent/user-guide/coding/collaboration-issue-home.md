@@ -6,7 +6,7 @@ sidebar_position: 12
 
 New Issue opens a content-first composer. Its project picker stays inside the top of the composer. Hovering or focusing a sidebar project reveals New conversation, which opens this composer with that project selected. Clicking the project name still opens its board.
 
-- `@` selects a project member, agent, or collaboration group. The first valid mention becomes the owner automatically; the bottom control displays its name.
+- `@` selects a person or agent in this project. An agent with collaborators appears under the lead’s name. The first valid mention becomes the owner automatically. The bottom control displays the selected name.
 - Use the searchable owner popup to change or clear ownership. Manual selection takes precedence over mentions. Mentioning multiple people does not create multiple owners.
 - `#` references another Issue in the current project without changing ownership.
 - Plugin, plan-mode, and slash-command menus from Tasks are unavailable here. Creation opens the new Issue in its project.
@@ -16,7 +16,7 @@ Local projects from Tasks appear automatically under Local workspace. Reloading 
 
 To archive a cloud project, choose **Archive project** in its menu and confirm. The project leaves the collaboration list, automation rules are disabled, and queued tasks are cancelled. The system requests cancellation of dispatched tasks without waiting for offline devices. Tasks may continue until the device confirms cancellation. Local code directories are preserved.
 
-The Executor stores local ownership; the backend stores cloud ownership. A collaboration group owner is a project group reference, not a resource-library Agent's Team ID. Assigning it does not automatically execute the group's workflow.
+The Executor stores local ownership. The backend stores cloud ownership. Selecting a lead with collaborators preserves the project’s role assignments. Recording the owner alone does not run every stage.
 
 When a project has no execution environment, the New Issue page and creation dialog show no environment notice. You can still create and handle Issues manually. Offline devices and failed environment checks retain their notices and configuration, viewing, or retry actions.
 
@@ -58,11 +58,11 @@ Users with editing permission can start, complete, or restart an Issue directly 
 
 For AI assistance, use **New task** in Issue details to create a linked task. The task retains its assignment binding. View its Delivery from the linked task; AI does not change the Issue status on the person's behalf.
 
-## Start a collaboration-group task from the activity timeline
+## Start a task assigned by the lead from the activity timeline
 
-A collaboration-group assignment changes the Issue owner to the member taking the work. For an assignment to you, select **Let AI help me → Create task**, or choose **Reply and create a new task** under your assignment activity. The reply is saved as a comment before a new personal task panel opens. Its instructions contain the Issue reference and assignment, without acknowledgement replies such as “Received.” Sending after selecting the device, model, and workspace starts execution. The task retains its assignment binding so Delivery reports back to the round coordinator.
+When the lead assigns work to a collaborator, that member becomes the current Issue owner. For an assignment to you, select **Let AI help me → Create task**, or choose **Reply and create a new task** under your assignment activity. The reply is saved as a comment before a new personal task panel opens. Its instructions contain the Issue reference and assignment, without acknowledgement replies such as “Received.” Sending after selecting the device, model, and workspace starts execution. The task retains its assignment binding so Delivery reports back to the round coordinator.
 
-When every member in a round has delivered, ownership returns to the group's coordinator, who checks the results and assigns the next round or submits the Issue for confirmation. Local and cloud projects use the same handoff. The coordinator's new run appears in Issue activity. If it needs business information, open that activity's conversation and answer the question to continue the same coordinator run.
+When every member in a round has delivered, ownership returns to the lead, who checks the results and assigns the next round or submits the Issue for confirmation. Local and cloud projects use the same handoff. The lead’s next run appears in Issue activity. If the lead needs business information, open that activity’s conversation and answer the question to continue the same run.
 
 ## Archive Issues
 
@@ -99,7 +99,7 @@ These cases reuse the existing CI checkpoint, build, and services. Fixtures rema
 `pnpm --filter wework e2e:desktop --segment collaboration-shared-core` uses isolated Electron, the real backend, and the local Executor. Only model services are simulated. Added checks cover:
 
 1. Icon-free project labels, stable row height, and project-specific new conversation navigation.
-2. Creating Issues through member, agent, and group mentions, then checking persisted ownership through the API.
+2. Mentioning a person, a standalone agent and a lead with collaborators in separate Issues, then checking saved ownership and role assignments through the API.
 3. Issue-only `#` suggestions, distinct reference icons, and saved references.
 4. Manual ownership changes and clearing without native selects; no task slash menu.
 5. Seeding a local project through the real Tasks project API, reloading twice, and verifying one imported project with a working collaboration entry.

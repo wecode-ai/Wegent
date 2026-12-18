@@ -1,5 +1,20 @@
 //! Shared memory formation policy for the identity context and its write tool.
 
+/// Reviews that see private history run without shell, browser, project, or
+/// general account access, including when a saved turn is resumed.
+pub(crate) fn isolated_review_tools(origin: &serde_json::Value) -> Option<&'static [&'static str]> {
+    if origin["type"] != "stand_in_schedule" {
+        return None;
+    }
+    if origin.get("scheduledHistoryWindowHours").is_some() {
+        if origin["scheduledHistoryWindowHours"] == 12 && origin["reviewProjectId"].is_string() {
+            return Some(&["list_tasks", "read_task", "submit_review_conclusion"]);
+        }
+        return Some(&["list_tasks", "read_task"]);
+    }
+    (origin["memoryReview"] == true).then_some(MEMORY_REVIEW_TOOLS)
+}
+
 /// Explicit unattended capability boundary; new tools require policy review.
 pub(crate) const MEMORY_REVIEW_TOOLS: &[&str] = &[
     "list_tasks",

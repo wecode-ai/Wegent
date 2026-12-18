@@ -7,6 +7,7 @@ use chrono::Utc;
 
 use super::*;
 use crate::runtime_work::automations::{Automation, ConversationMode};
+use crate::task_runtime::mcp::StandInMcpIdentity;
 
 const AUTOMATION_SCHEDULER_INTERVAL_SECONDS: u64 = 30;
 
@@ -48,6 +49,65 @@ fn remove_schedule_account_scope(automation: &mut Automation) {
     }
 }
 
+fn has_calendar_history(entry: &Automation) -> bool {
+    has_rolling_grant(entry)
+        || entry.task_request["standInCalendar"]
+            .get("historyTaskIds")
+            .is_some()
+}
+
+fn has_rolling_grant(entry: &Automation) -> bool {
+    ["historyWindowHours", "reviewProjectId"]
+        .iter()
+        .any(|key| entry.task_request["standInCalendar"].get(*key).is_some())
+}
+
+// The authenticated primary assistant may still edit its fixed history arrangements.
+// Neither the generic IPC payload nor the assistant can introduce a rolling grant.
+fn fixed_history_edit(
+    identity: &StandInMcpIdentity,
+    current: &Automation,
+    next: &Automation,
+    device: &str,
+) -> bool {
+    let request = &current.task_request;
+    !has_rolling_grant(current)
+        && request["standInCalendar"]["historyTaskIds"].is_array()
+        && request["standInCalendar"] == next.task_request["standInCalendar"]
+        && request["standInOwner"] == next.task_request["standInOwner"]
+        && request["standInOwner"]["userId"] == identity.user
+        && request["deviceId"] == device
+        && next.task_request["deviceId"] == device
+        && identity.device == device
+        && identity.work.is_none()
+        && !identity.readonly_worker
+        && matches!(identity.role.as_deref(), None | Some("@primary"))
+}
+
+pub(super) fn calendar_approval_required() -> AppIpcError {
+    AppIpcError::new(
+        "permission_denied",
+        "Use the assistant calendar's native approval to grant or change access to personal history",
+    )
+}
+
+// A generic editor may stop a history reader but cannot alter what it reads or executes.
+fn unchanged_pause(current: &Automation, next: &Automation) -> bool {
+    !next.enabled
+        && current.name == next.name
+        && current.description == next.description
+        && current.prompt == next.prompt
+        && current.schedule == next.schedule
+        && current.timezone == next.timezone
+        && std::mem::discriminant(&current.conversation_mode)
+            == std::mem::discriminant(&next.conversation_mode)
+        && std::mem::discriminant(&current.notification_policy)
+            == std::mem::discriminant(&next.notification_policy)
+        && current.task_request == next.task_request
+        && current.task_payload == next.task_payload
+        && current.continuation_payload == next.continuation_payload
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn list_automations(&self) -> Result<Value, AppIpcError> {
         let mut items = self.automation_store.list();
@@ -67,7 +127,22 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn create_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let mut automation = automation_from_payload(&payload)?;
+        let automation = automation_from_payload(&payload)?;
+        if has_calendar_history(&automation) {
+            return Err(calendar_approval_required());
+        }
+        self.create_prepared_automation(automation).await
+    }
+
+    /// Fixed history selections have already been authorized in the primary assistant.
+    /// A rolling review is written only by the direct owner confirmation path.
+    pub(super) async fn create_prepared_automation(
+        &self,
+        mut automation: Automation,
+    ) -> Result<Value, AppIpcError> {
+        if has_rolling_grant(&automation) {
+            return Err(calendar_approval_required());
+        }
         if let Some(owner) = automation
             .task_request
             .get_mut("standInOwner")
@@ -134,29 +209,47 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn update_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let mut automation = automation_from_payload(&payload)?;
+        self.update_prepared_automation(automation_from_payload(&payload)?, None)
+            .await
+    }
+
+    pub(super) async fn update_prepared_automation(
+        &self,
+        mut automation: Automation,
+        editor: Option<&StandInMcpIdentity>,
+    ) -> Result<Value, AppIpcError> {
         let gate = self.task_send_gate(&format!("automation-operation:{}", automation.id));
         let _guard = gate.lock().await;
-        if let Some(owner) = automation
-            .task_request
-            .get_mut("standInOwner")
-            .and_then(Value::as_object_mut)
-        {
-            owner.remove("accountScope");
+        let current = self
+            .automation_store
+            .get(&automation.id)
+            .ok_or_else(|| AppIpcError::new("not_found", "automation not found"))?;
+        let protected = (has_calendar_history(&current) || has_calendar_history(&automation))
+            && !editor.is_some_and(|owner| {
+                fixed_history_edit(owner, &current, &automation, &self.device_id)
+            });
+        remove_schedule_account_scope(&mut automation);
+        if protected && !unchanged_pause(&automation_for_client(current.clone()), &automation) {
+            return Err(calendar_approval_required());
         }
-        if let Some(current) = self.automation_store.get(&automation.id) {
-            if self.verified_schedule_account(&current).await?.is_some() {
-                automation
-                    .task_request
-                    .as_object_mut()
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Expected an arrangement task request")
-                    })?
-                    .insert(
-                        "standInOwner".into(),
-                        current.task_request["standInOwner"].clone(),
-                    );
-            }
+        let verified = self.verified_schedule_account(&current).await?;
+        if protected {
+            // Ignore all client-supplied metadata, including the last run and account.
+            let expected = automation.version;
+            automation = current;
+            automation.version = expected;
+            automation.enabled = false;
+        } else if verified.is_some() {
+            automation
+                .task_request
+                .as_object_mut()
+                .ok_or_else(|| {
+                    AppIpcError::new("bad_request", "Expected an arrangement task request")
+                })?
+                .insert(
+                    "standInOwner".into(),
+                    current.task_request["standInOwner"].clone(),
+                );
         }
         let automation = self
             .automation_store
@@ -185,13 +278,16 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn toggle_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
         let automation_id = automation_id(&payload)?;
+        let enabled = bool_field(&payload, "enabled")
+            .ok_or_else(|| AppIpcError::new("bad_request", "enabled is required"))?;
         let gate = self.task_send_gate(&format!("automation-operation:{automation_id}"));
         let _guard = gate.lock().await;
         if let Some(current) = self.automation_store.get(&automation_id) {
             self.verified_schedule_account(&current).await?;
+            if enabled && has_calendar_history(&current) {
+                return Err(calendar_approval_required());
+            }
         }
-        let enabled = bool_field(&payload, "enabled")
-            .ok_or_else(|| AppIpcError::new("bad_request", "enabled is required"))?;
         let automation = self
             .automation_store
             .toggle(&automation_id, enabled)
@@ -207,6 +303,9 @@ impl RuntimeWorkRpcHandler {
             let _guard = gate.lock().await;
             if let Some(current) = self.automation_store.get(&automation_id) {
                 self.verified_schedule_account(&current).await?;
+                if has_rolling_grant(&current) {
+                    return Err(calendar_approval_required());
+                }
             }
             self.automation_store
                 .start_manual_run(&automation_id)
@@ -489,7 +588,7 @@ fn automation_id(payload: &Value) -> Result<String, AppIpcError> {
         .ok_or_else(|| AppIpcError::new("bad_request", "automationId is required"))
 }
 
-fn automation_store_error(error: String) -> AppIpcError {
+pub(super) fn automation_store_error(error: String) -> AppIpcError {
     let code = if error.contains("not found") {
         "not_found"
     } else if error.contains("version conflict") {

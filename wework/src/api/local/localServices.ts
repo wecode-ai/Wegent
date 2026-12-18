@@ -4080,13 +4080,13 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     const cloudFields = assignmentCloudExecutionFields(savedCloudModel, routing?.model)
     const groupContext = group
       ? [
-          `团队：${group.name}`,
-          group.description ? `小组说明：${group.description}` : '',
+          `分工名称：${group.name}`,
+          group.description ? `分工说明：${group.description}` : '',
           group.instructions ? `协作规则：${group.instructions}` : '',
           project.workflow_definition
             ? `项目流程：${JSON.stringify(project.workflow_definition)}`
             : '',
-          `小组成员：${JSON.stringify({ leader: group.leader, members: group.members })}`,
+          `负责人和协作者：${JSON.stringify({ leader: group.leader, members: group.members })}`,
         ]
           .filter(Boolean)
           .join('\n')

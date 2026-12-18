@@ -386,7 +386,7 @@ async fn cloud_comment_batch_automation_provenance_is_only_on_native_write_trans
         Some(json!({"device_id":"verified-device","task_id":"logical-task"}));
     let mut request = json!({"operation_key":"comments","items":[{"request_id":"one","target":{"space":{"project_store":"backend","space_id":"42"},"item_id":"CLOUD-1"},"body":"Feedback"}]});
     let schema = tools()
-        .into_iter()
+        .iter()
         .find(|tool| tool["name"] == "batch_add_board_item_comments")
         .unwrap();
     let mut forged = request.clone();

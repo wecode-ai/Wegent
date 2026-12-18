@@ -17,6 +17,11 @@
   },
   "order": 2000,
   "scenario": "./scenarios/project-space-tool-discovery.scenario.mjs",
+  "paths": [
+    "wework/e2e/desktop/modules/project-iteration-tools.mjs",
+    "shared/data/collaboration-templates.json",
+    "packages/collaboration/src/templates/builtins.en.json"
+  ],
   "scenarioOnly": true,
   "ci": {
     "core": {
