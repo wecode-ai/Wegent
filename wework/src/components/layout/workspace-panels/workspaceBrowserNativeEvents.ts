@@ -127,6 +127,7 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel): BrowserN
       model.options.onNativeLabelChange?.(null)
       model.options.onDownloadActivityChange?.(false)
       model.runtime.pendingNavigationUrl = null
+      model.runtime.pendingBridgeOpenNavigation = false
       model.runtime.pageStateRequestGeneration += 1
       model.set('currentUrl', null)
       model.set('pageUrl', null)
@@ -244,6 +245,7 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel): BrowserN
     model.actions.applyNativePageStatus(pageState)
     if (pageState.isLoading) return
     model.set('invalidTlsCertificate', pageState.invalidTlsCertificate ?? null)
+    if (model.actions.completeBridgeOpenNavigation(pageState)) return
     const nextUrl = pageState.url || model.state.currentUrl
     if (nextUrl && model.runtime.pendingNavigationUrl === nextUrl) {
       model.runtime.pendingNavigationUrl = null

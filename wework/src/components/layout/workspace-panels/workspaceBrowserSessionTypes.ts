@@ -324,6 +324,7 @@ export interface BrowserSessionRuntime {
   nativeBrowserOpen: boolean
   nativeBrowserOpening: boolean
   pendingNavigationUrl: string | null
+  pendingBridgeOpenNavigation: boolean
   pendingOpenContext: EmbeddedBrowserRequestContext | null
   addressEditing: boolean
   nativeLabel: string | null
@@ -460,6 +461,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     nativeBrowserOpen: Boolean(initialTransferredUrl),
     nativeBrowserOpening: false,
     pendingNavigationUrl: null,
+    pendingBridgeOpenNavigation: false,
     pendingOpenContext: null,
     addressEditing: false,
     nativeLabel: initialTransferredUrl ? (transferredNativeLabel ?? null) : null,

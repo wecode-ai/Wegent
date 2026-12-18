@@ -1998,20 +1998,44 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     expect(newTabAccess.failure).toBeUndefined()
     expect(manager.tabProtected('blocked-tab')).toBe('site_restricted')
 
-    // 4c. Agent navigation rejects script-capable schemes while preserving supported local file URLs.
+    // 4c. Agent navigation must reject file and script-capable schemes even when wildcard rules allow them.
     for (const req of [
+      { action: 'open', url: 'file:///etc/hosts' },
+      { action: 'navigate', url: 'file:///etc/passwd' },
       { action: 'navigate', url: 'javascript:alert(1)' },
       { action: 'open', url: 'data:text/html,<title>local</title>' },
     ]) {
       const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
       expect(access.failure?.error.code).toBe('site_denied')
     }
-    for (const req of [
-      { action: 'open', url: 'file:///etc/hosts' },
-      { action: 'navigate', url: 'file:///etc/passwd' },
-    ]) {
-      const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
-      expect(access.failure).toBeUndefined()
+    const fileHistoryPage = new FakeWebContents()
+    fileHistoryPage.navigationHistory.canGoBack.mockReturnValue(true)
+    fileHistoryPage.navigationHistory.canGoForward.mockReturnValue(true)
+    fileHistoryPage.navigationHistory.getActiveIndex.mockReturnValue(1)
+    fileHistoryPage.navigationHistory.getEntryAtIndex.mockImplementation(index =>
+      index === 0
+        ? { url: 'file:///etc/hosts' }
+        : index === 2
+          ? { url: 'file:///etc/passwd' }
+          : { url: 'file:///etc/hostname' }
+    )
+    fileHistoryPage.commitUrl('file:///etc/hostname')
+    fileHistoryPage.isLoadingMainFrame.mockReturnValue(false)
+    manager.attach('file-history', fileHistoryPage as unknown as WebContents)
+    await manager.open({
+      label: 'file-history',
+      ownerLabel: 'file-history',
+      url: 'file:///etc/hostname',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    for (const action of ['back', 'forward']) {
+      const access = await checkSiteAccess(
+        manager,
+        'file-history',
+        { action },
+        new AbortController().signal
+      )
+      expect(access.failure?.error.code).toBe('site_denied')
     }
 
     // Wildcard (*) browse/interact block rules must apply to file:// URLs in both checkSiteAccess and canReadSite.

@@ -5,6 +5,7 @@ import {
   openEmbeddedBrowser,
   readEmbeddedBrowserPageState,
   reloadEmbeddedBrowser,
+  type EmbeddedBrowserOpenRequest,
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
@@ -40,7 +41,9 @@ function createNavigationModel() {
     options,
     observed: true,
     embeddedBrowserAvailable: true,
-    activePageUrl: null,
+    get activePageUrl() {
+      return state.pageUrl ?? state.currentUrl
+    },
     internalExtensionPage: false,
     dom: { host: null, addressInput: null },
     set(key, update) {
@@ -60,7 +63,9 @@ function createNavigationModel() {
       cancelViewportResize: vi.fn(),
     },
   } as unknown as BrowserSessionModel
-  return { model, runtime, options, navigation: createBrowserNavigation(model) }
+  const navigation = createBrowserNavigation(model)
+  Object.assign(model.actions, navigation)
+  return { model, runtime, options, navigation }
 }
 
 test('keeps queued navigation attribution while the native browser opens', async () => {
@@ -134,4 +139,122 @@ test('keeps same-URL reload attribution while the native browser opens', async (
     })
   })
   expect(runtime.pendingOpenContext).toBeNull()
+})
+
+function pageState(
+  url: string,
+  overrides: Partial<EmbeddedBrowserPageState> = {}
+): EmbeddedBrowserPageState {
+  return {
+    nativeLabel: 'native-browser',
+    url,
+    title: null,
+    isLoading: false,
+    ...overrides,
+  }
+}
+
+function openRequestFor(url: string, options: BrowserSessionOptions): EmbeddedBrowserOpenRequest {
+  return {
+    id: 'agent-open-1',
+    url,
+    label: options.label,
+    baseLabel: options.label,
+    source: 'agent',
+    agentAttributed: true,
+    disposition: 'current-tab',
+    targetLabel: options.label,
+  }
+}
+
+test('defers a user navigation until the pending agent bridge open settles', async () => {
+  const { model, runtime, options, navigation } = createNavigationModel()
+  const agentUrl = normalizeBrowserUrl('https://agent.example.test')!
+  const userUrl = normalizeBrowserUrl('https://user.example.test')!
+  const opening = Promise.withResolvers<EmbeddedBrowserPageState>()
+  const openStarted = Promise.withResolvers<void>()
+  vi.mocked(openEmbeddedBrowser).mockImplementationOnce(() => {
+    openStarted.resolve()
+    return opening.promise
+  })
+  vi.mocked(readEmbeddedBrowserPageState)
+    .mockResolvedValueOnce(pageState(agentUrl, { title: 'Agent' }))
+    .mockResolvedValue(pageState(userUrl, { title: 'User' }))
+
+  options.openRequest = openRequestFor(agentUrl, options)
+  navigation.consumeOpenRequest()
+  navigation.ensureNativeBrowser()
+  await openStarted.promise
+  opening.resolve(pageState('about:blank', { isLoading: true }))
+  await vi.waitFor(() => expect(runtime.pendingBridgeOpenNavigation).toBe(true))
+  expect(runtime.nativeBrowserOpen).toBe(true)
+
+  vi.mocked(navigateEmbeddedBrowser).mockClear()
+  navigation.openBrowserUrl(userUrl)
+  expect(navigateEmbeddedBrowser).not.toHaveBeenCalled()
+  expect(runtime.pendingNavigationUrl).toBe(userUrl)
+
+  await navigation.refreshPageState()
+  await vi.waitFor(() => {
+    expect(navigateEmbeddedBrowser).toHaveBeenCalledWith(userUrl, options.label, undefined)
+  })
+  await vi.waitFor(() => {
+    expect(runtime.pendingBridgeOpenNavigation).toBe(false)
+    expect(runtime.pendingNavigationUrl).toBeNull()
+    expect(model.state.currentUrl).toBe(userUrl)
+  })
+})
+
+test('preserves a user navigation submitted while the agent host is still opening', async () => {
+  const { runtime, options, navigation } = createNavigationModel()
+  const agentUrl = normalizeBrowserUrl('https://agent.example.test')!
+  const userUrl = normalizeBrowserUrl('https://user.example.test')!
+  const opening = Promise.withResolvers<EmbeddedBrowserPageState>()
+  const openStarted = Promise.withResolvers<void>()
+  vi.mocked(openEmbeddedBrowser).mockImplementationOnce(() => {
+    openStarted.resolve()
+    return opening.promise
+  })
+  vi.mocked(readEmbeddedBrowserPageState).mockResolvedValue(pageState(agentUrl))
+
+  options.openRequest = openRequestFor(agentUrl, options)
+  navigation.consumeOpenRequest()
+  navigation.ensureNativeBrowser()
+  await openStarted.promise
+  navigation.openBrowserUrl(userUrl)
+  opening.resolve(pageState('about:blank', { isLoading: true }))
+  await vi.waitFor(() => expect(runtime.pendingBridgeOpenNavigation).toBe(true))
+  expect(runtime.pendingNavigationUrl).toBe(userUrl)
+
+  vi.mocked(navigateEmbeddedBrowser).mockClear()
+  await navigation.refreshPageState()
+  await vi.waitFor(() => {
+    expect(navigateEmbeddedBrowser).toHaveBeenCalledWith(userUrl, options.label, undefined)
+    expect(runtime.pendingBridgeOpenNavigation).toBe(false)
+    expect(runtime.pendingNavigationUrl).toBeNull()
+  })
+})
+
+test('navigates to the deferred user URL when the agent bridge open fails', async () => {
+  const { runtime, options, navigation } = createNavigationModel()
+  const agentUrl = normalizeBrowserUrl('https://agent.example.test')!
+  const userUrl = normalizeBrowserUrl('https://user.example.test')!
+  vi.mocked(openEmbeddedBrowser).mockResolvedValue(pageState('about:blank', { isLoading: true }))
+  vi.mocked(readEmbeddedBrowserPageState).mockResolvedValue(
+    pageState(agentUrl, {
+      navigationError: { code: -2, message: 'Failed to load', url: agentUrl },
+    })
+  )
+
+  options.openRequest = openRequestFor(agentUrl, options)
+  navigation.consumeOpenRequest()
+  navigation.ensureNativeBrowser()
+  await vi.waitFor(() => expect(runtime.pendingBridgeOpenNavigation).toBe(true))
+
+  vi.mocked(navigateEmbeddedBrowser).mockClear()
+  navigation.openBrowserUrl(userUrl)
+  await navigation.refreshPageState()
+  await vi.waitFor(() => {
+    expect(navigateEmbeddedBrowser).toHaveBeenCalledWith(userUrl, options.label, undefined)
+  })
 })

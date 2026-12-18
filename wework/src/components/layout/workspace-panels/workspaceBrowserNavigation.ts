@@ -109,6 +109,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       model.actions.adoptNativeLabel(pageState.nativeLabel, model.options.label)
       model.actions.applyNativePageStatus(pageState)
       model.set('invalidTlsCertificate', pageState.invalidTlsCertificate ?? null)
+      if (model.actions.completeBridgeOpenNavigation(pageState)) return true
       const nextUrl = pageState.url || model.state.currentUrl
       if (
         nextUrl &&
@@ -174,7 +175,11 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       })
     )
   }
-  const openBrowserUrl = (rawUrl: string, context?: EmbeddedBrowserRequestContext): void => {
+  const openBrowserUrl = (
+    rawUrl: string,
+    context?: EmbeddedBrowserRequestContext,
+    options?: { forceNavigate?: boolean }
+  ): void => {
     const nextUrl = normalizeBrowserUrl(rawUrl)
     if (!nextUrl) {
       model.set('status', 'error')
@@ -188,6 +193,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       )
       return
     }
+    const forceNavigate = options?.forceNavigate === true
     model.set('address', nextUrl)
     model.set('error', null)
     model.set('navigationError', null)
@@ -197,7 +203,13 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     )
     model.runtime.pageStateRequestGeneration += 1
     model.runtime.pendingNavigationUrl = nextUrl
-    if (nextUrl === model.activePageUrl) {
+    if (model.runtime.pendingBridgeOpenNavigation) {
+      model.actions.updatePageUrl(nextUrl)
+      model.set('status', 'loading')
+      model.runtime.pendingOpenContext = null
+      return
+    }
+    if (!forceNavigate && nextUrl === model.activePageUrl) {
       model.actions.updatePageUrl(nextUrl)
       model.runtime.pendingNavigationUrl = null
       model.actions.reloadCurrentUrl(nextUrl, false, context)
@@ -222,6 +234,21 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     model.set('status', model.embeddedBrowserAvailable ? 'loading' : 'ready')
     if (!model.embeddedBrowserAvailable) model.runtime.pendingNavigationUrl = null
     track('browser_navigation_completed', { runtime: 'fallback' })
+  }
+  const completeBridgeOpenNavigation = (pageState: EmbeddedBrowserPageState): boolean => {
+    if (!model.runtime.pendingBridgeOpenNavigation || pageState.isLoading) return false
+    const settledUrl = pageState.url ?? null
+    if (!pageState.navigationError && (!settledUrl || settledUrl === 'about:blank')) return false
+    const deferredUrl = model.runtime.pendingNavigationUrl
+    model.runtime.pendingBridgeOpenNavigation = false
+    model.runtime.pendingNavigationUrl = null
+    if (!deferredUrl) return false
+    if (settledUrl === deferredUrl) {
+      model.actions.updatePageUrl(settledUrl, pageState.title)
+      return true
+    }
+    model.actions.openBrowserUrl(deferredUrl, undefined, { forceNavigate: true })
+    return true
   }
   const submitAddress = (submittedAddress: string): void => {
     model.actions.openBrowserUrl(submittedAddress)
@@ -308,9 +335,10 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       model.runtime.nativeBrowserOpen = true
       model.runtime.viewportObserver?.register()
       const bridgeNavigationPending = model.runtime.activeOpenRequestId !== null
+      const bridgeNavigationWillLoad = bridgeNavigationPending && openingUrl !== 'about:blank'
       const pendingUrl = model.runtime.pendingNavigationUrl
       const queuedUrl =
-        !bridgeNavigationPending && pendingUrl && pendingUrl !== openingUrl ? pendingUrl : null
+        !bridgeNavigationWillLoad && pendingUrl && pendingUrl !== openingUrl ? pendingUrl : null
       let pageState = initialPageState
       if (queuedUrl) {
         const queuedContext = model.runtime.pendingOpenContext ?? undefined
@@ -319,7 +347,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         if (isAbandoned()) return false
         pageState = await readEmbeddedBrowserPageState(openingLabel)
         if (isAbandoned()) return false
-      } else if (model.state.browserOpenAttempt !== openAttempt && !bridgeNavigationPending) {
+      } else if (model.state.browserOpenAttempt !== openAttempt && !bridgeNavigationWillLoad) {
         const queuedContext = model.runtime.pendingOpenContext ?? undefined
         model.runtime.pendingOpenContext = null
         await reloadEmbeddedBrowser(openingLabel, {
@@ -335,12 +363,20 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         model.runtime.activeOpenRequestId = null
       }
       const requestedUrl = queuedUrl ?? openingUrl
-      if (!bridgeNavigationPending && model.runtime.pendingNavigationUrl === requestedUrl) {
-        model.runtime.pendingNavigationUrl = null
+      if (bridgeNavigationPending) {
+        model.runtime.pendingBridgeOpenNavigation = bridgeNavigationWillLoad
+        if (model.runtime.pendingNavigationUrl === openingUrl) {
+          model.runtime.pendingNavigationUrl = null
+        }
+      } else {
+        model.runtime.pendingBridgeOpenNavigation = false
+        if (model.runtime.pendingNavigationUrl === requestedUrl) {
+          model.runtime.pendingNavigationUrl = null
+        }
       }
       model.set('invalidTlsCertificate', pageState.invalidTlsCertificate ?? null)
       model.actions.updatePageUrl(
-        bridgeNavigationPending ? openingUrl : pageState.url || requestedUrl
+        bridgeNavigationWillLoad ? openingUrl : pageState.url || requestedUrl
       )
       model.actions.schedulePostOpenBoundsSync(model.options.active)
       model.actions.applyNativePageStatus(pageState)
@@ -494,6 +530,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         model.set('currentUrl', pageState.url)
         model.actions.updatePageUrl(pageState.url, pageState.title)
         model.runtime.pendingNavigationUrl = null
+        model.runtime.pendingBridgeOpenNavigation = false
         model.actions.applyNativePageStatus(pageState)
         model.actions.schedulePostOpenBoundsSync(model.options.active)
       } catch {
@@ -544,6 +581,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     runBrowserCommand,
     reloadCurrentUrl,
     openBrowserUrl,
+    completeBridgeOpenNavigation,
     submitAddress,
     handleReload,
     handleOpenExternal,
