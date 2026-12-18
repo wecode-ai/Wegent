@@ -113,7 +113,7 @@ function withChromeRenderer(inspect) {
 }
 
 async function verifySearchOverlay(
-  { control, bridgeCall, address, resultDir, command, read },
+  { control, bridgeCall, openLocalFile, address, resultDir, command, read },
   inspectDialog
 ) {
   // Keep pointer motion and clicks on the same native input path as the
@@ -148,7 +148,11 @@ async function verifySearchOverlay(
         onpointerup="this.dataset.ups=Number(this.dataset.ups)+1"
         onclick="this.dataset.clicks=Number(this.dataset.clicks)+1"></button>`
   )
-  assert.equal((await bridgeCall({ action: 'open', url: pathToFileURL(pagePath).href })).ok, true)
+  const pageUrl = pathToFileURL(pagePath).href
+  const denied = await bridgeCall({ action: 'open', url: pageUrl })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.error?.code, 'site_denied')
+  await openLocalFile(pageUrl)
   assert.equal(
     (
       await bridgeCall({
@@ -476,6 +480,7 @@ async function verifySearchOverlay(
 export async function verifyBrowserChromeFocus({
   control,
   bridgeCall,
+  openLocalFile,
   fixtureUrl,
   address,
   resultDir,
@@ -485,7 +490,7 @@ export async function verifyBrowserChromeFocus({
     return withChromeRenderer(async ({ command, read }) => {
       await control.command('focusMainWindow', 'body')
       return verifySearchOverlay(
-        { control, bridgeCall, address, resultDir, command, read },
+        { control, bridgeCall, openLocalFile, address, resultDir, command, read },
         async () => {
           await control.command('nativePress', searchInput, { key: 'Tab' })
           await control.command('nativePress', searchCloseButton, { key: 'Shift+Tab' })
@@ -614,7 +619,7 @@ export async function verifyBrowserChromeFocus({
     }
 
     const { searchCloseBaseline, searchClose, searchBaseline, search } = await verifySearchOverlay(
-      { control, bridgeCall, address, resultDir, command, read },
+      { control, bridgeCall, openLocalFile, address, resultDir, command, read },
       async () => {
         const searchCloseBaseline = await sample(searchCloseButton)
         await control.command('nativePress', searchInput, { key: 'Tab' })

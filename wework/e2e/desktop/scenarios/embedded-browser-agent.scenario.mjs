@@ -1776,6 +1776,7 @@ export function createDesktopScenario({
         verifyBrowserChromeFocus({
           control,
           bridgeCall,
+          openLocalFile: url => openLocalFileViaAddressBar(control, bridgeCall, url, uiTimeoutMs),
           fixtureUrl,
           address: BROWSER_INPUT_SELECTOR,
           resultDir,
