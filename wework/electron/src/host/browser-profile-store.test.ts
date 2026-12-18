@@ -1671,7 +1671,11 @@ test('interact=ask site rule requires approval for closeTab on agent-owned tabs 
 test('browser_back blocks navigation to a blocked origin before calling goBack and waits for async commits on allowed origins', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-back-access-'))
   electronMocks.browserSession.on.mockClear()
-  let latestFileApproval: { pageUrl?: string | null; target?: { origin?: string } } | null = null
+  let latestFileApproval: {
+    approvalId?: string
+    pageUrl?: string | null
+    target?: { origin?: string }
+  } | null = null
   const manager = new EmbeddedBrowserManager(directory, event => {
     if (
       event.type === 'agent-state' &&
@@ -1994,7 +1998,18 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     expect(newTabAccess.failure).toBeUndefined()
     expect(manager.tabProtected('blocked-tab')).toBe('site_restricted')
 
-    // 4c. Wildcard (*) browse/interact block rules must apply to file:// URLs in both checkSiteAccess and canReadSite.
+    // 4c. Agent navigation must not reach file: or script-capable schemes even when wildcard rules allow them.
+    for (const req of [
+      { action: 'open', url: 'file:///etc/hosts' },
+      { action: 'navigate', url: 'file:///etc/passwd' },
+      { action: 'navigate', url: 'javascript:alert(1)' },
+      { action: 'open', url: 'data:text/html,<title>local</title>' },
+    ]) {
+      const access = await checkSiteAccess(manager, 'file-guard', req, new AbortController().signal)
+      expect(access.failure?.error.code).toBe('site_denied')
+    }
+
+    // Wildcard (*) browse/interact block rules must apply to file:// URLs in both checkSiteAccess and canReadSite.
     await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'block' })
     await manager.setSiteRule({ origin: '*', permission: 'interact', decision: 'block' })
     const filePage = new FakeWebContents()
@@ -2043,6 +2058,20 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     expect(latestFileApproval?.target?.origin).toBe('file:///etc/hosts')
     askController.abort()
     await askPending
+    const approveController = new AbortController()
+    const approvePending = checkSiteAccess(
+      manager,
+      'file-guard',
+      { action: 'inspect' },
+      approveController.signal
+    )
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(latestFileApproval?.approvalId).toBeTruthy()
+    manager.resolveAgentApproval('file-guard', latestFileApproval!.approvalId!, true)
+    const approved = await approvePending
+    expect(approved.canRead?.()).toBe(true)
+    filePage.commitUrl('file:///etc/passwd')
+    expect(approved.canRead?.()).toBe(false)
     await manager.setSiteRule({ origin: '*', permission: 'browse', decision: 'inherit' })
     await manager.setSiteRule({ origin: '*', permission: 'interact', decision: 'inherit' })
     expect(canReadSite(manager, 'file-guard')).toBe(true)

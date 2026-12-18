@@ -1,3 +1,4 @@
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   isRestrictedSchemeUrl,
   siteAccessOrigin,
@@ -83,6 +84,30 @@ function serializeWebToolArguments(
 
 const isEmptyBootstrapUrl = (url?: string | null) => !url || url === 'about:blank'
 
+function siteAccessScope(url: string): string {
+  const origin = siteAccessOrigin(url)
+  if (origin) return origin
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'file:') {
+      try {
+        return pathToFileURL(fileURLToPath(parsed)).href
+      } catch {
+        return parsed.href
+      }
+    }
+  } catch {
+    // Fall through to the opaque wildcard scope.
+  }
+  return '*'
+}
+
+/** Bridge navigation must not reach local files or script-capable schemes. */
+function isSafeBridgeNavigation(destination?: string): boolean {
+  if (!destination || destination === 'about:blank') return true
+  return Boolean(siteAccessOrigin(destination))
+}
+
 function approvalScopeLabel(origin: string | null, destination?: string): string | null {
   if (origin) return origin
   if (!destination || isEmptyBootstrapUrl(destination)) return null
@@ -106,10 +131,9 @@ export function canReadSite(
   const current = siteAccessOrigin(currentUrl)
   if (!current && isRestrictedSchemeUrl(currentUrl)) return false
   if (!current && isEmptyBootstrapUrl(currentUrl)) return true
-  const effective = current ?? '*'
-  if (effective === granted) return true
+  if (siteAccessScope(currentUrl) === granted) return true
   try {
-    return !['ask', 'block'].includes(browser.profile.rule(effective, 'browse'))
+    return !['ask', 'block'].includes(browser.profile.rule(current ?? '*', 'browse'))
   } catch {
     return false
   }
@@ -134,6 +158,14 @@ export async function checkSiteAccess(
   const permission = operation(request)
   if (!origin && isRestrictedSchemeUrl(destination ?? '')) return { failure: siteDenied() }
   if (!origin && fileActions.has(request.action)) return { failure: siteDenied() }
+  if (
+    ['open', 'navigate', 'newTab', 'back', 'forward'].includes(request.action) &&
+    !isSafeBridgeNavigation(destination)
+  ) {
+    return {
+      failure: siteDenied('Browser automation cannot open local files or unsafe URL schemes.'),
+    }
+  }
   if (
     ['open', 'navigate', 'back', 'forward'].includes(request.action) &&
     page?.url &&
@@ -167,6 +199,7 @@ export async function checkSiteAccess(
     }
   }
   const effectiveOrigin = origin ?? '*'
+  const grantScope = origin ?? siteAccessScope(destination ?? '')
   const profile = browser.profile
   const version = profile.version
   let permissionDecision, browseDecision
@@ -303,9 +336,9 @@ export async function checkSiteAccess(
     forceApproval,
     valid,
     permission,
-    origin: effectiveOrigin,
+    origin: grantScope,
     canRead: (target = label) =>
-      profile.version === version && canReadSite(browser, target, effectiveOrigin),
+      profile.version === version && canReadSite(browser, target, grantScope),
     allowUpload: permission === 'upload' && permissionDecision === 'allow',
   }
 }
