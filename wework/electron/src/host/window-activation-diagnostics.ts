@@ -33,6 +33,7 @@ export interface WindowActivationRecord {
   dockVisible?: boolean
   pending?: boolean
   expired?: boolean
+  superseded?: boolean
   correlated?: boolean
 }
 
@@ -154,6 +155,21 @@ export function createWindowActivationDiagnostics(
       })
     }
     const request = pending.shift()
+    // One activation explains at most one presentation request; any other
+    // requests queued before this activation cannot be attributed to a later
+    // one either, so supersede them instead of leaving them for a future
+    // activation to misattribute.
+    while (pending.length > 0) {
+      const superseded = pending.shift()
+      if (superseded === undefined) break
+      write({
+        event: 'present-request',
+        requestId: superseded.id,
+        source: superseded.source,
+        ...(superseded.windowLabel !== null ? { windowLabel: superseded.windowLabel } : {}),
+        superseded: true,
+      })
+    }
     write({
       event: 'app-did-become-active',
       correlated: request !== undefined,

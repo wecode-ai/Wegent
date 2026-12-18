@@ -262,7 +262,7 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping �
 [window-activation] event="app-did-become-active" correlated=true requestId=1 source="workbench-reactivate" windowLabel="main" appActive=true dockVisible=true
 ```
 
-记录字段固定：`event`、`requestId`、`source`、`windowLabel`、`appActive`、`dockVisible`，以及 `present-request` 上的 `pending` 和 `app-did-become-active` 上的 `correlated`。`appActive` 和 `dockVisible` 在写入每条记录时采样。应用已处于活动状态时记录的 `present-request` 会标记 `pending=false` 并**不进入**关联队列——后续的激活切换无法解释它；超过 10 秒的待处理请求会过期（`expired=true`），不会关联到很久之后的激活。`window-focus` 是呈现路径在聚焦窗口后立即写入的标记，**不是**对原生窗口聚焦事件的订阅。`app-did-become-active` 上的 `correlated=false` 表示该激活没有匹配的已归因请求。设施不会记录 URL、scheme 参数、命令行参数、路径、凭据或用户内容，且日志失败绝不会阻塞被描述的呈现操作。
+记录字段固定：`event`、`requestId`、`source`、`windowLabel`、`appActive`、`dockVisible`，以及 `present-request` 上的 `pending` 和 `app-did-become-active` 上的 `correlated`。`appActive` 和 `dockVisible` 在写入每条记录时采样。应用已处于活动状态时记录的 `present-request` 会标记 `pending=false` 并**不进入**关联队列——后续的激活切换无法解释它；超过 10 秒的待处理请求会过期（`expired=true`），不会关联到很久之后的激活。一次激活最多关联一个请求；激活到达时仍在队列中的其余请求会被取代（`superseded=true`），后续激活不能把它们错误归因到自己。`window-focus` 是呈现路径在聚焦窗口后立即写入的标记，**不是**对原生窗口聚焦事件的订阅。`app-did-become-active` 上的 `correlated=false` 表示该激活没有匹配的已归因请求。设施不会记录 URL、scheme 参数、命令行参数、路径、凭据或用户内容，且日志失败绝不会阻塞被描述的呈现操作。
 
 ## 流式消息渲染
 
