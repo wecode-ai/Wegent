@@ -615,7 +615,7 @@ export function useTaskActivityController({
   const completeUnreadJump = useCallback(() => {
     setUnreadJumpPendingScope(current => (current === activityScope ? null : current))
   }, [activityScope])
-  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, checkVisibleRead } =
+  const { listRef, followCard, scrollToLatestActivity, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
       messages: threadMessages,
       loading: loading || !activityLoaded,
@@ -635,8 +635,6 @@ export function useTaskActivityController({
         !unreadJumpPending
           ? markActivityRead
           : undefined,
-      linear,
-      compact,
       cardTestIdPrefix: 'cloud-task-activity-card-',
     })
   const notificationFocus = activitySnapshot.notificationFocus
@@ -1177,7 +1175,7 @@ export function useTaskActivityController({
       activity.receiveMessages([message])
       setNewCommentDraft('')
       attachmentSelection.resetAttachments()
-      scrollTaskCommentsToBottom()
+      scrollToLatestActivity()
       void persistConversationAttachments(attachments)
       if (!submission?.commentOnly && client.executeTaskComment) {
         const incoming = await client.executeTaskComment({
@@ -1290,6 +1288,7 @@ export function useTaskActivityController({
     client,
     commentActions,
     commentAssignment,
+    commentCards,
     commentProjectChat,
     commentProjectWork,
     compact,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 import { getSingleElementMetrics } from './conversation-layout.mjs'
+import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import { join, resultDir, writeFile } from './shared.mjs'
 
 async function mainRendererTarget(client) {
@@ -85,8 +86,14 @@ async function navigateBackInRenderer(timeoutMs) {
 }
 
 async function sampleDrawerMotion(control, scope, action, direction, timeoutMs, reduced = false) {
+  // Frame timings alone cannot attribute renderer stalls that span an entire transition.
+  const stopProfile = reduced
+    ? undefined
+    : await startRendererCpuProfile(resultDir, `issue-drawers-${direction}.cpuprofile`, timeoutMs)
   try {
-    await captureDrawerMotion(control, scope, action, direction, timeoutMs, reduced)
+    await captureDrawerMotion(control, scope, action, direction, timeoutMs, reduced).finally(
+      stopProfile
+    )
   } catch (error) {
     await captureDrawerFailure(direction, timeoutMs)
     throw error
