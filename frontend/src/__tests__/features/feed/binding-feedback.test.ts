@@ -438,6 +438,130 @@ describe('atomic notification settings snapshots', () => {
     })
   })
 
+  test('does not restore a removed baseline group after another client rebinds B', () => {
+    const twoChannelBaseline = {
+      ...baseline,
+      notification_channel_ids: [410, 420],
+      channel_binding_configs: [
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'old-a-group',
+          group_name: 'Old A Group',
+        },
+        {
+          channel_id: 420,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'old-b-group',
+          group_name: 'Old B Group',
+        },
+      ],
+    }
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...twoChannelBaseline,
+      channel_binding_configs: [
+        {
+          channel_id: 420,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'new-b-group',
+          group_name: 'New B Group',
+        },
+      ],
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline: twoChannelBaseline,
+      local: {
+        notification_level: 'notify',
+        notification_channel_ids: [410, 420],
+        channel_binding_configs: twoChannelBaseline.channel_binding_configs,
+      },
+      incoming: incoming!,
+    })
+
+    expect(merged.status).toBe('applied')
+    if (merged.status === 'applied') {
+      expect(merged.snapshot.channel_binding_configs).toEqual([
+        {
+          channel_id: 420,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'new-b-group',
+          group_name: 'New B Group',
+        },
+      ])
+    }
+  })
+
+  test('preserves only a local private preference for a removed baseline group', () => {
+    const twoChannelBaseline = {
+      ...baseline,
+      notification_channel_ids: [410, 420],
+      channel_binding_configs: [
+        {
+          channel_id: 410,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'old-a-group',
+          group_name: 'Old A Group',
+        },
+        { channel_id: 420, bind_private: true, bind_group: false },
+      ],
+    }
+    const incoming = selectLatestNotificationSettingsSnapshot(4, {
+      ...twoChannelBaseline,
+      channel_binding_configs: [
+        {
+          channel_id: 420,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'new-b-group',
+          group_name: 'New B Group',
+        },
+      ],
+      channel_binding_revision: 5,
+    })
+    const merged = mergeBindingNotificationSettingsSnapshot({
+      baseline: twoChannelBaseline,
+      local: {
+        notification_level: 'notify',
+        notification_channel_ids: [410, 420],
+        channel_binding_configs: [
+          {
+            channel_id: 410,
+            bind_private: false,
+            bind_group: true,
+            group_conversation_id: 'old-a-group',
+            group_name: 'Old A Group',
+          },
+          { channel_id: 420, bind_private: true, bind_group: false },
+        ],
+      },
+      incoming: incoming!,
+    })
+
+    expect(merged.status).toBe('applied')
+    if (merged.status === 'applied') {
+      expect(merged.snapshot.channel_binding_configs).toEqual([
+        {
+          channel_id: 420,
+          bind_private: true,
+          bind_group: true,
+          group_conversation_id: 'new-b-group',
+          group_name: 'New B Group',
+        },
+        {
+          channel_id: 410,
+          bind_private: false,
+          bind_group: false,
+        },
+      ])
+    }
+  })
+
   test('binding configs drop baseline channels absent from incoming and local selection', () => {
     const changedBaseline = {
       ...baseline,

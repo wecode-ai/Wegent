@@ -198,6 +198,95 @@ def prepare(data: dict[str, Any]) -> dict[str, Any]:
         return result
 
 
+def prepare_draft(data: dict[str, Any]) -> dict[str, Any]:
+    from app.db.session import SessionLocal
+    from app.models.kind import Kind
+    from app.models.user import User
+
+    with SessionLocal() as db:
+        owner = db.query(User).filter_by(user_name=data["prefix"]).one()
+        name = f"{owner.user_name}-dingtalk-draft"
+        channel = (
+            db.query(Kind)
+            .filter_by(user_id=0, kind="Messager", name=name, namespace="default")
+            .one_or_none()
+        )
+        if channel is None:
+            channel = Kind(
+                user_id=0,
+                kind="Messager",
+                name=name,
+                namespace="default",
+                is_active=True,
+                json={
+                    "kind": "Messager",
+                    "metadata": {"name": name, "namespace": "default"},
+                    "spec": {
+                        "channelType": "dingtalk",
+                        "isEnabled": True,
+                        "config": {
+                            "user_mapping_mode": "select_user",
+                            "user_mapping_config": {"target_user_id": owner.id},
+                        },
+                    },
+                },
+            )
+            db.add(channel)
+            db.flush()
+        preferences = json.loads(owner.preferences or "{}")
+        preferences.setdefault("im_channels", {})[str(channel.id)] = {
+            "channel_type": "dingtalk",
+            "sender_id": str(owner.id),
+            "sender_staff_id": str(owner.id),
+            "last_conversation_id": f"private-draft-{owner.id}",
+        }
+        owner.preferences = json.dumps(preferences)
+        db.commit()
+        return {"channel_id": channel.id, "channel_ids": [channel.id]}
+
+
+def confirm_draft(data: dict[str, Any]) -> dict[str, Any]:
+    import asyncio
+
+    from dingtalk_stream import AckMessage, CallbackMessage
+
+    from app.db.session import SessionLocal
+    from app.models.user import User
+    from app.services.channels.dingtalk.handler import WegentChatbotHandler
+    from app.services.channels.messager_config import get_channel_user_mapping_config
+
+    with SessionLocal() as db:
+        owner = db.query(User).filter_by(user_name=data["prefix"]).one()
+        user_id = owner.id
+
+    callback = CallbackMessage()
+    callback.headers.extensions = {}
+    callback.data = {
+        "msgId": f"draft-binding-{data['session_id']}",
+        "msgtype": "text",
+        "text": {"content": ""},
+        "senderId": "draft-stream-sender",
+        "senderStaffId": str(user_id),
+        "senderNick": "Draft E2E",
+        "chatbotUserId": "draft-stream-bot",
+        "conversationId": data["group_conversation_id"],
+        "conversationType": "2",
+        "conversationTitle": data["group_name"],
+        "sessionWebhook": "http://127.0.0.1:9/session-webhook",
+    }
+    handler = WegentChatbotHandler(
+        use_ai_card=False,
+        get_user_mapping_config=lambda: get_channel_user_mapping_config(
+            data["channel_id"]
+        ),
+        channel_id=data["channel_id"],
+    )
+    status, message = asyncio.run(handler.process(callback))
+    if status != AckMessage.STATUS_OK:
+        raise RuntimeError(f"DingTalk Stream binding failed: {message}")
+    return {"status": status}
+
+
 def start(data: dict[str, Any]) -> dict[str, Any]:
     from app.db.session import SessionLocal
     from app.services.subscription.notification_service import (
@@ -279,7 +368,9 @@ def cleanup(data: dict[str, Any]) -> dict[str, Any]:
     from app.models.kind import Kind
 
     with SessionLocal() as db:
-        owner, _ = owned_subscription(db, data)
+        from app.models.user import User
+
+        owner = db.query(User).filter_by(user_name=data["prefix"]).one()
         user_id = owner.id
         channel_ids = data.get("channel_ids") or [data["channel_id"]]
         db.query(Kind).filter(
@@ -306,6 +397,8 @@ def main() -> None:
     data = json.load(sys.stdin)
     operations = {
         "prepare": prepare,
+        "prepare_draft": prepare_draft,
+        "confirm_draft": confirm_draft,
         "start": start,
         "confirm": confirm,
         "emit_stale": emit_stale,

@@ -141,8 +141,19 @@ export function mergeBindingNotificationSettingsSnapshot(options: {
   for (const channelId of options.local.notification_channel_ids) {
     if (incomingChannelIds.has(channelId)) continue
     const localBinding = localBindings.get(channelId)
-    if (localBinding) {
+    if (!localBinding) continue
+
+    const baselineBinding = baselineBindings.get(channelId)
+    if (!baselineBinding) {
       mergedBindings.push(localBinding)
+      continue
+    }
+    if (localBinding.bind_private !== baselineBinding.bind_private) {
+      mergedBindings.push({
+        channel_id: channelId,
+        bind_private: localBinding.bind_private,
+        bind_group: false,
+      })
     }
   }
 

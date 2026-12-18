@@ -30,7 +30,7 @@ type Binding = BindingConfig & {
 
 async function fixture(
   history: HistoryAccount,
-  subscriptionId: number,
+  subscriptionId: number | null,
   data: Json
 ): Promise<unknown> {
   if (!process.env.DATABASE_URL) throw new Error('Rebind E2E requires the isolated DATABASE_URL')
@@ -79,6 +79,16 @@ async function prepare(
     channel_count: channelCount,
   })) as Binding
   return { subscriptionId: subscription.id, channelIds: binding.channel_ids!, binding }
+}
+
+async function prepareDraft(
+  history: HistoryAccount
+): Promise<{ channelId: number; channelIds: number[] }> {
+  await history.teamWithModes('notification-draft', ['chat'])
+  const prepared = (await fixture(history, null, {
+    operation: 'prepare_draft',
+  })) as { channel_id: number; channel_ids: number[] }
+  return { channelId: prepared.channel_id, channelIds: prepared.channel_ids }
 }
 
 async function openEditor(
@@ -619,5 +629,124 @@ test('detail page notification settings saves the loaded binding revision', asyn
       channel_ids: channelIds,
     })
     await history.api.delete('/api/subscriptions/' + subscriptionId)
+  }
+})
+test('new subscription draft removes its group target before the first save', async ({
+  page,
+  history,
+}) => {
+  const { channelId, channelIds } = await prepareDraft(history)
+  const subscriptionName = history.prefix + '-draft-subscription'
+  let createdSubscriptionId: number | undefined
+  try {
+    await page.goto('/feed/subscriptions', { waitUntil: 'domcontentloaded' })
+    await page
+      .getByRole('button', { name: /create subscription|新建订阅器/i })
+      .first()
+      .click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+
+    const nameInput = dialog
+      .getByText(/^(name|名称)$/i)
+      .first()
+      .locator('..')
+      .locator('input')
+    await nameInput.fill(subscriptionName)
+    await dialog.getByTestId('subscription-prompt-template').fill('Draft binding E2E prompt')
+
+    const teamLabel = dialog.getByText(/^(agent|智能体)$/i).first()
+    const teamSelect = teamLabel.locator('..').getByRole('combobox')
+    await expect(teamSelect).toBeEnabled()
+    await teamSelect.click()
+    await page.getByRole('option', { name: history.prefix + '-notification-draft' }).click()
+
+    const channelCard = dialog.getByTestId('notification-channel-card-' + channelId)
+    await channelCard.getByRole('button').click()
+    const channelPanel = dialog.getByTestId('notification-channel-config-' + channelId)
+    await expect(channelPanel).toBeVisible()
+    await channelPanel.getByRole('switch').nth(1).click()
+
+    const started = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/subscriptions/developer/binding/start'
+    )
+    await page.getByTestId('group-binding-start-button').click()
+    const startBody = (await (await started).json()) as { session_id: string }
+    const groupId = 'draft-group-' + history.prefix
+    await fixture(history, null, {
+      operation: 'confirm_draft',
+      channel_id: channelId,
+      group_conversation_id: groupId,
+      group_name: 'Draft E2E Group',
+      session_id: startBody.session_id,
+    })
+    await expect(channelPanel.getByTestId('group-delivery-status-' + channelId)).toContainText(
+      'Draft E2E Group'
+    )
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+
+    const cancelled = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/subscriptions/developer/binding/cancel'
+    )
+    await channelPanel.getByRole('button', { name: /unbind|解除绑定/i }).click()
+    expect((await cancelled).status()).toBe(200)
+    await expect(channelPanel.getByTestId('group-delivery-status-' + channelId)).toContainText(
+      /尚未绑定|not bound/i
+    )
+
+    const created = page.waitForResponse(
+      response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/subscriptions'
+    )
+    const settingsSaved = page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        /\/api\/subscriptions\/\d+\/developer\/notification-settings$/.test(
+          new URL(response.url()).pathname
+        )
+    )
+    await dialog.getByRole('button', { name: /^(create|创建)$/i }).click()
+    const createdResponse = await created
+    expect(createdResponse.status()).toBe(201)
+    createdSubscriptionId = ((await createdResponse.json()) as { id: number }).id
+
+    const settingsResponse = await settingsSaved
+    expect(settingsResponse.status()).toBe(200)
+    const submitted = (await settingsResponse.request().postDataJSON()) as {
+      notification_channel_ids: number[]
+      channel_binding_configs: BindingConfig[]
+    }
+    expect(submitted.notification_channel_ids).toEqual([channelId])
+    const submittedChannel = submitted.channel_binding_configs.find(
+      item => item.channel_id === channelId
+    )!
+    expect(submittedChannel.bind_group).toBe(false)
+    expect(submittedChannel.group_conversation_id ?? null).toBeNull()
+    expect(submittedChannel.group_name ?? null).toBeNull()
+    const readback = (await settingsResponse.json()) as {
+      notification_channel_ids: number[]
+      channel_binding_configs: BindingConfig[]
+    }
+    expect(readback.notification_channel_ids).toEqual([channelId])
+    const readbackChannel = readback.channel_binding_configs.find(
+      item => item.channel_id === channelId
+    )!
+    expect(readbackChannel.bind_group).toBe(false)
+    expect(readbackChannel.group_conversation_id ?? null).toBeNull()
+    expect(readbackChannel.group_name ?? null).toBeNull()
+    await expect(dialog).toBeHidden()
+  } finally {
+    if (createdSubscriptionId) {
+      await history.api.delete('/api/subscriptions/' + createdSubscriptionId)
+    }
+    await fixture(history, null, {
+      operation: 'cleanup',
+      channel_ids: channelIds,
+    })
   }
 })
