@@ -210,14 +210,10 @@ pub(super) async fn assign(
     state: &AppState,
     http: &RequestHttp<'_>,
     actor: UserRow,
+    project: ProjectRow,
     item_id: &str,
     input: &AssignmentInput,
 ) -> MysqlResult<Result<Saved, FastApiError>> {
-    // The endpoint detects the provider, then assign resolves the project
-    // again by key before checking the requester’s role.
-    let Some(project) = find_external_project_on(&mut &mut *tx, item_id).await? else {
-        return Ok(Err(HttpError::todo_not_found().into_fastapi()));
-    };
     let Some((_, number)) = split_external_item_id(item_id) else {
         return Ok(Err(HttpError::todo_not_found().into_fastapi()));
     };

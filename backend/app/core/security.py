@@ -1080,10 +1080,6 @@ def get_current_user_jwt_apikey_tasktoken(
         "auth.get_current_user_jwt_apikey_tasktoken"
     ) as span:
         resolved_x_api_key = x_api_key_security or x_api_key
-        resolved_authorization = authorization or (
-            f"Bearer {oauth2_token}" if oauth2_token else ""
-        )
-
         # Priority 1: X-API-Key header
         if resolved_x_api_key and is_api_key(resolved_x_api_key):
             if is_telemetry_enabled():
@@ -1111,13 +1107,8 @@ def get_current_user_jwt_apikey_tasktoken(
             )
 
         # Priority 2: Authorization Bearer header
-        if resolved_authorization:
-            # Handle both "Bearer xxx" and plain token
-            if resolved_authorization.startswith("Bearer "):
-                token = resolved_authorization[7:]
-            else:
-                token = resolved_authorization
-
+        token = oauth2_token or extract_authorization_token(authorization)
+        if token:
             # Check if it's an API Key in Bearer header
             if is_api_key(token):
                 if is_telemetry_enabled():

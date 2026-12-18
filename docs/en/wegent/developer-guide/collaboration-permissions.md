@@ -159,6 +159,8 @@ Detail, list, attachment and task binding reads for Issues without a project che
 
 Direct invitations from Issue details use `POST /api/v1/loop-items/{item_id}/collaborators`. Only creators can issue direct invitations for Issues without a project. The invitation write and Issue revision update share the same row lock. If the person already has access through a team invitation, the direct invitation keeps the existing record ID and avoids a duplicate notification.
 
+Project Issue assignment and participant listing, invitation and removal accept user sessions, personal API keys and task tokens. Assignment checks the project in the path against the Issue, including externally managed Issues. Executor supplies `project_id` for participant operations. The backend checks the Issue belongs to that project and enforces the existing access rules. Task tokens cannot manage independent Issue invitations. User directory search keeps its existing authorization.
+
 Direct invitation revocation uses `DELETE /api/v1/loop-items/{item_id}/collaborators/{user_id}`. The default gateway routes this method to Rust. The backend checks project roles or creator authority under the Issue row lock. Revoking a current assignee's invitation for an Issue without a project clears the assignment and assistant binding and advances the Issue revision. Project Issues retain their existing assignee access rules.
 
 The shared editor reads both kinds of Issue details through `GET /api/v1/loop-items/{item_id}`. Issues without a project require a user session token and authorize only the creator or current invitees. Task tokens and API keys continue to follow project read rules.
@@ -363,6 +365,8 @@ The `stand-in-workspace` desktop E2E uses real Codex, shell and GitHub CLI to ve
 GitHub/GitLab personal and repository sources use a stricter native boundary: local analysis and edits inherit `:workspace`, while model Shell network access is denied by default. Account-bound read-only MCP tools run on the host; each external write requires native one-time human approval. Role confirmation settings cannot relax this boundary. Merges require explicit delegation and the reviewed head SHA. Inbox reads, acknowledgments and takeovers check the user and device generation; Webhook verification grants no execution authority. CP01–CP20 remain unchanged. Executor Git permission contract tests cover networking, reviewer and tool approval; the `stand-in-git` CI scenario covers real internal service protocol boundaries without claiming live provider login verification.
 
 ## Resources and execution
+
+Assignments to Wegent Agents store the project binding ID. Discovery and assignment check the runtime of every Bot, including those in previously authorized Teams. At each Chat pipeline handoff the server verifies the execution, Task ownership and current grants before connecting to the board with the new stage’s credentials. CP01–CP20 remain unchanged.
 
 When late Skill resolution reads a newer Ghost definition, Codex Coordinate retains exclusive resource declarations from both Ghost snapshots while the request includes grants from both.
 

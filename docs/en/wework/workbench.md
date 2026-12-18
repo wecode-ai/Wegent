@@ -221,6 +221,10 @@ For one project, open **Collaboration → select project → board**, then selec
 
 <a id="notification-controls"></a>
 
+Open **Title bar bell → Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
+
+Under **Notification settings → Stand-in alerts**, you can control in-app and system notifications separately. Turning off in-app notifications marks existing assistant results as read. Turning them back on keeps results received while muted out of the unread count.
+
 Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
 | Action         | Steps and limits                                                                                                                                                                        |

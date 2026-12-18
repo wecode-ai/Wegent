@@ -41,12 +41,6 @@ export interface SharedEditorProject extends CollaborationProject {
     schedule_view?: import('../types').CollaborationScheduleViewConfig
   }
 }
-export interface SharedEditorTeam {
-  id: number
-  name: string
-  displayName?: string | null
-  is_active?: boolean
-}
 export interface SharedIssueDetailExtensionContext {
   commentActions?: CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
@@ -341,7 +335,6 @@ export type TodoEditorProps = {
   port: TodoEditorPort
   extensions?: SharedIssueDetailExtensions
   translate?: (key: string, fallback?: string, options?: Record<string, string | number>) => string
-  loadTeams?: () => Promise<SharedEditorTeam[]>
   currentUserId?: string | number
   currentAssignment?: CollaborationAssignment | null
   allItems: CloudLoopItem[]

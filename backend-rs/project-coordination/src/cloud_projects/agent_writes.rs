@@ -329,8 +329,12 @@ where
                             &query,
                             scope.project_id,
                             scope.workspace_id,
-                            agent.bot_config().wegent_team_id(),
-                            None,
+                            team::get_supported(
+                                &query,
+                                agent.bot_config().wegent_team_id().ok_or_else(revoked)?,
+                            )
+                            .await?
+                            .ok_or_else(revoked)?,
                             project_only,
                         )
                         .await?;
