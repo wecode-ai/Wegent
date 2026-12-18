@@ -29,6 +29,7 @@ import {
   createBrowserSessionInitial,
   DOWNLOAD_PEEK_DURATION_MS,
   EMBEDDED_BROWSER_STATE_INTERVAL_MS,
+  hasQueuedBrowserAnnotationTweaks,
   type BrowserSessionActions,
   type BrowserSessionDom,
   type BrowserSessionModel,
@@ -178,7 +179,7 @@ export function createWorkspaceBrowserSession(
       return Math.max(options.codeCommentCount, options.codeCommentContexts.length)
     },
     get hasQueuedTweaks() {
-      return state.annotations.some(annotation => annotation.designChanges.length > 0)
+      return hasQueuedBrowserAnnotationTweaks(state.annotations)
     },
     get originalViewEnabled() {
       return state.annotationMode && model.hasQueuedTweaks && state.originalViewHeld
@@ -338,7 +339,7 @@ export function createWorkspaceBrowserSession(
       before &&
       before.annotationMode &&
       before.originalViewHeld &&
-      before.annotations.some(annotation => annotation.designChanges.length > 0)
+      hasQueuedBrowserAnnotationTweaks(before.annotations)
     if (
       state.annotationMode &&
       (before?.annotationMode !== state.annotationMode ||

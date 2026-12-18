@@ -55,6 +55,12 @@ export type BrowserOcclusionAction =
 export function isBrowserOccluded(state: BrowserOcclusionState): boolean {
   return state.overlayIds.size > 0 || state.documentOverlayOccluded
 }
+export function hasQueuedBrowserAnnotationTweaks(annotations: BrowserAnnotationComment[]): boolean {
+  return annotations.some(
+    annotation => annotation.designChanges.length > 0 || annotation.textChange
+  )
+}
+
 export function browserOcclusionReducer(
   state: BrowserOcclusionState,
   action: BrowserOcclusionAction

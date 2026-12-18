@@ -49,6 +49,7 @@ import {
 } from './workspaceBrowserPanelChrome'
 import {
   getFallbackBrowserTitle,
+  hasQueuedBrowserAnnotationTweaks,
   shouldShowAgentState,
   type BrowserStateUpdate,
   type WorkspaceBrowserPanelProps,
@@ -238,9 +239,7 @@ function WorkspaceBrowserSession({
   const embeddedBrowserOccluded =
     browserOcclusion.overlayIds.size > 0 ||
     (active && Boolean(currentUrl) && browserOcclusion.documentOverlayOccluded)
-  const hasQueuedTweaks = annotations.some(
-    annotation => annotation.designChanges.length > 0 || annotation.textChange
-  )
+  const hasQueuedTweaks = hasQueuedBrowserAnnotationTweaks(annotations)
   const originalViewEnabled = annotationMode && hasQueuedTweaks && originalViewHeld
   const canUsePageFind = Boolean(activePageUrl) && !internalExtensionPage
   const hideDownloadsTrigger = hideToolbar || (annotationMode && !internalExtensionPage)
