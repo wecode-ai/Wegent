@@ -32,7 +32,7 @@ from starlette.datastructures import QueryParams
 from starlette.types import Message
 
 from app.api.api import api_router
-from app.api.endpoints.health import probe_router
+from app.api.endpoints.health import health, probe_router
 from app.api.endpoints.oauth_provider import metadata_router as oauth_metadata_router
 from app.core.cache import cache_manager
 from app.core.config import settings
@@ -747,6 +747,14 @@ def create_app():
     # the existing database-aware /health route must retain precedence.
     if settings.API_PREFIX:
         app.include_router(probe_router)
+    if settings.LEGACY_API_ONLY:
+        # Standalone Legacy has no Rust gateway to answer the startup probe.
+        app.add_api_route(
+            f"{settings.API_PREFIX}/startup",
+            health,
+            methods=["GET"],
+            include_in_schema=False,
+        )
 
     logger = _logger
 

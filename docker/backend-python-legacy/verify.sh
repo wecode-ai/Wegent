@@ -93,8 +93,15 @@ def local_get() -> dict[str, str]:
 
 
 install_legacy_backend(caller, "http://127.0.0.1:8000", "/api")
-with TestClient(caller) as client:
+with TestClient(caller, base_url="https://testserver", follow_redirects=False) as client:
+    assert client.get("/api/startup").json() == {"status": "healthy"}
+    assert client.get("/api/shutdown/status").json() == {"is_shutting_down": False}
     assert client.get("/api/ready").json() == {"status": "ready"}
+    path = "/api/skill-market/available"
+    redirect = client.get(path + "/?x=1&x=a%20b")
+    assert redirect.status_code == 307
+    assert redirect.headers["location"] == "https://testserver" + path + "?x=1&x=a%20b"
+    assert client.get(path).status_code == 401
     assert client.get("/api/auth/login").json() == {"owner": "current"}
     assert client.post("/api/auth/login", json={}).status_code == 422
     assert client.get("/api/not-in-either-backend").status_code == 404
@@ -102,12 +109,16 @@ PY
 
 # Check password hashing and login without exposing the password or bearer tokens.
 password=$(openssl rand -hex 18)
-for route in admin-password/setup login; do
+legacy_auth_header() {
   printf '{"user_name":"admin","password":"%s"}' "$password" |
     docker exec -i "$api" curl -fsS -H 'Content-Type: application/json' \
-      --data-binary @- "http://127.0.0.1:8000/api/auth/$route" |
-    jq -e '.token_type == "bearer" and (.access_token | length > 0)' >/dev/null
-done
+      --data-binary @- "http://127.0.0.1:8000/api/auth/$1" |
+    jq -er 'select(.token_type == "bearer" and (.access_token | length > 0)) | "Authorization: Bearer " + .access_token'
+}
+legacy_auth_header admin-password/setup >/dev/null
+legacy_auth_header login |
+  docker exec -i "$api" curl -fsS -H @- http://127.0.0.1:8000/api/skill-market/available |
+  jq -e '(.available | type) == "boolean"' >/dev/null
 docker exec -e MYSQL_PWD "$db" mysql -uroot legacy -N -e 'SELECT version_num FROM alembic_version'
 docker stop -t 60 "$api" >/dev/null
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$api") == 0 ]]

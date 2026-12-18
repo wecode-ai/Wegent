@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from pytest_httpx import HTTPXMock, IteratorStream
 from starlette.types import Message
 
@@ -123,6 +124,46 @@ def test_missing_api_preserves_stream_and_credentials(
     assert request.headers["x-wegent-legacy-hop"] == "1"
 
 
+@pytest.mark.parametrize(
+    ("scheme", "location", "expected"),
+    [
+        (
+            "https",
+            "http://testserver/api/old?x=1&x=%20",
+            "https://testserver/api/old?x=1&x=%20",
+        ),
+        ("http", "http://testserver/api/old", "http://testserver/api/old"),
+        ("https", "http://testserver.other/api/old", "http://testserver.other/api/old"),
+        ("https", "http://testserver:8080/api/old", "http://testserver:8080/api/old"),
+        ("https", "/api/old", "/api/old"),
+    ],
+)
+def test_legacy_slash_redirect_preserves_public_scheme(
+    client: TestClient, httpx_mock: HTTPXMock, scheme: str, location: str, expected: str
+) -> None:
+    httpx_mock.add_response(
+        url=ORIGIN + "/api/old/", status_code=307, headers={"Location": location}
+    )
+
+    result = client.get(f"{scheme}://testserver/api/old/")
+
+    assert result.status_code == 307
+    assert result.headers["location"] == expected
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_legacy_business_redirect_is_unchanged(
+    client: TestClient, httpx_mock: HTTPXMock
+) -> None:
+    target = "http://testserver/callback"
+    httpx_mock.add_response(
+        url=ORIGIN + "/api/login", status_code=302, headers={"Location": target}
+    )
+    result = client.get("https://testserver/api/login")
+    assert result.status_code == 302
+    assert result.headers["location"] == target
+
+
 def test_legacy_failure_does_not_retry(
     client: TestClient, httpx_mock: HTTPXMock
 ) -> None:
@@ -158,6 +199,49 @@ async def test_legacy_never_starts_primary_jobs(
         primary.assert_not_called()
 
 
+def test_instrumented_backend_serves_readiness_and_legacy_routes(
+    monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
+) -> None:
+    from app.api.endpoints import health
+
+    monkeypatch.setattr(health.settings, "LEGACY_API_ONLY", False)
+    monkeypatch.setattr(health, "socketio_ack_ready", lambda: True)
+    app = FastAPI()
+    app.include_router(health.router, prefix="/api")
+    install_legacy_backend(app, ORIGIN, "/api")
+    FastAPIInstrumentor.instrument_app(app)
+    client = TestClient(app)
+
+    ready = client.get("/api/shutdown/status")
+    assert ready.status_code == 200
+    assert ready.json() == {"is_shutting_down": False}
+
+    httpx_mock.add_response(url=ORIGIN + "/api/startup", json={"status": "healthy"})
+    assert client.get("/api/startup").json() == {"status": "healthy"}
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_legacy_paas_probes_do_not_require_socketio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.main as main
+    from app.api.endpoints import health
+
+    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", True)
+    ack = MagicMock(side_effect=AssertionError("Legacy has no Socket.IO listener"))
+    monkeypatch.setattr(health, "socketio_ack_ready", ack)
+    client = TestClient(main.create_app(), follow_redirects=False)
+
+    assert client.get("/api/startup").status_code == 200
+    ready = client.get("/api/shutdown/status")
+    assert ready.status_code == 200
+    assert ready.json() == {"is_shutting_down": False}
+    monkeypatch.setattr(health.shutdown_manager, "_shutting_down", True)
+    assert client.get("/api/startup").status_code == 200
+    assert client.get("/api/shutdown/status").status_code == 503
+    ack.assert_not_called()
+
+
 def test_active_backend_installs_forwarding_only_when_configured(
     monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
 ) -> None:
@@ -182,7 +266,9 @@ def test_active_backend_installs_forwarding_only_when_configured(
             for method in route.methods
         }
 
-    assert operations(active) == operations(default) == operations(legacy)
+    assert operations(active) == operations(default)
+    assert ("GET", "/api/startup") not in operations(default)
+    assert operations(legacy) == operations(default) | {("GET", "/api/startup")}
     assert ("GET", "/api/skill-market/available") in operations(active)
     client = TestClient(active)
     httpx_mock.add_response(url=ORIGIN + "/api/retired", json={"legacy": True})

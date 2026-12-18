@@ -61,6 +61,8 @@ class _LegacyRoute(BaseRoute):
         self.router = router
         self.origin = origin
         self.root = prefix.rstrip("/") + "/"
+        # OpenTelemetry reads the route template even for partial matches.
+        self.path = self.root + "{path:path}"
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         if scope["type"] != "http":
@@ -125,6 +127,13 @@ async def _forward(base: httpx.URL, scope: Scope, receive: Receive, send: Send) 
                 response.aiter_raw(), status_code=response.status_code
             )
             result.raw_headers = _headers(response.headers.raw)
+            # Legacy sees the internal HTTP hop when generating slash redirects.
+            # Restore HTTPS only for the original authority, never external targets.
+            if response.status_code == 307 and scope.get("scheme") == "https":
+                location = result.headers.get("location", "")
+                host = request.headers.get("host")
+                if host and location.startswith(f"http://{host}/"):
+                    result.headers["location"] = location.replace("http:", "https:", 1)
             await result(scope, receive, send)
         finally:
             await response.aclose()
