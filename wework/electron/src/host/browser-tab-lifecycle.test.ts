@@ -348,6 +348,77 @@ test('keeps the native dialog when the protocol dialog command fails', async () 
   expect(page.listenerCount('-run-dialog')).toBe(0)
 })
 
+test('preserves coded trigger failures even after the document changes', async () => {
+  for (const code of ['user_control', 'approval_target_changed', 'stale_tab']) {
+    const page = new FakeWebContents()
+    page.debugger.isAttached.mockReturnValue(true)
+    page.debugger.sendCommand.mockResolvedValue({})
+    page.getURL.mockReturnValue('https://trigger.test/')
+    const tab = { nativeLabel: 'trigger', navigationRevision: 1 }
+    const browser = {
+      webContents: () => page,
+      tabs: { byGuest: () => ({ tab }) },
+    } as unknown as EmbeddedBrowserManager
+    await expect(
+      browserTrigger(
+        browser,
+        'trigger',
+        { expect: 'navigation', eventTimeoutMs: 1_000 },
+        async (_budget, onDispatched) => {
+          onDispatched()
+          tab.navigationRevision = 2
+          throw Object.assign(new Error(code), { code })
+        },
+        new AbortController().signal,
+        () => {}
+      )
+    ).rejects.toMatchObject({ code })
+  }
+})
+
+test('accepts a document change only after the trigger confirms dispatch', async () => {
+  const page = new FakeWebContents()
+  page.debugger.isAttached.mockReturnValue(true)
+  page.debugger.sendCommand.mockResolvedValue({})
+  page.getURL.mockReturnValue('https://next.test/')
+  const tab = { nativeLabel: 'trigger', navigationRevision: 1 }
+  const browser = {
+    webContents: () => page,
+    tabs: { byGuest: () => ({ tab }) },
+    waitForNavigation: vi.fn().mockResolvedValue(undefined),
+  } as unknown as EmbeddedBrowserManager
+
+  const undispatched = browserTrigger(
+    browser,
+    'trigger',
+    { expect: 'navigation', eventTimeoutMs: 1_000 },
+    async () => {
+      tab.navigationRevision = 2
+      throw new Error('Trigger failed before dispatch')
+    },
+    new AbortController().signal,
+    () => {}
+  )
+  await expect(undispatched).rejects.toThrow('Trigger failed before dispatch')
+
+  tab.navigationRevision = 3
+  const dispatched = await browserTrigger(
+    browser,
+    'trigger',
+    { expect: 'navigation', eventTimeoutMs: 1_000 },
+    async (_budget, onDispatched) => {
+      onDispatched()
+      tab.navigationRevision = 4
+      page.commitUrl('https://next.test/')
+      page.emit('did-navigate', {}, 'https://next.test/')
+      throw new Error('Execution context was destroyed')
+    },
+    new AbortController().signal,
+    () => {}
+  )
+  expect(dispatched).toMatchObject({ ok: true, kind: 'browser.navigation', navigated: true })
+})
+
 test('still cancels the native dialog when CDP settles after the trigger closed its watch', () => {
   const page = new FakeWebContents()
   const nativeDialogCancel = vi.fn()

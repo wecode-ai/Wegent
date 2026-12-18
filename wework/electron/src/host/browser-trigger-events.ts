@@ -13,7 +13,7 @@ import {
 } from './browser-debugger-command.js'
 import { withTimeout } from './browser-operation-timeout.js'
 
-type Trigger = (budgetMs: number) => Promise<unknown>
+type Trigger = (budgetMs: number, onDispatched?: () => void) => Promise<unknown>
 type Observed = Record<string, unknown>
 type Chooser = { selector: string; backendNodeId: number; documentId: string; multiple: boolean }
 
@@ -285,8 +285,15 @@ export async function browserTrigger(
           return failure('stale_tab', 'The triggering document changed.')
         if (signal.aborted) throw new Error('Browser operation cancelled')
         if (!remaining()) return setupTimeout()
-        const action = await trigger(remaining()).catch(error => {
+        let dispatched = false
+        const action = await trigger(remaining(), () => {
+          dispatched = true
+        }).catch(error => {
+          const code = (error as { code?: unknown } | null)?.code
+          if (code === 'user_control' || code === 'approval_target_changed' || code === 'stale_tab')
+            throw error
           if (
+            dispatched &&
             (expect === 'navigation' || (dialog && handling)) &&
             tabDocumentId(tab) !== documentId &&
             !signal.aborted

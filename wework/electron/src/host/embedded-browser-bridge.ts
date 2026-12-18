@@ -1567,7 +1567,7 @@ export class EmbeddedBrowserBridge {
         captureDomApproval,
         ...(!previewOnly ? { deadlineEpochMs: Date.now() + remainingTimeoutMs } : {}),
       }
-      const execute = (budgetMs = remainingTimeoutMs) => {
+      const execute = (budgetMs = remainingTimeoutMs, onDispatched?: () => void) => {
         const actionBudget = Math.min(budgetMs, Math.ceil(actionDeadline - performance.now()))
         if (actionBudget <= 0) throw new Error('Timed out waiting for embedded browser evaluation')
         if (!previewOnly) input.deadlineEpochMs = Date.now() + actionBudget
@@ -1576,6 +1576,7 @@ export class EmbeddedBrowserBridge {
         )
         if (!previewOnly && ['click', 'press', 'select', 'setChecked'].includes(request.action))
           this.browser.markInteraction?.(label)
+        onDispatched?.()
         return this.evaluate(
           label,
           script,
