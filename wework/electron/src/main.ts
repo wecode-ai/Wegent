@@ -101,6 +101,7 @@ import {
 import { PerformanceRecorder } from './host/performance-recorder.js'
 import { normalizeWorkbenchMode } from './runtime/workbench-mode.js'
 import type { RendererStorageStore } from './host/renderer-storage-store.js'
+import { developmentCloudDirectory, DevelopmentPreferencesStore } from './host/development-cloud.js'
 import { createDesktopRendererStorage } from './host/desktop-renderer-storage.js'
 import { OpenAiCatalogStore } from './host/openai-catalog-store.js'
 import {
@@ -2476,15 +2477,15 @@ function installIpc(): void {
     async (_event, authorizationId: unknown, ownerUserId: unknown) => {
       try {
         if (typeof ownerUserId !== 'number') throw new Error('Cloud credential owner is invalid')
-        return {
-          ok: true,
-          value: await changePortableCredentials(() =>
-            requiredCloudCredentials().commitAuthorization(
-              requiredText(authorizationId, 'authorizationId'),
-              ownerUserId
-            )
-          ),
-        }
+        const value = await changePortableCredentials(() =>
+          requiredCloudCredentials().commitAuthorization(
+            requiredText(authorizationId, 'authorizationId'),
+            ownerUserId
+          )
+        )
+        if (preferences instanceof DevelopmentPreferencesStore)
+          preferences.authorizationCommitted(ownerUserId)
+        return { ok: true, value }
       } catch (error) {
         return cloudCredentialFailure(error)
       }
@@ -3687,7 +3688,15 @@ if (hasSingleInstanceLock) {
         app.dock?.hide()
         dockVisible = false
       }
-      preferences = new PreferencesStore(app.getPath('userData'))
+      const devCloud = developmentCloudDirectory(
+        process.env,
+        packagedApplication,
+        app.getPath('appData'),
+        app.getPath('userData')
+      )
+      preferences = devCloud
+        ? new DevelopmentPreferencesStore(app.getPath('userData'), devCloud)
+        : new PreferencesStore(app.getPath('userData'))
       if (realModelProfile) {
         const saved = new PreferencesStore(realModelProfile)
         const { cloudConnection, localCodexSubscriptionEnabled } = await saved.read()
@@ -3742,7 +3751,7 @@ if (hasSingleInstanceLock) {
         )
       }
       cloudCredentials = new CloudCredentialService(
-        realModelProfile || app.getPath('userData'),
+        realModelProfile || devCloud || app.getPath('userData'),
         undefined,
         undefined,
         Boolean(realModelProfile)

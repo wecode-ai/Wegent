@@ -1,3 +1,4 @@
+import { developmentCloudDirectory, DevelopmentPreferencesStore } from './development-cloud.js'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -283,4 +284,58 @@ describe('native cloud authorization transaction', () => {
     await clear
     await expectCleared()
   })
+})
+
+test('only local development and source verification share the test login', async () => {
+  const { root } = await fixture()
+  const local = join(root, 'worktree')
+  const dev = { WEWORK_DEVELOPMENT_ISOLATED: '1' }
+  const verify = { VITE_WEWORK_E2E: 'true', WEWORK_AI_VERIFY_DEV_CLOUD: '1' }
+  const shared = developmentCloudDirectory(dev, false, root, local)
+  expect(shared).toBeTruthy()
+  expect(developmentCloudDirectory(verify, false, root, join(root, 'session'))).toBe(shared)
+  expect(developmentCloudDirectory(dev, false, root, root)).toBeUndefined()
+  expect(developmentCloudDirectory(verify, true, root, local)).toBeUndefined()
+  for (const env of [
+    {},
+    { VITE_WEWORK_E2E: 'true' },
+    { ...verify, CI: 'true' },
+    { ...dev, WEWORK_DEV_ISOLATE_WORKBENCH: '1' },
+    { ...verify, WEWORK_DEV_CLOUD: '0' },
+  ]) {
+    expect(developmentCloudDirectory(env, false, root, local)).toBeUndefined()
+  }
+})
+
+test('restores only a committed development login and never republishes it on stale refresh', async () => {
+  const { root, request, service } = await fixture()
+  const first = new DevelopmentPreferencesStore(join(root, 'worktree'), root)
+  const second = new DevelopmentPreferencesStore(join(root, 'session'), root)
+  const profile = {
+    apiBaseUrl: backend,
+    user: { id: 7 },
+    credentialMode: 'desktop_refresh',
+    backendUrl: 'https://cloud.example.com',
+    socketBaseUrl: 'https://cloud.example.com',
+    socketPath: '/socket.io',
+    connectedAt: new Date().toISOString(),
+  }
+  first.authorizationCommitted(7)
+  await first.update({ locale: 'zh-CN', cloudConnection: { ...profile, token: 'discard' } })
+  expect(await second.read()).toEqual({})
+  expect(await second.restoreLogin({})).toEqual({ cloudConnection: profile })
+  expect(await second.restoreLogin({ cloudConnection: null })).toEqual({ cloudConnection: null })
+  const reader = new CloudCredentialService(root, request, protection)
+  request.mockResolvedValueOnce(json({ access_token: 'renewed', expires_in: 3600 }))
+  await expect(reader.refreshAccessToken(backend, 7)).resolves.toMatchObject({
+    accessToken: 'renewed',
+  })
+  await service.clear()
+  await first.update({ cloudConnection: null })
+  await second.update({ cloudConnection: profile })
+  expect(await first.restoreLogin({})).toEqual({})
+  await expect(reader.refreshAccessToken(backend, 7)).rejects.toMatchObject({
+    code: 'credentials_unavailable',
+  })
+  await Promise.all([first.close(), second.close()])
 })

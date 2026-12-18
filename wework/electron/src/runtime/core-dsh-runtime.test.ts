@@ -300,6 +300,8 @@ describe('core DSH runtime', () => {
       const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'a')
       const configuredWebRoot = join(root.path, 'development-web')
       const bundledWebRoot = join(runtime.pluginRoots['@wegent/dsh-app-wework'], 'web')
+      await mkdir(bundledWebRoot, { recursive: true })
+      await writeFile(join(bundledWebRoot, 'index.html'), 'bundled')
       const cases = [
         { value: `  ${configuredWebRoot}  `, expected: configuredWebRoot },
         { value: '', expected: bundledWebRoot },
@@ -321,6 +323,17 @@ describe('core DSH runtime', () => {
         })
 
         expect(launch.environment.WEWORK_APP_WEB_ROOT).toBe(testCase.expected)
+        const installed = join(
+          launch.dshHome,
+          'profiles',
+          'wework-core',
+          'node_modules',
+          '@wegent',
+          'dsh-app-wework'
+        )
+        await expect(stat(join(installed, 'package.json'))).resolves.toBeDefined()
+        await expect(stat(join(installed, 'web'))).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(await readFile(join(bundledWebRoot, 'index.html'), 'utf8')).toBe('bundled')
       }
     } finally {
       await root.remove()

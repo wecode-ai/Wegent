@@ -478,7 +478,14 @@ async function prepareProfile(options: {
         .map(async name => {
           const destination = join(profileRoot, 'node_modules', ...name.split('/'))
           await rm(destination, { recursive: true, force: true })
-          await copyManagedPlugin(options.runtime.pluginRoots[name], destination)
+          const source = options.runtime.pluginRoots[name]
+          if (name !== '@wegent/dsh-app-wework') return copyManagedPlugin(source, destination)
+          // WEWORK_APP_WEB_ROOT serves the original assets. Only install the host plugin here.
+          await mkdir(destination, { recursive: true, mode: 0o700 })
+          for (const entry of await readdir(source)) {
+            if (entry !== 'web')
+              await copyManagedPlugin(join(source, entry), join(destination, entry))
+          }
         })
     )
     const failure = results.find(result => result.status === 'rejected')

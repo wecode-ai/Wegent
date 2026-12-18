@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
@@ -558,7 +558,21 @@ describe('resolveHostTarget', () => {
 
 describe('buildSourceRuntimeEnvironment', () => {
   test('lets Electron provide Node without preparing packaged Node resources', async () => {
-    const environment = await buildSourceRuntimeEnvironment('darwin', 'arm64')
+    const root = await mkdtemp(join(tmpdir(), 'ai-verify-resources-'))
+    const resources = join(root, 'electron', 'resources')
+    const sha256 = 'a'.repeat(64)
+    await mkdir(resources, { recursive: true })
+    await writeFile(
+      join(resources, 'components.json'),
+      JSON.stringify({ components: { weworkCorePlugins: { sha256 } } })
+    )
+    const environment = await buildSourceRuntimeEnvironment(
+      'darwin',
+      'arm64',
+      false,
+      resources
+    ).finally(() => rm(root, { recursive: true, force: true }))
+    expect(environment.WEWORK_CORE_PLUGINS_SHA256).toBe(sha256)
 
     expect(environment).not.toHaveProperty('WEWORK_NODE_PATH')
     expect(environment.WEWORK_EXECUTOR_PATH).toContain(

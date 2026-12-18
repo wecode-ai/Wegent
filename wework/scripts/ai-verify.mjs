@@ -478,9 +478,16 @@ export function resolveHostTarget(platform = process.platform, arch = process.ar
 export async function buildSourceRuntimeEnvironment(
   platform = process.platform,
   arch = process.arch,
-  withoutCodex = false
+  withoutCodex = false,
+  resourcesRoot = join(electronDir, 'resources')
 ) {
   const target = resolveHostTarget(platform, arch)
+  // Use the fingerprint generated with this build, as the development launchers do.
+  const { components } = JSON.parse(await readFile(join(resourcesRoot, 'components.json'), 'utf8'))
+  const fingerprint = components.weworkCorePlugins.sha256
+  if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+    throw new Error('Invalid prepared core plugin fingerprint')
+  }
   let codexPath
   if (!withoutCodex) {
     const lock = JSON.parse(await readFile(join(weworkDir, 'codex-binaries.lock.json'), 'utf8'))
@@ -502,8 +509,9 @@ export async function buildSourceRuntimeEnvironment(
       'debug',
       platform === 'win32' ? 'wegent-executor.exe' : 'wegent-executor'
     ),
-    WEWORK_COMPONENT_RESOURCES_ROOT: join(electronDir, 'resources'),
-    WEWORK_CORE_PLUGIN_ROOT: join(electronDir, 'resources', 'wework-core-plugins'),
+    WEWORK_COMPONENT_RESOURCES_ROOT: resourcesRoot,
+    WEWORK_CORE_PLUGIN_ROOT: join(resourcesRoot, 'wework-core-plugins'),
+    WEWORK_CORE_PLUGINS_SHA256: fingerprint,
     WEWORK_HARNESS_RUNTIME_ROOT: join(weworkDir, 'node_modules', '.cache', 'harness-runtime-dev'),
   }
 }
@@ -742,6 +750,10 @@ async function runServer(sessionPath, token) {
     sessionDirectory: session.directory,
   })
   environment.WEWORK_AI_VERIFY_AUTH_OWNER = session.authCleanup.ownerId
+  environment.WEWORK_AI_VERIFY_DEV_CLOUD =
+    session.launchMode === 'source' && !session.bombadil && !session.verifyCodexHomeInitialization
+      ? '1'
+      : '0'
   const sourceEnvironment =
     session.launchMode === 'source'
       ? await buildSourceRuntimeEnvironment(process.platform, process.arch, session.withoutCodex)
