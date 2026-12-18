@@ -171,7 +171,7 @@ async fn read_on(
     page: CommentPage<'_>,
 ) -> Result<Vec<Value>, FastApiError> {
     let project_number = project_id.parse().map_err(|_| cloud_project_not_found())?;
-    authorize(
+    authorize_comments(
         query,
         state,
         http,
@@ -194,7 +194,17 @@ async fn read_on(
     Ok(views.iter().map(activity_comment_response).collect())
 }
 
-async fn authorize(
+pub(super) enum CommentBadges {
+    Native(super::read_repository::IssueScope),
+    External { may_have_badges: bool },
+}
+
+pub(super) struct CommentAccess {
+    pub(super) maintainer: bool,
+    pub(super) badges: CommentBadges,
+}
+
+pub(super) async fn authorize_comments(
     query: &mut impl MysqlQuery,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
@@ -202,7 +212,7 @@ async fn authorize(
     project_id: &str,
     item_id: &str,
     user: &UserRow,
-) -> Result<(), FastApiError> {
+) -> Result<CommentAccess, FastApiError> {
     let point = access_point_on(query, project_number, user.id)
         .await
         .map_err(internal_error)?;
@@ -218,7 +228,10 @@ async fn authorize(
             .await
             .map_err(internal_error)?
         {
-            Ok(())
+            Ok(CommentAccess {
+                maintainer: false,
+                badges: CommentBadges::Native(item),
+            })
         } else {
             Err(cloud_project_not_found())
         };
@@ -231,7 +244,7 @@ async fn authorize(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    viewer_role(point.priority)?;
+    let project_role = viewer_role(point.priority)?;
     let project_metadata = project
         .metadata
         .as_ref()
@@ -248,7 +261,13 @@ async fn authorize(
             Some(&user.user_name),
         )
         .await
-        .map(|_| ());
+        .map(|issue| CommentAccess {
+            maintainer: members::has_permission(project_role, "Maintainer"),
+            badges: CommentBadges::External {
+                // Invitation-only access can hide the stored badge list.
+                may_have_badges: !issue.can_view_detail || !issue.badges.is_empty(),
+            },
+        });
     }
 
     let item = issue_scope(query, item_id, Some(project_id))
@@ -266,7 +285,10 @@ async fn authorize(
             .await
             .map_err(internal_error)?
     {
-        return Ok(());
+        return Ok(CommentAccess {
+            maintainer: false,
+            badges: CommentBadges::Native(item),
+        });
     }
     let security = item
         .metadata
@@ -283,7 +305,10 @@ async fn authorize(
     {
         return Err(todo_not_found());
     }
-    Ok(())
+    Ok(CommentAccess {
+        maintainer: members::has_permission(role, "Maintainer"),
+        badges: CommentBadges::Native(item),
+    })
 }
 
 pub(super) async fn visible_external(
