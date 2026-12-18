@@ -209,8 +209,9 @@ type BrowserPanelShortcutHandler = (
   shortcut: BrowserPanelShortcut
 ) => void
 const browserPanelShortcutHandlers = new Map<string, BrowserPanelShortcutHandler>()
-type BrowserFindHandler = (request: EmbeddedBrowserFindRequest) => void
-const browserFindHandlers = new Map<string, Set<BrowserFindHandler>>()
+type BrowserHandlersByLabel<T> = Map<string, Set<(payload: T) => void>>
+const browserFindHandlers: BrowserHandlersByLabel<EmbeddedBrowserFindRequest> = new Map()
+const annotationStateHandlers: BrowserHandlersByLabel<BrowserAnnotationState> = new Map()
 let electronBrowserEventUnlisten: UnlistenFn | null = null
 
 export function listenEmbeddedBrowserInvalidTlsCertificates(
@@ -249,30 +250,34 @@ export function listenEmbeddedBrowserAnnotationRequests(
   return listenElectronBrowserEvents('annotation-request', handler)
 }
 
-export function listenEmbeddedBrowserFindRequests(
+function listenByBrowserLabel<T>(
+  byLabel: BrowserHandlersByLabel<T>,
   label: string,
-  handler: BrowserFindHandler
+  handler: (payload: T) => void
 ): UnlistenFn | null {
   if (!canUseEmbeddedBrowser()) return null
-  const handlers = browserFindHandlers.get(label) ?? new Set<BrowserFindHandler>()
+  const handlers = byLabel.get(label) ?? new Set<(payload: T) => void>()
   handlers.add(handler)
-  browserFindHandlers.set(label, handlers)
+  byLabel.set(label, handlers)
   startElectronBrowserEventListening()
   return () => {
-    if (handlers.delete(handler) && !handlers.size) browserFindHandlers.delete(label)
+    if (handlers.delete(handler) && !handlers.size) byLabel.delete(label)
     stopElectronBrowserEventListeningIfUnused()
   }
 }
 
+export function listenEmbeddedBrowserFindRequests(
+  label: string,
+  handler: (request: EmbeddedBrowserFindRequest) => void
+): UnlistenFn | null {
+  return listenByBrowserLabel(browserFindHandlers, label, handler)
+}
+
 export function listenEmbeddedBrowserAnnotationState(
+  label: string,
   handler: (state: BrowserAnnotationState) => void
-): Promise<UnlistenFn> | null {
-  if (!canUseEmbeddedBrowser()) return null
-  const unlisten = subscribeDesktopHostEvents(event => {
-    if (event.type !== 'browser.annotation-state') return
-    handler(event.payload as unknown as BrowserAnnotationState)
-  })
-  return Promise.resolve(unlisten)
+): UnlistenFn | null {
+  return listenByBrowserLabel(annotationStateHandlers, label, handler)
 }
 
 export function listEmbeddedBrowserDownloads() {
@@ -383,7 +388,8 @@ function stopElectronBrowserEventListeningIfUnused(): void {
   if (
     electronBrowserEventHandlers.size ||
     browserPanelShortcutHandlers.size ||
-    browserFindHandlers.size
+    browserFindHandlers.size ||
+    annotationStateHandlers.size
   )
     return
   electronBrowserEventUnlisten?.()
@@ -394,6 +400,11 @@ function startElectronBrowserEventListening(): void {
   if (electronBrowserEventUnlisten !== null) return
   const stopFrameDiagnostics = observeBrowserLongFrames()
   const stopEvents = subscribeDesktopHostEvents(event => {
+    if (event.type === 'browser.annotation-state') {
+      const state = event.payload as unknown as BrowserAnnotationState
+      annotationStateHandlers.get(state.label)?.forEach(handler => handler(state))
+      return
+    }
     if (event.type !== 'browser.event') return
     const browserEvent = event.payload as unknown as ElectronBrowserHostEvent
     if (browserEvent.type === 'find-request') {

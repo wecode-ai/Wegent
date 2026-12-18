@@ -3,6 +3,7 @@ import { pollWorkbenchPresentation } from '@/desktop/workbenchWindowActivity'
 import {
   canUseEmbeddedBrowser,
   consumeEmbeddedBrowserLabelTransfer,
+  listenEmbeddedBrowserAnnotationState,
   setEmbeddedBrowserAnnotationOriginalView,
   setEmbeddedBrowserFindOpen,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
@@ -61,12 +62,17 @@ export function createWorkspaceBrowserSession(
   let previousOptions: BrowserSessionOptions | null = null
   let registeredVisibleLabel: string | null = null
   let stopFindRequests: (() => void) | null = null
-  let observedAgentLabel: string | null = null
+  let observedTabLabel: string | null = null
   let stopAgentState: (() => void) | null = null
-  const syncAgentStateObservation = (label: string | null) => {
-    if (observedAgentLabel === label) return
+  let stopAnnotationState: (() => void) | null = null
+  const syncTabStateObservation = (label: string | null) => {
+    if (observedTabLabel === label) return
     stopAgentState?.()
-    observedAgentLabel = label
+    stopAnnotationState?.()
+    observedTabLabel = label
+    stopAnnotationState = label
+      ? listenEmbeddedBrowserAnnotationState(label, model.actions.applyAnnotationState)
+      : null
     stopAgentState = label
       ? browserAgentApprovalSource.subscribeAgentState(label, event =>
           model.set('agentState', event)
@@ -400,7 +406,7 @@ export function createWorkspaceBrowserSession(
 
   function stopObservation() {
     syncVisibleBrowserLabel(null)
-    syncAgentStateObservation(null)
+    syncTabStateObservation(null)
     stopEvents?.()
     stopEvents = null
     releaseViewportObservation()
@@ -507,7 +513,7 @@ export function createWorkspaceBrowserSession(
           }
           observeViewport(options.label)
           // Restore the shared approval before hiding the floating notice.
-          syncAgentStateObservation(options.label)
+          syncTabStateObservation(options.label)
           syncVisibleBrowserLabel(options.active ? options.label : null)
           scheduleReconciliation()
           return () => {

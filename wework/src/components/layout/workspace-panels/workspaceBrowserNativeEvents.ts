@@ -1,5 +1,4 @@
 import {
-  listenEmbeddedBrowserAnnotationState,
   listenEmbeddedBrowserAnnotationRequests,
   listenEmbeddedBrowserCloseRequests,
   listenEmbeddedBrowserFindRequests,
@@ -209,7 +208,6 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       })
     })
   )
-  retain(listenEmbeddedBrowserAnnotationState(model.actions.applyAnnotationState))
   retain(
     listenEmbeddedBrowserAnnotationRequests(request => {
       if (!model.observed) return
