@@ -11,7 +11,8 @@ import {
 } from './conversationSearchInput'
 import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
-import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { useWorkbenchPaneHost } from '@/components/layout/workbenchPanePresentation'
 import type {
   ConversationSearchTarget,
   ScrollableMessageAreaProps,
@@ -140,6 +141,7 @@ export function useConversationFind(
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
   const ownerId = useId()
+  const paneHost = useWorkbenchPaneHost()
   const visible = open && active && shortcutsActive
   const liveSnapshot = useConversationSnapshot(visible ? props.transcript : undefined)
   // Keep the last message set for the hidden search. The list subscribes independently
@@ -158,10 +160,10 @@ export function useConversationFind(
   const releaseSearchPage = props.onReleaseSearchPage
   const subscribeInput = useCallback(
     (listener: () => void) =>
-      open && active
+      visible
         ? input.subscribeActive(listener, releaseSearchPage)
-        : input.subscribe(listener, releaseSearchPage),
-    [input, open, active, releaseSearchPage]
+        : input.subscribe(listener, paused ? undefined : releaseSearchPage),
+    [input, visible, paused, releaseSearchPage]
   )
   const { request: searchRequest, completed: completedRequest } = useSyncExternalStore(
     subscribeInput,
@@ -255,11 +257,11 @@ export function useConversationFind(
         )
     )
   }, [indexReady, queryPending, onSearchTranscript, remoteSearch, completedRequest, searchIndex])
-  if (
-    candidateResult &&
-    (publishedSnapshot.request !== completedRequest ||
-      !sameSearchResult(publishedSnapshot.result, candidateResult))
-  ) {
+  const resultChanged = useMemo(
+    () => candidateResult && !sameSearchResult(publishedSnapshot.result, candidateResult),
+    [publishedSnapshot.result, candidateResult]
+  )
+  if (candidateResult && (publishedSnapshot.request !== completedRequest || resultChanged)) {
     setPublishedSnapshot({ request: completedRequest, result: candidateResult })
   }
   const searchResult = enabled ? publishedSnapshot.result : EMPTY_RESULT
@@ -388,10 +390,11 @@ export function useConversationFind(
     index,
   ])
   // Only a changed hit or an explicit selection should restart navigation.
-  if (
-    navigationTarget.selection !== selected ||
-    !sameSearchTarget(navigationTarget.target, candidateTarget)
+  const targetChanged = useMemo(
+    () => !sameSearchTarget(navigationTarget.target, candidateTarget),
+    [navigationTarget.target, candidateTarget]
   )
+  if (navigationTarget.selection !== selected || targetChanged)
     setNavigationTarget({ selection: selected, target: candidateTarget })
   const searchTarget = navigationTarget.target
   const reportNavigationFailure = useCallback(
@@ -571,7 +574,7 @@ export function useConversationFind(
       submit,
     ]
   )
-  useWindowEvent('keydown', handleKeyDown, { enabled: active })
+  useDOMEvent(shortcutsActive ? 'window' : paneHost, 'keydown', handleKeyDown, { enabled: active })
 
   const searchFailed = !queryPending && remoteSearch.status === 'error'
   const failure =
