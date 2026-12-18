@@ -1,7 +1,7 @@
 import { LOCAL_USER } from '@/api/local/localSession'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
-import { AvatarMark, IssueCommentChildAction } from '@wegent/collaboration'
+import { useIssueCommentDeletion, AvatarMark, IssueCommentChildAction } from '@wegent/collaboration'
 import { Bot, Check, Users } from 'lucide-react'
 import { Fragment, useContext, useMemo, type ComponentProps } from 'react'
 import { useScrollRequest } from '@wegent/collaboration/dom-events'
@@ -249,6 +249,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     }
     return targets
   }, [members, mentionCandidates, projectMembers])
+  const { renderDelete, deleteDialog } = useIssueCommentDeletion(
+    project,
+    chatCurrentUserId ?? currentUserId,
+    client?.deleteComment
+      ? async id => {
+          await activity.deleteComment(id)
+          if (replyTarget?.root.messageId === id) setReplyTarget(null)
+        }
+      : undefined,
+    activityTranslate
+  )
   const renderCommentChildAction = (message: ProjectChatMessage) =>
     issueTimeline && commentAssignment?.createChild && client && message.content.trim() ? (
       <IssueCommentChildAction
@@ -348,13 +359,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       issueTimeline,
       markdown: copyMarkdown,
     })
+    const deleteAction = issueTimeline && !isRoot && !eventOnly ? renderDelete(message) : null
     const childAction = actionLayout.showInlineChildAction
       ? renderCommentChildAction(message)
       : null
     return (
       <div key={message.messageId}>
         {renderChatMessage(message, eventOnly)}
-        {actionLayout.showInlineActions && (reply || actionLayout.showInlineCopy || childAction) ? (
+        {actionLayout.showInlineActions &&
+        (reply || actionLayout.showInlineCopy || childAction || deleteAction) ? (
           <IssueTimelineActions
             rootId={message.messageId}
             reply={reply}
@@ -371,6 +384,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             }
           >
             {childAction}
+            {deleteAction}
           </IssueTimelineActions>
         ) : null}
       </div>
@@ -389,6 +403,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         members={members}
       />
       {requestDialogs}
+      {deleteDialog}
       <IssueActivityFeed
         mode={linear ? 'linear' : rail ? 'rail' : 'document'}
         testId={`cloud-task-activity-${task.id}`}
@@ -760,6 +775,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                       }
                     >
                       {renderCommentChildAction(card.root)}
+                      {renderDelete(card.root)}
                     </IssueTimelineActions>
                   </div>
                 )
@@ -790,6 +806,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   }
                 >
                   {renderCommentChildAction(card.root)}
+                  {renderDelete(card.root)}
                 </IssueTimelineActions>
               ) : null
               return (
