@@ -676,10 +676,15 @@ test('new subscription draft removes its group target before the first save', as
       group_name: 'Draft E2E Group',
       session_id: startBody.session_id,
     })
+    const progressDialog = page.getByRole('dialog', {
+      name: /bind to group chat|绑定到群聊/i,
+    })
+    await expect(progressDialog).toContainText('Draft E2E Group')
+    await progressDialog.getByRole('button', { name: /close|关闭/i }).click()
+    await expect(progressDialog).toBeHidden()
     await expect(channelPanel.getByTestId('group-delivery-status-' + channelId)).toContainText(
       'Draft E2E Group'
     )
-    await expect(page.getByRole('dialog')).toHaveCount(1)
 
     const cancelled = page.waitForResponse(
       response =>
