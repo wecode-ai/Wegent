@@ -10,7 +10,13 @@ interface TextLocation {
 }
 const live = new Map<string, TextLocation>()
 const revisions = new WeakMap<Element, number>()
+const MAX_TEXT_NODES = 4096
 let selectorRevision = 0
+
+function invalidateScope(element: Element) {
+  const revision = revisions.get(element)
+  if (revision !== undefined) revisions.set(element, revision + 1)
+}
 
 /** A range miss is stable until its container's text changes. Layout and scroll
  * can move visible rectangles without changing the text or requiring a tree walk. */
@@ -22,11 +28,14 @@ export function invalidateTextLocations(records: MutationRecord[]) {
         selectorRevision++
       if (record.attributeName !== 'hidden') continue
     }
-    if (record.type === 'childList') selectorRevision++
+    if (record.type === 'childList') {
+      selectorRevision++
+      // A previously missing selection may have been restored while detached.
+      for (const node of record.addedNodes) if (node instanceof Element) invalidateScope(node)
+    }
     let parent = record.target instanceof Element ? record.target : record.target.parentElement
     while (parent) {
-      const revision = revisions.get(parent)
-      if (revision !== undefined) revisions.set(parent, revision + 1)
+      invalidateScope(parent)
       parent = parent.parentElement
     }
   }
@@ -97,6 +106,41 @@ export function selectedTextAnchor(point?: { x: number; y: number }): TextAnchor
   }
 }
 
+// Range.toString() would materialize arbitrarily large edits between two saved endpoints.
+function matchesText(range: Range, expected: string) {
+  if (range.collapsed) return false
+  const { startContainer, startOffset, endContainer, endOffset } = range
+  if (startContainer === endContainer && startContainer instanceof Text) {
+    return (
+      endOffset - startOffset === expected.length &&
+      startContainer.substringData(startOffset, expected.length) === expected
+    )
+  }
+  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT)
+  walker.currentNode = startContainer
+  let node = startContainer instanceof Text ? startContainer : (walker.nextNode() as Text | null)
+  let offset = 0
+  let visited = 0
+  for (; node; node = walker.nextNode() as Text | null) {
+    if (++visited > MAX_TEXT_NODES) return false
+    if (!range.intersectsNode(node)) {
+      if (range.comparePoint(node, 0) > 0) break
+      continue
+    }
+    const start = node === startContainer ? startOffset : 0
+    const end = node === endContainer ? endOffset : node.length
+    const length = end - start
+    if (
+      offset + length > expected.length ||
+      !expected.startsWith(node.substringData(start, length), offset)
+    )
+      return false
+    offset += length
+    if (node === endContainer) break
+  }
+  return offset === expected.length
+}
+
 function findRange(element: Element, selected: string) {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
   const nodes: Text[] = []
@@ -105,7 +149,7 @@ function findRange(element: Element, selected: string) {
     if (node.parentElement?.closest('script,style,input,textarea,[hidden]')) continue
     nodes.push(node)
     length += node.length
-    if (length > 250000 || nodes.length > 4096) return null
+    if (length > 250000 || nodes.length > MAX_TEXT_NODES) return null
   }
   const text = nodes.map(item => item.data).join('')
   const start = text.indexOf(selected)
@@ -118,7 +162,7 @@ function findRange(element: Element, selected: string) {
     if (offset <= start && start < next) range.setStart(node, start - offset)
     if (offset < end && end <= next) {
       range.setEnd(node, end - offset)
-      return range.toString() === selected ? range : null
+      return matchesText(range, selected) ? range : null
     }
     offset = next
   }
@@ -141,7 +185,7 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
     range?.collapsed ||
     revisions.get(cached.scope) !== cached.revision
   ) {
-    const raw = cached?.raw ?? anchor.selectedText
+    let raw = cached?.raw ?? anchor.selectedText
     let scope = cached?.scope
     // A move collapses the live range. Detached edits may have escaped observation,
     // so check both endpoints before restoring and verify the text below.
@@ -158,14 +202,16 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
     const rangeDisconnected = Boolean(
       range && (!range.startContainer.isConnected || !range.endContainer.isConnected)
     )
-    if (!scope?.isConnected || !range || rangeDisconnected || range.toString() !== raw) {
+    if (!scope?.isConnected || !range || rangeDisconnected || !matchesText(range, raw)) {
       if (!scope?.isConnected) scope = queryAnchorSelector(anchor.selector)
-      range = scope
-        ? (findRange(scope, raw) ??
-          (raw.includes('\n') ? findRange(scope, raw.replace(/\n/g, '')) : null))
-        : null
+      range = scope ? findRange(scope, raw) : null
+      if (scope && !range && raw.includes('\n')) {
+        const flat = raw.replace(/\n/g, '')
+        range = findRange(scope, flat)
+        if (range) raw = flat
+      }
     }
-    remember(anchor.textId, scope, range, range?.toString() ?? raw)
+    remember(anchor.textId, scope, range, raw)
   }
   if (!range) return null
   if (!measure) return anchor
