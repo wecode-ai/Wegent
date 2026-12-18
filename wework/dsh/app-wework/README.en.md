@@ -12,6 +12,7 @@ The host declares these standard extension points:
 - `wework.task.status`
 - `wework.composer.prediction` — The first reply prediction contribution runs once per window for background tasks and once per composer to publish its current suggestion. Disabling predictions releases both subscriptions.
 - `wework.conversation.summary`
+- `wework.browser.page` — Renders the contribution’s `component` on an active, loaded HTTPS page with an exact origin and path match in `pages`. Only `reload()` is passed.
 - `wework.home`
 - `wework.board.card.status`
 - `wework.workspace.menu.section`
@@ -96,3 +97,24 @@ context. Output sections do not require a Git workspace.
 The installable example shipped by the **Wework Plugin Developer** Skill at
 [`../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo`](../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo)
 covers every extension point above.
+
+## Deliver trusted plugins per account
+
+Deployments may return `has_managed_plugins: true` from
+`UserViewExtension::current_user_ext` for eligible users. This hint only triggers the download.
+Each `GET /api/users/me/managed-plugins` calls `UserViewExtension::managed_plugins` to
+check server-managed grants for the authenticated user. The default returns an empty list.
+
+Cordis manages two self-contained ES modules per plugin, `host` and `client`.
+At build time, set `WEWORK_MANAGED_PUBLIC_KEYS` to the path of a JSON array containing
+an `id` and a PEM-encoded Ed25519 `publicKey` for each plugin. The feature is off by default.
+The release service signs the UTF-8 bytes of `JSON.stringify([id, version, host, client])`.
+Return these four fields and a standard Base64 `signature`. Use three numeric version components.
+The host verifies the signature before loading either module. SHA-256 detects changes.
+Updates under the same public key require no client rebuild. Keep private keys, deployed
+module sources and deployment configuration outside the public repository.
+
+Modules load into memory. The client rechecks access every four minutes using the current
+digests. Unchanged grants renew the lease without downloading the sources. An empty list,
+disconnection or failed verification unloads the modules. The host lease expires after
+five minutes without renewal.

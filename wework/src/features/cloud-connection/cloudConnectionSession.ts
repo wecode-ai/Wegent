@@ -1,3 +1,4 @@
+import type { Context } from '@deepseek-ai/cordis'
 import type { TFunction } from 'i18next'
 import { ApiError } from '@/api/http'
 import {
@@ -54,7 +55,10 @@ interface CloudAuthorizationState {
 }
 
 /** Staged authorization, committed ownership and token maintenance share one connection session. */
-export function createCloudConnectionSession(initialTranslate: TFunction) {
+export function createCloudConnectionSession(
+  initialTranslate: TFunction,
+  context?: Context | null
+) {
   let t = initialTranslate
   let snapshot = snapshotFromStored(false)
   let authorization: CloudAuthorizationState | null = null
@@ -80,6 +84,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   let observing = false
   let rendererRestored = false
   let stopResume: (() => void) | undefined
+  let pluginAccount: string | undefined
+  let stopPlugins: (() => void) | undefined
   let stopExpiry: (() => void) | undefined
   let stopRetry: (() => void) | undefined
   let configDependencies: unknown[] | undefined
@@ -640,6 +646,23 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           resolveConfiguration()
         }
         initialRefresh()
+        const account =
+          value.isConnected && value.user?.has_managed_plugins === true
+            ? JSON.stringify([value.apiBaseUrl, value.user.id])
+            : undefined
+        if (pluginAccount !== account) {
+          stopPlugins?.()
+          stopPlugins = undefined
+          pluginAccount = account
+          if (account && context) {
+            void import('./managedPlugins')
+              .then(({ startManagedPlugins }) => {
+                if (pluginAccount === account && !stopPlugins)
+                  stopPlugins = startManagedPlugins(context, value)
+              })
+              .catch(() => console.warn('[Managed plugins] Initialization failed'))
+          }
+        }
         const refreshInputs = [
           snapshot.apiBaseUrl,
           snapshot.backendUrl,
@@ -711,6 +734,9 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           refreshAttemptSequence += 1
           inFlightRefresh = null
           if (!desktopRestoreSettled) desktopRestoreStarted = false
+          stopPlugins?.()
+          stopPlugins = undefined
+          pluginAccount = undefined
           stopResume?.()
           stopResume = undefined
           stopExpiry?.()
