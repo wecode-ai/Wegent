@@ -1456,7 +1456,18 @@ class TestSandboxManager:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "recovery_issue", [None, "replacement", "redis", "timeout", "docker"]
+        "recovery_issue",
+        [
+            None,
+            "replacement",
+            "redis",
+            "timeout",
+            "docker",
+            "stopped",
+            "inspect_recovery",
+            "inspect_activation",
+            "ownership",
+        ],
     )
     async def test_docker_sandbox_recovers_after_identity_save_fails(
         self, sandbox_manager_with_mock_redis, mocker, recovery_issue
@@ -1499,17 +1510,29 @@ class TestSandboxManager:
             binding.update(executor_name=name, container_id=container_id)
 
         def inspect_container(command, **kwargs):
+            assert command[:3] == ["docker", "container", "inspect"]
             assert command[-1] == container_id
+            if issue == "inspect_recovery" or (
+                readiness_reached and issue == "inspect_activation"
+            ):
+                return SimpleNamespace(
+                    returncode=1, stderr="Cannot connect to the Docker daemon"
+                )
             if readiness_reached:
                 if issue == "replacement":
-                    return SimpleNamespace(returncode=1, stdout="")
+                    return SimpleNamespace(
+                        returncode=1, stderr=f"No such container: {container_id}"
+                    )
                 if issue == "timeout":
                     raise subprocess.TimeoutExpired(command, kwargs["timeout"])
                 if issue == "docker":
                     raise OSError("Docker CLI unavailable")
+            running = "false" if issue in {"stopped", "ownership"} else "true"
+            owner = "another-service" if issue == "ownership" else CONTAINER_OWNER
+            name = binding["executor_name"]
             return SimpleNamespace(
                 returncode=0,
-                stdout=f'{container_id} /{binding["executor_name"]} true {CONTAINER_OWNER} 12345 sandbox',
+                stdout=f"{container_id} /{name} {running} {owner} 12345 sandbox",
             )
 
         def load_binding(*args, **kwargs):
@@ -1566,18 +1589,27 @@ class TestSandboxManager:
         ready.assert_not_awaited()
 
         sandbox, error = await manager.create_sandbox(**args)
+        if issue == "ownership":
+            assert error and "Docker name is in use" in error
+            assert not isinstance(error, SandboxLifecycleUnavailable)
+            assert sandbox.status is SandboxStatus.FAILED
+            ready.assert_not_awaited()
+            bind.assert_not_awaited()
+            return
         if issue:
             assert isinstance(error, SandboxLifecycleUnavailable)
             assert sandbox.status is SandboxStatus.PENDING
             assert stored.status is SandboxStatus.PENDING
             bind.assert_not_awaited()
-            if issue == "redis":
+            if issue in {"redis", "stopped", "inspect_recovery"}:
                 ready.assert_not_awaited()
             else:
                 ready.assert_awaited_once()
             if issue == "replacement":
                 assert "changed before Sandbox activation" in error
                 return
+            if issue == "stopped":
+                assert "preserved for workspace recovery" in error
             issue = None
             sandbox, error = await manager.create_sandbox(**args)
 

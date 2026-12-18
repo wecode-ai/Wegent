@@ -51,6 +51,7 @@ from executor_manager.executors.docker.utils import (
     get_container_ports,
     get_container_status,
     get_running_task_details,
+    inspect_reports_missing_container,
     renew_running_docker_callback_bindings,
 )
 from executor_manager.utils.executor_info import attach_executor_info
@@ -81,6 +82,10 @@ DOCKER_INSPECT_TIMEOUT_SECONDS = 10
 
 class DockerContainerNameConflict(RuntimeError):
     """Docker rejected creation because the requested name is in use."""
+
+
+class DockerSandboxStopped(RuntimeError):
+    """The owned Docker Sandbox is stopped and may contain unarchived work."""
 
 
 class DockerExecutor(Executor):
@@ -266,12 +271,21 @@ class DockerExecutor(Executor):
                         recovered_id = self._recover_started_sandbox(
                             int(task_id), execution_status["executor_name"]
                         )
-                    except (RedisError, OSError, subprocess.TimeoutExpired):
+                    except (
+                        DockerSandboxStopped,
+                        OSError,
+                        RedisError,
+                        subprocess.SubprocessError,
+                    ) as exc:
                         return {
                             "status": "failed",
                             "executor_name": execution_status["executor_name"],
                             "retryable": True,
-                            "error_msg": "Could not verify Docker Sandbox for recovery",
+                            "error_msg": (
+                                str(exc)
+                                if isinstance(exc, DockerSandboxStopped)
+                                else "Could not verify Docker Sandbox for recovery"
+                            ),
                         }
                     if recovered_id is None:
                         raise
@@ -527,38 +541,64 @@ class DockerExecutor(Executor):
         if not binding or binding.get("executor_name") != executor_name:
             return None
         container_id = binding.get("container_id")
-        if container_id and self.verify_started_sandbox(
+        if not container_id:
+            return None
+        running = self._inspect_owned_sandbox_running(
             task_id, executor_name, container_id
-        ):
+        )
+        if running is False:
+            raise DockerSandboxStopped(
+                "Docker Sandbox is stopped and must be preserved for workspace recovery"
+            )
+        if running:
             return container_id
         return None
 
     def verify_started_sandbox(
         self, task_id: int, executor_name: str, container_id: str
     ) -> bool:
-        """Verify a Docker container by ID without returning environment values."""
+        return (
+            self._inspect_owned_sandbox_running(task_id, executor_name, container_id)
+            is True
+        )
+
+    def _inspect_owned_sandbox_running(
+        self, task_id: int, executor_name: str, container_id: str
+    ) -> Optional[bool]:
+        """Return the running state of the verified container, or None if unmatched."""
         if not re.fullmatch(r"[0-9a-f]{64}", container_id):
-            return False
+            return None
         template = (
             '{{.Id}} {{.Name}} {{.State.Running}} {{index .Config.Labels "owner"}} '
             '{{index .Config.Labels "task_id"}} '
             '{{range .Config.Env}}{{if eq . "EXECUTOR_CALLBACK_SCOPE=sandbox"}}'
             "sandbox{{end}}{{end}}"
         )
+        command = ["docker", "container", "inspect", "--format", template, container_id]
         result = self.subprocess.run(
-            ["docker", "container", "inspect", "--format", template, container_id],
+            command,
             capture_output=True,
             text=True,
             timeout=DOCKER_INSPECT_TIMEOUT_SECONDS,
         )
-        return result.returncode == 0 and result.stdout.split() == [
+        if result.returncode:
+            if inspect_reports_missing_container(result.stderr):
+                return None
+            raise subprocess.CalledProcessError(result.returncode, command)
+
+        fields = result.stdout.split()
+        if len(fields) < 5 or fields[2] not in {"true", "false"}:
+            raise subprocess.SubprocessError("Invalid Docker Sandbox inspection output")
+        container, name, running, *ownership = fields
+        if [container, name, *ownership] != [
             container_id,
             f"/{executor_name}",
-            "true",
             CONTAINER_OWNER,
             str(task_id),
             "sandbox",
-        ]
+        ]:
+            return None
+        return running == "true"
 
     def _cleanup_failed_start(
         self,

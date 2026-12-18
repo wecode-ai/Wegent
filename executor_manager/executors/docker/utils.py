@@ -471,6 +471,11 @@ def get_container_ports(container_name: str) -> dict:
         return {"status": "failed", "error_msg": f"Error: {e}", "ports": []}
 
 
+def inspect_reports_missing_container(error: str) -> bool:
+    error = error.lower()
+    return "no such object" in error or "no such container" in error
+
+
 def get_container_status(container_name: str, timeout: Optional[float] = None) -> dict:
     """
     Get detailed status information for a specific container.
@@ -506,9 +511,7 @@ def get_container_status(container_name: str, timeout: Optional[float] = None) -
 
         if result.returncode != 0:
             # Container doesn't exist or other error
-            if "no such object" in result.stderr.lower() or "no such container" in (
-                result.stderr.lower()
-            ):
+            if inspect_reports_missing_container(result.stderr):
                 return {
                     "exists": False,
                     "status": "not_found",

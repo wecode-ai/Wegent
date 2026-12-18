@@ -755,7 +755,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     container_name,
                     recovered_id,
                 )
-            except (OSError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.SubprocessError):
                 return SandboxLifecycleUnavailable(
                     "Could not verify recovered Docker container before activation"
                 )
