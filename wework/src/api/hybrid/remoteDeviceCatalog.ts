@@ -178,6 +178,22 @@ export function createRemoteDeviceCatalogRegistry(
 ) {
   const entries = new Map<string, RemoteDeviceCatalogEntry>()
 
+  const evictOverflow = (protectedDeviceId?: string) => {
+    if (entries.size <= MAX_CACHED_REMOTE_DEVICES) return
+    for (const [key, entry] of entries) {
+      if (key !== protectedDeviceId && !entry.hasListeners()) {
+        entries.delete(key)
+        if (entries.size <= MAX_CACHED_REMOTE_DEVICES) return
+      }
+    }
+    for (const key of entries.keys()) {
+      if (key !== protectedDeviceId) {
+        entries.delete(key)
+        if (entries.size <= MAX_CACHED_REMOTE_DEVICES) return
+      }
+    }
+  }
+
   const getOrCreate = (deviceId: string): RemoteDeviceCatalogEntry => {
     const existing = entries.get(deviceId)
     if (existing) {
@@ -188,20 +204,14 @@ export function createRemoteDeviceCatalogRegistry(
     }
     const created = createRemoteDeviceCatalogEntry(deviceId, readCatalog)
     entries.set(deviceId, created)
-    if (entries.size > MAX_CACHED_REMOTE_DEVICES) {
-      for (const [key, entry] of entries) {
-        if (key !== deviceId && !entry.hasListeners()) {
-          entries.delete(key)
-          if (entries.size <= MAX_CACHED_REMOTE_DEVICES) break
-        }
-      }
-    }
+    evictOverflow(deviceId)
     return created
   }
 
   return {
     getOrCreate,
     get: (deviceId: string) => entries.get(deviceId),
+    size: () => entries.size,
     refresh(deviceId?: string | null, invalidate = false) {
       if (deviceId) {
         entries.get(deviceId)?.refresh({ invalidate })

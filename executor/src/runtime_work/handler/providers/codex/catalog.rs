@@ -19,8 +19,17 @@ impl RuntimeWorkRpcHandler {
         {
             Ok(catalog) => {
                 runtimes.push("codex");
+                let has_official_model = catalog
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|model| {
+                        model.get("providerId").and_then(Value::as_str)
+                            == Some(CODEX_OFFICIAL_PROVIDER_ID)
+                    });
                 let official_auth_configured =
-                    super::codex_accounts::codex_official_auth_configured();
+                    has_official_model && self.codex_official_auth_available().await;
                 for model in catalog
                     .get("data")
                     .and_then(Value::as_array)

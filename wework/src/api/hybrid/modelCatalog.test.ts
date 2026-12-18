@@ -230,3 +230,55 @@ test('reuses an in-flight remote catalog request when switching away and back be
   expect(entry.getState().models).toHaveLength(1)
   unsub2()
 })
+
+test('remote device catalog registry stays bounded at 64 entries even with active subscriptions', () => {
+  const registry = createRemoteDeviceCatalogRegistry(async () => ({ models: [] }))
+  const unsubscribers: Array<() => void> = []
+  for (let index = 0; index < 70; index += 1) {
+    const entry = registry.getOrCreate(`device-${index}`)
+    unsubscribers.push(entry.subscribe(() => {}))
+  }
+  expect(registry.size()).toBe(64)
+  expect(registry.get('device-0')).toBeUndefined()
+  expect(registry.get('device-69')).toBeDefined()
+
+  // Idle entries are evicted before subscribed ones when a new device arrives.
+  unsubscribers[69]()
+  registry.getOrCreate('device-70')
+  expect(registry.size()).toBe(64)
+  expect(registry.get('device-69')).toBeUndefined()
+  expect(registry.get('device-70')).toBeDefined()
+
+  for (const unsubscribe of unsubscribers) unsubscribe()
+})
+
+test('shares merged model arrays across panes until an underlying source changes', async () => {
+  const cloudModel = {
+    name: 'cloud-model',
+    type: 'public',
+    config: { protocol: 'openai-responses' },
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation(async () => Response.json({ data: [cloudModel] }))
+  )
+  const { modelApi } = createHybridWorkbenchServices({
+    apiBaseUrl: 'https://cloud.example.test/api',
+    socketBaseUrl: 'https://cloud.example.test',
+    socketPath: '/socket.io',
+    token: 'test-token',
+    user: { id: 1, user_name: 'tester', email: 'tester@example.test' },
+  })
+  await modelApi.listModels({ cloudOnly: true })
+  let unsubscribe: (() => void) | undefined
+  const localReady = new Promise<void>(resolve => {
+    unsubscribe = modelApi.subscribe?.(resolve)
+  })
+  await modelApi.listModels()
+  await localReady
+  unsubscribe?.()
+  const first = await modelApi.listModels()
+  const second = await modelApi.listModels()
+  expect(first.data).toEqual([localModel, cloudModel])
+  expect(second.data).toBe(first.data)
+})

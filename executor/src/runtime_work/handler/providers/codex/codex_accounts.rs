@@ -466,6 +466,13 @@ fn auth_has_usable_credentials(auth: &Value) -> bool {
     }
 }
 
+pub(super) fn codex_account_response_has_login(response: &Value) -> bool {
+    response
+        .get("account")
+        .and_then(Value::as_object)
+        .is_some_and(|account| normalized_string(account.get("type")).is_some())
+}
+
 pub(super) fn codex_official_auth_configured() -> bool {
     if let Ok(auth_bytes) = fs::read(current_auth_path()) {
         if let Ok(auth) = serde_json::from_slice::<Value>(&auth_bytes) {
@@ -479,12 +486,40 @@ pub(super) fn codex_official_auth_configured() -> bool {
         .is_some_and(|value| !value.trim().is_empty())
 }
 
+#[cfg(test)]
 pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
     let provider = model["provider"].as_str().unwrap_or_default();
     if provider != CODEX_OFFICIAL_PROVIDER_ID {
         return true;
     }
     codex_official_auth_configured()
+}
+
+const CODEX_ACCOUNT_READ_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl RuntimeWorkRpcHandler {
+    pub(crate) async fn codex_official_auth_available(&self) -> bool {
+        if codex_official_auth_configured() {
+            return true;
+        }
+        tokio::time::timeout(
+            CODEX_ACCOUNT_READ_AUTH_TIMEOUT,
+            self.codex_app_server
+                .request("account/read", json!({"refreshToken": false})),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|response| codex_account_response_has_login(&response))
+    }
+
+    pub(crate) async fn native_codex_default_is_usable_async(&self, model: &Value) -> bool {
+        let provider = model["provider"].as_str().unwrap_or_default();
+        if provider != CODEX_OFFICIAL_PROVIDER_ID {
+            return true;
+        }
+        self.codex_official_auth_available().await
+    }
 }
 
 #[cfg(test)]

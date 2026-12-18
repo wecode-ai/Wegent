@@ -47,13 +47,11 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
 import { RemoteDeviceModelEmptyState } from '@/components/chat/composer/RemoteDeviceModelEmptyState'
-import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
 import {
   findNativeLocalWorkbenchDevice,
   findWorkbenchDevice,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
-  resolveRemoteModelDeviceId,
 } from '@/lib/workbench-device'
 import {
   WEWORK_MIN_EXECUTOR_VERSION,
@@ -393,32 +391,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
 
   const deviceIdForTools =
     paneContext.currentRuntimeTask?.deviceId ?? workspaceTargets.activeDeviceId
-  const paneModelDeviceId = resolveRemoteModelDeviceId(paneContext.devices, deviceIdForTools)
-  const usesWorkbenchModelCatalog =
-    paneModelDeviceId === (paneContext.projectChat.activeModelDeviceId ?? null)
-  const splitPaneDeviceModels = useWorkbenchModels({
-    api: paneContext.services.modelApi,
-    locked: false,
-    enabled: !usesWorkbenchModelCatalog && paneContext.paneVisible && props.workbenchVisible,
-    deviceId: paneModelDeviceId,
-    scopeKey: paneContext.paneSession.scopeKey,
-    persistSelection: false,
-  })
-  const paneDeviceModels = usesWorkbenchModelCatalog
-    ? paneContext.paneModelChat.models
-    : splitPaneDeviceModels.models
-  const paneModelProviderInstances = usesWorkbenchModelCatalog
-    ? paneContext.projectChat.modelProviderInstances
-    : splitPaneDeviceModels.providerInstances
-  const paneModelCatalogLoading = usesWorkbenchModelCatalog
-    ? Boolean(paneContext.projectChat.modelDeviceCatalogLoading)
-    : splitPaneDeviceModels.deviceCatalogLoading
-  const paneModelCatalogError = usesWorkbenchModelCatalog
-    ? (paneContext.projectChat.modelDeviceCatalogError ?? null)
-    : splitPaneDeviceModels.deviceCatalogError
-  const refreshPaneModels = usesWorkbenchModelCatalog
-    ? paneContext.projectChat.refreshModels
-    : splitPaneDeviceModels.refreshModels
+  const paneModelDeviceId = paneContext.paneModelDeviceId
+  const usesWorkbenchModelCatalog = paneContext.usesWorkbenchModelCatalog
+  const paneDeviceModels = paneContext.paneProjectChat.models
+  const paneModelProviderInstances = paneContext.paneProjectChat.modelProviderInstances
+  const paneModelCatalogLoading = Boolean(paneContext.paneProjectChat.modelDeviceCatalogLoading)
+  const paneModelCatalogError = paneContext.paneProjectChat.modelDeviceCatalogError ?? null
+  const refreshPaneModels = paneContext.paneProjectChat.refreshModels
   const nativeLocalDevice =
     !paneContext.currentProject && !paneContext.currentRuntimeTask
       ? findNativeLocalWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
@@ -543,7 +522,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     captureScope: panelSession.captureScope,
     onLocalHarnessSessionStarted: props.onLocalHarnessSessionStarted,
     activeLocalHarnessSession: props.activeLocalHarnessSession,
-    projectChat: paneContext.projectChat,
+    projectChat: paneContext.paneProjectChat,
     services: paneContext.services,
     t: paneContext.t,
     pickerOpen: harnessSessionPickerTarget !== null,

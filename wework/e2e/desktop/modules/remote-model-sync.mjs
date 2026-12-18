@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { requestFixtureExecutor } from './fixture-executor-stdio.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
-import {
-  ACTIVE_COMPOSER_SELECTOR,
-  ACTIVE_WORKBENCH_SELECTOR,
-  appendProcessOutput,
-  stopProcessGroup,
-  weworkDir,
-} from './shared.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR } from './shared.mjs'
 
 const testId = value => `[data-testid=${JSON.stringify(value)}]`
 const decode = value =>
@@ -246,8 +239,71 @@ async function closeModelMenu(control, trigger) {
   }
 }
 
+async function requestLiveAppExecutor(executor, method, params, timeoutMs, logPath) {
+  assert.ok(executor?.stdin && executor?.stdout, 'Live peer App Executor stdio pipes are required')
+  assert.equal(
+    executor.exitCode,
+    null,
+    `Live peer App Executor already exited (${executor.exitCode}) before ${method}; see ${logPath}`
+  )
+  const id = `remote-model-sync-${randomUUID()}`
+  return await new Promise((resolve, reject) => {
+    let buffer = ''
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      executor.stdout.off('data', onData)
+      executor.off('exit', onExit)
+      executor.stdin.off('error', onError)
+    }
+    const finish = (callback, value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      callback(value)
+    }
+    const onError = error => finish(reject, error)
+    const onExit = (code, signal) =>
+      finish(
+        reject,
+        new Error(
+          `Live peer App Executor exited (code=${code}, signal=${signal}) during ${method}; see ${logPath}`
+        )
+      )
+    const onData = chunk => {
+      buffer += chunk.toString('utf8')
+      let newlineIndex = buffer.indexOf('\n')
+      while (newlineIndex >= 0) {
+        const line = buffer.slice(0, newlineIndex).trim()
+        buffer = buffer.slice(newlineIndex + 1)
+        newlineIndex = buffer.indexOf('\n')
+        if (!line) continue
+        let reply
+        try {
+          reply = JSON.parse(line)
+        } catch {
+          continue
+        }
+        if (reply?.id !== id) continue
+        if (reply.ok) finish(resolve, reply.result)
+        else finish(reject, new Error(reply.error?.message || `${method} failed; see ${logPath}`))
+        return
+      }
+    }
+    const timer = setTimeout(
+      () => finish(reject, new Error(`${method} timed out after ${timeoutMs}ms; see ${logPath}`)),
+      timeoutMs
+    )
+    executor.stdout.on('data', onData)
+    executor.once('exit', onExit)
+    executor.stdin.once('error', onError)
+    executor.stdin.write(`${JSON.stringify({ type: 'request', id, method, params })}\n`)
+  })
+}
+
 /**
  * Verify Machine A (without Antigravity login) viewing Machine B's Antigravity conversation:
+ * - reuses the scenario's already-connected peer App Executor over live stdio App IPC (no extra spawns)
  * - remote runner catalog discovery (and zero unauthenticated OpenAI GPT model leakage)
  * - real conversation Git info (branch + diff shortstat) via runtime.workspace.read
  * - model switching and true same-thread ACP session continuation on Machine B
@@ -257,27 +313,19 @@ export async function verifyRemoteAntigravityModelSync({
   cloud,
   control,
   rpc,
-  resultDir,
+  peer,
+  peerContender,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
-  assert.ok(cloud.executorBinary, 'The real Executor binary is not ready')
-  const label = `remote-model-sync-peer-${process.pid}`
-  const peerHome = join(resultDir, `${label}-home`)
-  const peerCodexHome = join(peerHome, 'codex')
-  const peerClaudeHome = join(peerHome, 'claude')
+  assert.ok(peer?.execution_target_id, 'Peer Machine B must expose an execution_target_id')
+  assert.ok(peerContender?.executor && peerContender?.home, 'Peer App Executor handle is required')
+  const { executor: peerExecutor, home: peerHome, logPath: peerLogPath } = peerContender
+  const peerRoute = peer.execution_target_id
   const peerBinDir = join(peerHome, 'bin')
   const peerSessionsPath = join(peerHome, 'peer-acp-sessions.json')
   const peerTracePath = join(peerHome, 'peer-acp-trace.jsonl')
-  const peerLogPath = join(resultDir, `${label}.log`)
-  const peerSetupLogPath = join(resultDir, `${label}-setup.log`)
-  const peerDeviceId = `wework-e2e-peer-antigravity-${process.pid}`
-  const peerRuntimeInstanceId = `wework-e2e-peer-antigravity-inst-${process.pid}`
 
-  await Promise.all([
-    mkdir(peerCodexHome, { recursive: true }),
-    mkdir(peerClaudeHome, { recursive: true }),
-  ])
   const executable = await writeRemoteAcpLauncher(peerBinDir, {
     sessionsPath: peerSessionsPath,
     tracePath: peerTracePath,
@@ -294,72 +342,38 @@ export async function verifyRemoteAntigravityModelSync({
   await writeFile(join(profileDir, 'authstore.enc'), 'wework-antigravity-e2e-signed-in', {
     mode: 0o600,
   })
-  await writeFile(join(peerHome, 'remote-task-access.json'), JSON.stringify({ enabled: true }))
 
-  const basePeerEnv = cloud.executorEnv({
-    deviceId: peerDeviceId,
-    deviceName: 'Wework E2E Peer Machine B',
-    deviceType: 'app',
-    home: peerHome,
-    codexHome: peerCodexHome,
-    logFile: `${label}-runtime.log`,
-  })
-  // Machine B has NO OpenAI credentials: also verifies unauthenticated GPT models stay hidden.
-  delete basePeerEnv.OPENAI_API_KEY
-  delete basePeerEnv.WEWORK_E2E_MODEL_API_KEY
-  basePeerEnv.WEGENT_CLAUDE_HOME = peerClaudeHome
-  basePeerEnv.WEGENT_APP_IPC_DEVICE_ID = peerDeviceId
-  basePeerEnv.WEGENT_RUNTIME_INSTANCE_ID = peerRuntimeInstanceId
-
-  const savedProvider = await requestFixtureExecutor({
-    binary: cloud.executorBinary,
-    configPath: join(peerHome, 'peer-provider-setup.json'),
-    env: {
-      ...basePeerEnv,
-      WEGENT_BACKEND_URL: '',
-      WEGENT_SOCKET_URL: '',
-      WEGENT_AUTH_TOKEN: '',
-      WEGENT_EXECUTOR_LOG_FILE: `${label}-setup-runtime.log`,
-    },
-    logPath: peerSetupLogPath,
-    method: 'runtime.runner.acp_provider.save',
-    params: { id: PEER_PROVIDER_ID, kind: 'antigravity', executable },
-    timeoutMs: workbenchReadyTimeoutMs,
-  })
+  const savedProvider = await requestLiveAppExecutor(
+    peerExecutor,
+    'runtime.runner.acp_provider.save',
+    { id: PEER_PROVIDER_ID, kind: 'antigravity', executable },
+    workbenchReadyTimeoutMs,
+    peerLogPath
+  )
   assert.equal(savedProvider.available, true, 'Machine B did not discover its Antigravity fixture')
 
-  let peerExecutor
-  const spawnPeer = async () => {
-    const child = spawn(cloud.executorBinary, [], {
-      cwd: weworkDir,
-      env: basePeerEnv,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-    })
-    await Promise.all([
-      appendProcessOutput(child.stdout, peerLogPath, child),
-      appendProcessOutput(child.stderr, peerLogPath, child),
-    ])
-    return child
-  }
-
+  let remoteAccessEnabled = false
   try {
-    peerExecutor = await spawnPeer()
-    const peerDevice = await until(
+    await requestLiveAppExecutor(
+      peerExecutor,
+      'executor.remote_task_access.update',
+      { enabled: true },
+      workbenchReadyTimeoutMs,
+      peerLogPath
+    )
+    remoteAccessEnabled = true
+    await until(
       async () =>
         (await cloud.devices()).find(
           device =>
-            device.device_type === 'app' &&
-            device.app_device_id === peerDeviceId &&
+            device.id === peer.id &&
             device.status === 'online' &&
             device.runtime_features?.remoteTaskAccess?.enabled === true
         ),
       Boolean,
-      `Peer Machine B (${peerDeviceId}) did not register online with remoteTaskAccess; see ${peerLogPath}`,
+      `Peer Machine B (${peer.device_id}) did not advertise enabled remoteTaskAccess; see ${peerLogPath}`,
       workbenchReadyTimeoutMs
     )
-    const peerRoute = peerDevice.execution_target_id
-    assert.ok(peerRoute, 'Peer Machine B must expose an execution_target_id')
 
     // 1. Verify Machine B's runner catalog exposes Antigravity models and NO unauthenticated OpenAI GPT models.
     const peerCatalogAck = await rpc('runtime.runner.catalog', { includeCodex: true }, peerRoute)
@@ -663,41 +677,17 @@ export async function verifyRemoteAntigravityModelSync({
       continuedTranscript.includes(`PEER_ACP_REPLY[${PEER_MODEL_SECONDARY}]: ${PEER_FOLLOWUP_PROMPT}`)
     )
 
-    // 6a. Remove Antigravity on Machine B while keeping remoteTaskAccess enabled:
+    // 6a. Remove Antigravity on Machine B while keeping remoteTaskAccess enabled (live IPC, no restart):
     //     Machine A must render the device-scoped empty state with retry instead of
     //     misleadingly prompting local sign-in or leaking Machine A's local Codex models.
-    await stopProcessGroup(peerExecutor)
-    peerExecutor = null
-    const removedProvider = await requestFixtureExecutor({
-      binary: cloud.executorBinary,
-      configPath: join(peerHome, 'peer-provider-remove.json'),
-      env: {
-        ...basePeerEnv,
-        WEGENT_BACKEND_URL: '',
-        WEGENT_SOCKET_URL: '',
-        WEGENT_AUTH_TOKEN: '',
-        WEGENT_EXECUTOR_LOG_FILE: `${label}-remove-runtime.log`,
-      },
-      logPath: peerSetupLogPath,
-      method: 'runtime.runner.acp_provider.remove',
-      params: { id: PEER_PROVIDER_ID },
-      timeoutMs: workbenchReadyTimeoutMs,
-    })
-    assert.equal(removedProvider.removed, true, 'Machine B did not remove its Antigravity provider')
-    peerExecutor = await spawnPeer()
-    await until(
-      async () =>
-        (await cloud.devices()).find(
-          device =>
-            device.device_type === 'app' &&
-            device.app_device_id === peerDeviceId &&
-            device.status === 'online' &&
-            device.runtime_features?.remoteTaskAccess?.enabled === true
-        ),
-      Boolean,
-      'Machine B did not reconnect online after removing Antigravity',
-      workbenchReadyTimeoutMs
+    const removedProvider = await requestLiveAppExecutor(
+      peerExecutor,
+      'runtime.runner.acp_provider.remove',
+      { id: PEER_PROVIDER_ID },
+      workbenchReadyTimeoutMs,
+      peerLogPath
     )
+    assert.equal(removedProvider.removed, true, 'Machine B did not remove its Antigravity provider')
     await control.command('refreshRuntimeWork', 'body')
     const emptyTrigger = await openModelMenu(control, workbenchReadyTimeoutMs)
     await control.command('waitFor', testId('remote-model-catalog-empty-state'), {
@@ -725,18 +715,21 @@ export async function verifyRemoteAntigravityModelSync({
     )
     await closeModelMenu(control, emptyTrigger)
 
-    // 6b. Revoke remoteTaskAccess on Machine B and verify RPC rejection (catalog + workspace read)
-    //     and live UI composer disable.
-    await stopProcessGroup(peerExecutor)
-    peerExecutor = null
-    await writeFile(join(peerHome, 'remote-task-access.json'), JSON.stringify({ enabled: false }))
-    peerExecutor = await spawnPeer()
+    // 6b. Revoke remoteTaskAccess on Machine B over live IPC (no restart) and verify RPC rejection
+    //     (catalog + workspace read) and live UI composer disable.
+    await requestLiveAppExecutor(
+      peerExecutor,
+      'executor.remote_task_access.update',
+      { enabled: false },
+      workbenchReadyTimeoutMs,
+      peerLogPath
+    )
+    remoteAccessEnabled = false
     await until(
       async () =>
         (await cloud.devices()).find(
           device =>
-            device.device_type === 'app' &&
-            device.app_device_id === peerDeviceId &&
+            device.id === peer.id &&
             device.status === 'online' &&
             device.runtime_features?.remoteTaskAccess?.enabled === false
         ),
@@ -796,8 +789,14 @@ export async function verifyRemoteAntigravityModelSync({
     )
     await closeModelMenu(control, localTrigger)
   } finally {
-    if (peerExecutor) {
-      await stopProcessGroup(peerExecutor).catch(() => undefined)
+    if (remoteAccessEnabled && peerExecutor.exitCode === null) {
+      await requestLiveAppExecutor(
+        peerExecutor,
+        'executor.remote_task_access.update',
+        { enabled: false },
+        uiTimeoutMs,
+        peerLogPath
+      ).catch(() => undefined)
     }
   }
 }

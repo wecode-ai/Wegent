@@ -1252,8 +1252,70 @@ export function createHybridWorkbenchServices(
     return api.catalog(deviceId, { includeCodex: true })
   })
 
-  const localPortableCustomModels = (models: UnifiedModel[]): UnifiedModel[] =>
-    models.filter(model => model.name.startsWith(LOCAL_MODEL_NAME_PREFIX))
+  const EMPTY_MODELS: UnifiedModel[] = []
+  let cachedPortableLocal: { source: UnifiedModel[]; models: UnifiedModel[] } | null = null
+  const getPortableLocalModels = (models: UnifiedModel[]): UnifiedModel[] => {
+    if (cachedPortableLocal && cachedPortableLocal.source === models) {
+      return cachedPortableLocal.models
+    }
+    const filtered = models.filter(model => model.name.startsWith(LOCAL_MODEL_NAME_PREFIX))
+    const previous = cachedPortableLocal?.models ?? EMPTY_MODELS
+    const stable =
+      filtered.length === 0
+        ? EMPTY_MODELS
+        : filtered.length === previous.length &&
+            filtered.every((model, index) => model === previous[index])
+          ? previous
+          : filtered
+    cachedPortableLocal = { source: models, models: stable }
+    return stable
+  }
+  let cachedLocalMerged: {
+    local: UnifiedModel[]
+    cloud: UnifiedModel[]
+    merged: UnifiedModel[]
+  } | null = null
+  const getLocalMergedModels = (local: UnifiedModel[], cloud: UnifiedModel[]): UnifiedModel[] => {
+    if (
+      cachedLocalMerged &&
+      cachedLocalMerged.local === local &&
+      cachedLocalMerged.cloud === cloud
+    ) {
+      return cachedLocalMerged.merged
+    }
+    const merged = mergeModelCatalogs(local, cloud)
+    cachedLocalMerged = { local, cloud, merged }
+    return merged
+  }
+  const cachedRemoteMerged = new WeakMap<
+    ReturnType<typeof remoteDeviceCatalogs.getOrCreate>,
+    {
+      remote: UnifiedModel[]
+      portableLocal: UnifiedModel[]
+      cloud: UnifiedModel[]
+      merged: UnifiedModel[]
+    }
+  >()
+  const getRemoteMergedModels = (
+    entry: ReturnType<typeof remoteDeviceCatalogs.getOrCreate>,
+    remote: UnifiedModel[],
+    local: UnifiedModel[],
+    cloud: UnifiedModel[]
+  ): UnifiedModel[] => {
+    const portableLocal = getPortableLocalModels(local)
+    const cached = cachedRemoteMerged.get(entry)
+    if (
+      cached &&
+      cached.remote === remote &&
+      cached.portableLocal === portableLocal &&
+      cached.cloud === cloud
+    ) {
+      return cached.merged
+    }
+    const merged = mergeModelCatalogs(mergeModelCatalogs(remote, portableLocal), cloud)
+    cachedRemoteMerged.set(entry, { remote, portableLocal, cloud, merged })
+    return merged
+  }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
     async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
@@ -1969,7 +2031,17 @@ export function createHybridWorkbenchServices(
         const unsubscribeRemote = remoteDeviceId
           ? remoteDeviceCatalogs.getOrCreate(remoteDeviceId).subscribe(listener)
           : null
-        const unsubscribeLocal = localModels.subscribe(listener)
+        let lastPortableLocal = remoteDeviceId
+          ? getPortableLocalModels(localModels.getModels())
+          : null
+        const unsubscribeLocal = localModels.subscribe(() => {
+          if (remoteDeviceId) {
+            const nextPortableLocal = getPortableLocalModels(localModels.getModels())
+            if (nextPortableLocal === lastPortableLocal) return
+            lastPortableLocal = nextPortableLocal
+          }
+          listener()
+        })
         const unsubscribeCloud = cloudModels.subscribe(listener)
         return () => {
           unsubscribeRemote?.()
@@ -2014,12 +2086,11 @@ export function createHybridWorkbenchServices(
           const remoteState = remoteCatalog.getState()
           return {
             data: remoteState.authBlocked
-              ? []
-              : mergeModelCatalogs(
-                  mergeModelCatalogs(
-                    remoteState.models,
-                    localPortableCustomModels(localModels.getModels())
-                  ),
+              ? EMPTY_MODELS
+              : getRemoteMergedModels(
+                  remoteCatalog,
+                  remoteState.models,
+                  localModels.getModels(),
                   cloudModels.getModels()
                 ),
             providerInstances: remoteState.providerInstances,
@@ -2031,7 +2102,7 @@ export function createHybridWorkbenchServices(
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
         return {
-          data: mergeModelCatalogs(localModels.getModels(), cloudModels.getModels()),
+          data: getLocalMergedModels(localModels.getModels(), cloudModels.getModels()),
         }
       },
     },

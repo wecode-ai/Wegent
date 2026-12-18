@@ -144,51 +144,98 @@ export interface RuntimeWorkProjectPositionIndex {
   availableWorkspaceIndexById: Map<number, number>
 }
 
+interface RuntimeWorkProjectIndexState {
+  scannedProjects: number
+  projectIndexById: Map<number, number>
+  workspacesByProjectIndex: Map<number, RuntimeWorkProjectPositionIndex>
+}
+
 const runtimeWorkProjectPositionIndexes = new WeakMap<
   RuntimeWorkListResponse,
-  Map<number, RuntimeWorkProjectPositionIndex>
+  RuntimeWorkProjectIndexState
 >()
+
+function getOrCreateRuntimeWorkIndexState(
+  runtimeWork: RuntimeWorkListResponse
+): RuntimeWorkProjectIndexState {
+  let state = runtimeWorkProjectPositionIndexes.get(runtimeWork)
+  if (!state) {
+    state = {
+      scannedProjects: 0,
+      projectIndexById: new Map(),
+      workspacesByProjectIndex: new Map(),
+    }
+    runtimeWorkProjectPositionIndexes.set(runtimeWork, state)
+  }
+  return state
+}
+
+function findRuntimeWorkProjectIndex(
+  runtimeWork: RuntimeWorkListResponse,
+  projectId: number
+): number | null {
+  const state = getOrCreateRuntimeWorkIndexState(runtimeWork)
+  const cached = state.projectIndexById.get(projectId)
+  if (cached !== undefined) return cached
+  while (state.scannedProjects < runtimeWork.projects.length) {
+    const projectIndex = state.scannedProjects
+    state.scannedProjects += 1
+    const projectKey = runtimeProjectUiId(runtimeWork.projects[projectIndex].project)
+    if (!state.projectIndexById.has(projectKey)) {
+      state.projectIndexById.set(projectKey, projectIndex)
+    }
+    if (projectKey === projectId) return state.projectIndexById.get(projectId) ?? projectIndex
+  }
+  return null
+}
+
+export function findRuntimeWorkProject(
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  projectId: number | null | undefined
+): RuntimeWorkListResponse['projects'][number] | null {
+  if (!runtimeWork || !projectId) return null
+  const projectIndex = findRuntimeWorkProjectIndex(runtimeWork, projectId)
+  return projectIndex === null ? null : (runtimeWork.projects[projectIndex] ?? null)
+}
 
 export function getRuntimeWorkProjectPositionIndex(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   projectId: number | null | undefined
 ): RuntimeWorkProjectPositionIndex | null {
   if (!runtimeWork || !projectId) return null
-  let index = runtimeWorkProjectPositionIndexes.get(runtimeWork)
-  if (!index) {
-    index = new Map()
-    for (let projectIndex = 0; projectIndex < runtimeWork.projects.length; projectIndex += 1) {
-      const item = runtimeWork.projects[projectIndex]
-      const projectKey = runtimeProjectUiId(item.project)
-      if (index.has(projectKey)) continue
-      const availableWorkspaceIndexes: number[] = []
-      const workspaceIndexById = new Map<number, number>()
-      const availableWorkspaceIndexById = new Map<number, number>()
-      for (
-        let workspaceIndex = 0;
-        workspaceIndex < item.deviceWorkspaces.length;
-        workspaceIndex += 1
-      ) {
-        const workspace = item.deviceWorkspaces[workspaceIndex]
-        if (typeof workspace.id === 'number' && !workspaceIndexById.has(workspace.id)) {
-          workspaceIndexById.set(workspace.id, workspaceIndex)
-        }
-        if (!workspace.available) continue
-        availableWorkspaceIndexes.push(workspaceIndex)
-        if (typeof workspace.id === 'number' && !availableWorkspaceIndexById.has(workspace.id)) {
-          availableWorkspaceIndexById.set(workspace.id, workspaceIndex)
-        }
+  const projectIndex = findRuntimeWorkProjectIndex(runtimeWork, projectId)
+  if (projectIndex === null) return null
+  const state = getOrCreateRuntimeWorkIndexState(runtimeWork)
+  let indexed = state.workspacesByProjectIndex.get(projectIndex)
+  if (!indexed) {
+    const item = runtimeWork.projects[projectIndex]
+    const availableWorkspaceIndexes: number[] = []
+    const workspaceIndexById = new Map<number, number>()
+    const availableWorkspaceIndexById = new Map<number, number>()
+    for (
+      let workspaceIndex = 0;
+      workspaceIndex < item.deviceWorkspaces.length;
+      workspaceIndex += 1
+    ) {
+      const workspace = item.deviceWorkspaces[workspaceIndex]
+      if (typeof workspace.id === 'number' && !workspaceIndexById.has(workspace.id)) {
+        workspaceIndexById.set(workspace.id, workspaceIndex)
       }
-      index.set(projectKey, {
-        projectIndex,
-        availableWorkspaceIndexes,
-        workspaceIndexById,
-        availableWorkspaceIndexById,
-      })
+      if (!workspace.available) continue
+      availableWorkspaceIndexes.push(workspaceIndex)
+      if (typeof workspace.id === 'number' && !availableWorkspaceIndexById.has(workspace.id)) {
+        availableWorkspaceIndexById.set(workspace.id, workspaceIndex)
+      }
     }
-    runtimeWorkProjectPositionIndexes.set(runtimeWork, index)
+    indexed = {
+      projectIndex,
+      availableWorkspaceIndexes,
+      workspaceIndexById,
+      availableWorkspaceIndexById,
+    }
+    state.workspacesByProjectIndex.set(projectIndex, indexed)
   }
-  return index.get(projectId) ?? null
+  return indexed
 }
 
 export function reuseRuntimeWorkProjectIndex(

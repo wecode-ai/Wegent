@@ -104,7 +104,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const route = original.execution_target_id
       assert.ok(route)
       assert.equal(original.runtime_features?.remoteTaskAccess?.enabled, false)
-      await cloud.startDuplicateAppDeviceIdentity()
+      await cloud.startDuplicateAppDeviceIdentity({ configureCodex: false })
       const peer = (await cloud.devices()).find(
         device => device.device_type === 'app' && device.id !== original.id
       )
@@ -435,7 +435,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         cloud,
         control,
         rpc,
-        resultDir,
+        peer,
+        peerContender: cloud.duplicateAppContender,
         uiTimeoutMs,
         workbenchReadyTimeoutMs,
       })

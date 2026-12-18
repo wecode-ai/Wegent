@@ -256,14 +256,18 @@ function ProjectTaskComposer({
     resolveLocalWorkbenchDeviceId(state.devices, requestedToolDeviceId) ??
     requestedToolDeviceId
   const toolSelectionScopeKey = `${scopeKey}:${state.currentProject?.id ?? ''}:${state.selectedDeviceWorkspaceId ?? ''}:${state.standaloneDeviceId ?? ''}:${workspaceTarget?.path ?? ''}`
+  const activeProviderInstances = usesSharedModelCatalog
+    ? projectChat.modelProviderInstances
+    : deviceModels.providerInstances
   const toolSelection = useConversationToolSelection({
     enabled: true,
-    catalogEnabled: draft.active !== false,
+    catalogEnabled: draft.active !== false && !targetModelDeviceId && !activeProviderInstances,
     canSwitchTools: true,
     scopeKey: toolSelectionScopeKey,
     ownershipKey,
     deviceId: toolDeviceId,
     readCatalog: services.standInApi?.catalog,
+    providerInstances: activeProviderInstances,
     models: activeModels,
     selectedModel: activeSelectedModel,
     onSelectModel: activeSetSelectedModel,

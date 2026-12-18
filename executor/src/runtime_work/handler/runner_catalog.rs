@@ -1011,6 +1011,24 @@ mod tests {
             "auth.json with only auth_mode and no credentials must not expose official OpenAI models"
         );
 
+        // Keychain-only Codex login (no auth.json / OPENAI_API_KEY) surfaces via account/read.
+        let _ = fs::remove_file(root.path().join("auth.json"));
+        fs::write(
+            native.join("account_read.json"),
+            r#"{"account":{"type":"chatgpt","email":"keychain@example.test"}}"#,
+        )
+        .unwrap();
+        let keychain_authenticated = handler.runner_catalog().await.unwrap();
+        assert!(
+            keychain_authenticated["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["runtime"] == "codex" && model["provider"] == "openai"),
+            "Keychain-backed Codex login must preserve official OpenAI models in runner catalog"
+        );
+        fs::write(native.join("account_read.json"), r#"{"account":null}"#).unwrap();
+
         fs::write(
             root.path().join("auth.json"),
             r#"{"auth_mode":"chatgpt","tokens":{"access_token":"test-token"}}"#,

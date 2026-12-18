@@ -400,7 +400,32 @@ describe('runner model picker catalog', () => {
     const localFields = selectedModelExecutionFields(models[2], {})
     expect(localFields.modelOptions?.runnerModelProvider).toBe('custom-local')
 
+    // Ordinary continuation of a saved runtime model without config.runnerModelProvider preserves it.
+    const continuedSnapshotFields = selectedModelExecutionFields(
+      {
+        name: 'local-model:qwen',
+        displayName: 'Qwen-3-Local',
+        type: 'runtime',
+        provider: 'local',
+        config: {},
+      },
+      { runnerModelProvider: 'local-qwen' }
+    )
+    expect(continuedSnapshotFields.modelOptions?.runnerModelProvider).toBe('local-qwen')
+
+    // Continuing a Codex model whose saved runnerModelProvider matches its codexProviderId preserves it.
+    const matchingProviderFields = selectedModelExecutionFields(models[0], {
+      runnerModelProvider: 'wework-e2e',
+    })
+    expect(matchingProviderFields.modelOptions?.runnerModelProvider).toBe('wework-e2e')
+
     const switchedFields = selectedModelExecutionFields(models[0], localFields.modelOptions ?? {})
     expect(switchedFields.modelOptions?.runnerModelProvider).toBeUndefined()
+
+    const cloudFields = selectedModelExecutionFields(
+      { name: 'cloud-model', displayName: 'Cloud', type: 'public', provider: 'openai' },
+      localFields.modelOptions ?? {}
+    )
+    expect(cloudFields.modelOptions?.runnerModelProvider).toBeUndefined()
   })
 })

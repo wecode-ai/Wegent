@@ -249,12 +249,28 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
-  delete modelOptions.runnerModelProvider;
-  Object.assign(modelOptions, modelSelectionIdentityOptions(selectedModel, modelOptions));
+  const identityOptions = modelSelectionIdentityOptions(selectedModel, modelOptions);
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",
   );
+  const providerInstanceId = getRawStringConfigValue(
+    selectedModel.config,
+    "providerInstanceId",
+  );
+  if (
+    selectedModel.type !== "runtime" ||
+    (codexProviderId &&
+      modelOptions.runnerModelProvider &&
+      modelOptions.runnerModelProvider !== codexProviderId) ||
+    (selectedModel.runtime?.family === "acp" &&
+      providerInstanceId &&
+      modelOptions.runnerModelProvider &&
+      modelOptions.runnerModelProvider !== providerInstanceId)
+  ) {
+    delete modelOptions.runnerModelProvider;
+  }
+  Object.assign(modelOptions, identityOptions);
   const codexProviderName = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderName",
