@@ -3,6 +3,10 @@ import { dirname, join } from 'node:path'
 import { pathExists, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { switchPersonalPluginAccount } from './plugin-personal-uninstall-flow.mjs'
 
+export function openConnectorSettings(control) {
+  return control.command('navigate', 'body', { value: '/settings/external-systems' })
+}
+
 /** Release an old account's real queued sync only after the new catalog is applied. */
 export async function verifyConnectorAccountSwitch({
   control,
@@ -35,7 +39,7 @@ export async function verifyConnectorAccountSwitch({
     // The shared switch observes the workbench sidebar, not the settings sidebar.
     await control.command('navigate', 'body', { value: '/' })
     await switchPersonalPluginAccount(control, cloud)
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await openConnectorSettings(control)
   }
   try {
     const login = await api('/api/auth/login', {
@@ -75,7 +79,7 @@ export async function verifyConnectorAccountSwitch({
     })
     restrictedId = restricted.id
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await openConnectorSettings(control)
     await authorizeFromSettings()
     await until(
       status,
@@ -87,7 +91,7 @@ export async function verifyConnectorAccountSwitch({
     // below proves that the new account really finished its own synchronization.
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await openConnectorSettings(control)
     await control.command('waitFor', `[data-testid="connector-authorize-${slug}"]`)
     await control.command('holdLocalExecutorRequests', 'body', {
       value: JSON.stringify({
