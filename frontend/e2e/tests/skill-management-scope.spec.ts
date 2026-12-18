@@ -915,6 +915,10 @@ test.describe('Agent skill management scope', () => {
       expect(imported.namespace).toBe(fixture.groupName)
 
       await page.goto('/resource-library?tab=mine&type=skill&source=group')
+      const visibleRepoUrl = SKILL_GIT_FIXTURE_REPO.replace(/^(https?:\/\/)?[^/?#]*@/i, '$1').split(
+        /[?#]/,
+        1
+      )[0]
       const checkSharedSkillActions = async () => {
         const card = page.getByTestId(`skill-library-item-${imported.id}`)
         await expect(
@@ -925,12 +929,9 @@ test.describe('Agent skill management scope', () => {
         })
         await card.getByTestId(`edit-shared-skill-${imported.id}-button`).click()
         const editor = page.getByTestId('skill-upload-dialog')
-        await expect(editor.getByTestId('skill-git-source-url')).toHaveValue(
-          SKILL_GIT_FIXTURE_REPO,
-          {
-            timeout: 5_000,
-          }
-        )
+        await expect(editor.getByTestId('skill-git-source-url')).toHaveValue(visibleRepoUrl, {
+          timeout: 5_000,
+        })
         await expect(editor.getByTestId('skill-git-source-path')).not.toHaveValue('')
         await page.keyboard.press('Escape')
         await expect(editor).toBeHidden({ timeout: 3_000 })
@@ -938,7 +939,20 @@ test.describe('Agent skill management scope', () => {
         await card.getByTestId(`skill-card-more-button-${imported.id}`).click()
         const gitUpdate = page.getByTestId(`update-skill-from-git-button-${imported.id}`)
         await expect(gitUpdate).toBeEnabled({ timeout: 3_000 })
-        const labels = await page.getByRole('menu').getByRole('menuitem').allTextContents()
+        const menuItems = page.getByRole('menu').getByRole('menuitem')
+        const actionIds = await menuItems.evaluateAll(items =>
+          items
+            .map(item => item.getAttribute('data-testid'))
+            .filter(id => !id?.startsWith('configure-personal-skill-'))
+        )
+        expect(actionIds).toEqual([
+          `edit-skill-share-scope-button-${imported.id}`,
+          `update-skill-from-git-button-${imported.id}`,
+          `download-skill-button-${imported.id}`,
+          `view-skill-references-button-${imported.id}`,
+          `delete-skill-button-${imported.id}`,
+        ])
+        const labels = await menuItems.allTextContents()
         await page.keyboard.press('Escape')
         return labels
       }

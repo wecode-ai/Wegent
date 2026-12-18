@@ -170,6 +170,7 @@ class ResourceLibrarySkillActions(BaseModel):
     can_edit_share_scope: bool
     can_update_from_git: bool
     can_download: bool
+    can_enable_default: bool
 
 
 class ResourceLibraryInstall(BaseModel):

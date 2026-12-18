@@ -15,7 +15,7 @@ from time import perf_counter
 from typing import Any, Iterable
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, LargeBinary, and_, case, cast, func, literal, or_
+from sqlalchemy import Float, Integer, LargeBinary, and_, case, cast, func, literal, or_
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.selectable import Subquery
@@ -1050,8 +1050,15 @@ class ResourceLibraryService:
         sources = {
             row.skill_id: by_id[row.skill_id] for row in rows if row.skill_id in by_id
         }
-        actions = self._group_skill_actions(db, sources.values(), current_user)
-        listings = self._group_skill_install_listings(db, sources, current_user.id)
+        default_scope = self._group_default_skill_scope(
+            db, sources.values(), current_user.id
+        )
+        actions = self._group_skill_actions(
+            db, sources.values(), current_user, default_scope
+        )
+        listings = self._group_skill_install_listings(
+            db, sources, current_user.id, default_scope
+        )
         items = []
         for row in rows:
             if row.skill_id not in listings or row.install_id not in by_id:
@@ -1078,7 +1085,8 @@ class ResourceLibraryService:
         self, db: Session, namespaces: list[str], binding_namespaces: list[str]
     ) -> Subquery:
         visibility_path = "$.spec.visible"
-        if db.get_bind().dialect.name == "mysql":
+        is_mysql = db.get_bind().dialect.name == "mysql"
+        if is_mysql:
             visibility = func.json_extract(Kind.json, visibility_path)
             hidden = (func.json_type(visibility) == "BOOLEAN") & (
                 func.json_unquote(visibility) == "false"
@@ -1107,7 +1115,20 @@ class ResourceLibraryService:
         source_key = func.trim(
             func.coalesce(ref["skillId"].as_string(), ref["skill_id"].as_string())
         )
-        source_id = cast(source_key, Integer)
+        source_path = case(
+            (ref["skillId"].as_string().is_not(None), "$.spec.skillRef.skillId"),
+            else_="$.spec.skillRef.skill_id",
+        )
+        # Old bindings can contain a JSON number with a fractional part.
+        # Do not interpret JSON strings containing decimals as IDs.
+        if is_mysql:
+            source_type = func.json_type(func.json_extract(binding.json, source_path))
+            fractional = source_type.in_(("DOUBLE", "DECIMAL"))
+            truncated = cast(func.truncate(source_key, 0), Integer)
+        else:
+            fractional = func.json_type(binding.json, source_path) == "real"
+            truncated = cast(cast(source_key, Float), Integer)
+        source_id = case((fractional, truncated), else_=cast(source_key, Integer))
         bound = (
             db.query(binding.id, Kind.id, binding.updated_at)
             .select_from(binding)
@@ -1119,7 +1140,7 @@ class ResourceLibraryService:
                 cast(spec["targetType"].as_string(), LargeBinary) == b"group",
                 cast(spec["targetId"].as_string(), LargeBinary)
                 == cast(binding.namespace, LargeBinary),
-                source_key.regexp_match("^[+]?[0-9]+$"),
+                or_(fractional, source_key.regexp_match("^[+]?[0-9]+$")),
                 Kind.kind == "Skill",
                 Kind.is_active.is_(True),
                 visible,
@@ -1128,8 +1149,34 @@ class ResourceLibraryService:
         )
         return owned.union_all(bound).subquery()
 
+    def _group_default_skill_scope(
+        self, db: Session, skills: Iterable[Kind], user_id: int
+    ) -> set[int]:
+        direct = set()
+        team_sources = {}
+        for skill in skills:
+            if skill_binding_service.has_direct_skill_access(skill, user_id):
+                direct.add(skill.id)
+            elif skill.namespace != "default":
+                team_sources[skill.id] = skill.namespace
+        if not team_sources:
+            return direct
+        roles = self._group_skill_management_roles(
+            db, user_id, sorted(set(team_sources.values()))
+        )
+        return direct | {
+            skill_id
+            for skill_id, namespace in team_sources.items()
+            if namespace in roles
+            and has_permission(roles[namespace], GroupRole.Reporter)
+        }
+
     def _group_skill_actions(
-        self, db: Session, skills: Iterable[Kind], current_user: User
+        self,
+        db: Session,
+        skills: Iterable[Kind],
+        current_user: User,
+        default_scope: set[int],
     ) -> dict[int, ResourceLibrarySkillActions]:
         is_admin = current_user.role == "admin"
         namespaces = sorted({skill.namespace for skill in skills} - {"default"})
@@ -1159,11 +1206,16 @@ class ResourceLibraryService:
                 and isinstance(source, dict)
                 and source.get("type") == "git",
                 can_download=skill.user_id != 0,
+                can_enable_default=skill.id in default_scope,
             )
         return actions_by_id
 
     def _group_skill_install_listings(
-        self, db: Session, sources: dict[int, Kind], user_id: int
+        self,
+        db: Session,
+        sources: dict[int, Kind],
+        user_id: int,
+        default_scope: set[int],
     ) -> dict[int, ResourceLibraryListing]:
         if not sources:
             return {}
@@ -1180,7 +1232,9 @@ class ResourceLibraryService:
             .filter(MarketplaceResource.kind_id.in_(sources))
             .all()
         )
-        default_ids = skill_binding_service.list_user_default_skill_ids(db, user_id)
+        default_ids = skill_binding_service.list_user_default_skill_ids_in_scope(
+            db, user_id, default_scope
+        )
         return {
             skill.id: self.to_listing(
                 db,

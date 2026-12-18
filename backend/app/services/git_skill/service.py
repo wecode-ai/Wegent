@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.services.adapters.public_skill import sanitize_skill_source
 from app.services.git_skill.models import (
     GitBatchUpdateResult,
     GitImportResult,
@@ -440,7 +441,7 @@ class GitSkillService:
             "id": int(updated_skill.metadata.labels.get("id", 0)),
             "name": updated_skill.metadata.name,
             "version": updated_skill.spec.version,
-            "source": source_info,
+            "source": sanitize_skill_source(source_info),
         }
 
     def batch_update_skills_from_git(

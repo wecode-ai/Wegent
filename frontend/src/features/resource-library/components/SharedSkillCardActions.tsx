@@ -24,7 +24,6 @@ import {
   parseSkillReferenceError,
   removeSkillReferences,
   removeSingleSkillReference,
-  updateSkillFromGit,
   type ReferencedGhost,
 } from '@/apis/skills'
 import { Button } from '@/components/ui/button'
@@ -57,6 +56,8 @@ interface SharedSkillCardActionsProps {
   install: ResourceLibraryInstall
   name: string
   groups: Group[]
+  gitUpdating: boolean
+  onUpdateFromGit: (skillId: number) => Promise<boolean>
   onConfigure?: () => Promise<void>
   onChanged: () => void
   children: ReactNode
@@ -71,6 +72,8 @@ export function SharedSkillCardActions({
   install,
   name,
   groups,
+  gitUpdating,
+  onUpdateFromGit,
   onConfigure,
   onChanged,
   children,
@@ -80,6 +83,7 @@ export function SharedSkillCardActions({
   const { t: tSettings } = useTranslation('settings')
   const [dialog, setDialog] = useState<OpenDialog | null>(null)
   const [busy, setBusy] = useState(false)
+  const actionBusy = busy || gitUpdating
   const id = install.installed_reference.skill_id
   const actions = install.skill_actions
   const canManage = actions?.can_edit
@@ -104,9 +108,8 @@ export function SharedSkillCardActions({
     })
   const update = () =>
     run('skills.failed_update_from_git', async () => {
-      await updateSkillFromGit(id)
+      if (!(await onUpdateFromGit(id))) return
       toast.success(t('skills.success_update_from_git', { skillName }))
-      onChanged()
     })
   const download = () =>
     run('skills.download_failed', async () => {
@@ -146,7 +149,7 @@ export function SharedSkillCardActions({
           variant="outline"
           size="sm"
           className="h-11 min-w-0 flex-1 gap-1.5 text-xs md:h-8"
-          disabled={busy}
+          disabled={actionBusy}
           onClick={edit}
           aria-label={`${tLibrary('actions.edit')} ${name}`}
           data-testid={`edit-shared-skill-${install.id}-button`}
@@ -173,7 +176,7 @@ export function SharedSkillCardActions({
           <DropdownMenuContent align="end" className="w-44">
             {actions?.can_edit_share_scope && (
               <DropdownMenuItem
-                disabled={busy}
+                disabled={actionBusy}
                 onSelect={() => window.setTimeout(() => setDialog({ type: 'share' }), 0)}
                 data-testid={`edit-skill-share-scope-button-${id}`}
               >
@@ -185,7 +188,7 @@ export function SharedSkillCardActions({
               <>
                 {actions?.can_edit_share_scope && <DropdownMenuSeparator />}
                 <DropdownMenuItem
-                  disabled={busy}
+                  disabled={actionBusy}
                   onSelect={() => run('skills.loading_failed', onConfigure)}
                   data-testid={`configure-personal-skill-${id}`}
                 >
@@ -197,7 +200,7 @@ export function SharedSkillCardActions({
             )}
             {actions?.can_update_from_git && (
               <DropdownMenuItem
-                disabled={busy}
+                disabled={actionBusy}
                 onSelect={update}
                 data-testid={`update-skill-from-git-button-${id}`}
               >
@@ -207,7 +210,7 @@ export function SharedSkillCardActions({
             )}
             {actions?.can_download && (
               <DropdownMenuItem
-                disabled={busy}
+                disabled={actionBusy}
                 onSelect={download}
                 data-testid={`download-skill-button-${id}`}
               >
@@ -218,7 +221,7 @@ export function SharedSkillCardActions({
             {canManage && (
               <>
                 <DropdownMenuItem
-                  disabled={busy}
+                  disabled={actionBusy}
                   onSelect={views}
                   data-testid={`view-skill-references-button-${id}`}
                 >
@@ -228,7 +231,7 @@ export function SharedSkillCardActions({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   danger
-                  disabled={busy}
+                  disabled={actionBusy}
                   onSelect={() => setDialog({ type: 'delete' })}
                   data-testid={`delete-skill-button-${id}`}
                 >

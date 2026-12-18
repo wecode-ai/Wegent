@@ -656,7 +656,6 @@ function ResourceLibraryContent() {
       return (
         <div data-testid="team-skill-resources">
           <InstalledResources
-            key={selectedGroupName || 'all-team-skills'}
             resourceType="skill"
             keyword={keywordParam}
             groupNamespaces={

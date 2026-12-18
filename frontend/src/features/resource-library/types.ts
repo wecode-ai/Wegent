@@ -189,6 +189,7 @@ export interface ResourceLibraryInstall {
     can_edit_share_scope: boolean
     can_update_from_git: boolean
     can_download: boolean
+    can_enable_default: boolean
   } | null
   skill_author?: string | null
   install_status: ResourceLibraryInstallStatus

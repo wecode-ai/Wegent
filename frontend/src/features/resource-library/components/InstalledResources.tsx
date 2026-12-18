@@ -13,6 +13,7 @@ import {
   addSkillToMyDefault,
   fetchMyDefaultSkillBindings,
   removeSkillFromMyDefault,
+  updateSkillFromGit,
   type SkillBinding,
   type UnifiedSkill,
 } from '@/apis/skills'
@@ -75,7 +76,10 @@ function hasInstalledListing(
   return install.install_status === 'installed' && Boolean(install.listing)
 }
 
-function normalizeInstalls(items: ResourceLibraryInstall[]): InstalledResource[] {
+function normalizeInstalls(
+  items: ResourceLibraryInstall[],
+  defaultChanges: ReadonlyMap<number, boolean>
+): InstalledResource[] {
   const installsById = new Map<number, InstalledResource>()
 
   items.filter(hasInstalledListing).forEach(install => {
@@ -83,7 +87,9 @@ function normalizeInstalls(items: ResourceLibraryInstall[]): InstalledResource[]
 
     installsById.set(install.id, {
       ...install,
-      inMyDefault: install.listing.is_installed,
+      inMyDefault:
+        defaultChanges.get(install.installed_reference.skill_id ?? install.listing_id) ??
+        install.listing.is_installed,
       listing: {
         ...install.listing,
         is_installed: true,
@@ -175,12 +181,54 @@ async function loadAllInstallPages(
   return installs
 }
 
-export function InstalledResources({
+export function InstalledResources(props: InstalledResourcesProps) {
+  const pendingGitSkillIds = useRef(new Set<number>())
+  const [updatingGitSkillIds, setUpdatingGitSkillIds] = useState<ReadonlySet<number>>(
+    () => new Set()
+  )
+  const [gitUpdateRevision, setGitUpdateRevision] = useState(0)
+
+  const updateSharedSkillFromGit = useCallback(async (skillId: number) => {
+    const updating = pendingGitSkillIds.current
+    if (updating.has(skillId)) return false
+    updating.add(skillId)
+    setUpdatingGitSkillIds(new Set(updating))
+    try {
+      await updateSkillFromGit(skillId)
+      setGitUpdateRevision(revision => revision + 1)
+      return true
+    } finally {
+      updating.delete(skillId)
+      setUpdatingGitSkillIds(new Set(updating))
+    }
+  }, [])
+
+  return (
+    <InstalledResourceList
+      key={JSON.stringify([props.resourceType, props.groupNamespaces ?? null])}
+      {...props}
+      gitUpdateRevision={gitUpdateRevision}
+      updatingGitSkillIds={updatingGitSkillIds}
+      updateSharedSkillFromGit={updateSharedSkillFromGit}
+    />
+  )
+}
+
+interface InstalledResourceListProps extends InstalledResourcesProps {
+  gitUpdateRevision: number
+  updatingGitSkillIds: ReadonlySet<number>
+  updateSharedSkillFromGit: (skillId: number) => Promise<boolean>
+}
+
+function InstalledResourceList({
   resourceType,
   keyword,
   groupNamespaces,
   groups = [],
-}: InstalledResourcesProps) {
+  gitUpdateRevision,
+  updatingGitSkillIds,
+  updateSharedSkillFromGit,
+}: InstalledResourceListProps) {
   const router = useRouter()
   const { t } = useTranslation('resource-library')
   const { t: tSettings } = useTranslation('settings')
@@ -198,6 +246,9 @@ export function InstalledResources({
   const [pendingRemoval, setPendingRemoval] = useState<InstalledResource | null>(null)
   const [removingInstallId, setRemovingInstallId] = useState<number | null>(null)
   const requestGenerationRef = useRef(0)
+  const appliedGitUpdateRevision = useRef(gitUpdateRevision)
+  const configureRequestRef = useRef<symbol | null>(null)
+  const pendingDefaultChanges = useRef<{ scope: string; skills: Map<number, boolean> } | null>(null)
   const isGroupMode = groupNamespaces !== undefined
   const groupNamespacesKey = Array.from(
     new Set((groupNamespaces || []).map(namespace => namespace.trim()).filter(Boolean))
@@ -207,6 +258,8 @@ export function InstalledResources({
 
   const loadInstalls = useCallback(async () => {
     const requestGeneration = ++requestGenerationRef.current
+    const requestDefaultChanges = { scope, skills: new Map<number, boolean>() }
+    pendingDefaultChanges.current = requestDefaultChanges
     setIsLoading(true)
     setHasError(false)
     setLoadedInstalls(current =>
@@ -231,7 +284,7 @@ export function InstalledResources({
                     setLoadedInstalls(current =>
                       current.scope === scope && current.items.length > 0
                         ? current
-                        : { scope, items: normalizeInstalls(items) }
+                        : { scope, items: normalizeInstalls(items, requestDefaultChanges.skills) }
                     )
                   }
                   return true
@@ -251,7 +304,7 @@ export function InstalledResources({
       ])
 
       if (requestGeneration === requestGenerationRef.current) {
-        setLoadedInstalls({ scope, items: normalizeInstalls(items) })
+        setLoadedInstalls({ scope, items: normalizeInstalls(items, requestDefaultChanges.skills) })
         if (!isGroupMode) setSkillBindings(bindings)
       }
     } catch {
@@ -260,6 +313,7 @@ export function InstalledResources({
       }
     } finally {
       if (requestGeneration === requestGenerationRef.current) {
+        pendingDefaultChanges.current = null
         setIsLoading(false)
       }
     }
@@ -270,8 +324,15 @@ export function InstalledResources({
 
     return () => {
       requestGenerationRef.current += 1
+      configureRequestRef.current = null
     }
   }, [loadInstalls])
+
+  useEffect(() => {
+    if (appliedGitUpdateRevision.current === gitUpdateRevision) return
+    appliedGitUpdateRevision.current = gitUpdateRevision
+    void loadInstalls()
+  }, [gitUpdateRevision, loadInstalls])
 
   const bindingsBySkillId = useMemo(
     () => new Map(skillBindings.map(binding => [binding.skill_ref.skill_id, binding])),
@@ -357,9 +418,10 @@ export function InstalledResources({
   }
 
   const handleConfigureSharedSkill = async (install: InstalledResource) => {
-    const generation = requestGenerationRef.current
+    const request = Symbol()
+    configureRequestRef.current = request
     const bindings = await fetchMyDefaultSkillBindings()
-    if (generation !== requestGenerationRef.current) return
+    if (configureRequestRef.current !== request) return
     const binding = bindings.find(
       item => item.skill_ref.skill_id === install.installed_reference.skill_id
     )
@@ -379,6 +441,9 @@ export function InstalledResources({
       } else {
         await removeSkillFromMyDefault(skillId)
       }
+      if (pendingDefaultChanges.current?.scope === scope) {
+        pendingDefaultChanges.current.skills.set(skillId, enabled)
+      }
       setLoadedInstalls(current =>
         current.scope === scope
           ? {
@@ -396,7 +461,6 @@ export function InstalledResources({
           enabled ? 'skills.availability.addSuccess' : 'skills.availability.removeExternalSuccess'
         ),
       })
-      void loadInstalls()
     } catch (error) {
       toast({
         title: tSettings('skills.availability.updateFailed'),
@@ -527,6 +591,7 @@ export function InstalledResources({
               presentation="management"
               managementHeaderAction={
                 groupSkillId !== undefined &&
+                install.skill_actions?.can_enable_default &&
                 resourceType === 'skill' && (
                   <Switch
                     checked={install.inMyDefault}
@@ -551,6 +616,10 @@ export function InstalledResources({
                       install={install}
                       name={title}
                       groups={groups}
+                      gitUpdating={
+                        groupSkillId !== undefined && updatingGitSkillIds.has(groupSkillId)
+                      }
+                      onUpdateFromGit={updateSharedSkillFromGit}
                       onConfigure={
                         install.inMyDefault ? () => handleConfigureSharedSkill(install) : undefined
                       }

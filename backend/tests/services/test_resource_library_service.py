@@ -1217,7 +1217,10 @@ def test_group_install_batch_includes_group_owned_agent(test_db, test_user):
     }
 
 
-def test_group_skill_actions_apply_to_the_canonical_skill(test_db, test_user):
+@pytest.mark.parametrize("fractional", [False, True])
+def test_group_skill_actions_apply_to_the_canonical_skill(
+    test_db, test_user, fractional
+):
     owner = _create_user(test_db, "group-skill-owner")
     group = _create_group_with_member(
         test_db, test_user, role="Maintainer", owner_user_id=owner.id
@@ -1248,7 +1251,11 @@ def test_group_skill_actions_apply_to_the_canonical_skill(test_db, test_user):
                 "spec": {
                     "targetType": "group",
                     "targetId": another_group,
-                    "skillRef": {"skill_id": private_skill.id},
+                    "skillRef": {
+                        "skill_id": (
+                            private_skill.id + 0.5 if fractional else private_skill.id
+                        )
+                    },
                 }
             },
         )
@@ -1277,13 +1284,27 @@ def test_group_skill_actions_apply_to_the_canonical_skill(test_db, test_user):
         "can_edit_share_scope": True,
         "can_update_from_git": True,
         "can_download": True,
+        "can_enable_default": True,
     }
     assert all_skills[private_skill.id].skill_actions.model_dump() == {
         "can_edit": False,
         "can_edit_share_scope": False,
         "can_update_from_git": False,
         "can_download": True,
+        "can_enable_default": False,
     }
+    with pytest.raises(HTTPException) as default_denied:
+        skill_binding_service.add_user_default_skill(
+            test_db,
+            user_id=test_user.id,
+            skill_id=private_skill.id,
+            created_by=test_user.id,
+        )
+    assert default_denied.value.status_code == 404
+    skill_binding_service.add_user_default_skill(
+        test_db, user_id=test_user.id, skill_id=group_skill.id, created_by=test_user.id
+    )
+    assert list_skills([group])[group_skill.id].listing.is_installed
     with pytest.raises(HTTPException) as denied:
         get_skill(private_skill.id, test_user, test_db, for_edit=True)
     assert denied.value.status_code == 403

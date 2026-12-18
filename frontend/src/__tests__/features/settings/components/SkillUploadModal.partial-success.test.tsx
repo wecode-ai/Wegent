@@ -9,6 +9,7 @@ import {
   addSkillToGroups,
   fetchSkillByName,
   scanGitRepoSkills,
+  updateSkillFromGit,
   updateSkillFromGitRepository,
   uploadSkill,
 } from '@/apis/skills'
@@ -238,5 +239,33 @@ describe('SkillUploadModal partial success', () => {
     })
 
     expect(screen.getByTestId('update-skill-from-original-git')).toBeDisabled()
+  })
+
+  it('uses the saved server-side Git source when the prefilled fields are unchanged', async () => {
+    const onClose = jest.fn()
+    jest.mocked(updateSkillFromGit).mockResolvedValue({ id: 42, name: 'current-skill' })
+    render(
+      <SkillUploadModal
+        open
+        onClose={onClose}
+        skill={{
+          kind: 'Skill',
+          apiVersion: 'agent.wecode.io/v1',
+          metadata: { name: 'current-skill', namespace: 'engineering', labels: { id: '42' } },
+          spec: {
+            description: 'Current skill',
+            source: {
+              type: 'git',
+              repo_url: 'https://git.example.com/team/skills',
+              skill_path: 'skills/current-skill',
+            },
+          },
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('update-skill-from-original-git'))
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(true, 42))
+    expect(updateSkillFromGit).toHaveBeenCalledWith(42)
+    expect(updateSkillFromGitRepository).not.toHaveBeenCalled()
   })
 })

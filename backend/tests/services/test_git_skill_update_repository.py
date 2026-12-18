@@ -58,7 +58,7 @@ def test_update_skill_from_repository_updates_the_exact_skill(monkeypatch):
         skill_id=42,
         skill_owner_user_id=7,
         auth_user_id=9,
-        repo_url="https://git.example.com/team/skills",
+        repo_url="https://user:example-secret@git.example.com/team/skills",
         skill_path="skills/current-skill",
         db=db,
     )
@@ -66,9 +66,11 @@ def test_update_skill_from_repository_updates_the_exact_skill(monkeypatch):
     assert result["id"] == 42
     assert result["name"] == "current-skill"
     assert result["version"] == "2.0.0"
+    assert result["source"]["repo_url"] == "https://git.example.com/team/skills"
     update_skill.assert_called_once()
     assert update_skill.call_args.kwargs["skill_id"] == 42
     assert update_skill.call_args.kwargs["user_id"] == 7
+    assert "example-secret" in update_skill.call_args.kwargs["source"]["repo_url"]
     assert (
         update_skill.call_args.kwargs["source"]["skill_path"] == "skills/current-skill"
     )
