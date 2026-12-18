@@ -4213,9 +4213,29 @@ fn windows_executor_targets_home(
 ) -> bool {
     use core::ffi::c_void;
     use windows_sys::Win32::Foundation::NTSTATUS;
-    use windows_sys::Win32::System::Threading::{
-        PEB, PROCESS_BASIC_INFORMATION, RTL_USER_PROCESS_PARAMETERS,
-    };
+    use windows_sys::Win32::System::Threading::RTL_USER_PROCESS_PARAMETERS;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcessBasicInformation {
+        exit_status: NTSTATUS,
+        peb_base_address: *mut c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PebPrefix {
+        reserved1: [u8; 2],
+        being_debugged: u8,
+        reserved2: [u8; 1],
+        reserved3: [*mut c_void; 2],
+        ldr: *mut c_void,
+        process_parameters: *mut RTL_USER_PROCESS_PARAMETERS,
+    }
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -4228,30 +4248,29 @@ fn windows_executor_targets_home(
         ) -> NTSTATUS;
     }
 
-    let mut pbi: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut pbi: ProcessBasicInformation = unsafe { std::mem::zeroed() };
     let mut ret_len = 0u32;
     let status = unsafe {
         NtQueryInformationProcess(
             handle,
             0,
-            (&mut pbi as *mut PROCESS_BASIC_INFORMATION).cast::<c_void>(),
-            std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            (&mut pbi as *mut ProcessBasicInformation).cast::<c_void>(),
+            std::mem::size_of::<ProcessBasicInformation>() as u32,
             &mut ret_len,
         )
     };
-    if status < 0 || pbi.PebBaseAddress.is_null() {
+    if status < 0 || pbi.peb_base_address.is_null() {
         return false;
     }
-    let Some(peb) = read_windows_remote_value::<PEB>(handle, pbi.PebBaseAddress.cast::<c_void>())
-    else {
+    let Some(peb) = read_windows_remote_value::<PebPrefix>(handle, pbi.peb_base_address) else {
         return false;
     };
-    if peb.ProcessParameters.is_null() {
+    if peb.process_parameters.is_null() {
         return false;
     }
     let Some(params) = read_windows_remote_value::<RTL_USER_PROCESS_PARAMETERS>(
         handle,
-        peb.ProcessParameters.cast::<c_void>(),
+        peb.process_parameters.cast::<c_void>(),
     ) else {
         return false;
     };
@@ -4265,7 +4284,7 @@ fn windows_executor_targets_home(
         }
     }
     let env_ptr_addr =
-        (peb.ProcessParameters as usize) + std::mem::size_of::<RTL_USER_PROCESS_PARAMETERS>();
+        (peb.process_parameters as usize) + std::mem::size_of::<RTL_USER_PROCESS_PARAMETERS>();
     let Some(env_ptr) =
         read_windows_remote_value::<*const u16>(handle, env_ptr_addr as *const c_void)
     else {
