@@ -1388,10 +1388,12 @@ async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutM
     currentDocumentId = state.documentId
   }
   const waitForResult = async expected => {
+    // Chromium's throwOnSideEffect read-only guard rejects getElementById as a
+    // potentially side-effectful DOM call. querySelector performs the same read.
     const waited = await run('browser_wait_for', {
       ...target(),
       condition: {
-        expression: `document.getElementById('dialog-result')?.textContent === ${JSON.stringify(expected)}`,
+        expression: `document.querySelector('#dialog-result')?.textContent === ${JSON.stringify(expected)}`,
       },
       timeoutMs: 5_000,
     })
@@ -1508,7 +1510,7 @@ async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutM
       ...target(),
       condition: {
         expression:
-          "document.body.dataset.late === '1' && document.getElementById('dialog-result')?.textContent === 'late-dismissed'",
+          "document.body.dataset.late === '1' && document.querySelector('#dialog-result')?.textContent === 'late-dismissed'",
       },
       timeoutMs: 5_000,
     })
