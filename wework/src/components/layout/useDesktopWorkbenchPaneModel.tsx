@@ -1134,9 +1134,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     eventSubscriptionScope,
     ...paneLayout,
     ...panelActions,
-    closeRightPanelTab: (tab: Parameters<typeof closeRightPanelTab>[0]) => {
+    closeRightPanelTab: (
+      tab: Parameters<typeof closeRightPanelTab>[0],
+      closedNativeLabel?: Parameters<typeof closeRightPanelTab>[1]
+    ) => {
       if (tab === 'work-item') setIssueSelection(null)
-      return closeRightPanelTab(tab)
+      return closeRightPanelTab(tab, closedNativeLabel)
     },
     openCloudIssue,
     referencedCloudIssue,

@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import { watchNativeDialog } from './browser-debugger-command.js'
+import { cancelNativeDialog } from './browser-debugger-command.js'
 import { acquireDebuggerSession, type DebuggerLease } from './debugger-session.js'
 
 const MAX_EVENT_BYTES = 32 * 1024 * 1024
@@ -23,7 +23,6 @@ interface Connection {
   bytes: number
   sequence: number
   discardedThrough: number
-  lastDialogOpening?: { type: string; message: string }
   onMessage: (event: unknown, method: string, params: unknown, sessionId?: string) => void
   onDetach: (event: unknown, reason: string) => void
 }
@@ -77,12 +76,9 @@ export class VerificationDevtools {
       input.sessionId
     )
     if (input.method === 'Page.handleJavaScriptDialog' && input.sessionId === undefined) {
-      const watch = watchNativeDialog(connection.target)
-      // The opening event may predate this connection; without it, cancel any
-      // late `-run-dialog` within the watcher's grace period.
-      const dialog = connection.lastDialogOpening
-      if (dialog) watch.expect(dialog.type, dialog.message)
-      watch.handled()
+      // CDP resolves the renderer's decision, but Electron's separate native
+      // message box stays open until this event.
+      cancelNativeDialog(connection.target)
     }
     return result
   }
@@ -131,13 +127,6 @@ export class VerificationDevtools {
       sessionId,
     }
     const bytes = Buffer.byteLength(JSON.stringify(event))
-    if (method === 'Page.javascriptDialogOpening' && sessionId === undefined) {
-      const params = (event.params ?? {}) as { type?: unknown; message?: unknown }
-      connection.lastDialogOpening = {
-        type: String(params.type ?? ''),
-        message: String(params.message ?? ''),
-      }
-    }
     connection.events.push({ event, bytes })
     connection.bytes += bytes
     while (connection.bytes > MAX_EVENT_BYTES || connection.events.length > MAX_EVENTS) {
