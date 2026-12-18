@@ -1,3 +1,4 @@
+import { ManagedPluginSection } from './ManagedPluginSection'
 import { getToken } from '@/api/auth'
 import { createHttpClient } from '@/api/http'
 import { resolveRuntimeProviderExtension } from '@/providers'
@@ -305,6 +306,7 @@ function PluginManagementWorkspaceContent({
             </p>
           </div>
         </header>
+        <ManagedPluginSection />
         {showCoreDshTab ? (
           <TabsRoot
             value={activeTab}

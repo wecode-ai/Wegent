@@ -19,7 +19,6 @@ import {
   CORE_PLUGIN_DIRECTORIES,
   INTERNAL_CORE_PLUGIN_MANIFEST,
   INTERNAL_CORE_PLUGINS,
-  writeManagedKeys,
   corePluginSource,
   corePluginTarget,
 } from '../../scripts/lib/core-plugin-resources.mjs'
@@ -119,7 +118,6 @@ await withTemporaryBuildDirectory({
             ),
         }
       )
-      await writeManagedKeys(directory, join(corePluginsRoot, corePluginTarget(directory)))
     }
     await cp(appWebRoot, join(corePluginsRoot, 'wework-app', 'web'), { recursive: true })
     if (INTERNAL_CORE_PLUGINS.length > 0) {
