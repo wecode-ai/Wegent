@@ -366,6 +366,9 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
+    assert_eq!(request.verified_dingtalk_source, Some((7, "corp".into())));
+    let restored: ExecutionRequest = serde_json::from_value(json!(request)).unwrap();
+    assert!(restored.verified_dingtalk_source.is_none());
     let source_b = settings["roles"][0]["connections"][1].clone();
     let work_b = store
         .ingest_stand_in_message(
