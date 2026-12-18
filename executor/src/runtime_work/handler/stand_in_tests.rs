@@ -445,7 +445,7 @@ async fn prior_assignment_binding_blocks_new_cloud_role_executions() {
 #[tokio::test]
 async fn waiting_assignment_skips_revalidation_but_retains_failed_binding_recovery() {
     let root = tempfile::tempdir().unwrap();
-    let handler = {
+    let mut handler = {
         let _guard = crate::test_env::lock();
         let _home = super::super::tests::ScalarEnv::set(
             "WEGENT_EXECUTOR_HOME",
@@ -453,6 +453,8 @@ async fn waiting_assignment_skips_revalidation_but_retains_failed_binding_recove
         );
         RuntimeWorkRpcHandler::new("mac", "unused")
     };
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     let configs = ["review", "docs"].map(|id| {
         json!({"id":id,"userId":7,"projectId":"project","projectStore":"cloud","executionDeviceId":"mac","tags":["review"]})
     });
@@ -493,7 +495,9 @@ async fn waiting_assignment_skips_revalidation_but_retains_failed_binding_recove
     let guard = gate.lock().await;
     let waiting = handler.start_cloud_stand_in_with_roles(&configs, &issue);
     tokio::pin!(waiting);
-    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    if let std::task::Poll::Ready(result) = futures_util::poll!(waiting.as_mut()) {
+        panic!("Assignment completed before the issue gate was released: {result:?}");
+    }
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: task_id.clone(),
         status: "running".into(),

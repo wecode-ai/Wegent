@@ -37,15 +37,12 @@ async fn authorized(
     installation: &str,
 ) -> MysqlResult<Option<Binding>> {
     tx.fetch_optional(
-        "SELECT i.revision,g.revision AS grant_revision,r.manifest
-         FROM project_workbench_installations i
-         JOIN project_workbench_grants g ON g.app_id=i.app_id AND g.project_id=i.project_id
-         JOIN project_workbench_releases r ON r.id=i.release_id AND r.app_id=i.app_id
-         WHERE i.id=? AND i.project_id=? AND i.enabled=1 AND i.archived=0
-           AND g.enabled=1 AND r.withdrawn=0 AND r.scan_status='passed'
-           AND JSON_CONTAINS(i.config->'$.approved',JSON_QUOTE('actions.run'))
-           AND JSON_CONTAINS(i.config->'$.approved',JSON_QUOTE('data.write'))
-         FOR SHARE",
+        format!("SELECT CAST(i.version AS SIGNED) AS revision,CAST(g.version AS SIGNED) AS grant_revision,
+           r.metadata->'$.manifest' AS manifest {ACTIVE}
+         WHERE i.id=? AND i.parent_id=CONCAT(?)
+           AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('actions.run'))
+           AND JSON_CONTAINS(i.metadata->'$.config.approved',JSON_QUOTE('data.write'))
+         FOR SHARE"),
         (installation, project),
     )
     .await
@@ -151,8 +148,8 @@ pub(super) async fn from_session(
             enqueue(tx,m,installation,&id,&binding,action,&digest,p).await?;
         }
         let row:Record=tx.fetch_optional(
-            "SELECT JSON_OBJECT('id',id,'name',payload->>'$.name','status',status,'digest',payload->>'$.digest') AS entry
-             FROM project_workbench_actions WHERE id=? AND project_id=? AND installation_id=? AND user_id=? FOR SHARE",
+            "SELECT JSON_OBJECT('id',id,'name',metadata->>'$.name','status',status,'digest',metadata->>'$.digest') AS entry
+             FROM loop_items WHERE resource_type='wb_action' AND id=? AND project_space=CONCAT(?) AND parent_id=? AND user_id=? FOR SHARE",
             (id.as_str(),m.project,installation,m.user)
         ).await?.ok_or_else(||reject("wb_denied"))?;
         let mut result=row.entry.0;
@@ -178,9 +175,9 @@ async fn enqueue(
     // INSERT IGNORE is safe here because the subsequent locked read checks
     // both the principal and the exact request digest, including the event.
     let inserted=tx.execute(
-        "INSERT IGNORE INTO project_workbench_actions(id,project_id,installation_id,user_id,revision,grant_revision,payload,status)
-         VALUES (?,?,?,?,?,?,?,'pending')",
-        (id,m.project,installation,m.user,binding.revision,binding.grant_revision,payload.to_string())
+        "INSERT IGNORE INTO loop_items(resource_type,description,created_at,updated_at,id,project_space,parent_id,user_id,version,metadata,status,path) VALUES ('wb_action','',NOW(),NOW(),?,?,?,?,?,JSON_SET(CAST(? AS JSON),'$.grant',CAST(? AS SIGNED)),'pending',
+         CONCAT('wb:q:',DATE_FORMAT(NOW(6),'%Y%m%d%H%i%s%f'),':',id))",
+        (id,m.project,installation,m.user,binding.revision,payload.to_string(),binding.grant_revision)
     ).await?;
     if inserted.rows_affected == 1 {
         audit(
@@ -206,8 +203,7 @@ async fn audit(
     id: &str,
     event: &str,
 ) -> MysqlResult<()> {
-    tx.execute("INSERT INTO project_workbench_audit(project_id,user_id,event_type,target_id) VALUES (?,?,?,?)",
-        (project,user,event,id)).await?;
+    tx.execute(AUDIT, (project, user, event, id)).await?;
     Ok(())
 }
 
@@ -257,17 +253,20 @@ async fn apply(tx: &mut impl MysqlTransaction, job: &Job) -> MysqlResult<&'stati
     let revision = p["revision"].as_i64().ok_or_else(|| reject("wb_invalid"))?;
     // Copy JSON server-side. The queue is locked until both the result and
     // the mutation are committed. No business payload enters worker logs.
+    let scope = storage::prefix("d", [target, "project", collection]);
     let changed = if revision == 0 {
         tx.execute(
-            "INSERT IGNORE INTO project_workbench_data(installation_id,subject,collection,item_key,payload)
-             SELECT installation_id,'project',?,?,payload->'$.value' FROM project_workbench_actions WHERE id=?",
-            (collection,key,job.id.as_str())
+            "INSERT IGNORE INTO loop_items(id,resource_type,description,created_at,updated_at,parent_id,name,path,storage_prefix,metadata)
+             SELECT UUID(),'wb_data','',NOW(),NOW(),parent_id,?,CONCAT(?,HEX(?)),CONCAT(?,SHA2(?,256)),JSON_OBJECT('value',metadata->'$.value')
+             FROM loop_items WHERE resource_type='wb_action' AND id=?",
+            (key,scope.as_str(),key,scope.as_str(),key,job.id.as_str())
         ).await?
     } else {
         tx.execute(
-            "UPDATE project_workbench_data SET payload=(SELECT payload->'$.value' FROM project_workbench_actions WHERE id=?),revision=revision+1
-             WHERE installation_id=? AND subject='project' AND collection=? AND item_key=? AND revision=?",
-            (job.id.as_str(),target,collection,key,revision)
+            "UPDATE loop_items d JOIN loop_items j ON j.resource_type='wb_action' AND j.id=?
+             SET d.metadata=JSON_OBJECT('value',j.metadata->'$.value'),d.version=d.version+1,d.updated_at=NOW()
+             WHERE d.resource_type='wb_data' AND d.storage_prefix=CONCAT(?,SHA2(?,256)) AND d.version=?",
+            (job.id.as_str(),scope.as_str(),key,revision)
         ).await?
     };
     Ok(if changed.rows_affected == 1 {
@@ -279,15 +278,16 @@ async fn apply(tx: &mut impl MysqlTransaction, job: &Job) -> MysqlResult<&'stati
 
 async fn process_one(tx: &mut impl MysqlTransaction) -> MysqlResult<Option<(String, bool)>> {
     let row:Option<Job>=tx.fetch_optional(
-        "SELECT id COLLATE utf8mb4_unicode_ci AS id, installation_id COLLATE utf8mb4_unicode_ci AS installation_id,
-         project_id,user_id,revision,grant_revision,JSON_REMOVE(payload,'$.value') AS payload
-         FROM project_workbench_actions WHERE status='pending'
-         ORDER BY created_at,project_workbench_actions.id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        "SELECT id COLLATE utf8mb4_unicode_ci AS id,parent_id COLLATE utf8mb4_unicode_ci AS installation_id,
+         CAST(project_space AS SIGNED) AS project_id,user_id,CAST(version AS SIGNED) AS revision,
+         CAST(metadata->>'$.grant' AS SIGNED) AS grant_revision,JSON_REMOVE(metadata,'$.value') AS payload
+         FROM loop_items FORCE INDEX(idx_loop_items_project_path) WHERE cloud_project_id IS NULL AND path BETWEEN 'wb:q:' AND 'wb:q:Z'
+         AND resource_type='wb_action' AND status='pending' ORDER BY path LIMIT 1 FOR UPDATE SKIP LOCKED",
         ()).await?;
     let Some(job) = row else { return Ok(None) };
     let status = apply(tx, &job).await?;
     tx.execute(
-        "UPDATE project_workbench_actions SET status=?,payload=JSON_REMOVE(payload,'$.value','$.key') WHERE id=?",
+        "UPDATE loop_items SET status=?,path=NULL,metadata=JSON_REMOVE(metadata,'$.value','$.key') WHERE resource_type='wb_action' AND id=?",
         (status,job.id.as_str())
     ).await?;
     audit(
@@ -335,7 +335,8 @@ pub async fn process_pending_actions(
     let pending: Option<OldestPending> = mysql
         .fetch_optional(
             "SELECT GREATEST(0,TIMESTAMPDIFF(SECOND,created_at,CURRENT_TIMESTAMP(6))) AS age
-         FROM project_workbench_actions WHERE status='pending' ORDER BY created_at,id LIMIT 1",
+         FROM loop_items FORCE INDEX(idx_loop_items_project_path) WHERE cloud_project_id IS NULL AND path BETWEEN 'wb:q:' AND 'wb:q:Z'
+         AND resource_type='wb_action' AND status='pending' ORDER BY path LIMIT 1",
             (),
         )
         .await?;

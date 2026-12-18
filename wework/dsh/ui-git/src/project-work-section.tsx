@@ -7,6 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { isGitWorkspaceProject } from '@/lib/projectClassification'
 import type { ProjectWorktreeAvailability } from '@/lib/worktree-availability'
 import type { ProjectWithTasks } from '@/types/api'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 interface GitProjectWorkContext {
   branchLoading?: boolean
@@ -148,14 +149,15 @@ export default function GitProjectWorkSection({ context }: GitProjectWorkSection
         />
       ) : null}
       {context.executionModeLocked && context.branchName ? (
-        <div
-          data-testid="project-work-branch-readonly"
-          className="flex h-9 min-w-0 max-w-[18rem] items-center gap-2 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary"
-          title={context.branchName}
-        >
-          <GitBranch className="h-4 w-4 shrink-0" />
-          <span className="truncate">{context.branchName}</span>
-        </div>
+        <Tooltip label={context.branchName ?? ''} onlyWhenTruncated="not-full">
+          <div
+            data-testid="project-work-branch-readonly"
+            className="flex h-9 min-w-0 max-w-[18rem] items-center gap-2 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary"
+          >
+            <GitBranch className="h-4 w-4 shrink-0" />
+            <span className="truncate">{context.branchName}</span>
+          </div>
+        </Tooltip>
       ) : null}
     </>
   )

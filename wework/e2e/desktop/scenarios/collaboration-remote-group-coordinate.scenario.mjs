@@ -173,7 +173,16 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
   )
 }
 
-async function addAgent(control, request, projectId, name, prompt, timeoutMs, environmentId) {
+async function addAgent(
+  control,
+  request,
+  projectId,
+  name,
+  prompt,
+  timeoutMs,
+  environmentId,
+  routing
+) {
   // Native catalog initialization is a network prerequisite, not a UI step.
   // Establish it before the form starts its own catalog refresh and 10-second waits.
   const environments = await request(
@@ -214,8 +223,27 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     `Wework UI did not persist agent ${name}`,
     timeoutMs
   )
+  // Leave one member exactly as created. Its first assignment must inherit the
+  // claimed manager environment and model without a second selection dialog.
+  if (routing === 'deferred') {
+    await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+      visible: false,
+      timeoutMs,
+    })
+    const team = await request('/api/teams/' + (agent.wegentTeamId ?? agent.team_id))
+    const bot = team.bots.find(entry => entry.role === 'leader')?.bot ?? team.bots[0]?.bot
+    assert.equal(bot.execution_policy.mode, 'user_select')
+    assert.equal(bot.model_policy.mode, 'user_select')
+    return agent
+  }
   await openSavedCloudDefinition(control, request, CONTENT, agent, timeoutMs)
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
+  await selectCloudAgentModel(
+    control,
+    request,
+    MODEL,
+    timeoutMs,
+    routing === 'model-only' ? 'policy:user_select' : environmentId
+  )
   await saveCloudAgentEdit(control, timeoutMs)
   return agent
 }
@@ -645,7 +673,8 @@ export async function createDesktopScenario({
         LEADER,
         `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'model-only'
       )
       const collector = await addAgent(
         control,
@@ -654,7 +683,8 @@ export async function createDesktopScenario({
         COLLECTOR,
         `${MARKER}。你是执行成员，只完成负责人分配的采集任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'deferred'
       )
       const reviewer = await addAgent(
         control,
@@ -663,7 +693,8 @@ export async function createDesktopScenario({
         REVIEWER,
         `${MARKER}。你是执行成员，只完成负责人分配的复核任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'fixed'
       )
       const group = await createCoordinateGroup(control, request, project.id, uiTimeoutMs)
       assert.equal(String(group.leaderId), String(collaborationGroupAgentId(leader)))
@@ -861,6 +892,29 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await replyToActivity(control, decisionCard, MANAGER_DECISION)
+      const executionResponse = await waitForValue(
+        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
+        response => {
+          const related = response.items.filter(candidate =>
+            issueExecution(candidate, rootIssue.id)
+          )
+          const groupDispatches = related.filter(
+            candidate => candidate.executorType === 'collaboration_group_dispatch'
+          )
+          const failed = related.find(row => row.status === 'failed')
+          if (failed) {
+            const reason = failed.errorMessage?.match(/^(?:RUNNER|ISSUE)_[A-Z_]+/)?.[0]
+            assert.fail(`Group execution failed: ${reason ?? failed.executionNote ?? 'unknown'}`)
+          }
+          return groupDispatches.length === 1 &&
+            related.length >= 4 &&
+            related.every(terminalExecution)
+            ? related
+            : null
+        },
+        'The real remote Executor did not finish the single root group dispatch',
+        modelResponseTimeoutMs
+      )
       await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
       await waitForCondition(
@@ -887,22 +941,14 @@ export async function createDesktopScenario({
         CONTENT
       )
 
-      const executionResponse = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response => {
-          const related = response.items.filter(candidate =>
-            issueExecution(candidate, rootIssue.id)
-          )
-          const groupDispatches = related.filter(
-            candidate => candidate.executorType === 'collaboration_group_dispatch'
-          )
-          return groupDispatches.length === 1 && related.every(terminalExecution) ? related : null
-        },
-        'The real remote Executor did not finish the single root group dispatch',
-        modelResponseTimeoutMs
-      )
       const dispatch = executionResponse.find(row => row.id === runningDispatch.id)
       assert.ok(dispatch, 'The original manager execution must complete')
+      const leaderRoute = dispatch.runnerRouting.runner_routing
+      assert.deepEqual(leaderRoute.execution_policy, {
+        mode: 'project_pool',
+        environment_id: null,
+      })
+      assert.equal(leaderRoute.source, 'project_pool')
       const initialManagerTaskId = `${dispatch.runtimeTaskId}-manager-initial`
       const followups = executionResponse.filter(row => row.id !== dispatch.id)
       const managerReplies = followups.filter(row => row.runtimeTaskId === initialManagerTaskId)
@@ -910,6 +956,12 @@ export async function createDesktopScenario({
       assert.equal(managerReplies[0].status, 'completed')
       const memberExecutions = followups.filter(row => row.runtimeTaskId !== initialManagerTaskId)
       assert.equal(memberExecutions.length, 2)
+      const delegated = memberExecutions.find(row => String(row.agentId) === String(collector.id))
+      assert.deepEqual(delegated.runnerRouting.runner_routing.model, leaderRoute.model)
+      assert.equal(
+        delegated.runnerRouting.resolved_environment_id,
+        dispatch.runnerRouting.resolved_environment_id
+      )
       assert.ok(memberExecutions.every(row => row.status === 'completed'))
       for (const row of followups) {
         assert.equal(runtimeDeviceId(row), REMOTE_DOCKER_DEVICE_ID)

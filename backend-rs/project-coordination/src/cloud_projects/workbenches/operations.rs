@@ -18,8 +18,7 @@ mod linked_create;
 pub use linked_create::link_created_issue;
 mod links;
 mod transport;
-use transport::Gateway;
-pub(super) use transport::local_inference;
+use transport::{Gateway, local_inference};
 
 type ResultValue = Result<Value, FastApiError>;
 fn invalid() -> FastApiError {
@@ -58,7 +57,7 @@ pub(super) async fn require_issue(
     project_id: i64,
     issue_id: &str,
     write: bool,
-) -> Result<(), FastApiError> {
+) -> Result<String, FastApiError> {
     let item = LoopItemRepository::new(&state.mysql)
         .get_task_item_entity(issue_id)
         .await
@@ -71,7 +70,7 @@ pub(super) async fn require_issue(
     if write && !access.can_assign() {
         return Err(unavailable());
     }
-    Ok(())
+    Ok(item.id)
 }
 
 #[allow(clippy::too_many_arguments)]

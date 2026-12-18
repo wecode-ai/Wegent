@@ -1,4 +1,3 @@
-import { BetaBadge } from '@/components/common/BetaBadge'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { memo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -281,15 +280,12 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                 label={t('standIn.title')}
                 testId="personal-stand-in-button"
                 badge={
-                  <>
-                    <BetaBadge testId="personal-stand-in-beta" />
-                    {standInUnreadCount > 0 && (
-                      <StandInUnreadBadge
-                        count={standInUnreadCount}
-                        testId="personal-stand-in-unread-count"
-                      />
-                    )}
-                  </>
+                  standInUnreadCount > 0 && (
+                    <StandInUnreadBadge
+                      count={standInUnreadCount}
+                      testId="personal-stand-in-unread-count"
+                    />
+                  )
                 }
                 selected={activeItem === 'stand-in'}
                 onClick={onOpenStandIn ?? (() => navigateTo('/stand-in'))}

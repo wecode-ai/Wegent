@@ -263,6 +263,35 @@ impl ProjectEnvironments for NoProjects {
 /// The endpoint's required statement chain ends with the row lock read and
 /// its transaction commit; the response renders the locked document.
 #[tokio::test]
+async fn manual_picker_excludes_workspace_devices_registered_by_the_actor() {
+    let database = MysqlRows::start_results(|sql: &str| {
+        assert_eq!(normalize(sql), normalize(&owned_devices_sql(2065)));
+        let row = |id, spec: Value| {
+            vec![
+                ("kinds_id", MysqlValue::I64(id)),
+                ("kinds_user_id", MysqlValue::I32(2065)),
+                ("kinds_name", MysqlValue::Text(format!("device-{id}"))),
+                (
+                    "kinds_json",
+                    MysqlValue::Text(json!({"spec":spec}).to_string()),
+                ),
+            ]
+        };
+        (
+            row(7, json!({})),
+            vec![row(7, json!({})), row(8, json!({"workspaceOwnerId":"99"}))],
+        )
+    })
+    .await;
+    let choices = personal_selection_environments(&database.mysql, 2065)
+        .await
+        .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["id"], "7");
+    assert_eq!(choices[0]["project_authorized"], false);
+}
+
+#[tokio::test]
 async fn catalog_reads_the_locked_report_and_renders_the_arrays() {
     let online = json!({
         "kind": "Device",

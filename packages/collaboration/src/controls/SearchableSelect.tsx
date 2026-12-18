@@ -261,7 +261,10 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
   }
   const values: T[] = Array.isArray(value) ? value : value === null ? [] : [value]
   const [expanded, setExpanded] = useState(collapsedGroups)
-  const [searchExpansion, setSearchExpansion] = useState({ query: '', groups: collapsedGroups })
+  const [searchExpansion, setSearchExpansion] = useState({
+    query: '',
+    groups: collapsedGroups,
+  })
   const normalized = filter ? query.trim().toLocaleLowerCase() : ''
   const openGroups = !normalized
     ? expanded
@@ -350,43 +353,40 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     >
       {!hideTrigger &&
         (() => {
-          const triggerNode = (
-            <ComboboxTrigger
-              ref={setTrigger}
-              data-testid={testId}
-              data-value={values.join(',')}
-              aria-label={accessibleLabel}
-              title={
-                tooltip
-                  ? undefined
-                  : (triggerTitle ??
-                    (selected
-                      ? [selected.group, selected.label, selected.description]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : values.join(', ')))
-              }
-              className={cn(selectionTriggerClasses(appearance, density), className)}
+          const explicitTooltip = tooltip && !disabled ? tooltip : ''
+          const fallbackLabel =
+            triggerTitle ??
+            (selected
+              ? [selected.group, selected.label, selected.description].filter(Boolean).join(' · ')
+              : values.join(', '))
+          const activeLabel = explicitTooltip || fallbackLabel
+          return (
+            <Tooltip
+              label={activeLabel}
+              disabled={!activeLabel || (controlledOpen ?? internalOpen)}
+              side={explicitTooltip ? 'bottom' : 'top'}
+              onlyWhenTruncated={!explicitTooltip}
             >
-              {triggerContent ?? (
-                <>
-                  <span className="min-w-0 flex-1 truncate">
-                    {selected?.label ?? searchPlaceholder}
-                  </span>
-                  <ChevronDown
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-text-secondary"
-                  />
-                </>
-              )}
-            </ComboboxTrigger>
-          )
-          return tooltip && !disabled ? (
-            <Tooltip label={tooltip} disabled={controlledOpen ?? internalOpen} side="bottom">
-              {triggerNode}
+              <ComboboxTrigger
+                ref={setTrigger}
+                data-testid={testId}
+                data-value={values.join(',')}
+                aria-label={accessibleLabel}
+                className={cn(selectionTriggerClasses(appearance, density), className)}
+              >
+                {triggerContent ?? (
+                  <>
+                    <span className="min-w-0 flex-1 truncate">
+                      {selected?.label ?? searchPlaceholder}
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 text-text-secondary"
+                    />
+                  </>
+                )}
+              </ComboboxTrigger>
             </Tooltip>
-          ) : (
-            triggerNode
           )
         })()}
       <ComboboxContent

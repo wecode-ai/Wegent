@@ -11,6 +11,7 @@ import { useFileTreeExpansion } from './useFileTreeExpansion'
 import { createWorkspaceDirectoryResource } from './workspaceDirectoryResource'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { createWorkspaceTreeModel, getEntryByTreePath } from './workspaceFileTreeModel'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface PickerProps {
   directoryPath: string
@@ -62,9 +63,9 @@ export function WorkspaceDirectoryPicker(props: PickerProps) {
       )}
       {Object.entries(errors).map(([path, error]) => (
         <div key={path} role="alert" className="flex shrink-0 items-center gap-2 p-2 text-sm">
-          <span className="min-w-0 flex-1 truncate text-text-secondary" title={error}>
-            {error}
-          </span>
+          <Tooltip label={error ?? ''} onlyWhenTruncated="not-full">
+            <span className="min-w-0 flex-1 truncate text-text-secondary">{error}</span>
+          </Tooltip>
           <ControlButton
             variant="unstyled"
             type="button"

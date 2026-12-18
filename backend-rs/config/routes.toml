@@ -72,6 +72,9 @@ path = "/api/users/me/git-accounts/sync-summary"
 #methods = ["GET"]
 #path = "/api/users/me/runtime-configs/:runtime"
 [[routes]]
+methods = ["POST"]
+path = "/api/users/me/runtime-configs/codex/force-sync"
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/wework-notifications"
 [[routes]]

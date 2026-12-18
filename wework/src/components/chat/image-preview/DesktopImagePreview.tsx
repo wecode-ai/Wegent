@@ -41,6 +41,7 @@ import { ImageEditContext, useScopedImageEditor } from './ImageEditContext'
 import { useImagePreviewEditor } from './ImagePreviewEditor'
 import { publishSavedImageMarkup } from './savedImageMarkupStore'
 import type { ImageEdit } from './imageEdit'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const zoomLevels = [25, 50, 100, 150, 200]
 const buttonClass =
@@ -311,13 +312,12 @@ function ImagePreviewDialog({
           !inline && 'pl-24 [-webkit-app-region:drag] max-md:pl-2'
         )}
       >
-        <span
-          className="flex min-w-0 items-center gap-2 rounded-full border border-border bg-background px-3 py-2 text-sm font-medium shadow-sm"
-          title={filename}
-        >
-          <ImageIcon className="size-4 shrink-0" />
-          <span className="truncate">{inline ? filename : t('image_preview.image')}</span>
-        </span>
+        <Tooltip label={filename ?? ''} onlyWhenTruncated="not-full">
+          <span className="flex min-w-0 items-center gap-2 rounded-full border border-border bg-background px-3 py-2 text-sm font-medium shadow-sm">
+            <ImageIcon className="size-4 shrink-0" />
+            <span className="truncate">{inline ? filename : t('image_preview.image')}</span>
+          </span>
+        </Tooltip>
         <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
           <SelectRoot
             value={zoom === null ? 'fit' : String(zoom)}

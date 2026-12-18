@@ -45,6 +45,7 @@ import {
   type CronPreset,
   type CustomFrequency,
 } from './automationDraft'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 function RunningAutomationIcon({ className }: { className?: string }) {
   return <Loader2 className={[className, 'animate-spin'].filter(Boolean).join(' ')} />
@@ -931,12 +932,11 @@ function RunHistory({
                 {formatDate(run.scheduledFor, locale)}
               </span>
               {run.error ? (
-                <span
-                  className="max-w-48 truncate text-destructive wework:text-red-600"
-                  title={run.error}
-                >
-                  {run.error}
-                </span>
+                <Tooltip label={run.error ?? ''} onlyWhenTruncated="not-full">
+                  <span className="max-w-48 truncate text-destructive wework:text-red-600">
+                    {run.error}
+                  </span>
+                </Tooltip>
               ) : null}
               {run.taskId && run.deviceId && onOpenRun && (
                 <ControlButton

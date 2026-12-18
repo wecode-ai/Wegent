@@ -246,7 +246,10 @@ def mark_project_automation_dispatch_started(*, task_id: int) -> bool:
         activity = _managed_activity(db, task_id=task_id)
         if activity is None:
             return False
-        if activity.run.status in _TERMINAL_RUN_STATUSES:
+        if (
+            activity.run.status in _TERMINAL_RUN_STATUSES
+            or activity.run.status == "cancel_requested"
+        ):
             return False
         if activity.message.status in {"completed", "failed", "cancelled"}:
             return False

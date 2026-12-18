@@ -696,7 +696,7 @@ def test_archiving_cloud_project_deletes_all_automation_rules(
         for index, run_status in enumerate(sorted(ACTIVE_RUN_STATUSES), start=1)
     ],
 )
-def test_archiving_cloud_project_rejects_active_automation_run(
+def test_archiving_cloud_project_cancels_active_automation_run(
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -740,10 +740,12 @@ def test_archiving_cloud_project_rejects_active_automation_run(
         headers=_auth(test_token),
     )
 
-    assert archived.status_code == 409
-    assert "Stop active automation runs" in archived.json()["detail"]
+    assert archived.status_code == 204, archived.text
     test_db.expire_all()
-    assert test_db.get(CloudProject, project["id"]).status == "active"
+    assert test_db.get(CloudProject, project["id"]).status == "archived"
+    run = test_db.query(ProjectAutomationRun).filter_by(parent_id=rule.id).one()
+    assert run.status == "cancelled"
+    assert rule.status == "disabled"
 
 
 @pytest.mark.parametrize(
@@ -753,7 +755,7 @@ def test_archiving_cloud_project_rejects_active_automation_run(
         for index, execution_status in enumerate(sorted(ACTIVE_STATUSES), start=1)
     ],
 )
-def test_archiving_cloud_project_rejects_active_loop_item_execution(
+def test_archiving_cloud_project_cancels_active_loop_item_execution(
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -771,17 +773,25 @@ def test_archiving_cloud_project_rejects_active_loop_item_execution(
     )
     assert created.status_code == 201, created.text
     project = created.json()
-    test_db.add(
-        LoopItemExecution(
-            loop_item_id=f"issue-{execution_status}",
-            cloud_project_id=str(project["id"]),
-            executor_owner_user_id=test_user.id,
-            assigner_user_id=test_user.id,
-            execution_environment="local",
-            status=execution_status,
-        )
+    execution = LoopItemExecution(
+        loop_item_id=f"issue-{execution_status}",
+        cloud_project_id=str(project["id"]),
+        executor_owner_user_id=test_user.id,
+        assigner_user_id=test_user.id,
+        execution_environment="local",
+        status=execution_status,
     )
+    test_db.add(execution)
     test_db.commit()
+
+    stale = test_client.delete(
+        f"/api/v1/cloud-projects/{project['id']}",
+        params={"version": project["version"] + 1},
+        headers=_auth(test_token),
+    )
+    assert stale.status_code == 409
+    test_db.refresh(execution)
+    assert execution.status == execution_status
 
     archived = test_client.delete(
         f"/api/v1/cloud-projects/{project['id']}",
@@ -789,10 +799,14 @@ def test_archiving_cloud_project_rejects_active_loop_item_execution(
         headers=_auth(test_token),
     )
 
-    assert archived.status_code == 409
-    assert "Stop active automation runs" in archived.json()["detail"]
+    assert archived.status_code == 204, archived.text
     test_db.expire_all()
-    assert test_db.get(CloudProject, project["id"]).status == "active"
+    assert test_db.get(CloudProject, project["id"]).status == "archived"
+    if execution_status in {"running", "cancel_requested"}:
+        assert execution.status == "cancel_requested"
+    else:
+        assert execution.status == "cancelled"
+        assert execution.termination_reason == "cancelled_before_start"
 
 
 def test_related_task_project_filters_non_admins_and_keeps_admin_overview(

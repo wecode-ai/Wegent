@@ -1,3 +1,4 @@
+import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDeviceVisibility'
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
@@ -17,7 +18,11 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Cloud, FolderGit2, Monitor, Plus, Settings } from 'lucide-react'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
-function projectInventory(devices: DeviceInfo[], projects: RuntimeProjectWork[] | undefined) {
+function projectInventory(
+  devices: DeviceInfo[],
+  projects: RuntimeProjectWork[] | undefined,
+  filter: ReturnType<typeof useProjectDeviceFilter>
+) {
   const cloudDevices = devices.flatMap(device => {
     if (device.device_type !== 'cloud' && device.device_type !== 'remote') return []
     const managed: ManagedDeviceInfo = {
@@ -29,6 +34,7 @@ function projectInventory(devices: DeviceInfo[], projects: RuntimeProjectWork[] 
   })
   const cloudDeviceIds = new Set(cloudDevices.map(device => device.device_id))
   const cloudProjects = (projects ?? []).filter(project => {
+    if (filter && !filter.visible(project)) return false
     const stateDeviceId = project.project.stateDeviceId
     return (
       (stateDeviceId ? cloudDeviceIds.has(stateDeviceId) : false) ||
@@ -71,10 +77,11 @@ export function CloudWorkPage() {
   )
 
   const { devices, runtimeWork } = state
+  const filter = useProjectDeviceFilter(devices)
   const projects = runtimeWork?.projects
   const { cloudDevices, cloudDeviceIds, cloudProjects } = useMemo(
-    () => projectInventory(devices, projects),
-    [devices, projects]
+    () => projectInventory(devices, projects, filter),
+    [devices, projects, filter]
   )
   const cloudConnection = useOptionalCloudConnection()
   const deviceCheck = cloudWorkStatus.deviceInventory

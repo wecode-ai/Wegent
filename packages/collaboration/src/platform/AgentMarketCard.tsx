@@ -14,6 +14,7 @@ import type { MarketCopy, MarketEntry } from './agentMarketModel'
 import type { PlatformMessages } from './platformMessages'
 import type { ResourceScope } from './resourceCatalogModel'
 import styles from './AgentMarket.module.css'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface MarketActions {
   onDelegateAgent?(agent: CollaborationOwnedAgent): void
@@ -62,9 +63,11 @@ function MarketStatus({ item: { agent }, messages }: Pick<AgentProps, 'item' | '
   }
   const [label, hint] = labels[agent.status]
   return (
-    <span className="collaboration-resource-row-status" data-tone={agent.status} title={hint}>
-      {label}
-    </span>
+    <Tooltip label={hint ?? ''} onlyWhenTruncated="not-full">
+      <span className="collaboration-resource-row-status" data-tone={agent.status}>
+        {label}
+      </span>
+    </Tooltip>
   )
 }
 
@@ -173,7 +176,9 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
         <MarketAvatar item={item} />
         <span className={styles.summary}>
           <span className={styles.headline}>
-            <strong title={name}>{name}</strong>
+            <Tooltip label={name} onlyWhenTruncated>
+              <strong>{name}</strong>
+            </Tooltip>
             {scope === 'all' && agent.completedTasks30d != null && (
               <span className={styles.activity}>
                 {copy.completed.replace('{{count}}', String(agent.completedTasks30d))}
@@ -181,9 +186,9 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
             )}
           </span>
           {item.description && (
-            <span className={styles.description} title={item.description}>
-              {item.description}
-            </span>
+            <Tooltip label={item.description} onlyWhenTruncated>
+              <span className={styles.description}>{item.description}</span>
+            </Tooltip>
           )}
           <span className={styles.attribution}>
             <span>

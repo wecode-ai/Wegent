@@ -2,6 +2,7 @@ import { Button as ControlButton } from '../../markdown/Button'
 import { useConversationTranslation } from '../ConversationTranslation'
 import { getSubagentName } from './subagentPresentation'
 import type { SubagentBlock } from './types'
+import { Tooltip } from '../../controls/Tooltip'
 
 interface SubagentActivityGroupProps {
   blocks: SubagentBlock[]
@@ -37,21 +38,17 @@ export function SubagentActivityGroup({ blocks, onOpenSubagent }: SubagentActivi
             type="button"
             className={`${className} cursor-pointer hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2`}
             aria-label={t('subagent.open_agent', { name })}
-            title={name}
             onClick={() => onOpenSubagent(block)}
             data-testid="subagent-activity-chip"
           >
             {content}
           </ControlButton>
         ) : (
-          <span
-            key={block.id}
-            className={className}
-            title={name}
-            data-testid="subagent-activity-chip"
-          >
-            {content}
-          </span>
+          <Tooltip key={block.id} label={name ?? ''} onlyWhenTruncated="not-full">
+            <span className={className} data-testid="subagent-activity-chip">
+              {content}
+            </span>
+          </Tooltip>
         )
       })}
       <span className="text-sm text-text-secondary" data-testid="subagent-activity-status">

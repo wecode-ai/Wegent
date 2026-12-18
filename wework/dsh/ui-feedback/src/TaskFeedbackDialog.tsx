@@ -661,9 +661,6 @@ function TaskFeedbackDialogContent({
                           aria-label={t('workbench.feedback_remove_attachment', {
                             name: file.name,
                           })}
-                          title={t('workbench.feedback_remove_attachment', {
-                            name: file.name,
-                          })}
                         >
                           <Paperclip className="h-3.5 w-3.5 shrink-0" />
                           <span className="truncate">{file.name}</span>

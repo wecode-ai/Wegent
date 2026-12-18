@@ -332,6 +332,7 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
             {
                 "id": "turn-1",
                 "startedAt": 1_780_000_000,
+                "completedAt": 1_780_000_001,
                 "status": "completed",
                 "items": [
                     {
@@ -364,6 +365,7 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
         .expect("async question block");
 
     assert_eq!(block["type"], "tool");
+    assert_eq!(block["timestamp"], 1_780_000_000_000_i64);
     // The async tool call itself returns immediately, so only the render payload
     // marks the interaction; it stays unanswered until the next user message.
     assert_eq!(block["render_payload"]["kind"], "request_user_input");

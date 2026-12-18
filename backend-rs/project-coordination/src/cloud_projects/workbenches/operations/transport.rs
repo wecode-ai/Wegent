@@ -166,7 +166,7 @@ impl Gateway {
     }
 }
 
-pub(in super::super) async fn local_inference(params: &Value) -> ResultValue {
+pub(super) async fn local_inference(params: &Value) -> ResultValue {
     let gateway = Gateway {
         origin: origin(
             &std::env::var("WEGENT_WORKBENCH_MODEL_ORIGIN").map_err(|_| offline())?,

@@ -30,6 +30,7 @@ import {
   findStandInProject,
   hasAllCollaborationSources,
 } from './standInProjects'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function StandInConnectionCatalog({
   role,
@@ -391,12 +392,11 @@ function ConnectionRow({
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium">{name}</span>
         {summary && (
-          <span
-            className="mt-0.5 line-clamp-2 break-words text-sm text-text-secondary"
-            title={summaryLabel || undefined}
-          >
-            {summary}
-          </span>
+          <Tooltip label={(summaryLabel || undefined) ?? ''} onlyWhenTruncated="not-full">
+            <span className="mt-0.5 line-clamp-2 break-words text-sm text-text-secondary">
+              {summary}
+            </span>
+          </Tooltip>
         )}
         {status && (
           <span

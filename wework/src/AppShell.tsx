@@ -134,7 +134,7 @@ function AppShellContent() {
     () => ({
       task: t('workbench.workspace_tab_task', '任务'),
       board: t('workbench.workspace_tab_board', '协作'),
-      agent: t('workbench.workspace_tab_agent', '智能体'),
+      agent: t('workbench.workspace_tab_agent', 'Wegent'),
       auxiliary: t('workbench.workspace_tab_auxiliary', '工作区'),
       auxiliaryRoutes: {
         ...Object.fromEntries(

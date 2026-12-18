@@ -6,10 +6,14 @@ use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+// Workbench resources share LoopNode's transaction, version and cascade rules.
+// Keep cloud_project_id NULL so project file and Issue listings never include
+// private payloads. Only server-built keys are stored in storage_prefix/path.
+mod storage;
+use storage::{ACTIVE, AUDIT, LIVE};
 mod assets;
 mod data;
 mod durable;
-mod generate;
 pub use durable::process_pending_actions;
 mod invalidation;
 pub(crate) use invalidation::invalidate_project;

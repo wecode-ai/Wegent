@@ -51,6 +51,64 @@ impl RuntimeWorkRpcHandler {
         self.list_codex_accounts().await
     }
 
+    pub(super) async fn replace_codex_auth(
+        &self,
+        auth: &str,
+        commit: wegent_execution_contracts::ipc::SocketCommit,
+    ) -> Result<Value, AppIpcError> {
+        let credentials: Value = serde_json::from_str(auth)
+            .map_err(|_| AppIpcError::new("invalid_request", "Invalid Codex credentials"))?;
+        if !["/OPENAI_API_KEY", "/tokens/access_token"]
+            .iter()
+            .any(|key| {
+                credentials
+                    .pointer(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+        {
+            return Err(AppIpcError::new(
+                "invalid_request",
+                "Missing Codex credentials",
+            ));
+        }
+        if self.current_codex_turn_count() > 0 {
+            return Ok(json!({"status":"busy"}));
+        }
+        let _guard = codex_app_server_restart_gate().write().await;
+        if !commit(&mut || {}) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Device connection changed",
+            ));
+        }
+        let result = self
+            .codex_app_server
+            .replace_idle_home_auth(
+                || self.current_codex_turn_count() > 0 || self.background_terminal_count() > 0,
+                || {
+                    let path = current_auth_path();
+                    let mut temporary = Some(stage_private_file(&path, auth.as_bytes())?);
+                    let mut saved = Err("Device connection changed".to_owned());
+                    commit(&mut || {
+                        if let Some(file) = temporary.take() {
+                            saved = persist_private_file(file, &path);
+                        }
+                    });
+                    saved?;
+                    let content = fs::read(path)
+                        .map_err(|_| "Could not verify Codex credentials".to_owned())?;
+                    Ok(format!("{:x}", Sha256::digest(content)))
+                },
+            )
+            .await;
+        match result {
+            Ok(Some(digest)) => Ok(json!({"status":"updated","sha256":digest})),
+            Ok(None) | Err(CodexIdleMutationError::Busy { .. }) => Ok(json!({"status":"busy"})),
+            Err(error) => Err(codex_auth_mutation_error(error)),
+        }
+    }
+
     pub(super) async fn preserve_current_codex_account(&self) -> Result<(), AppIpcError> {
         update_current_account()
             .map(|_| ())
@@ -360,6 +418,13 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
             .map_err(|error| format!("failed to resolve Codex account link: {error}"))?,
         Ok(_) | Err(_) => path.to_owned(),
     };
+    persist_private_file(stage_private_file(&write_path, content)?, &write_path)
+}
+
+fn stage_private_file(
+    write_path: &Path,
+    content: &[u8],
+) -> Result<tempfile::NamedTempFile, String> {
     let parent = write_path
         .parent()
         .ok_or_else(|| "Codex account path has no parent".to_owned())?;
@@ -376,8 +441,15 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
         fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("failed to secure Codex account temp file: {error}"))?;
     }
+    Ok(temporary)
+}
+
+fn persist_private_file(
+    temporary: tempfile::NamedTempFile,
+    write_path: &Path,
+) -> Result<(), String> {
     temporary
-        .persist(&write_path)
+        .persist(write_path)
         .map_err(|error| format!("failed to replace Codex account file: {}", error.error))?;
     Ok(())
 }

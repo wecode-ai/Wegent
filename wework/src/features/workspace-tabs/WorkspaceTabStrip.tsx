@@ -21,6 +21,7 @@ import {
   useRuntimeInteractions,
 } from '@/features/notifications/RuntimeInteractionsContext'
 import { openRuntimeInteractionsTab } from '@/features/notifications/runtimeInteractionsNavigation'
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigationShortcutKey, requestWorkspaceClose } from '@/lib/keybindings'
 import { navigateTo } from '@/lib/navigation'
@@ -112,7 +113,7 @@ interface WorkspaceTabButtonProps {
   onContextMenu: (position: MenuPosition, tabId: string) => void
   agentAvailable: boolean
   onUnavailableAgent: () => void
-  issueAssignmentCount: number | null
+  issueAssignmentCount: number | string | null
 }
 
 function PendingWorkspaceTabButton(props: WorkspaceTabButtonProps) {
@@ -141,7 +142,11 @@ function WorkspaceTabButton({
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
       ? interactions.pending.length + (interactions.pendingProjectCount ?? 0)
       : null
-  const label = pendingTab ? t('interactions.title', '待你处理') : tab.title
+  const label = pendingTab
+    ? t('interactions.title', '待你处理')
+    : tab.kind === 'agent'
+      ? t('workbench.workspace_tab_agent', 'Wegent')
+      : tab.title
   const title =
     pendingCount !== null
       ? t('interactions.tab_title_with_count', '待你处理（{{count}}）', {
@@ -189,82 +194,83 @@ function WorkspaceTabButton({
         draggedTabId === tab.id && 'opacity-55'
       )}
     >
-      <TabsTab
-        appearance="surface"
-        value={tab.id}
-        type="button"
-        id={`workspace-tab-select-${tab.id}`}
-        aria-controls={`workspace-tab-content-${tab.id}`}
-        data-tab-id={tab.id}
-        data-testid={`workspace-tab-select-${tab.id}`}
-        data-pending-question-count={pendingTab ? interactions?.pending.length : undefined}
-        data-project-pending-count={
-          pendingTab
-            ? interactions?.projectItemsSupported
-              ? (interactions.pendingProjectCount ?? undefined)
-              : 0
-            : undefined
-        }
-        data-project-count-state={
-          pendingTab
-            ? !interactions
-              ? 'loading'
-              : !interactions.projectItemsSupported
-                ? 'unsupported'
-                : interactions.pendingProjectCount == null
-                  ? 'unknown'
-                  : 'known'
-            : undefined
-        }
-        data-tab-kind={tab.kind}
-        data-unavailable={unavailable || undefined}
-        onContextMenu={event => {
-          event.preventDefault()
-          onContextMenu(
-            clampMenuPosition({ left: event.clientX, top: event.clientY }, 196, 112),
-            tab.id
-          )
-        }}
-        onKeyDown={event => {
-          if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
-          event.preventDefault()
-          const rect = event.currentTarget.getBoundingClientRect()
-          onContextMenu(
-            clampMenuPosition({ left: rect.left + 12, top: rect.bottom + 4 }, 196, 112),
-            tab.id
-          )
-        }}
-        className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0"
-        title={tabTitle}
-        onClick={() => {
-          if (!active) return
-          if (unavailable) onUnavailableAgent()
-          else selectTab(tab.id)
-        }}
-      >
-        {tabKindIcon(tab, unavailable)}
-        <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
-          <span className="truncate">{label}</span>
-          {(pendingCount ?? issueAssignmentCount) !== null && (
-            <span
-              data-testid={
-                pendingCount !== null
-                  ? `workspace-tab-pending-count-${tab.id}`
-                  : 'workspace-tab-issue-assignment-count'
-              }
-              className="ml-1.5 shrink-0 rounded-full bg-text-primary/[0.07] px-1.5 text-xs font-normal tabular-nums text-text-secondary"
-            >
-              {pendingCount ?? issueAssignmentCount}
-            </span>
-          )}
-        </span>
-        {tab.fixed ? (
-          <Pin
-            aria-label={t('workbench.workspace_tab_fixed', '固定标签页')}
-            className="ml-auto h-3 w-3 shrink-0 opacity-55"
-          />
-        ) : null}
-      </TabsTab>
+      <Tooltip label={tabTitle} side="bottom" onlyWhenTruncated={!unavailable}>
+        <TabsTab
+          appearance="surface"
+          value={tab.id}
+          type="button"
+          id={`workspace-tab-select-${tab.id}`}
+          aria-controls={`workspace-tab-content-${tab.id}`}
+          data-tab-id={tab.id}
+          data-testid={`workspace-tab-select-${tab.id}`}
+          data-pending-question-count={pendingTab ? interactions?.pending.length : undefined}
+          data-project-pending-count={
+            pendingTab
+              ? interactions?.projectItemsSupported
+                ? (interactions.pendingProjectCount ?? undefined)
+                : 0
+              : undefined
+          }
+          data-project-count-state={
+            pendingTab
+              ? !interactions
+                ? 'loading'
+                : !interactions.projectItemsSupported
+                  ? 'unsupported'
+                  : interactions.pendingProjectCount == null
+                    ? 'unknown'
+                    : 'known'
+              : undefined
+          }
+          data-tab-kind={tab.kind}
+          data-unavailable={unavailable || undefined}
+          onContextMenu={event => {
+            event.preventDefault()
+            onContextMenu(
+              clampMenuPosition({ left: event.clientX, top: event.clientY }, 196, 112),
+              tab.id
+            )
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+            event.preventDefault()
+            const rect = event.currentTarget.getBoundingClientRect()
+            onContextMenu(
+              clampMenuPosition({ left: rect.left + 12, top: rect.bottom + 4 }, 196, 112),
+              tab.id
+            )
+          }}
+          className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0"
+          onClick={() => {
+            if (!active) return
+            if (unavailable) onUnavailableAgent()
+            else selectTab(tab.id)
+          }}
+        >
+          {tabKindIcon(tab, unavailable)}
+          <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
+            <span className="truncate">{label}</span>
+            {(pendingCount ?? issueAssignmentCount) !== null && (
+              <span
+                data-testid={
+                  pendingCount !== null
+                    ? `workspace-tab-pending-count-${tab.id}`
+                    : 'workspace-tab-issue-assignment-count'
+                }
+                className="ml-1.5 shrink-0 rounded-full bg-text-primary/[0.07] px-1.5 text-xs font-normal tabular-nums text-text-secondary"
+              >
+                {pendingCount ?? issueAssignmentCount}
+              </span>
+            )}
+          </span>
+          {tab.fixed ? (
+            <Pin
+              aria-label={t('workbench.workspace_tab_fixed', '固定标签页')}
+              className="ml-auto h-3 w-3 shrink-0 opacity-55"
+            />
+          ) : null}
+        </TabsTab>
+      </Tooltip>
       {!tab.fixed ? (
         <ControlButton
           variant="unstyled"
@@ -282,7 +288,6 @@ function WorkspaceTabButton({
               : 'text-text-secondary md:opacity-0 group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
           )}
           aria-label={closeLabel}
-          title={closeLabel}
         >
           <X aria-hidden="true" className="h-3 w-3" />
         </ControlButton>
@@ -543,7 +548,7 @@ export function WorkspaceTabStrip({
     [
       ['task', CheckSquare2, t('workbench.workspace_tab_task', '任务')],
       ['board', Columns3, t('workbench.workspace_tab_board', '协作')],
-      ['agent', Bot, t('workbench.workspace_tab_agent', '智能体')],
+      ['agent', Bot, t('workbench.workspace_tab_agent', 'Wegent')],
     ] as const
   ).filter(([kind]) => availableKindSet.has(kind))
   const groupTabMenu = addMenuKinds.length > 0 && availableKindSet.has('auxiliary')

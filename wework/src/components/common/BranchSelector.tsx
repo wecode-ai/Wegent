@@ -194,7 +194,6 @@ export function BranchSelector({
                       onClick={() => void handleGenerateBranchName()}
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
                       aria-label={t('workbench.environment_branch_generate', '使用 AI 生成分支名')}
-                      title={t('workbench.environment_branch_generate', '使用 AI 生成分支名')}
                     >
                       {action === 'generating' ? (
                         <LoaderCircle className="h-4 w-4 animate-spin" />

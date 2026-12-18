@@ -139,7 +139,7 @@ function StandInRoleSelector({
               key={`${value.migrationSource ?? value.executionDeviceId}:${value.id}`}
               data-testid={`stand-in-overview-role-${value.id}${roles.filter(role => role.id === value.id).length > 1 ? `-${value.executionDeviceId}` : ''}`}
               aria-current={selected ? 'page' : undefined}
-              title={
+              tooltip={
                 scope ||
                 t(value.enabled ? 'standIn.workspace.receiving' : 'standIn.workspace.paused')
               }

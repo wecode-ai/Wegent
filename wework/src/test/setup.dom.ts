@@ -258,7 +258,6 @@ const testSettings = [
   ...(id === 'model-settings' ? { aliases: ['/settings/personal'] } : {}),
   ...(id === 'browser' ? { aliases: ['/settings/browser/history'] } : {}),
   ...(id === 'keyboard-shortcuts' || id === 'appshots' ? { desktopOnly: true } : {}),
-  ...(id === 'harnesses' ? { experimental: true } : {}),
 }))
 
 function installDefaultDshUiTestRuntime() {

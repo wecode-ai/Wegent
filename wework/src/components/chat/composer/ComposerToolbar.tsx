@@ -7,9 +7,12 @@ import type { ComposerFollowUpBehavior } from './composerTextareaTypes'
 import { useTranslation } from '@/hooks/useTranslation'
 
 import type { LocalDeviceApp, ModelOptions, RuntimeContextUsage, UnifiedModel } from '@/types/api'
+import type { RuntimeTaskAddress } from '@/types/api'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 
 import { ContextUsageIndicator } from './ContextUsageIndicator'
+import { RuntimeTokenMetricsIndicator } from './RuntimeTokenMetricsIndicator'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { ModelSelector } from './ModelSelector'
 import type {
   ModelSelectorCloseReason,
@@ -48,6 +51,7 @@ interface ComposerToolbarProps extends Pick<
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
   contextUsage?: RuntimeContextUsage
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   onSelectModel: (model: UnifiedModel | null) => boolean | void
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
@@ -87,6 +91,7 @@ interface ComposerToolbarProps extends Pick<
 
 export function ComposerToolbar(props: ComposerToolbarProps) {
   const { t } = useTranslation('common')
+  const appPreferences = useAppPreferencesState()
   const [voiceActivity, setVoiceActivity] = useState({
     scope: props.composerScopeKey,
     active: false,
@@ -125,6 +130,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             catalogNotice={props.modelSelectorCatalogNotice}
           />
         )}
+        statusActions={
+          appPreferences?.preferences.runtimeTokenMetricsEnabled &&
+          props.runtimeTokenMetricsAddress ? (
+            <RuntimeTokenMetricsIndicator address={props.runtimeTokenMetricsAddress} />
+          ) : null
+        }
         contextUsageIndicator={
           <ContextUsageIndicator
             usage={props.contextUsage}

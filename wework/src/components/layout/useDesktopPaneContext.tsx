@@ -134,7 +134,6 @@ export function useDesktopPaneContext({
   })
   const sendPaneInput = paneSession.send
   const getPaneInput = paneSession.getInput
-  const setPaneInput = paneSession.setInput
   const replacePaneInput = paneSession.replaceInput
   const getDraftEditVersion = paneSession.getDraftEditVersion
   const runtimeWork = state.runtimeWork
@@ -504,7 +503,6 @@ export function useDesktopPaneContext({
     refinePluginTrialPrompt,
     sendPaneInput,
     getPaneInput,
-    setPaneInput,
     replacePaneInput,
     getDraftEditVersion,
     runtimeWork,

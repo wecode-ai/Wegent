@@ -226,7 +226,6 @@ export function DesktopSidebarAccount({
                 data-testid="login-menu-button"
                 className={accountClassName}
                 aria-label={account.label}
-                title={compact ? account.label : account.detail}
                 onClick={() => {
                   setMenuOpen(false)
                   setCloudDialogOpen(true)
@@ -246,7 +245,6 @@ export function DesktopSidebarAccount({
                       ? 'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
                       : accountClassName
                   }
-                  title={settingsLabel}
                   aria-label={settingsLabel}
                   aria-expanded={menuOpen}
                 />

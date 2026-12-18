@@ -234,9 +234,7 @@ impl RuntimeWorkRpcHandler {
         }
         if self.store.read_task(task, |link| {
             is_public_issue_origin(&link.runtime_handle["origin"])
-                && !super::super::util::is_private_discussion(&runtime_event_request_from_link(
-                    link,
-                ))
+                && !super::super::util::stored_private_discussion(&link.runtime_handle)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
                         state.latest_turn_id == codex_notification_turn_id(message)
