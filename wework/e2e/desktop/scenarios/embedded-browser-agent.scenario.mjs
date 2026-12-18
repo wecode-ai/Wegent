@@ -286,7 +286,6 @@ function dialogFixtureHtml() {
     <h1>Browser dialog fixture</h1>
     <button id="dialog-alert" type="button">Show alert</button>
     <button id="dialog-confirm" type="button">Show confirm</button>
-    <button id="dialog-prompt" type="button">Show prompt</button>
     <button id="dialog-navigate" type="button">Confirm and navigate</button>
     <button id="dialog-navigate-away" type="button">Navigate then show late dialog</button>
     <output id="dialog-result">idle</output>
@@ -308,10 +307,6 @@ function dialogFixtureHtml() {
         result.textContent = confirm('Approve browser confirm')
           ? 'confirm-accepted'
           : 'confirm-dismissed'
-      })
-      document.getElementById('dialog-prompt').addEventListener('click', () => {
-        const value = prompt('Approve browser prompt', 'initial')
-        result.textContent = 'prompt:' + (value ?? 'dismissed')
       })
       document.getElementById('dialog-navigate').addEventListener('click', () => {
         if (confirm('Navigate after dialog')) location.search = '?dialogs&navigated=1'
@@ -1453,18 +1448,8 @@ async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutM
     assert.equal(confirm.accepted, true)
     await waitForResult('confirm-accepted')
 
-    const prompt = await approveClick('#dialog-prompt', {
-      expect: 'dialog',
-      accept: true,
-      dialogText: 'Approve browser prompt',
-      promptText: 'approved prompt value',
-      eventTimeoutMs: 5_000,
-    })
-    assert.equal(prompt.ok, true, JSON.stringify(prompt))
-    assert.equal(prompt.kind, 'browser.dialog')
-    assert.equal(prompt.type, 'prompt')
-    assert.equal(prompt.accepted, true)
-    await waitForResult('prompt:approved prompt value')
+    // Electron does not implement window.prompt(); prompt dialog handling is
+    // covered by the browser trigger contract test.
 
     const navigation = await approveClick('#dialog-navigate', {
       expect: 'dialog',

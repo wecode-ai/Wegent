@@ -205,6 +205,53 @@ test.each(['enable', 'intercept', 'cleanup'] as const)(
   }
 )
 
+test('accepts a prompt dialog with the requested text', async () => {
+  const page = new FakeWebContents()
+  const debuggerEvents = new EventEmitter()
+  page.debugger.isAttached.mockReturnValue(true)
+  page.debugger.on.mockImplementation((event, listener) => debuggerEvents.on(event, listener))
+  page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
+  page.getURL.mockReturnValue('https://dialogs.test/')
+  page.debugger.sendCommand.mockImplementation(async () => ({}))
+  const tab = { nativeLabel: 'dialogs', navigationRevision: 1 }
+  const browser = {
+    webContents: () => page,
+    tabs: { byGuest: () => ({ tab }) },
+  } as unknown as EmbeddedBrowserManager
+  const result = await browserTrigger(
+    browser,
+    'dialogs',
+    {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Approve browser prompt',
+      promptText: 'approved prompt value',
+      eventTimeoutMs: 1_000,
+    },
+    async () => {
+      debuggerEvents.emit('message', {}, 'Page.javascriptDialogOpening', {
+        url: 'https://dialogs.test/',
+        message: 'Approve browser prompt',
+        type: 'prompt',
+      })
+      return { ok: true }
+    },
+    new AbortController().signal,
+    () => {}
+  )
+  expect(result).toMatchObject({
+    ok: true,
+    kind: 'browser.dialog',
+    type: 'prompt',
+    message: 'Approve browser prompt',
+    accepted: true,
+  })
+  expect(page.debugger.sendCommand).toHaveBeenCalledWith('Page.handleJavaScriptDialog', {
+    accept: true,
+    promptText: 'approved prompt value',
+  })
+})
+
 test('cancels a stalled WebMCP registration without waiting for a late protocol reply', async () => {
   const page = new FakeWebContents()
   const abort = new AbortController()
