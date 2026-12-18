@@ -770,8 +770,7 @@ pub(crate) mod tests {
             json!({"title":"Rejected link", "assignee_user_id":7,"workbench_link":{}}),
         ))
         .await
-        .err()
-        .expect("reject malformed link");
+        .expect_err("reject malformed link");
         assert!(rejected.status().is_client_error());
         let unchanged: i64 = mysql
             .fetch_one(
@@ -826,7 +825,7 @@ pub(crate) mod tests {
                 (),
             )
             .await?;
-        let exhausted = create("Exhausted").await.err().expect("exhausted counter");
+        let exhausted = create("Exhausted").await.expect_err("exhausted counter");
         assert_eq!(exhausted.status(), StatusCode::CONFLICT);
         Ok(())
     }
