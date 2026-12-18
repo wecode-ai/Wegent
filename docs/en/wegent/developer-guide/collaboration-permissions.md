@@ -159,6 +159,8 @@ Detail, list, attachment and task binding reads for Issues without a project che
 
 Direct invitations from Issue details use `POST /api/v1/loop-items/{item_id}/collaborators`. Only creators can issue direct invitations for Issues without a project. The invitation write and Issue revision update share the same row lock. If the person already has access through a team invitation, the direct invitation keeps the existing record ID and avoids a duplicate notification.
 
+Project Issue assignment and participant listing, invitation and removal accept user sessions, personal API keys and task tokens. Assignment checks the project in the path against the Issue, including externally managed Issues. Executor supplies `project_id` for participant operations. The backend checks the Issue belongs to that project and enforces the existing access rules. Task tokens cannot manage independent Issue invitations. User directory search keeps its existing authorization.
+
 Direct invitation revocation uses `DELETE /api/v1/loop-items/{item_id}/collaborators/{user_id}`. The default gateway routes this method to Rust. The backend checks project roles or creator authority under the Issue row lock. Revoking a current assignee's invitation for an Issue without a project clears the assignment and assistant binding and advances the Issue revision. Project Issues retain their existing assignee access rules.
 
 The shared editor reads both kinds of Issue details through `GET /api/v1/loop-items/{item_id}`. Issues without a project require a user session token and authorize only the creator or current invitees. Task tokens and API keys continue to follow project read rules.
