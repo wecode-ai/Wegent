@@ -141,9 +141,8 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         token: str,
         *,
         new_session: bool,
-        mcp_enabled: bool = True,
     ) -> dict[str, Any]:
-        request = {
+        return {
             "task_id": 0,
             "subtask_id": subtask,
             "user_id": self.owner,
@@ -154,17 +153,8 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             "model_config": self.model_config(),
             "auth_token": token,
             "system_prompt": "Return deterministic E2E responses.",
+            "backend_url": self.base + "/api",
         }
-        if mcp_enabled:
-            request["backend_url"] = self.base + "/api"
-        else:
-            request["origin"] = {
-                "type": "project_coordinator",
-                "userId": self.owner,
-                "cloudProjectId": self.marker,
-                "projectStore": "local",
-            }
-        return request
 
     def configure_turn(
         self,
@@ -216,8 +206,6 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         executor: Executor,
         prompt: str,
         token: str,
-        *,
-        mcp_enabled: bool = True,
     ) -> tuple[str, dict[str, str]]:
         task_id = f"{self.marker}-{uuid.uuid4().hex[:8]}"
         started = executor.rpc(
@@ -227,9 +215,7 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             runtime="codex",
             workspacePath=str(self.workspace),
             message=prompt,
-            executionRequest=self.execution_request(
-                1, prompt, token, new_session=True, mcp_enabled=mcp_enabled
-            ),
+            executionRequest=self.execution_request(1, prompt, token, new_session=True),
         )
         self.assertTrue(started.get("accepted"), started)
         address = {
@@ -247,8 +233,6 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         prompt: str,
         token: str,
         subtask: int,
-        *,
-        mcp_enabled: bool = True,
     ) -> None:
         sent = executor.rpc(
             "runtime.tasks.send",
@@ -260,7 +244,6 @@ class CodexTaskTokenRefresh(unittest.TestCase):
                 prompt,
                 token,
                 new_session=False,
-                mcp_enabled=mcp_enabled,
             ),
         )
         self.assertTrue(sent.get("accepted"), sent)
@@ -476,9 +459,7 @@ raise SystemExit(code)
         token_a = self.task_token(1, ttl_seconds=7200)
         with self.executor() as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
-            task_id, address = self.create_task(
-                executor, first, token_a, mcp_enabled=False
-            )
+            task_id, address = self.create_task(executor, first, token_a)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
             self.assertEqual(
@@ -496,7 +477,6 @@ raise SystemExit(code)
                 second,
                 token_a,
                 2,
-                mcp_enabled=False,
             )
             self.wait_done(executor, task_id)
             credential, status = self.observed_credentials(second)
@@ -512,9 +492,9 @@ raise SystemExit(code)
     def test_expired_token_is_rejected_and_followup_uses_new_token(self) -> None:
         first = "expiry-first-" + self.marker
         second = "expiry-second-" + self.marker
-        expired = self.task_token(1, ttl_seconds=45)
-        fresh = self.task_token(2, ttl_seconds=3600)
         with self.executor() as executor:
+            expired = self.task_token(1, ttl_seconds=45)
+            fresh = self.task_token(2, ttl_seconds=3600)
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, expired)
             self.wait_done(executor, task_id)
