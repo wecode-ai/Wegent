@@ -38,7 +38,7 @@ pub(super) async fn render(
     let config = agent.bot_config();
     let team_id = config.wegent_team_id();
     let loaded = match team_id {
-        Some(id) => team::get(mysql, id).await?,
+        Some(id) => team::get_supported(mysql, id).await?,
         None => None,
     };
     let can_edit = if team_id.is_some() {
@@ -100,8 +100,7 @@ pub(super) async fn render(
                     mysql,
                     scope.project_id,
                     workspace,
-                    Some(id),
-                    loaded,
+                    loaded.ok_or_else(revoked)?,
                     config.project_only(),
                 )
                 .await?;

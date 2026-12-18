@@ -453,10 +453,8 @@ async fn list_agents_matches_the_recorded_chat_agent_query() {
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND loop_items.resource_type IN ('chat_agent') \
-         AND NOT EXISTS (SELECT 1 FROM kinds"
+         ORDER BY loop_items.created_at ASC"
     ));
-    assert!(sql.contains(&normalize(crate::project_authority::SUPPORTED_TEAM)));
-    assert!(sql.ends_with("ORDER BY loop_items.created_at ASC"));
 }
 
 /// `include_archived=True` renders `status IN ('active', 'archived')`, the

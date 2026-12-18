@@ -15,11 +15,24 @@ pub(super) fn approved(grant: &members::MembershipRow) -> bool {
     grant.status == "approved"
         && matches!(grant.role.as_str(), "Owner" | "Maintainer" | "Developer")
 }
-pub(super) async fn get(mysql: &impl Mysql, id: i64) -> Result<Option<KindRow>, FastApiError> {
+async fn get(mysql: &impl Mysql, id: i64) -> Result<Option<KindRow>, FastApiError> {
     mysql
         .fetch_optional(
             format!("SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {id}"),
             (),
+        )
+        .await
+        .map_err(internal_error)
+}
+
+pub(super) async fn get_supported(
+    mysql: &impl Mysql,
+    id: i64,
+) -> Result<Option<KindRow>, FastApiError> {
+    mysql
+        .fetch_optional(
+            crate::project_authority::collaboration_team_statement(),
+            (id,),
         )
         .await
         .map_err(internal_error)
@@ -129,11 +142,10 @@ pub(super) async fn binding(
     mysql: &impl Mysql,
     project_id: i64,
     workspace_id: Option<i64>,
-    team: Option<i64>,
-    loaded: Option<KindRow>,
+    team: KindRow,
     project_only: bool,
 ) -> Result<KindRow, FastApiError> {
-    let id = team.ok_or_else(revoked)?;
+    let id = team.id;
     let wk = workspace_id.ok_or_else(|| FastApiError::not_found("Project not found"))?;
 
     members::workspace_kind(mysql, Some(wk))
@@ -147,18 +159,6 @@ pub(super) async fn binding(
         permissions::team_grant(mysql, id, wk).await
     }
     .map_err(internal_error)?;
-    let team = match loaded {
-        Some(row) if row.id == id => Some(row),
-        _ => mysql
-            .fetch_optional(
-                crate::project_authority::collaboration_team_statement(),
-                (id,),
-            )
-            .await
-            .map_err(internal_error)?,
-    }
-    .filter(|k| k.kind == "Team" && k.is_active != 0)
-    .ok_or_else(revoked)?;
     if let Some(grant) = grant {
         if !approved(&grant) {
             return Err(revoked());
@@ -212,7 +212,10 @@ pub(super) async fn authorize_binding(
         .await?;
     }
     // Recheck authorization under execution scope after any grant mutations.
-    binding(mysql, project_id, workspace_id, id, None, project_only).await
+    let team = get_supported(mysql, id.ok_or_else(revoked)?)
+        .await?
+        .ok_or_else(revoked)?;
+    binding(mysql, project_id, workspace_id, team, project_only).await
 }
 
 pub(super) async fn authorize(

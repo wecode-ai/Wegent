@@ -5,22 +5,38 @@
 
 from importlib.resources import files
 
-from sqlalchemy import text
+from sqlalchemy import literal_column
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.sql.elements import ColumnElement
 
-_SQL = files("shared").joinpath("data/collaboration-team.sql").read_text()
-_MYSQL = text(_SQL)
+_MYSQL = files("shared").joinpath("data/collaboration-team.sql").read_text()
 # SQLite exposes array elements as json_each.value. Its planner breaks ties
 # by index creation order, so require a name lookup for each referenced Bot.
-_SQLITE = text(
-    _SQL[: _SQL.index("JSON_TABLE(")]
-    + "json_each(kinds.json, '$.spec.members') AS member_ref "
-    + "CROSS JOIN kinds AS bot INDEXED BY idx_kinds_name_kind_ns_active "
-    + _SQL[_SQL.index("ON bot.name") :]
+_SQLITE = (
+    (
+        _MYSQL[: _MYSQL.index("JSON_TABLE(")]
+        + "json_each(kinds.json, '$.spec.members') AS member_ref "
+        + "CROSS JOIN kinds AS bot INDEXED BY idx_kinds_name_kind_ns_active "
+        + _MYSQL[_MYSQL.index("ON bot.name") :]
+    )
+    .replace("CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci", "TEXT)")
+    .replace(
+        "FROM kinds AS scoped",
+        "FROM kinds AS scoped INDEXED BY idx_kinds_name_kind_ns_active",
+    )
 )
 
 
-def supported_team(db: Session) -> TextClause:
-    """Check member Shell types in the catalog query without fetching credentials."""
-    return _SQLITE if db.get_bind().dialect.name == "sqlite" else _MYSQL
+def supported_team(db: Session, *, direct_only: bool = False) -> ColumnElement:
+    """The lightweight catalog can certify direct Shells without reading grants."""
+    sql = _SQLITE if db.get_bind().dialect.name == "sqlite" else _MYSQL
+    if direct_only:
+        members, _, _ = sql.partition("LEFT JOIN namespace")
+        _, _, blocked = sql.rpartition(") IN (")
+        sql = (
+            members
+            + "WHERE personal.id IS NULL OR COALESCE(personal.json ->> '$.spec.shellType', "
+            + "personal.json ->> '$.spec.runtime') IN ("
+            + blocked
+        )
+    return literal_column(sql)
