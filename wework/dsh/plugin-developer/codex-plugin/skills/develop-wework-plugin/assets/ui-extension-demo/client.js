@@ -477,6 +477,16 @@ window.__ModuleLoader__.load({
         component: DemoSettings,
       },
       {
+        slot: 'wework.browser.page',
+        descriptor: {
+          id: 'dsh-extension-demo.browser',
+          label: 'Demo browser page',
+          pages: ['https://example.org/dsh-demo'],
+          component: DemoBrowserPage,
+        },
+        component: DemoBrowserPage,
+      },
+      {
         slot: 'wework.settings.section',
         descriptor: {
           id: 'dsh-extension-demo.settings-section',
@@ -589,14 +599,6 @@ window.__ModuleLoader__.load({
           mac: 'Command+Shift+D',
           when: DEMO_CONTEXT,
         })
-
-        ctx.slots.inject('wework.browser.page', () =>
-          ctx.wework.contributions.register(ctx, 'wework.browser.page', {
-            id: 'dsh-extension-demo.browser',
-            pages: ['https://example.org/dsh-demo'],
-            component: DemoBrowserPage,
-          })
-        )
 
         for (const contribution of contributions) {
           ctx.slots.inject(contribution.slot, function* () {
