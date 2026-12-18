@@ -503,22 +503,9 @@ jobs:
           if [[ "$IMAGE" == *@sha256:* ]]; then artifact=false; fi
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
 
-      - name: Build and publish Executor E2E image
-        if: steps.access.outputs.artifact != 'true' && steps.image-check.outputs.exists != 'true'
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
-        with:
-          context: .
-          file: frontend/e2e/fixtures/claudecode-executor/Dockerfile
-          build-args: |
-            BASE_IMAGE=${{ steps.runtime.outputs.base-image }}
-            DEPS_IMAGE=${{ steps.dependencies.outputs.image }}
-          push: true
-          load: true
-          tags: ${{ steps.runtime.outputs.image }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
-
-      - name: Build fork Executor E2E binary
-        if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
+      # Publish the binary to desktop consumers before exporting the runtime image.
+      - name: Build Executor E2E binary
+        if: steps.image-check.outputs.exists != 'true'
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
         with:
           context: .
@@ -569,7 +556,7 @@ jobs:
           fi
 
       - name: Extract Executor binary
-        if: (steps.access.outputs.artifact != 'true' || steps.image-check.outputs.exists == 'true') && steps.executor-pr-cache.outputs.cache-hit != 'true'
+        if: steps.image-check.outputs.exists == 'true' && steps.executor-pr-cache.outputs.cache-hit != 'true'
         env:
           EXECUTOR_E2E_IMAGE: ${{ steps.access.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || steps.runtime.outputs.image }}
         run: |
@@ -600,8 +587,8 @@ jobs:
           compression-level: 1
 
       # Reuse the exact exported binary; this target has no Rust build dependency.
-      - name: Build fork Executor E2E image
-        if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
+      - name: Build and publish Executor E2E image
+        if: steps.image-check.outputs.exists != 'true'
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
         with:
           context: .
@@ -611,8 +598,9 @@ jobs:
             DEPS_IMAGE=${{ steps.dependencies.outputs.image }}
           target: runtime-from-binary
           build-contexts: executor-binary-context=executor/target/release
-          load: true
-          tags: wegent/e2e-claudecode-executor:latest
+          push: ${{ steps.access.outputs.artifact != 'true' }}
+          load: ${{ steps.access.outputs.artifact == 'true' }}
+          tags: ${{ steps.access.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || steps.runtime.outputs.image }}
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
 
       - name: Verify fork Executor image matches exported binary
@@ -820,12 +808,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Set up Node workspace
-        uses: ./.github/actions/setup-node-workspace
-        with:
-          setup-toolchain: "false"
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Restore Python dependency cache
         uses: ./.github/actions/setup-python-uv-cache
         with:
@@ -841,6 +823,27 @@ jobs:
           test "$(command -v python)" = "$python_bin_dir/python"
           printf '%s\n' "$python_bin_dir" >> "$GITHUB_PATH"
           uv run --no-project python -c 'import ssl; print(ssl.OPENSSL_VERSION)'
+
+      - name: Download Executor E2E binary
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/download-actions-artifact.sh \
+            executor-e2e-binary \
+            .ci-artifacts
+          chmod 0755 .ci-artifacts/wegent-executor
+
+      - name: Prepare remote workspace Executor runtime
+        env:
+          PLATFORM_E2E_IMAGE: ${{ needs.prepare-platform-e2e-image.outputs.image }}
+          DOCKER_BUILDKIT: "0"
+        run: .github/scripts/prepare-e2e-images.sh workspace
+
+      - name: Set up Node workspace
+        uses: ./.github/actions/setup-node-workspace
+        with:
+          setup-toolchain: "false"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install shared module
         working-directory: ./shared
@@ -884,27 +887,12 @@ jobs:
       - name: Install Knowledge Doc Converter dependencies
         run: uv sync --project knowledge_doc_converter --frozen
 
-      - name: Download Executor E2E binary
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/download-actions-artifact.sh \
-            executor-e2e-binary \
-            .ci-artifacts
-          chmod 0755 .ci-artifacts/wegent-executor
+      - name: Install Executor Manager dependencies
+        run: uv sync --project executor_manager --frozen
 
-      - name: Prepare remote workspace Executor runtime
-        env:
-          PLATFORM_E2E_IMAGE: ${{ needs.prepare-platform-e2e-image.outputs.image }}
-          DOCKER_BUILDKIT: "0"
-        run: |
-          uv sync --project executor_manager --frozen
-          docker build --pull=false \
-            --build-arg BASE_IMAGE="$PLATFORM_E2E_IMAGE" \
-            --file frontend/e2e/fixtures/remote-workspace-executor/Dockerfile \
-            --tag wegent/e2e-workspace-executor:latest .ci-artifacts
+      - name: Verify remote workspace Executor image preparation
+        run: .github/scripts/prepare-e2e-images.sh wait
 
-      # Keep the frontend archive out of the Docker build context above.
       - name: Download frontend E2E build
         env:
           ACTIONS_ARTIFACT_WAIT_SECONDS: "300"
@@ -1276,7 +1264,7 @@ jobs:
         run: uv run --no-sync python e2e_tests/docker_binding_ownership.py
 
       - name: Run DingTalk private-chat AI Card E2E
-        if: matrix.shardIndex == 1
+        if: matrix.shardIndex == 2
         working-directory: ./backend
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1471,7 +1459,7 @@ jobs:
           retention-days: 14
 
       - name: Run knowledge and team Python gateway API E2E
-        if: matrix.shardIndex == 1
+        if: matrix.shardIndex == 2
         working-directory: ./backend
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1507,7 +1495,7 @@ jobs:
             2>&1 | tee "$E2E_REPORT_DIR/public-model-auth.log"
 
       - name: Upload Python gateway API E2E reports
-        if: always() && matrix.shardIndex == 1
+        if: always() && matrix.shardIndex == 2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: knowledge-python-gateway-api-e2e
@@ -1927,28 +1915,7 @@ jobs:
           PLATFORM_E2E_IMAGE: ${{ needs.prepare-platform-e2e-image.outputs.image }}
           EXECUTOR_E2E_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.image }}
           USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
-        run: |
-          public_config="$(mktemp -d)"
-          trap 'rm -rf "$public_config"' EXIT
-          printf '{"auths":{}}\n' > "$public_config/config.json"
-          docker pull "$PLATFORM_E2E_IMAGE" &
-          platform_pid=$!
-          if [[ "$USE_EXECUTOR_ARTIFACT" != "true" ]]; then
-            # Locked seeds are public; do not send a different owner's fork token.
-            if [[ "$EXECUTOR_E2E_IMAGE" == *@sha256:* ]]; then
-              docker --config "$public_config" pull "$EXECUTOR_E2E_IMAGE" &
-            else
-              docker pull "$EXECUTOR_E2E_IMAGE" &
-            fi
-            executor_pid=$!
-          fi
-
-          status=0
-          wait "$platform_pid" || status=$?
-          if [[ -n "${executor_pid:-}" ]]; then
-            wait "$executor_pid" || status=$?
-          fi
-          exit "$status"
+        run: .github/scripts/prepare-e2e-images.sh pull
 
       - name: Free executor E2E runner disk space
         run: .github/scripts/free-runner-disk-space-if-needed.sh 50
@@ -2025,6 +1992,9 @@ jobs:
         with:
           path: .github/claude-code-cli/node_modules
           key: ${{ steps.claude-code-cli-cache.outputs.cache-primary-key }}
+
+      - name: Verify E2E image pulls
+        run: .github/scripts/prepare-e2e-images.sh wait
 
       - name: Download frontend E2E build
         env:

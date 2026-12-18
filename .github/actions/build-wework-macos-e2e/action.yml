@@ -81,14 +81,6 @@ runs:
       run: |
         node .github/scripts/macos-e2e-build.mjs restore .ci-artifacts/macos-complete
 
-    - name: Set up shared Rust toolchain and cache
-      if: steps.macos-build.outputs.cache-hit != 'true'
-      uses: ./.github/actions/setup-rust-cache
-      with:
-        manifest-path: executor/Cargo.toml
-        targets: ${{ inputs.targets }}
-        save-cache: ${{ inputs.save-cache }}
-
     - name: Set up pnpm
       if: steps.macos-build.outputs.cache-hit != 'true'
       uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
@@ -189,6 +181,14 @@ runs:
           fi
         done
 
+    - name: Set up shared Rust toolchain and cache
+      if: steps.missing-runtimes.outputs.executor == 'true' || (inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true')
+      uses: ./.github/actions/setup-rust-cache
+      with:
+        manifest-path: executor/Cargo.toml
+        targets: ${{ inputs.targets }}
+        save-cache: ${{ inputs.save-cache }}
+
     - name: Restore macOS Executor build dependencies
       if: steps.missing-runtimes.outputs.executor == 'true'
       id: macos-executor-target-cache
@@ -222,6 +222,9 @@ runs:
       run: |
         children=()
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
+        if [[ ! -x "$runtime_root/wegent-executor" ]]; then
+          echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
+        fi
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
           .github/scripts/build-macos-e2e-runtimes.sh \
             "$runtime_root/wegent-executor" "$runtime_root/wegent-backend-rs" &
@@ -241,7 +244,6 @@ runs:
           ) &
           children+=("$!")
         fi
-        echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         pnpm install --frozen-lockfile --filter wework... &
         children+=("$!")
         pnpm --dir wework/electron install --frozen-lockfile &
@@ -258,6 +260,16 @@ runs:
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: ${{ steps.macos-pnpm-cache.outputs.cache-primary-key }}
+
+    # Reuse only the immutable archives. The existing package preparation
+    # validates the source fingerprint and SHA-256 before materialization.
+    - name: Restore macOS Harness runtime archives
+      if: steps.macos-build.outputs.cache-hit != 'true'
+      id: macos-harness-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/Library/Caches/wegent/harness-runtime/harness-runtime-assets
+        key: ${{ runner.os }}-${{ runner.arch }}-node24-harness-v1-${{ hashFiles('wework/harness-runtime/**', 'wework/scripts/prepare-harness-runtime.mjs', 'wework/scripts/lib/harness-runtime-pruning.mjs') }}
 
     - name: Build Wework Electron E2E application
       id: package
@@ -384,3 +396,10 @@ runs:
       with:
         path: ~/Library/Caches/electron
         key: ${{ steps.macos-electron-cache.outputs.cache-primary-key }}
+
+    - name: Save macOS Harness runtime archives
+      if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-harness-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/Library/Caches/wegent/harness-runtime/harness-runtime-assets
+        key: ${{ steps.macos-harness-cache.outputs.cache-primary-key }}

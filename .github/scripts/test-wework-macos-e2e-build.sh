@@ -224,10 +224,14 @@ chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
-  local warm="${6:-false}"
-  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm"
+  local warm="${6:-false}" restored="${7:-false}"
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored"
   local events="$temp_dir/build-$case_id.events" status=0
-  touch "$events"
+  touch "$events" "$temp_dir/output-$case_id"
+  if [[ "$restored" == true ]]; then
+    mkdir -p "$temp_dir/runtime-$case_id"
+    cp "$repo/bin/cargo" "$temp_dir/runtime-$case_id/wegent-executor"
+  fi
   (
     cd "$repo"
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
@@ -239,7 +243,9 @@ verify_build() {
   ) || status=$?
   test "$status" -eq "$((fail_install || fail_runtime))"
   test "$(cat "$events")" = "$expected"
-  if [[ "$include_backend" == false && "$status" == 0 ]]; then
+  if [[ "$restored" == true ]]; then
+    test ! -s "$temp_dir/output-$case_id"
+  elif [[ "$status" == 0 ]]; then
     grep -Fxq "executor-opt-level=$opt_level" "$temp_dir/output-$case_id"
   fi
 }
@@ -249,6 +255,7 @@ verify_build true 1 0 runtimes
 verify_build false 0 0 $'executor\npackage' 0
 verify_build false 0 0 $'executor\npackage' 1
 verify_build false 0 0 $'executor\npackage' 1 true
+verify_build false 0 0 package 0 false true
 verify_build false 1 0 executor 1
 verify_build false 0 1 executor 0
 

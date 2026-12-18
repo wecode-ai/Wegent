@@ -342,16 +342,23 @@ test("fork and trusted PRs reuse image hits and export cold fork binaries before
           enabled("Check content-addressed Executor E2E image"),
           true,
         );
-        for (const name of [
-          "Build fork Executor E2E binary",
-          "Build fork Executor E2E image",
-          "Verify fork Executor image matches exported binary",
-        ]) {
-          assert.equal(enabled(name), artifact === "true" && exists !== "true");
-        }
+        const imageStep = "Build and publish Executor E2E image";
+        assert.equal(enabled("Build Executor E2E binary"), exists !== "true");
+        assert.equal(enabled(imageStep), exists !== "true");
+        const image = producer.steps.find((item) => item.name === imageStep);
+        const input = (key) =>
+          runInNewContext(image.with[key].slice(3, -2), {
+            steps: { ...steps, runtime: { outputs: { image: "registry:tag" } } },
+          });
+        assert.equal(input("push"), artifact !== "true");
+        assert.equal(input("load"), artifact === "true");
         assert.equal(
-          enabled("Build and publish Executor E2E image"),
-          artifact !== "true" && exists !== "true",
+          input("tags"),
+          artifact === "true" ? "wegent/e2e-claudecode-executor:latest" : "registry:tag",
+        );
+        assert.equal(
+          enabled("Verify fork Executor image matches exported binary"),
+          artifact === "true" && exists !== "true",
         );
         assert.equal(
           enabled("Restore published Executor runtime"),
@@ -359,7 +366,7 @@ test("fork and trusted PRs reuse image hits and export cold fork binaries before
         );
         assert.equal(
           enabled("Extract Executor binary"),
-          artifact !== "true" || exists === "true",
+          exists === "true",
         );
         assert.equal(enabled("Archive fork Executor E2E runtime"), archive);
         for (let part = 0; part < 4; part++) {
@@ -423,35 +430,29 @@ test("Executor dependency misses select a source-only build and hits select the 
 
 test("new Executor builds yield a binary when registry readback is unavailable", () => {
   const producer = workflow("e2e-tests").jobs["build-executor-e2e-runtime"];
-  const build = producer.steps.find(
-    (step) => step.name === "Build and publish Executor E2E image",
-  );
-  assert.equal(build.with.push, true);
-  assert.equal(build.with.load, true);
   const extract = producer.steps.find(
     (step) => step.name === "Extract Executor binary",
   );
-  const forkBinary = producer.steps.find(
-    (step) => step.name === "Build fork Executor E2E binary",
+  const binary = producer.steps.find(
+    (step) => step.name === "Build Executor E2E binary",
   );
-  const forkImage = producer.steps.find(
-    (step) => step.name === "Build fork Executor E2E image",
+  const image = producer.steps.find(
+    (step) => step.name === "Build and publish Executor E2E image",
   );
-  assert.equal(forkBinary.with.target, "executor-binary");
+  assert.equal(binary.with.target, "executor-binary");
   assert.equal(
-    forkBinary.with.outputs,
+    binary.with.outputs,
     "type=local,dest=executor/target/release",
   );
   for (const input of ["file", "context", "build-args", "cache-from"]) {
-    assert.equal(forkBinary.with[input], forkImage.with[input]);
+    assert.equal(binary.with[input], image.with[input]);
   }
-  assert.equal(forkImage.with.target, "runtime-from-binary");
+  assert.equal(image.with.target, "runtime-from-binary");
   assert.equal(
-    forkImage.with["build-contexts"],
+    image.with["build-contexts"],
     "executor-binary-context=executor/target/release",
   );
-  assert.equal(forkImage.with.load, true);
-  const dockerfile = readFileSync(new URL(forkBinary.with.file, root), "utf8");
+  const dockerfile = readFileSync(new URL(binary.with.file, root), "utf8");
   const stages = dockerfile.split(/^FROM /m).slice(1);
   const stage = (name) => {
     const value = stages.find((part) =>
@@ -470,7 +471,7 @@ test("new Executor builds yield a binary when registry readback is unavailable",
   );
   assert.match(
     stage("runtime-from-binary"),
-    /COPY --from=executor-binary-context \/wegent-executor \/app\/executor/,
+    /COPY .*--from=executor-binary-context \/wegent-executor \/app\/executor/,
   );
   assert.doesNotMatch(
     stage("runtime-from-binary"),
@@ -483,10 +484,10 @@ test("new Executor builds yield a binary when registry readback is unavailable",
   assert.match(verify.run, /verify-executor-e2e-image\.sh/);
   assert.match(verify.run, /executor\/target\/release/);
   const handoff = [
-    "Build fork Executor E2E binary",
+    "Build Executor E2E binary",
     "Describe Executor E2E artifact",
     "Upload Executor E2E binary",
-    "Build fork Executor E2E image",
+    "Build and publish Executor E2E image",
     "Verify fork Executor image matches exported binary",
     "Archive fork Executor E2E runtime",
     ...Array.from(
@@ -586,8 +587,13 @@ test("Fork Executor consumers do not require a registry login for public images"
 });
 
 test("Executor consumers pull public pins anonymously and propagate either image pull failure", () => {
-  const consumer = workflow("e2e-tests").jobs["executor-e2e-tests"];
+  const jobs = workflow("e2e-tests").jobs;
+  const consumer = jobs["executor-e2e-tests"];
   const pull = consumer.steps.find((step) => step.name === "Pull E2E images");
+  const joinPull = consumer.steps.find((step) => step.name === "Verify E2E image pulls");
+  const browser = jobs["e2e-tests"].steps;
+  const build = browser.find((step) => step.name === "Prepare remote workspace Executor runtime");
+  const joinBuild = browser.find((step) => step.name === "Verify remote workspace Executor image preparation");
   const verification = consumer.steps.find((step) =>
     step.name.startsWith("Verify Executor E2E image against"),
   );
@@ -614,17 +620,22 @@ if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(
     );
     chmodSync(docker, 0o755);
     const log = join(directory, "docker.log");
-    const run = (archive, pinned, failure = "") => {
+    const run = (archive, pinned, failure = "", workspace = false) => {
       writeFileSync(log, "");
+      const start = workspace ? build : pull;
+      const wait = workspace ? joinBuild : joinPull;
       // Host shell startup files must not put the real Docker ahead of this fixture.
       const result = spawnSync(
         "bash",
-        ["--noprofile", "--norc", "-e", "-c", pull.run],
+        ["--noprofile", "--norc", "-e", "-c", start.run + "\n" + wait.run],
         {
           encoding: "utf8",
+          cwd: root,
+          timeout: 10000,
           env: {
             ...process.env,
             PATH: `${directory}:${process.env.PATH}`,
+            RUNNER_TEMP: directory,
             TMPDIR: directory,
             PLATFORM_E2E_IMAGE: "ghcr.io/example/platform:source",
             EXECUTOR_E2E_IMAGE: pinned
@@ -671,6 +682,10 @@ if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(
     }
     run(false, true, "platform");
     run(false, true, "base");
+    const [workspace] = run(false, false, "", true);
+    assert.equal(workspace.args[0], "build");
+    assert.equal(workspace.args.at(-1), ".ci-artifacts");
+    run(false, false, ".ci-artifacts", true);
     run(false, false, "executor");
     run(true, true, "platform");
   } finally {

@@ -351,16 +351,27 @@ on Core shard 9. Native startup probes call the locked Electron installer direct
 the additional root workspace install triggered by invoking a package script.
 Platform browser shards start after the frontend and Executor builds. They
 prepare services while the Rust backend builds and wait for its artifact
-from the same run and commit before use. Linux functional
-tests compile the Executor entry crate at optimization level 0 and retain
+from the same run and commit before use. While dependencies install, browser
+shards build the workspace image and device and sandbox jobs pull their images.
+Each job checks every background command's exit status before using the images.
+Linux functional tests compile the Executor workspace at optimization level 0 and retain
 optimized third-party dependencies. When the Dockerfile changes only after
 the dependency stages, a byte-for-byte match allows reuse of the base recipe
 with the current dependency manifests to compute the dependency image key.
-Each of the eight browser shards runs one provider shard. Shard 8 also runs
+Each of the eight browser shards runs one provider shard. Shard 2 also runs
+the DingTalk private-chat and knowledge and team gateway checks. Shard 8 runs
 the six MySQL contract checks. The sandbox job runs the independent Goal
 recovery and token refresh probes before restarting the Backend.
 Same-repository PRs can reuse Linux desktop packages with matching inputs from
-earlier runs of the same PR. On a macOS Executor cache miss, ordinary PRs
+earlier runs of the same PR. When a PR builds the platform image, the desktop
+build receives the Executor binary before the image is assembled from those same
+bytes. Desktop-only PRs in the same repository read the runtime from OCI.
+
+The macOS platform regression and desktop performance jobs turn off Spotlight
+indexing only on disposable GitHub-hosted VMs. Platform regressions share one
+set of Cargo test targets. The desktop build validates the source fingerprint
+and SHA-256 before unpacking Harness archives cached by the main branch.
+On a macOS Executor cache miss, ordinary PRs
 compile the release profile alongside frontend dependency installation.
 For PRs changing Executor inputs, performance checks compile the entry crate
 at level 1 with level 3 dependencies and use a dedicated PR cache. Unchanged

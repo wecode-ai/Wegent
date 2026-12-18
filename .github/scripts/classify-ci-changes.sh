@@ -33,7 +33,7 @@ classify_path() {
       changed[executor]=true
       return
       ;;
-    .github/scripts/verify-native-event-goal.sh)
+    .github/scripts/verify-native-event-goal.sh | .github/scripts/run-executor-platform-tests.sh)
       changed[executor]=true
       return
       ;;
@@ -127,6 +127,7 @@ classify_path() {
       changed[wework_e2e]=true
       ;;
     .github/workflows/e2e-tests.yml | \
+      .github/scripts/prepare-e2e-images.sh | \
       .github/scripts/run-attachment-replica-e2e.sh | \
       .github/scripts/run-knowledge-provider-e2e.sh | \
       .github/scripts/test-e2e-resource-reuse.mjs | \

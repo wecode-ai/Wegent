@@ -60,6 +60,7 @@ jobs:
       executor_image: ${{ steps.runtime.outputs.executor-ref }}
       executor_base_image: ${{ steps.runtime.outputs.executor-base-ref }}
       backend_rs_image: ${{ steps.runtime.outputs.backend-rs-ref }}
+      platform_e2e: ${{ steps.classify.outputs.platform_e2e }}
       wework_e2e: ${{ steps.classify.outputs.wework_e2e }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
@@ -454,6 +455,7 @@ jobs:
         uses: ./.github/actions/build-wework-core-e2e
         with:
           executor-image: ${{ needs.changes.outputs.executor_image }}
+          executor-artifact: ${{ github.event_name == 'pull_request' && needs.changes.outputs.platform_e2e == 'true' }}
           backend-rs-image: ${{ needs.changes.outputs.backend_rs_image }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
@@ -1550,6 +1552,12 @@ jobs:
       MACOS_COMPLETE_BUILD: ${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
 
     steps:
+      # Spotlight workers saturated the three cores throughout the renderer
+      # sample in run 50322376217. Exclude indexing on the disposable VM only.
+      - name: Avoid Spotlight indexing during build and profiling
+        if: runner.environment == 'github-hosted'
+        run: sudo -n /usr/bin/mdutil -i off /
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
