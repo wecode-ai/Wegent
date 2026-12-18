@@ -12,6 +12,37 @@ use crate::auth::{AppAuthenticator, RuntimeAccount, UserRow, bearer_credential, 
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
+#[derive(serde::Serialize)]
+struct ManagedPlugins {
+    user_id: i32,
+    plugins: Option<Vec<std::sync::Arc<crate::user_profile::ManagedPlugin>>>,
+}
+
+#[derive(Deserialize)]
+struct ModuleQuery {
+    revision: Option<String>,
+}
+
+#[brz_http_server::get("/api/users/me/managed-plugins")]
+async fn managed_plugins(
+    #[inject(state)] state: &AppState,
+    #[auth] user: crate::auth::SessionUser,
+    query: brz_http_server::Query<ModuleQuery>,
+) -> Result<ManagedPlugins, FastApiError> {
+    // Re-evaluate access even on a cache hit. An empty list always revokes.
+    let plugins = state.user_profile.managed_plugins(&user.0).await;
+    let unchanged = !plugins.is_empty()
+        && query.revision.as_deref().is_some_and(|known| {
+            known
+                .split(',')
+                .eq(plugins.iter().map(|plugin| plugin.digest.as_str()))
+        });
+    Ok(ManagedPlugins {
+        user_id: user.0.id,
+        plugins: (!unchanged).then_some(plugins),
+    })
+}
+
 /// GET /api/users/me: the users-me free function, injecting the process-lifetime
 /// application state.
 #[brz_http_server::get("/api/users/me")]
@@ -596,6 +627,18 @@ mod tests {
     #[brz_http_server::get("/password-setup", group = probe::users_me_probe, access = public)]
     async fn password_setup_probe() -> Result<UserView, FastApiError> {
         Err(super::super::users_me_bootstrap::setup_required())
+    }
+
+    #[tokio::test]
+    async fn default_profile_never_distributes_modules_from_user_preferences() {
+        use crate::user_profile::{DefaultUserViewExtension, UserViewExtension};
+        let user = user_row(r#"{"managed_plugins":[{"host":"untrusted"}]}"#);
+        assert!(
+            DefaultUserViewExtension
+                .managed_plugins(&user)
+                .await
+                .is_empty()
+        );
     }
 
     fn user_row(preferences: &str) -> UserRow {
