@@ -94,10 +94,14 @@ export class PersonalHomeIssueDetail {
     try {
       const item = await this.api.issues.get(this.issueId)
       if (!current()) return
-      if (String(item.cloud_project_id) !== this.projectId)
+      if (
+        item.id !== this.issueId ||
+        item.can_view_detail === false ||
+        String(item.cloud_project_id) !== this.projectId
+      )
         throw new Error('Issue project identity changed')
       const [allIssues, assignments, taskBindings] = await Promise.all([
-        this.api.issues.list(this.projectId),
+        item.invited_only ? [item] : this.api.issues.list(this.projectId),
         this.api.assignments?.list(this.issueId) ?? Promise.resolve([]),
         this.api.taskBindings?.list(this.issueId, this.projectId) ?? Promise.resolve([]),
       ])
@@ -110,7 +114,7 @@ export class PersonalHomeIssueDetail {
     } catch {
       if (!current()) return
       this.pending = false
-      this.snapshot = { ...this.snapshot, failed: true }
+      this.snapshot = { failed: true }
       this.notify()
     }
   }

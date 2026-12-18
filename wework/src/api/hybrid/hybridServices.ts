@@ -426,6 +426,15 @@ export function createHybridWorkbenchServices(
     ),
     deviceId => resolveLocalPluginDeviceRouteId(deviceId, connectionDependencyProfile)
   )
+  const resolveLocalExecutionDevice = (
+    deviceId?: string,
+    boundDeviceId?: string
+  ): Promise<string> =>
+    registeredCloudDeviceId(
+      deviceId ?? LOCAL_DEVICE_ID,
+      id => localServices.standInApi!.deviceIdentity(id),
+      boundDeviceId
+    )
   const localServices = createLocalAppServices({
     connectionDependencyPlugins,
     listCloudInstalledPlugins: deviceId =>
@@ -435,7 +444,11 @@ export function createHybridWorkbenchServices(
     resolveCloudModel: (name, type) =>
       cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
     user: options.user,
-    materializeRuntimeTask,
+    async materializeRuntimeTask(request) {
+      // Older sessions can retain a desktop alias in their runtime handle.
+      const deviceId = await resolveLocalExecutionDevice(LOCAL_DEVICE_ID, request.deviceId)
+      return materializeRuntimeTask({ ...request, deviceId })
+    },
   })
   const cloudRuntimeApis = new Map<
     string,
@@ -1554,12 +1567,8 @@ export function createHybridWorkbenchServices(
             ? {
                 ...intent,
                 executionDeviceId:
-                  data.cloudProjectId ||
-                  data.origin?.cloudProjectId ||
-                  (data.wegentTeamId && data.projectId != null)
-                    ? await registeredCloudDeviceId(data.deviceId ?? LOCAL_DEVICE_ID, deviceId =>
-                        localServices.standInApi!.deviceIdentity(deviceId)
-                      )
+                  data.cloudProjectId || data.origin?.cloudProjectId || data.wegentTeamId
+                    ? await resolveLocalExecutionDevice(data.deviceId, data.executionDeviceId)
                     : data.deviceId,
               }
             : intent

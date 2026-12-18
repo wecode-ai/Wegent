@@ -346,6 +346,7 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  technicalName?: string
   example?: string;
   capabilityDescription?: string;
   category?: string;

@@ -79,6 +79,21 @@ describe('Web adapter for the PC activity tools', () => {
     )
   }
 
+  it('explains missing credentials in the live activity status', async () => {
+    props.issue = {
+      ...issue,
+      execution_state: 'failed',
+      execution_error: '401 Unauthorized: Missing authentication credentials',
+    }
+    await mount()
+    await act(async () => button('execution-status')!.click())
+    const details = document.querySelector(
+      `[data-testid="cloud-task-activity-execution-error-${issue.id}"]`
+    )
+    expect(details?.textContent).toContain('在执行设备上')
+    expect(details?.textContent).not.toContain('Unauthorized')
+  })
+
   it('looks up only the current queue reason when the status opens', async () => {
     props.issue = {
       ...issue,

@@ -1602,7 +1602,7 @@ async function createLocalRuntimeTaskPayload(
   const materialized =
     normalizedData.origin?.projectStore !== 'local' && normalizedData.wegentTeamId
       ? await materializeTeamRuntimeTask(
-          usesBackendTeamWorkspace(normalizedData) && normalizedData.executionDeviceId
+          normalizedData.executionDeviceId
             ? { ...normalizedData, deviceId: normalizedData.executionDeviceId }
             : normalizedData,
           materializeRuntimeTask
@@ -1804,7 +1804,7 @@ async function createLocalRuntimeSendPayload(
               schemaVersion: 3,
               wegentTeamId,
               newSession: false,
-              deviceId: localDeviceId,
+              deviceId: executionDeviceId ?? localDeviceId,
               workspacePath: workspacePath ?? undefined,
               taskId,
               runtime: normalizeRuntimeProviderId(runtime),
@@ -4577,6 +4577,22 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
   }
 
+  const localCatalog = createRuntimeComposerApi(
+    { request: (method, params) => request(method, params) },
+    deps.listCloudInstalledPlugins ?? (async () => [])
+  )
+  const composerCatalogApi: NonNullable<WorkbenchServices['composerCatalogApi']> = {
+    async readCatalog(address, forceRefresh) {
+      const deviceId = await getLocalDeviceId()
+      // New workspaces can open with the local alias before discovery completes.
+      // Existing tasks must still match the exact executor that owns them.
+      const localWorkspace = 'scope' in address && address.deviceId === LOCAL_DEVICE_ID
+      if (!localWorkspace && address.deviceId !== deviceId)
+        throw new Error(`executor-not-local:${address.deviceId}`)
+      return localCatalog.readCatalog({ ...address, deviceId }, forceRefresh)
+    },
+  }
+
   return {
     teamApi,
     localParticipationIdentity,
@@ -4733,16 +4749,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         },
       }
     ),
-    composerCatalogApi: createRuntimeComposerApi(
-      {
-        request: async (method, params, deviceId) => {
-          const localDeviceId = await getLocalDeviceId()
-          if (deviceId !== localDeviceId) throw new Error(`executor-not-local:${deviceId}`)
-          return request(method, params)
-        },
-      },
-      deps.listCloudInstalledPlugins ?? (async () => [])
-    ),
+    composerCatalogApi,
     projectDevicePluginApi: () =>
       resolveRuntimeProviderExtension('plugins').createLocalProjectDevicePluginApi(),
     pluginApi: projectPluginApi,

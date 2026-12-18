@@ -21,6 +21,7 @@ import type {
 import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   cloudRunnerModels,
   runnerModelKey,
@@ -815,6 +816,45 @@ describe('Wework collaboration workspace API', () => {
     expect(getProject).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
   })
+
+  it.each([
+    [403, undefined, true],
+    [404, undefined, true],
+    [403, 'invited-issue', false],
+    [500, undefined, false],
+  ] as const)(
+    'handles a restored board returning %s with focus %s',
+    async (status, focusedItemId, reset) => {
+      const onActiveProjectChange = vi.fn()
+      const get = vi.fn().mockRejectedValue(new ApiError('Project lookup failed', status))
+      render(
+        createElement(WeworkCollaborationPlatform, {
+          homeDraft: createHomeDraft(),
+          user: { id: 2, user_name: 'member', email: 'member@example.org' } as never,
+          localProjects: [],
+          services: { sharedWorkspaceApi: { projects: { get } } } as never,
+          activeProjectRef: { projectStore: 'backend', projectId: 'previous-project' },
+          focusedItemId,
+          onActiveProjectChange,
+        })
+      )
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(get).toHaveBeenCalledWith('previous-project')
+      if (reset) {
+        expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+        expect(screen.getByTestId('collaboration-platform-location')).not.toHaveTextContent(
+          'previous-project'
+        )
+      } else {
+        expect(onActiveProjectChange).not.toHaveBeenCalled()
+        expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(
+          'previous-project'
+        )
+      }
+    }
+  )
 
   it('resumes controlled project synchronization after navigation loading fails', async () => {
     const getProject = vi.fn(async (projectId: string) => {
@@ -2337,12 +2377,14 @@ describe('Wework collaboration workspace API', () => {
           expect(screen.queryByTestId('runner-selection-retry-cloud-models')).toBeNull()
         )
       }
-      fireEvent.click(screen.getByTestId('runner-selection-model'))
+      const user = userEvent.setup()
+      await user.click(screen.getByTestId('runner-selection-model'))
       const option = await screen.findByTestId(
         'runner-selection-model-option-' + runnerModelKey(replacement)
       )
-      fireEvent.click(option)
-      fireEvent.click(screen.getByTestId('runner-selection-confirm'))
+      await user.click(option)
+      await user.click(screen.getByTestId('runner-selection-confirm'))
+      expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
       await expect(save).resolves.toMatchObject({
         enabled: true,
         runnerSelection: { model: runnerModelIdentity(replacement) },

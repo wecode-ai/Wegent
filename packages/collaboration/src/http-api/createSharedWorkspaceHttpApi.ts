@@ -622,7 +622,7 @@ export function createSharedWorkspaceHttpApi(
         }
         const query = new URLSearchParams({
           force: "true",
-          confirm_name: agent.name,
+          confirm_name: agent.technicalName ?? agent.name,
         });
         await transport.delete(
           `/teams/${encoded(agent.team_id)}?${query.toString()}`,

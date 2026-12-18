@@ -527,8 +527,9 @@ export function ProjectManageView<
       return
     }
     const count = tagCounts.get(tag) ?? 0
+    const scope = projectScopeRef.current
     if (
-      !host.confirm(
+      !(await host.confirm(
         host.translate('todo.delete_tag_confirm', '删除标签“{{tag}}”{{suffix}}？', {
           tag,
           suffix:
@@ -541,11 +542,11 @@ export function ProjectManageView<
               ? host.translate('todo.delete_tag_view_suffix', '，并从所有视图的泳道和筛选中移除')
               : ''),
         })
-      )
+      )) ||
+      projectScopeRef.current !== scope
     ) {
       return
     }
-    const scope = projectScopeRef.current
     setTagBusy(true)
     try {
       await changeTag(tag, null, scope)

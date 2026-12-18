@@ -3,6 +3,8 @@ import {
   registerRunnerSelectionHandler,
   type RunnerSelectionRequest,
 } from '@wegent/collaboration/runner-selection'
+import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
+import { createRuntimeComposerPluginSource } from '@wegent/chat-core/runtime-composer-plugin-source'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'
@@ -869,6 +871,45 @@ describe('createLocalAppServices', () => {
       forceRefresh: true,
     })
     expect(cloud).toHaveBeenCalledWith('local-one')
+    request.mockResolvedValueOnce({
+      ...wire,
+      taskId: null,
+      scope: 'workspace',
+      runtime: 'codex',
+      projectPluginIds: ['search'],
+    })
+    const translate = (key: string) => key
+    const plugin = toInstalledPlugin(
+      { name: 'tools', plugins: [] },
+      { id: 'search', name: 'search', enabled: true, installed: true },
+      null,
+      translate
+    )
+    Object.assign(plugin.spec, {
+      pluginId: 7,
+      releaseId: 2,
+      installState: 'not_installed',
+      sourcePayload: { ...plugin.spec.sourcePayload, localPresent: true },
+    })
+    plugin.status.devices = [
+      {
+        deviceId: 'local-one',
+        desiredReleaseId: 2,
+        actualReleaseId: 1,
+        state: 'installed',
+        attemptCount: 1,
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ]
+    cloud.mockResolvedValueOnce([plugin])
+    const source = createRuntimeComposerPluginSource(
+      services.composerCatalogApi!.readCatalog,
+      { deviceId: 'local-device', scope: 'workspace', workspacePath: '/side', runtime: 'codex' },
+      translate,
+      async path => path
+    )
+    expect((await source.listApps()).map(app => app.id)).toEqual(['plugin:search'])
+    expect(cloud).toHaveBeenLastCalledWith('local-one')
     request.mockClear()
     await expect(
       services.composerCatalogApi!.readCatalog({ deviceId: 'remote', taskId: 'side-task' })
@@ -1133,7 +1174,7 @@ describe('createLocalAppServices', () => {
     expect(request).toHaveBeenCalledWith('runtime.tasks.list', {})
   })
 
-  test('materializes a selected Team locally without extending the Executor protocol', async () => {
+  test.each([undefined, 'app-record-42'])('materializes a local Team via %s', async route => {
     const materializeRuntimeTask = vi.fn().mockImplementation(async input => ({
       payload: {
         schemaVersion: 2,
@@ -1186,6 +1227,8 @@ describe('createLocalAppServices', () => {
     const createResponse = await services.runtimeWorkApi?.createRuntimeTask({
       wegentTeamId: 7,
       deviceId: 'local-device',
+      executionDeviceId: route,
+      standaloneChatWorkspace: Boolean(route),
       workspacePath: '/Users/me/project',
       taskId: 'team-task',
       runtime: 'codex',
@@ -1199,12 +1242,16 @@ describe('createLocalAppServices', () => {
       expect.objectContaining({
         schemaVersion: 3,
         wegentTeamId: 7,
-        deviceId: 'device-uuid',
+        deviceId: route ?? 'device-uuid',
         workspacePath: '/Users/me/project',
       })
     )
-    expect(payload.runtimeHandle).toEqual({ wegentTeam: { id: 7 } })
-    expect(createResponse?.runtimeHandle).toEqual({ wegentTeam: { id: 7 } })
+    expect(payload.runtimeHandle).toEqual({
+      wegentTeam: { id: 7 },
+      ...(route && { executionDeviceId: route }),
+    })
+    expect(createResponse?.runtimeHandle).toEqual(payload.runtimeHandle)
+    expect(createResponse?.deviceId).toBe('device-uuid')
     expect(payload.executionRequest).toMatchObject({
       team_id: 7,
       team_name: 'review-team',
@@ -1262,6 +1309,7 @@ describe('createLocalAppServices', () => {
     expect(restartedMaterializeRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         wegentTeamId: 7,
+        deviceId: route ?? 'device-uuid',
         newSession: false,
         taskId: 'team-task',
       })
