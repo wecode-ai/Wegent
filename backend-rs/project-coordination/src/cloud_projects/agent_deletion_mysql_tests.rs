@@ -44,6 +44,13 @@ async fn verify(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql.execute("INSERT INTO users VALUES (7,'Owner',true),(8,'Viewer',true),(9,'Outsider',true),(10,'Maintainer',true)", ()).await.unwrap();
+    mysql
+        .execute(
+            "CREATE TABLE namespace (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, is_active BOOL)",
+            (),
+        )
+        .await
+        .unwrap();
     mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,kind VARCHAR(50),name TEXT,namespace VARCHAR(100),json JSON,is_active BOOL,created_at DATETIME,updated_at DATETIME)", ()).await.unwrap();
     mysql.execute("CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT,resource_type VARCHAR(50),resource_id BIGINT,entity_type VARCHAR(50),entity_id VARCHAR(100),role VARCHAR(50),status VARCHAR(50),
         entity_display_name TEXT,user_id INT,invited_by_user_id INT,share_link_id INT,reviewed_by_user_id INT,
