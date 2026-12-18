@@ -14,6 +14,7 @@ import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidenc
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
+import { verifyBrowserAnnotationWorkflow } from './browser-annotation-regression.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
 import {
@@ -67,6 +68,7 @@ const WORKBENCH_BROWSER_LABEL_SELECTOR =
 const BROWSER_LABEL = 'workspace-browser'
 export const FIXTURE_PATH = '/embedded-browser-agent-fixture'
 const VISIBILITY_FIXTURE_PATH = '/embedded-browser-visibility-fixture'
+const ANNOTATION_FIXTURE_PATH = '/embedded-browser-annotation-fixture'
 const REDIRECT_PATH = '/embedded-browser-agent-redirect'
 const BRIDGE_RUNTIME_FILE = 'embedded-browser-bridge.json'
 export const READY_TEXT = 'Embedded Browser Agent Fixture'
@@ -274,6 +276,26 @@ export function fixtureHtml() {
         }, 80);
       });
     </script>
+  </body>
+</html>`
+}
+
+function annotationFixtureHtml(next = false) {
+  const text = next ? 'Next annotation page' : 'Selectable browser annotation text'
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>${text}</title>
+    <style>
+      body { margin: 0; padding: 96px 24px 24px; font-family: system-ui, sans-serif; }
+      #annotation-text { margin: 0 0 24px; font-size: 18px; }
+      #annotation-button { display: block; font: inherit; padding: 8px 12px; }
+    </style>
+  </head>
+  <body>
+    <p id="annotation-text">${text}</p>
+    <button id="annotation-button" type="button">Annotation design target</button>
   </body>
 </html>`
 }
@@ -1581,6 +1603,11 @@ export function createDesktopScenario({
       if (request.method === 'GET' && url.pathname === VISIBILITY_FIXTURE_PATH) {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         response.end(visibilityFixtureHtml())
+        return true
+      }
+      if (request.method === 'GET' && url.pathname === ANNOTATION_FIXTURE_PATH) {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        response.end(annotationFixtureHtml(url.searchParams.get('next') === '1'))
         return true
       }
       if (request.method === 'GET' && url.pathname === BROWSER_DATA_COOKIE_PATH) {
@@ -3486,6 +3513,14 @@ export function createDesktopScenario({
 
       await verifyTaskSwitchDuringClick()
       await verifyChromeFocus()
+      await verifyBrowserAnnotationWorkflow({
+        control,
+        bridgeCall,
+        activeWorkbenchSelector: ACTIVE_WORKBENCH_SELECTOR,
+        annotationFixtureUrl: control.url + ANNOTATION_FIXTURE_PATH,
+        resultDir,
+        uiTimeoutMs,
+      })
       await verifyBrowserDownloadPolicy({
         bridgeCall,
         restartBrowser,
