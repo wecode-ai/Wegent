@@ -913,6 +913,40 @@ test.describe('Agent skill management scope', () => {
       })
       fixture.createdSkillIds.push(imported.id)
       expect(imported.namespace).toBe(fixture.groupName)
+
+      await page.goto('/resource-library?tab=mine&type=skill&source=group')
+      const checkSharedSkillActions = async () => {
+        const card = page.getByTestId(`skill-library-item-${imported.id}`)
+        await expect(
+          card,
+          'the imported skill should appear in the current team scope'
+        ).toBeVisible({
+          timeout: 10_000,
+        })
+        await card.getByTestId(`edit-shared-skill-${imported.id}-button`).click()
+        const editor = page.getByTestId('skill-upload-dialog')
+        await expect(editor.getByTestId('skill-git-source-url')).toHaveValue(
+          SKILL_GIT_FIXTURE_REPO,
+          {
+            timeout: 5_000,
+          }
+        )
+        await expect(editor.getByTestId('skill-git-source-path')).not.toHaveValue('')
+        await page.keyboard.press('Escape')
+        await expect(editor).toBeHidden({ timeout: 3_000 })
+
+        await card.getByTestId(`skill-card-more-button-${imported.id}`).click()
+        const gitUpdate = page.getByTestId(`update-skill-from-git-button-${imported.id}`)
+        await expect(gitUpdate).toBeEnabled({ timeout: 3_000 })
+        const labels = await page.getByRole('menu').getByRole('menuitem').allTextContents()
+        await page.keyboard.press('Escape')
+        return labels
+      }
+      const allTeamActions = await checkSharedSkillActions()
+      await page.getByTestId('resource-library-team-select').click()
+      await page.getByTestId(`resource-library-team-${fixture.groupName}-option`).click()
+      await expect(page).toHaveURL(url => url.searchParams.get('group') === fixture.groupName)
+      expect(await checkSharedSkillActions()).toEqual(allTeamActions)
     } finally {
       await context.close()
       await fixture.cleanup()

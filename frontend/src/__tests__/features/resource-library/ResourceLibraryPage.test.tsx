@@ -246,24 +246,6 @@ jest.mock('@/features/resource-library/components/InstalledResources', () => ({
   ),
 }))
 
-jest.mock('@/features/settings/components/SkillListWithScope', () => ({
-  SkillListWithScope: ({
-    selectedGroup,
-    searchQuery,
-  }: {
-    selectedGroup?: string | null
-    searchQuery?: string
-  }) => (
-    <div
-      data-testid="group-skill-management"
-      data-selected-group={selectedGroup ?? ''}
-      data-search-query={searchQuery ?? ''}
-    >
-      团队技能管理
-    </div>
-  ),
-}))
-
 jest.mock('@/features/resource-library/components/PublishedResources', () => ({
   PublishedResources: () => <div data-testid="published-resources">我的发布</div>,
 }))
@@ -991,11 +973,10 @@ describe('ResourceLibraryPage', () => {
     mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&group=platform')
     const { unmount } = render(<ResourceLibraryPage />)
 
-    expect(screen.getByTestId('group-skill-management')).toHaveAttribute(
-      'data-selected-group',
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
       'platform'
     )
-    expect(screen.queryByTestId('installed-resources')).not.toBeInTheDocument()
     await user.click(await screen.findByTestId('resource-library-team-add-button'))
     expect(mockReplace).toHaveBeenCalledWith(
       '/resource-library?tab=mine&type=skill&source=group&group=platform&teamAction=add',
@@ -1037,11 +1018,10 @@ describe('ResourceLibraryPage', () => {
     expect(screen.queryByTestId('resource-library-team-add-button')).not.toBeInTheDocument()
     expect(screen.queryByTestId('resource-library-team-current-button')).not.toBeInTheDocument()
     expect(screen.queryByTestId('discover-resources')).not.toBeInTheDocument()
-    expect(screen.getByTestId('group-skill-management')).toHaveAttribute(
-      'data-selected-group',
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
       'platform'
     )
-    expect(screen.queryByTestId('installed-resources')).not.toBeInTheDocument()
   })
 
   it('persists the applied search and clears it from the compact search control', async () => {

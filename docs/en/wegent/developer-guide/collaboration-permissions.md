@@ -109,6 +109,14 @@ flowchart LR
     Conclusion --> Publish[Server validates permission and publication provenance]
 ```
 
+Team skill lists resolve edit, sync and delete permissions using the source
+skill ID, owner and namespace. A group binding grants use without granting
+source editing. Opening the editor rechecks management permission and returns
+only the metadata needed for editing, with embedded Git credentials removed.
+Editing, changing share scope, syncing from Git and deleting each enforce their
+existing server-side checks. Resource library tests cover same-name skills,
+cross-team bindings and redacted edit metadata.
+
 Rust Socket.IO cancellation validates current task access before recording intent
 or delivering cancellation on Chat, executor and device routes. Task owners and
 approved task members retain the shared task-access policy; shell selection and

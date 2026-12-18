@@ -6,10 +6,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Eye, MoreHorizontal, Pencil, Plug, RefreshCw, Settings2, Unlink } from 'lucide-react'
+import { Eye, MoreHorizontal, Plug, RefreshCw, Settings2, Unlink } from 'lucide-react'
 
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
 import {
+  addSkillToMyDefault,
   fetchMyDefaultSkillBindings,
   removeSkillFromMyDefault,
   type SkillBinding,
@@ -34,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import {
   buildTeamTargetHref,
   getBindModesTargetPage,
@@ -41,15 +43,15 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useUser } from '@/features/common/UserContext'
-import { canEditContent } from '@/types/base-role'
 import type { Team } from '@/types/api'
 import type { Group } from '@/types/group'
 import type { ResourceLibraryInstall, ResourceLibraryListing } from '../types'
+import { matchesResourceSearch } from '../resourceSearch'
 import { ResourceDetailDrawer } from './ResourceDetailDrawer'
 import { ResourceListingCard } from './ResourceListingCard'
+import { SharedSkillCardActions } from './SharedSkillCardActions'
 import { AutoEnabledSkillConfigDialog } from '@/features/settings/components/skills/AutoEnabledSkillConfigDialog'
 import { TeamApiCallButton } from '@/features/settings/components/TeamApiCallButton'
-import SkillUploadModal from '@/features/settings/components/skills/SkillUploadModal'
 
 type InstalledResourceType = 'agent' | 'skill'
 
@@ -64,9 +66,12 @@ interface InstalledResourcesProps {
 
 interface InstalledResource extends ResourceLibraryInstall {
   listing: ResourceLibraryListing
+  inMyDefault: boolean
 }
 
-function hasInstalledListing(install: ResourceLibraryInstall): install is InstalledResource {
+function hasInstalledListing(
+  install: ResourceLibraryInstall
+): install is ResourceLibraryInstall & { listing: ResourceLibraryListing } {
   return install.install_status === 'installed' && Boolean(install.listing)
 }
 
@@ -78,6 +83,7 @@ function normalizeInstalls(items: ResourceLibraryInstall[]): InstalledResource[]
 
     installsById.set(install.id, {
       ...install,
+      inMyDefault: install.listing.is_installed,
       listing: {
         ...install.listing,
         is_installed: true,
@@ -87,6 +93,8 @@ function normalizeInstalls(items: ResourceLibraryInstall[]): InstalledResource[]
 
   return Array.from(installsById.values())
 }
+
+const EMPTY_INSTALLS: InstalledResource[] = []
 
 function matchesKeyword(listing: ResourceLibraryListing, keyword: string): boolean {
   if (!keyword) return true
@@ -146,27 +154,9 @@ function buildConfigurableSkill(install: InstalledResource, binding?: SkillBindi
   }
 }
 
-function buildEditableGroupSkill(install: InstalledResource): UnifiedSkill {
-  const { listing, installed_reference: reference } = install
-  return {
-    id: reference.skill_id ?? listing.id,
-    name: reference.name || listing.name,
-    namespace: reference.namespace || 'default',
-    description: listing.description || '',
-    displayName: listing.display_name,
-    version: listing.current_version?.version,
-    tags: listing.tags,
-    is_active: true,
-    is_public: false,
-    user_id: install.user_id,
-    availability: { inMyDefault: false },
-    created_at: listing.created_at,
-    updated_at: listing.updated_at,
-  }
-}
-
 async function loadAllInstallPages(
-  loadPage: (page: number) => Promise<{ items: ResourceLibraryInstall[]; total: number }>
+  loadPage: (page: number) => Promise<{ items: ResourceLibraryInstall[]; total: number }>,
+  onPartialPage?: (items: ResourceLibraryInstall[], page: number) => boolean
 ): Promise<ResourceLibraryInstall[]> {
   const installs: ResourceLibraryInstall[] = []
   let page = 1
@@ -177,6 +167,7 @@ async function loadAllInstallPages(
 
     installs.push(...response.items)
     if (installs.length >= response.total) break
+    if (onPartialPage && !onPartialPage(installs, page)) break
 
     page += 1
   }
@@ -195,10 +186,10 @@ export function InstalledResources({
   const { t: tSettings } = useTranslation('settings')
   const { toast } = useToast()
   const { user } = useUser()
-  const [installs, setInstalls] = useState<InstalledResource[]>([])
+  const [loadedInstalls, setLoadedInstalls] = useState({ scope: '', items: EMPTY_INSTALLS })
   const [skillBindings, setSkillBindings] = useState<SkillBinding[]>([])
   const [configuringSkill, setConfiguringSkill] = useState<UnifiedSkill | null>(null)
-  const [editingGroupSkill, setEditingGroupSkill] = useState<InstalledResource | null>(null)
+  const [updatingDefaultSkillId, setUpdatingDefaultSkillId] = useState<number | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [hasError, setHasError] = useState(false)
   const [selectedListing, setSelectedListing] = useState<ResourceLibraryListing | null>(null)
@@ -211,23 +202,40 @@ export function InstalledResources({
   const groupNamespacesKey = Array.from(
     new Set((groupNamespaces || []).map(namespace => namespace.trim()).filter(Boolean))
   ).join('\u0000')
+  const scope = JSON.stringify([user?.id, resourceType, isGroupMode, groupNamespacesKey])
+  const installs = loadedInstalls.scope === scope ? loadedInstalls.items : EMPTY_INSTALLS
 
   const loadInstalls = useCallback(async () => {
     const requestGeneration = ++requestGenerationRef.current
     setIsLoading(true)
     setHasError(false)
+    setLoadedInstalls(current =>
+      current.scope === scope ? current : { scope, items: EMPTY_INSTALLS }
+    )
 
     try {
       const selectedGroupNamespaces = groupNamespacesKey ? groupNamespacesKey.split('\u0000') : []
       const [items, bindings] = await Promise.all([
         isGroupMode
           ? selectedGroupNamespaces.length > 0
-            ? loadAllInstallPages(page =>
-                resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
-                  resourceType,
-                  page,
-                  limit: INSTALLS_PAGE_LIMIT,
-                })
+            ? loadAllInstallPages(
+                page =>
+                  resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
+                    resourceType,
+                    page,
+                    limit: INSTALLS_PAGE_LIMIT,
+                  }),
+                (items, page) => {
+                  if (requestGeneration !== requestGenerationRef.current) return false
+                  if (page === 1) {
+                    setLoadedInstalls(current =>
+                      current.scope === scope && current.items.length > 0
+                        ? current
+                        : { scope, items: normalizeInstalls(items) }
+                    )
+                  }
+                  return true
+                }
               )
             : []
           : loadAllInstallPages(page =>
@@ -243,12 +251,11 @@ export function InstalledResources({
       ])
 
       if (requestGeneration === requestGenerationRef.current) {
-        setInstalls(normalizeInstalls(items))
-        setSkillBindings(bindings)
+        setLoadedInstalls({ scope, items: normalizeInstalls(items) })
+        if (!isGroupMode) setSkillBindings(bindings)
       }
     } catch {
       if (requestGeneration === requestGenerationRef.current) {
-        setInstalls([])
         setHasError(true)
       }
     } finally {
@@ -256,7 +263,7 @@ export function InstalledResources({
         setIsLoading(false)
       }
     }
-  }, [groupNamespacesKey, isGroupMode, resourceType])
+  }, [groupNamespacesKey, isGroupMode, resourceType, scope])
 
   useEffect(() => {
     void loadInstalls()
@@ -266,10 +273,26 @@ export function InstalledResources({
     }
   }, [loadInstalls])
 
+  const bindingsBySkillId = useMemo(
+    () => new Map(skillBindings.map(binding => [binding.skill_ref.skill_id, binding])),
+    [skillBindings]
+  )
+
   const filteredInstalls = useMemo(() => {
     const normalizedKeyword = keyword?.trim().toLowerCase() || ''
-    return installs.filter(install => matchesKeyword(install.listing, normalizedKeyword))
-  }, [installs, keyword])
+    return installs.filter(({ listing, skill_author }) =>
+      isGroupMode && resourceType === 'skill'
+        ? matchesResourceSearch(
+            normalizedKeyword,
+            listing.name,
+            listing.display_name,
+            listing.description,
+            skill_author,
+            listing.feature_tags?.join(' ')
+          )
+        : matchesKeyword(listing, normalizedKeyword)
+    )
+  }, [installs, isGroupMode, keyword, resourceType])
 
   const handleUse = (listing: ResourceLibraryListing) => {
     if (listing.resource_type !== 'agent') return
@@ -303,7 +326,11 @@ export function InstalledResources({
           current.filter(binding => binding.skill_ref.skill_id !== skillId)
         )
       }
-      setInstalls(current => current.filter(item => item.id !== install.id))
+      setLoadedInstalls(current =>
+        current.scope === scope
+          ? { scope, items: current.items.filter(item => item.id !== install.id) }
+          : current
+      )
       setPendingRemoval(null)
       toast({
         title: t(
@@ -325,8 +352,60 @@ export function InstalledResources({
 
   const handleConfigureAddedSkill = (install: InstalledResource) => {
     const skillId = install.installed_reference.skill_id ?? install.listing.id
-    const binding = skillBindings.find(item => item.skill_ref.skill_id === skillId)
+    const binding = bindingsBySkillId.get(skillId)
     setConfiguringSkill(buildConfigurableSkill(install, binding))
+  }
+
+  const handleConfigureSharedSkill = async (install: InstalledResource) => {
+    const generation = requestGenerationRef.current
+    const bindings = await fetchMyDefaultSkillBindings()
+    if (generation !== requestGenerationRef.current) return
+    const binding = bindings.find(
+      item => item.skill_ref.skill_id === install.installed_reference.skill_id
+    )
+    if (!binding) {
+      void loadInstalls()
+      return
+    }
+    handleBindingChange(binding)
+    setConfiguringSkill(buildConfigurableSkill(install, binding))
+  }
+
+  const toggleSharedSkillDefault = async (skillId: number, enabled: boolean) => {
+    setUpdatingDefaultSkillId(skillId)
+    try {
+      if (enabled) {
+        await addSkillToMyDefault(skillId)
+      } else {
+        await removeSkillFromMyDefault(skillId)
+      }
+      setLoadedInstalls(current =>
+        current.scope === scope
+          ? {
+              scope,
+              items: current.items.map(item =>
+                item.installed_reference.skill_id === skillId
+                  ? { ...item, inMyDefault: enabled }
+                  : item
+              ),
+            }
+          : current
+      )
+      toast({
+        title: tSettings(
+          enabled ? 'skills.availability.addSuccess' : 'skills.availability.removeExternalSuccess'
+        ),
+      })
+      void loadInstalls()
+    } catch (error) {
+      toast({
+        title: tSettings('skills.availability.updateFailed'),
+        description: error instanceof Error ? error.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setUpdatingDefaultSkillId(null)
+    }
   }
 
   const handleBindingChange = (binding: SkillBinding) => {
@@ -342,7 +421,7 @@ export function InstalledResources({
     })
   }
 
-  if (isLoading) {
+  if ((isLoading || loadedInstalls.scope !== scope) && filteredInstalls.length === 0) {
     return (
       <div
         className={getResourceGridClassName(true)}
@@ -356,28 +435,27 @@ export function InstalledResources({
     )
   }
 
-  if (hasError) {
-    return (
-      <div
-        className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-lg border border-border bg-surface p-6 text-center"
-        data-testid="installed-resources-error"
+  const retry = hasError ? (
+    <div
+      className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-lg border border-border bg-surface p-6 text-center"
+      data-testid="installed-resources-error"
+    >
+      <p className="text-sm text-text-secondary">{t('states.error')}</p>
+      <Button
+        type="button"
+        variant="outline"
+        className="h-11 min-w-[44px]"
+        onClick={() => void loadInstalls()}
+        data-testid="installed-resources-retry-button"
       >
-        <p className="text-sm text-text-secondary">{t('states.error')}</p>
-        <Button
-          type="button"
-          variant="outline"
-          className="h-11 min-w-[44px]"
-          onClick={() => void loadInstalls()}
-          data-testid="installed-resources-retry-button"
-        >
-          <RefreshCw className="h-4 w-4" aria-hidden />
-          {t('actions.retry')}
-        </Button>
-      </div>
-    )
-  }
+        <RefreshCw className="h-4 w-4" aria-hidden />
+        {t('actions.retry')}
+      </Button>
+    </div>
+  ) : null
 
   if (filteredInstalls.length === 0) {
+    if (retry) return retry
     return (
       <div
         className="flex min-h-[260px] items-center justify-center rounded-lg border border-border bg-surface p-6 text-sm text-text-secondary"
@@ -393,15 +471,9 @@ export function InstalledResources({
       <div className={getResourceGridClassName(true)} data-testid="installed-resources-grid">
         {filteredInstalls.map(install => {
           const title = install.listing.display_name || install.listing.name
+          const groupSkillId = isGroupMode ? install.installed_reference.skill_id : undefined
           const isRemoving = removingInstallId === install.id
-          const group = groups.find(item => item.name === install.installed_reference.namespace)
           const apiTeam = resourceType === 'agent' ? buildInstalledAgentTeam(install) : null
-          const canEditGroupSkill =
-            isGroupMode &&
-            resourceType === 'skill' &&
-            (user?.role === 'admin' ||
-              String(install.listing.publisher_user_id) === String(user?.id) ||
-              canEditContent(group?.my_role))
           const removalAction = !isGroupMode ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -445,7 +517,7 @@ export function InstalledResources({
             </DropdownMenu>
           ) : null
 
-          return (
+          const card = (
             <ResourceListingCard
               key={install.id}
               listing={install.listing}
@@ -453,50 +525,65 @@ export function InstalledResources({
               onViewDetails={handleViewDetails}
               compact={resourceType === 'skill'}
               presentation="management"
+              managementHeaderAction={
+                groupSkillId !== undefined &&
+                resourceType === 'skill' && (
+                  <Switch
+                    checked={install.inMyDefault}
+                    onCheckedChange={enabled =>
+                      void toggleSharedSkillDefault(groupSkillId, enabled)
+                    }
+                    disabled={updatingDefaultSkillId !== null}
+                    aria-label={tSettings(
+                      install.inMyDefault
+                        ? 'skills.availability.removeFromMyDefault'
+                        : 'skills.availability.addToMyDefault'
+                    )}
+                    title={tSettings('skills.availability.inMyDefault')}
+                    data-testid={`${install.inMyDefault ? 'remove' : 'add'}-skill-default-button-${groupSkillId}`}
+                  />
+                )
+              }
               managementFooterAction={
-                resourceType === 'skill' ? (
+                resourceType === 'skill' && isGroupMode ? (
                   <div className="flex gap-2">
-                    {canEditGroupSkill && (
+                    <SharedSkillCardActions
+                      install={install}
+                      name={title}
+                      groups={groups}
+                      onConfigure={
+                        install.inMyDefault ? () => handleConfigureSharedSkill(install) : undefined
+                      }
+                      onChanged={loadInstalls}
+                    >
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         className="h-11 min-w-0 flex-1 gap-1.5 text-xs md:h-8"
-                        disabled={isRemoving}
-                        onClick={() => setEditingGroupSkill(install)}
-                        aria-label={`${t('actions.edit')} ${title}`}
-                        data-testid={`edit-shared-skill-${install.id}-button`}
+                        onClick={() => handleViewDetails(install.listing)}
+                        aria-label={`${t('actions.details')} ${title}`}
+                        data-testid={`view-shared-skill-${install.id}-button`}
                       >
-                        <Pencil className="h-4 w-4" aria-hidden />
-                        {t('actions.edit')}
+                        <Eye className="h-4 w-4" aria-hidden />
+                        {t('actions.details')}
                       </Button>
-                    )}
+                    </SharedSkillCardActions>
+                  </div>
+                ) : resourceType === 'skill' ? (
+                  <div className="flex gap-2">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       className="h-11 min-w-0 flex-1 gap-1.5 text-xs md:h-8"
                       disabled={isRemoving}
-                      onClick={() =>
-                        isGroupMode
-                          ? handleViewDetails(install.listing)
-                          : handleConfigureAddedSkill(install)
-                      }
-                      aria-label={`${isGroupMode ? t('actions.details') : tSettings('skills.autoSettings.configure')} ${title}`}
-                      data-testid={
-                        isGroupMode
-                          ? `view-shared-skill-${install.id}-button`
-                          : `configure-added-skill-${install.id}-button`
-                      }
+                      onClick={() => handleConfigureAddedSkill(install)}
+                      aria-label={`${tSettings('skills.autoSettings.configure')} ${title}`}
+                      data-testid={`configure-added-skill-${install.id}-button`}
                     >
-                      {isGroupMode ? (
-                        <Eye className="h-4 w-4" aria-hidden />
-                      ) : (
-                        <Settings2 className="h-4 w-4" aria-hidden />
-                      )}
-                      {isGroupMode
-                        ? t('actions.details')
-                        : tSettings('skills.autoSettings.configure')}
+                      <Settings2 className="h-4 w-4" aria-hidden />
+                      {tSettings('skills.autoSettings.configure')}
                     </Button>
                     {removalAction}
                   </div>
@@ -506,8 +593,16 @@ export function InstalledResources({
               }
             />
           )
+          return isGroupMode && resourceType === 'skill' ? (
+            <div key={install.id} data-testid={`skill-library-item-${install.listing_id}`}>
+              {card}
+            </div>
+          ) : (
+            card
+          )
         })}
       </div>
+      {retry}
 
       <ResourceDetailDrawer
         open={isDetailOpen}
@@ -516,29 +611,15 @@ export function InstalledResources({
         onInstall={handleUse}
       />
 
-      {resourceType === 'skill' && !isGroupMode && (
+      {resourceType === 'skill' && (
         <AutoEnabledSkillConfigDialog
           open={Boolean(configuringSkill)}
           onOpenChange={open => {
             if (!open) setConfiguringSkill(null)
           }}
           skill={configuringSkill}
-          binding={skillBindings.find(
-            binding => binding.skill_ref.skill_id === configuringSkill?.id
-          )}
+          binding={configuringSkill ? bindingsBySkillId.get(configuringSkill.id) : undefined}
           onBindingChange={handleBindingChange}
-        />
-      )}
-
-      {editingGroupSkill && (
-        <SkillUploadModal
-          open
-          skill={buildEditableGroupSkill(editingGroupSkill)}
-          namespace={editingGroupSkill.installed_reference.namespace}
-          onClose={saved => {
-            setEditingGroupSkill(null)
-            if (saved) void loadInstalls()
-          }}
         />
       )}
 

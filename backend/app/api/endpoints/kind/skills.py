@@ -46,13 +46,17 @@ from app.schemas.kind import (
     GitSkillUpdateRequest,
     Skill,
     SkillList,
+    SkillSource,
 )
 from app.schemas.resource_library import ResourceLibraryPublicationUpdateRequest
 from app.schemas.skill_binding import (
     SkillBindingResponse,
     SkillBindingUpdateRequest,
 )
-from app.services.adapters.public_skill import public_skill_service
+from app.services.adapters.public_skill import (
+    public_skill_service,
+    sanitize_skill_source,
+)
 from app.services.adapters.skill_kinds import skill_kinds_service
 from app.services.auth import verify_skill_identity_token
 from app.services.git_skill import git_skill_service
@@ -1381,8 +1385,22 @@ def get_skill(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
+    for_edit: bool = False,
 ):
-    """Get Skill details by ID"""
+    """Get owned Skill details or an authorized editor's metadata."""
+    if for_edit:
+        kind = _resolve_manageable_skill(db, skill_id, current_user, action="update")
+        if kind.user_id == 0:
+            raise HTTPException(
+                status_code=403, detail="System skills use public management"
+            )
+        skill = skill_kinds_service.to_skill_option(kind)
+        source = kind.json.get("spec", {}).get("source")
+        if isinstance(source, dict):
+            skill.spec.source = SkillSource.model_validate(
+                sanitize_skill_source(source)
+            )
+        return skill
     skill = skill_kinds_service.get_skill_by_id(
         db=db, skill_id=skill_id, user_id=current_user.id
     )

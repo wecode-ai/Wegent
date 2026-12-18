@@ -24,7 +24,7 @@ import { CapabilityScopeSelector, type CapabilityPublishTarget } from './Capabil
 import { MarketplaceTagSelector } from './MarketplaceTagSelector'
 
 interface SkillShareScopeDialogProps {
-  skill: UnifiedSkill | null
+  skill: Pick<UnifiedSkill, 'id'> | null
   groups: Group[]
   open: boolean
   onOpenChange: (open: boolean) => void

@@ -113,8 +113,8 @@ function getSkillId(skill: Skill | UnifiedSkill | null | undefined): number {
 }
 
 function getSkillSource(skill: Skill | UnifiedSkill | null | undefined) {
-  if (!skill || 'metadata' in skill) return undefined
-  return skill.source
+  if (!skill) return undefined
+  return 'metadata' in skill ? (skill.spec.source ?? undefined) : skill.source
 }
 
 function getInitialUpdateTab(skill: Skill | UnifiedSkill | null | undefined): 'upload' | 'git' {
