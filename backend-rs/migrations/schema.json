@@ -1,5 +1,5 @@
 {
-  "revision": "d72be4c081af",
+  "revision": "3b77e614fcb2",
   "tables": [
     {
       "table": "background_executions",
@@ -34,6 +34,12 @@
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",
         "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)"
+      ]
+    },
+    {
+      "table": "public_model_audience",
+      "statements": [
+        "CREATE TABLE IF NOT EXISTS public_model_audience (\n    model_id INT NOT NULL,\n    audience VARBINARY(200) NOT NULL,\n    is_visible TINYINT NOT NULL,\n    PRIMARY KEY (model_id, audience),\n    INDEX idx_public_model_audience_lookup (audience, is_visible, model_id),\n    CONSTRAINT fk_public_model_audience_model FOREIGN KEY (model_id) REFERENCES kinds(id) ON DELETE CASCADE\n) ENGINE=InnoDB"
       ]
     },
     {
@@ -267,6 +273,7 @@
         "CREATE INDEX idx_resource_members_resource ON resource_members (resource_type, resource_id)",
         "CREATE INDEX idx_resource_members_resource_status ON resource_members (resource_type, resource_id, status)",
         "CREATE INDEX idx_resource_members_status ON resource_members (status)",
+        "CREATE INDEX idx_resource_members_type_status ON resource_members (entity_type, resource_type, status)",
         "CREATE INDEX ix_resource_members_id ON resource_members (id)",
         "CREATE INDEX ix_resource_members_share_link_id ON resource_members (share_link_id)"
       ]
