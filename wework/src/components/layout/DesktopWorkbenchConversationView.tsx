@@ -487,7 +487,8 @@ function DesktopWorkbenchConversationSurface({
               <ScrollableMessageArea
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
-                searchActive={paneActive && paneVisible && workbenchVisible && !rightPanelExpanded}
+                searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+                searchShortcutsActive={paneActive}
                 findSurfaceRef={conversationFindSurfaceRef}
                 imageTarget={conversationImageTarget}
                 messages={paneMessages}
@@ -791,7 +792,8 @@ function DesktopWorkbenchConversationSurface({
             </div>
           ) : rightPanelExpanded ? null : (
             <DesktopEmptyTaskLauncher
-              searchActive={paneActive && paneVisible && workbenchVisible && !rightPanelExpanded}
+              searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+              searchShortcutsActive={paneActive}
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}
               projectName={currentProject?.name}

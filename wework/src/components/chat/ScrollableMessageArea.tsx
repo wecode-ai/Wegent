@@ -51,6 +51,7 @@ type SearchableMessageAreaProps = Omit<
   onReleaseSearchPage?: () => void
   onRetryTranscript?: () => void
   searchActive?: boolean
+  searchShortcutsActive?: boolean
   findController?: ConversationFindController
   findSurfaceRef?: RefObject<HTMLElement | null>
   showFindBar?: boolean
@@ -80,6 +81,7 @@ export function ScrollableMessageArea({
   onReleaseSearchPage,
   onRetryTranscript,
   searchActive = false,
+  searchShortcutsActive,
   findSurfaceRef,
   showFindBar = true,
   ...props
@@ -95,6 +97,7 @@ export function ScrollableMessageArea({
       onEnsureSearchMatch: hasExternalFind ? undefined : onEnsureSearchMatch,
       onReleaseSearchPage: hasExternalFind ? undefined : onReleaseSearchPage,
       findSurfaceRef: hasExternalFind ? undefined : findSurfaceRef,
+      shortcutsActive: searchShortcutsActive,
     },
     hasExternalFind ? false : searchActive
   )

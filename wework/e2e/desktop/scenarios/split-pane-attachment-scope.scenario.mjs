@@ -137,21 +137,25 @@ async function verifySplitFind(control, left, right, timeoutMs) {
   await control.command('fill', input, { value: right.reply })
   await waitForHistorySearchCount(control, '0 ', timeoutMs)
 
-  // Switching without a new search preserves the side query without taking focus.
-  await focusExistingTaskPane(control, left.pane, left.taskId, timeoutMs)
-  await control.command('waitFor', input, { visible: false, timeoutMs })
-  await control.command('pointerClick', side)
-  await waitForWorkbenchDebugState(
-    control,
-    snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === right.taskId,
-    'Expected a direct click in the side chat to activate its pane',
-    timeoutMs
-  )
-  await control.command('waitFor', input, { visible: true, timeoutMs })
-  assert.equal(await control.command('getValue', input), right.reply)
-  assert.equal(Number(await control.command('getElementCount', input + ':focus')), 0)
+  const returnToSide = async () => {
+    await focusExistingTaskPane(control, left.pane, left.taskId, timeoutMs)
+    await control.command('waitFor', input, { visible: false, timeoutMs })
+    // Synthetic pointer clicks do not focus contenteditable elements by default.
+    await control.command('focus', side)
+    await control.command('pointerClick', side)
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === right.taskId,
+      'Expected a direct click in the side chat to activate its pane',
+      timeoutMs
+    )
+    await control.command('waitFor', input, { visible: true, timeoutMs })
+    assert.equal(await control.command('getValue', input), right.reply)
+    // Require existing focus. nativePress would otherwise refocus the target.
+    await openFind(side + ':focus')
+  }
 
-  await openFind(side)
+  await returnToSide()
   assert.equal(await control.command('getValue', input), right.reply)
 
   // Leave find open while switching panes. A title is outside both conversation surfaces.
@@ -169,6 +173,9 @@ async function verifySplitFind(control, left, right, timeoutMs) {
       `${pane} [data-testid="assistant-message-content"]`
     )
   }
+  // A restored main search must not take focus back from the side composer.
+  await returnToSide()
+  assert.equal(await control.command('getValue', input), '')
   await control.command('nativePress', input, { key: 'Escape' })
   await control.command('waitFor', input, { visible: false, timeoutMs })
   await control.command('waitFor', side, { visible: true, timeoutMs })

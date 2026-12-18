@@ -25,7 +25,7 @@ export function TemporaryChatFindSurface({
   return (
     <div ref={findSurfaceRef} data-conversation-find-surface className="contents">
       <FindContext.Provider value={find}>{children}</FindContext.Provider>
-      <ConversationFindBar find={find} hidden={!paneActive} />
+      <ConversationFindBar find={find} />
     </div>
   )
 }

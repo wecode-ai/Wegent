@@ -64,6 +64,7 @@ type LocationFailure = { request: SearchRequest; selection: Selection; key: stri
 const EMPTY_RESULT: SearchResult = { matches: [], totalMatches: 0, isCapped: false }
 
 function sameSearchResult(left: SearchResult, right: SearchResult) {
+  if (left === right) return true
   return (
     left.totalMatches === right.totalMatches &&
     left.isCapped === right.isCapped &&
@@ -135,7 +136,7 @@ export function useConversationFind(
   },
   active: boolean
 ) {
-  const { findSurfaceRef, requireFindFocus } = props
+  const { findSurfaceRef, requireFindFocus, shortcutsActive = true } = props
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
   const ownerId = useId()
@@ -536,7 +537,7 @@ export function useConversationFind(
     [changeQuery, close, conversationKey, findSurfaceRef, open, ownerId, requireFindFocus, submit]
   )
   // Switching panes suspends shortcuts without restarting the transcript search.
-  useWindowEvent('keydown', handleKeyDown, { enabled: active && props.shortcutsActive !== false })
+  useWindowEvent('keydown', handleKeyDown, { enabled: active && shortcutsActive })
 
   const searchFailed = !queryPending && remoteSearch.status === 'error'
   const failure =
@@ -567,6 +568,7 @@ export function useConversationFind(
   const isLoading = enabled && (queryPending || historyLoading || Boolean(props.loading))
   return {
     open: open && active,
+    shortcutsActive,
     liveSnapshot,
     query,
     queryPending,
