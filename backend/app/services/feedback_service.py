@@ -11,8 +11,10 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.delivery import CloudProject, LoopItem, loop_datetime_is_unset
 from app.models.user import User
+from app.schemas.base_role import BaseRole
 from app.schemas.delivery import LoopItemCreate
 from app.schemas.feedback import FeedbackCreate, FeedbackResponse
+from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.feedback_reporters import require_feedback_reporter
 from app.services.loop_items.external_provider import external_loop_item_provider
 from app.services.loop_items.provider_router import loop_item_provider_router
@@ -39,7 +41,7 @@ class FeedbackService:
             )
         can_edit = (
             require_feedback_reporter(db, project, user.id)
-            if project.task_provider == "local"
+            if reporter is not None and project.task_provider == "local"
             else False
         )
         existing = self._find_existing(db, project, user.id, values.report_id)
@@ -47,6 +49,10 @@ class FeedbackService:
         if existing is not None:
             item_id, internal_item = existing
         else:
+            if reporter is None and project.task_provider == "local":
+                # Anonymous reports use the original project creator permissions.
+                require_cloud_project_role(db, project.id, user.id, BaseRole.Developer)
+                can_edit = True
             item_id, internal_item = self._create_item(
                 db, project, user, values, can_edit
             )

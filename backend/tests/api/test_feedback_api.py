@@ -20,6 +20,8 @@ from app.api.endpoints import feedback as feedback_endpoint
 from app.core.config import settings
 from app.core.security import create_access_token
 from app.models.delivery import CloudProject, LoopItem
+from app.models.kind import Kind
+from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.schemas.workspace import WorkspaceCreate
 from app.services.loop_items.external_provider import external_loop_item_provider
@@ -256,6 +258,22 @@ def test_submit_feedback_is_idempotent_per_project_owner_and_report(
     files = {"bundle": ("feedback.zip", b"diagnostics", "application/zip")}
 
     first = test_client.post("/api/v1/feedback", data=request, files=files)
+    grant = (
+        test_db.query(ResourceMember)
+        .filter_by(
+            resource_type="CloudProject",
+            resource_id=int(feedback_project.id),
+            entity_type="user",
+            entity_id=str(feedback_project.created_by_user_id),
+        )
+        .one()
+    )
+    successor = User(user_name="successor", password_hash="unused", is_active=True)
+    test_db.add(successor)
+    test_db.flush()
+    test_db.get(Kind, feedback_project.workspace_id).user_id = successor.id
+    grant.role = "Viewer"
+    test_db.commit()
     second = test_client.post("/api/v1/feedback", data=request, files=files)
 
     assert first.status_code == 201
@@ -265,6 +283,16 @@ def test_submit_feedback_is_idempotent_per_project_owner_and_report(
     assert second.json()["duplicate"] is True
     assert test_db.query(LoopItem).filter(LoopItem.id == "FEEDBACK-1").count() == 1
     assert len(feedback_storage.objects) == 1
+
+    feedback_project.metadata_json = {
+        **feedback_project.metadata_json,
+        "feedback_reporters": {"mode": "authenticated"},
+    }
+    test_db.commit()
+    denied = test_client.post(
+        "/api/v1/feedback", data=_feedback_form("WF-NEW", "New report"), files=files
+    )
+    assert denied.status_code == 403
 
 
 def test_submit_feedback_rate_limits_anonymous_callers_by_ip(

@@ -766,6 +766,6 @@ Device manager credentials carry the claimed manager execution ID. Batch admissi
 
 ### Feedback submission scope
 
-Cloud project managers configure signed-in reporters under Project settings → Basic information → Project access → Who can submit feedback. This setting applies only to the configured native feedback board. Existing Issue creators remain eligible. Managers can additionally allow all signed-in users or selected people and current members of selected collaboration groups. The existing anonymous feedback channel remains available.
+Cloud project managers configure signed-in reporters under Project settings → Basic information → Project access → Who can submit feedback. This setting applies only to the configured native feedback board. Existing Issue creators remain eligible. Managers can additionally allow all signed-in users or selected people and current members of selected collaboration groups. Anonymous retries can reuse existing reports. Creating a new anonymous report still requires the project creator to have Issue creation rights.
 
 Each submission and retry requires an active destination project. The endpoint fixes the destination and tags. Native boards check submission rights and record the authenticated reporter as creator. GitHub and GitLab feedback channels continue to use the project creator’s identity. Feedback-only access grants no assignment, workflow execution, project membership, read access to other Issues or ordinary Issue creation. Only managers can see the selection. CP01–CP20 remain unchanged.
