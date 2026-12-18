@@ -164,6 +164,16 @@ def test_market_resolves_public_and_group_bots(
     )
     assert not catalog.agents
     if public:
+        # An untyped personal Shell must not mask the builtin in the light catalog.
+        test_db.add(_kind(owner, "Shell", "Dify", {}))
+        test_db.flush()
+        assert not list_agent_market(test_db, owner)
+        assert (
+            not WorkspacePersonalResourceService()
+            ._load_personal_resource_catalog(test_db, owner, False)
+            .agents
+        )
+
         private = _kind(owner, "Bot", "worker", {"shellRef": {"name": "Chat"}})
         test_db.add(private)
         test_db.flush()

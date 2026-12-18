@@ -36,10 +36,11 @@ def supported_team(db: Session, *, direct_only: bool = False) -> ColumnElement:
     if direct_only:
         members, _, _ = sql.partition("LEFT JOIN namespace")
         _, _, blocked = sql.rpartition(") IN (")
+        # Missing or empty types need the full lookup, even for a personal Shell.
         sql = (
             members
-            + "WHERE personal.id IS NULL OR COALESCE(personal.json ->> '$.spec.shellType', "
-            + "personal.json ->> '$.spec.runtime') IN ("
+            + "WHERE COALESCE(personal.json ->> '$.spec.shellType', "
+            + "personal.json ->> '$.spec.runtime', '') IN ('', "
             + blocked
         )
     return literal_column(sql)
