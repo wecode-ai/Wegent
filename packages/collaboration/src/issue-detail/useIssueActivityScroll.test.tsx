@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { IssueActivityFeed, IssueActivityItems } from './IssueActivityFeed'
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,9 +156,45 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       ]);
       act(() => frame?.(0));
       expect(scrollTo).not.toHaveBeenCalled();
-      act(() => controls.scrollTaskCommentsToBottom());
+      act(() => controls.scrollToLatestActivity());
       expect(scrollTo).toHaveBeenCalledWith({ top: 900, behavior: "auto" });
     });
+    it('keeps the reading position after switching from newest to oldest first', async () => {
+      const list = controls.listRef.current!
+      list.dataset.newestFirst = 'true'
+      list.style.overflowY = 'auto'
+      await render(undefined, { issueId: 'issue', readSequence: 1 })
+      act(() => frame?.(0))
+      expect(list.scrollTop).toBe(0)
+      act(() => controls.scrollToLatestActivity())
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'auto' })
+      scrollTo.mockClear()
+
+      list.dataset.newestFirst = 'false'
+      list.scrollTop = 120
+      await render([message('root'), message('run'), message('another')], {
+        issueId: 'issue',
+        readSequence: 1,
+      })
+      act(() => frame?.(0))
+      expect(list.scrollTop).toBe(120)
+      expect(scrollTo).not.toHaveBeenCalled()
+    })
+    it('leaves the Issue header in view when the discussion shares its viewport', async () => {
+      container.style.overflowY = 'auto'
+      container.scrollTo = vi.fn()
+      container.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 }) as DOMRect
+      const onReadSequence = vi.fn()
+      await render(undefined, { issueId: 'embedded', readSequence: 1, onReadSequence })
+      act(() => frame?.(0))
+      expect(container.scrollTop).toBe(0)
+      expect(container.scrollTo).not.toHaveBeenCalled()
+      expect(onReadSequence).not.toHaveBeenCalled()
+      cardBottom = 200
+      act(() => container.dispatchEvent(new Event('scroll')))
+      act(() => frame?.(0))
+      expect(onReadSequence).toHaveBeenCalledExactlyOnceWith(2)
+    })
     it("opens at the first unread activity and advances the cursor after it is visible", async () => {
       const onReadSequence = vi.fn();
       cardBottom = 200;
@@ -550,6 +587,75 @@ describe("visible Issue read state", () => {
     expect(onReadSequence).not.toHaveBeenCalled();
   });
 
+  it('acknowledges newer cards only after switching order exposes earlier unread cards', async () => {
+    const onReadSequence = vi.fn()
+    const items = [11, 12].map(sequenceNumber => ({
+      ...message('root'),
+      messageId: String(sequenceNumber),
+      sequenceNumber,
+    }))
+    function Feed() {
+      const { listRef, checkVisibleRead } = useIssueActivityScroll({
+        messages: items,
+        loading: false,
+        issueId: 'issue',
+        readSequence: 10,
+        unreadRevision: 3,
+        onReadSequence,
+        cardTestIdPrefix: 'card-',
+      })
+      return (
+        <IssueActivityFeed
+          mode="rail"
+          testId="feed"
+          listTestId="list"
+          listRef={listRef}
+          onOrderChange={checkVisibleRead}
+          translate={key => key}
+          count={items.length}
+          loading={false}
+          emptyDescription=""
+          composer={null}
+        >
+          <IssueActivityItems items={items}>
+            {item => <div key={item.messageId} data-activity-sequence={item.sequenceNumber} />}
+          </IssueActivityItems>
+        </IssueActivityFeed>
+      )
+    }
+    positions = new Map([[12, 50], [11, 600]])
+    await act(async () => root.render(<Feed />))
+    await flushFrames()
+    expect(onReadSequence).not.toHaveBeenCalled()
+    positions = new Map([[12, -200], [11, 50]])
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="issue-activity-sort"]')!.click())
+    await flushFrames()
+    expect(onReadSequence.mock.calls).toEqual([[12]])
+  })
+
+  it('requires a fresh view of an offscreen card after a content change', async () => {
+    const onReadSequence = vi.fn()
+    positions = new Map([[2, 50], [1, 600]])
+    await act(async () =>
+      root.render(<Fixture unreadRevision={3} onReadSequence={onReadSequence} />)
+    )
+    const list = container.firstElementChild as HTMLElement
+    list.dataset.newestFirst = 'true'
+    await flushFrames()
+    expect(onReadSequence).not.toHaveBeenCalled()
+
+    positions = new Map([[2, -200], [1, 50]])
+    await act(async () =>
+      root.render(<Fixture unreadRevision={4} onReadSequence={onReadSequence} />)
+    )
+    await flushFrames()
+    expect(onReadSequence.mock.calls).toEqual([[1]])
+    positions.set(2, 150)
+    act(() => list.dispatchEvent(new Event('scroll')))
+    await flushFrames()
+    expect(onReadSequence.mock.calls).toEqual([[1], [2]])
+  })
+
   it("reads visible activity and leaves offscreen replies unread until scrolling", async () => {
     const onReadSequence = vi.fn().mockResolvedValue(undefined);
     await act(async () =>
@@ -563,20 +669,19 @@ describe("visible Issue read state", () => {
     expect(onReadSequence).toHaveBeenLastCalledWith(2);
   });
 
-  it("retries a failed read when activity becomes visible again", async () => {
-    const onReadSequence = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue(undefined);
-    await act(async () =>
-      root.render(<Fixture onReadSequence={onReadSequence} />),
-    );
-    await flushFrames();
-    act(() => container.firstElementChild!.dispatchEvent(new Event("scroll")));
-    await flushFrames();
-    expect(onReadSequence).toHaveBeenNthCalledWith(1, 1);
-    expect(onReadSequence).toHaveBeenNthCalledWith(2, 1);
-  });
+  it.each(['list', 'viewport'])('retries a failed read on %s scroll', async target => {
+    container.style.overflowY = 'auto'
+    const onReadSequence = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+    await act(async () => root.render(<Fixture onReadSequence={onReadSequence} />))
+    const list = container.firstElementChild as HTMLElement
+    list.dataset.newestFirst = 'true'
+    await flushFrames()
+    const scroller = target === 'list' ? list : container
+    act(() => scroller.dispatchEvent(new Event('scroll')))
+    await flushFrames()
+    expect(onReadSequence).toHaveBeenNthCalledWith(1, 1)
+    expect(onReadSequence).toHaveBeenNthCalledWith(2, 1)
+  })
 
   it("reads a visible incoming message without a scroll event", async () => {
     const onReadSequence = vi.fn().mockResolvedValue(undefined);

@@ -23,6 +23,7 @@ import { useDshSlotEntries } from './useDshSlotEntries'
 
 interface WeworkDshContributionEntry extends WeworkDshSlotEntry {
   module?: string
+  component?: ComponentType<object>
 }
 
 interface DshContributionSlotSurfaceProps {
@@ -131,16 +132,19 @@ export function DshContributionSlotSurface({
   return (
     <Fragment>
       {renderedEntries.map(entry => {
-        const contribution = entry.module ? (
-          <DshContributionModuleLoader module={entry.module} props={props} />
-        ) : (
-          <DshSlotSurface
-            className={attachedClassName}
-            entryId={entry.id}
-            props={props}
-            slot={slot}
-          />
-        )
+        const contribution =
+          typeof entry.component === 'function' ? (
+            createElement(entry.component, props)
+          ) : entry.module ? (
+            <DshContributionModuleLoader module={entry.module} props={props} />
+          ) : (
+            <DshSlotSurface
+              className={attachedClassName}
+              entryId={entry.id}
+              props={props}
+              slot={slot}
+            />
+          )
         const key = `${entry.id}:${entry.module ?? ''}`
         return isConversationSummary && entry.presentation === 'section' ? (
           <SummarySection key={key} entry={entry}>

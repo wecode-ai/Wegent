@@ -1,3 +1,4 @@
+import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
 import { PlatformTaskConnection } from '@wegent/collaboration/platform-task-continuation'
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
@@ -8,7 +9,8 @@ import { createCloudConnectionSession } from './cloudConnectionSession'
 
 export function CloudConnectionProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation('common')
-  const [source] = useState(() => createCloudConnectionSession(t))
+  const context = useDshClientContext()
+  const [source] = useState(() => createCloudConnectionSession(t, context))
   const subscribe = useCallback((notify: () => void) => source.subscribe(notify, t), [source, t])
   const value = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
   useWindowEvent('online', source.resume)

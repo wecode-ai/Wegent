@@ -275,6 +275,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |
 | 个人 → Runtime      | 管理运行配置及项目默认配置                                                            | `/settings/personal/runtimes`           |
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
+| 集成 → 外部系统 | 管理应用连接及已授权的外部系统 | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
 | 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
@@ -304,6 +305,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 启动时出现恢复中心或本机服务提示时，操作入口与限制见[启动故障与恢复](./getting-started.md#startup-recovery)。**检查 Codex 配置 → 重试** 在配置读取尚未完成或失败时可见，用于重新读取状态。
 
 个人分组的 **… → 分组设置** 管理当前账户实际拥有的个人分组；项目标题及项目行右侧不再提供加号。见[项目入口](./projects.md#workspace-resource-controls)。
+
+协作 → 打开事项详情 → 动态 → **从新到旧**，点击可切换为 **从旧到新**。此按钮仅在「动态」分区显示。
 
 Issue → 附件 → 图片缩略图，打开后可用左右箭头切换多张图片。Issue 动态中的图片、Markdown 和文件链接可打开附件预览，失败后可重试并下载原文件。见[附件与文档预览](./projects.md#issue-resource-preview)。
 

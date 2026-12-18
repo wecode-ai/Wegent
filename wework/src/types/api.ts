@@ -164,6 +164,7 @@ export type {
 import type { DeviceSessionTransport, DeviceSessionType } from './device-sessions'
 
 export interface User {
+  has_managed_plugins?: boolean
   id: number
   user_name: string
   email: string
