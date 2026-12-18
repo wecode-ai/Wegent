@@ -50,6 +50,7 @@ export interface WorkspaceProjectCreateInput {
 }
 
 export interface WorkspaceProjectUpdateInput {
+  feedbackReporters?: import("../project-manage/types").FeedbackReporterScope;
   version: number;
   tagChange?: { source: string; target: string | null };
   name?: string;
