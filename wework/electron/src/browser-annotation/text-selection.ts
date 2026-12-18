@@ -9,46 +9,79 @@ interface TextLocation {
   raw: string
 }
 const live = new Map<string, TextLocation>()
-const revisions = new WeakMap<Element, number>()
-const MAX_TEXT_NODES = 4096
+
+interface ScopeWatch {
+  observer: MutationObserver
+  revision: number
+  users: number
+}
+const watches = new WeakMap<Element, ScopeWatch>()
 let selectorRevision = 0
 
-function invalidateScope(element: Element) {
-  const revision = revisions.get(element)
-  if (revision !== undefined) revisions.set(element, revision + 1)
+// Observe the selected container itself. Its contents can change while an
+// ancestor is detached, and moving the container alone does not change them.
+function retainScope(scope: Element) {
+  let watch = watches.get(scope)
+  if (!watch) {
+    const observer = new MutationObserver(() => {
+      const current = watches.get(scope)
+      if (current?.observer === observer) current.revision++
+    })
+    observer.observe(scope, {
+      subtree: true,
+      characterData: true,
+      childList: true,
+      attributeFilter: ['hidden'],
+    })
+    watch = { observer, revision: 0, users: 0 }
+    watches.set(scope, watch)
+  }
+  watch.users++
 }
 
-/** A range miss is stable until its container's text changes. Layout and scroll
- * can move visible rectangles without changing the text or requiring a tree walk. */
+function releaseScope(scope: Element) {
+  const watch = watches.get(scope)!
+  if (--watch.users > 0) return
+  watch.observer.disconnect()
+  watches.delete(scope)
+}
+
+function scopeRevision(scope: Element) {
+  const watch = watches.get(scope)!
+  // Rendering can run synchronously before the observer's microtask.
+  if (watch.observer.takeRecords().length) watch.revision++
+  return watch.revision
+}
+
 export function invalidateTextLocations(records: MutationRecord[]) {
   if (!live.size) return
-  for (const record of records) {
-    if (record.type === 'attributes') {
-      if (['class', 'id', 'name', 'data-testid', 'aria-label'].includes(record.attributeName ?? ''))
-        selectorRevision++
-      if (record.attributeName !== 'hidden') continue
-    }
-    if (record.type === 'childList') {
-      selectorRevision++
-      // A previously missing selection may have been restored while detached.
-      for (const node of record.addedNodes) if (node instanceof Element) invalidateScope(node)
-    }
-    let parent = record.target instanceof Element ? record.target : record.target.parentElement
-    while (parent) {
-      invalidateScope(parent)
-      parent = parent.parentElement
-    }
-  }
+  if (
+    records.some(
+      record =>
+        record.type === 'childList' ||
+        (record.type === 'attributes' &&
+          ['class', 'id', 'name', 'data-testid', 'aria-label'].includes(record.attributeName ?? ''))
+    )
+  )
+    selectorRevision++
 }
 
 function remember(id: string, scope: Element | null, range: Range | null, raw: string) {
-  if (scope && !revisions.has(scope)) revisions.set(scope, 0)
-  const revision = scope ? revisions.get(scope)! : selectorRevision
+  const previous = live.get(id)?.scope
+  if (previous !== scope) {
+    if (previous) releaseScope(previous)
+    if (scope) retainScope(scope)
+  }
+  const revision = scope ? scopeRevision(scope) : selectorRevision
   live.set(id, { scope, revision, range, endpoints: range && new StaticRange(range), raw })
 }
 
 export function releaseUnusedRanges(used: Set<string>) {
-  for (const id of live.keys()) if (!used.has(id)) live.delete(id)
+  for (const [id, location] of live) {
+    if (used.has(id)) continue
+    if (location.scope) releaseScope(location.scope)
+    live.delete(id)
+  }
 }
 function snapshot(rect: DOMRect): Rect {
   return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
@@ -106,41 +139,6 @@ export function selectedTextAnchor(point?: { x: number; y: number }): TextAnchor
   }
 }
 
-// Range.toString() would materialize arbitrarily large edits between two saved endpoints.
-function matchesText(range: Range, expected: string) {
-  if (range.collapsed) return false
-  const { startContainer, startOffset, endContainer, endOffset } = range
-  if (startContainer === endContainer && startContainer instanceof Text) {
-    return (
-      endOffset - startOffset === expected.length &&
-      startContainer.substringData(startOffset, expected.length) === expected
-    )
-  }
-  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT)
-  walker.currentNode = startContainer
-  let node = startContainer instanceof Text ? startContainer : (walker.nextNode() as Text | null)
-  let offset = 0
-  let visited = 0
-  for (; node; node = walker.nextNode() as Text | null) {
-    if (++visited > MAX_TEXT_NODES) return false
-    if (!range.intersectsNode(node)) {
-      if (range.comparePoint(node, 0) > 0) break
-      continue
-    }
-    const start = node === startContainer ? startOffset : 0
-    const end = node === endContainer ? endOffset : node.length
-    const length = end - start
-    if (
-      offset + length > expected.length ||
-      !expected.startsWith(node.substringData(start, length), offset)
-    )
-      return false
-    offset += length
-    if (node === endContainer) break
-  }
-  return offset === expected.length
-}
-
 function findRange(element: Element, selected: string) {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
   const nodes: Text[] = []
@@ -149,7 +147,7 @@ function findRange(element: Element, selected: string) {
     if (node.parentElement?.closest('script,style,input,textarea,[hidden]')) continue
     nodes.push(node)
     length += node.length
-    if (length > 250000 || nodes.length > MAX_TEXT_NODES) return null
+    if (length > 250000 || nodes.length > 4096) return null
   }
   const text = nodes.map(item => item.data).join('')
   const start = text.indexOf(selected)
@@ -162,56 +160,39 @@ function findRange(element: Element, selected: string) {
     if (offset <= start && start < next) range.setStart(node, start - offset)
     if (offset < end && end <= next) {
       range.setEnd(node, end - offset)
-      return matchesText(range, selected) ? range : null
+      return range.toString() === selected ? range : null
     }
     offset = next
   }
   return null
 }
 
-function validEndpoint(scope: Element, node: Node, offset: number) {
-  return (
-    scope.contains(node) &&
-    offset <= (node instanceof CharacterData ? node.length : node.childNodes.length)
-  )
-}
-
 export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
-  if (
-    !cached?.scope?.isConnected ||
-    range?.collapsed ||
-    revisions.get(cached.scope) !== cached.revision
-  ) {
-    let raw = cached?.raw ?? anchor.selectedText
-    let scope = cached?.scope
-    // A move collapses the live range. Detached edits may have escaped observation,
-    // so check both endpoints before restoring and verify the text below.
-    if (scope?.isConnected && range?.collapsed && cached?.endpoints) {
+  if (cached?.scope?.isConnected && scopeRevision(cached.scope) === cached.revision) {
+    // DOM moves collapse live ranges into the former parent. The original
+    // endpoints are still valid when the container's contents are unchanged.
+    if (range?.collapsed && cached.endpoints) {
       const { startContainer, startOffset, endContainer, endOffset } = cached.endpoints
-      if (
-        validEndpoint(scope, startContainer, startOffset) &&
-        validEndpoint(scope, endContainer, endOffset)
-      ) {
-        range.setStart(startContainer, startOffset)
-        range.setEnd(endContainer, endOffset)
-      }
+      range.setStart(startContainer, startOffset)
+      range.setEnd(endContainer, endOffset)
     }
+  } else {
+    const raw = cached?.raw ?? anchor.selectedText
+    let scope = cached?.scope
     const rangeDisconnected = Boolean(
       range && (!range.startContainer.isConnected || !range.endContainer.isConnected)
     )
-    if (!scope?.isConnected || !range || rangeDisconnected || !matchesText(range, raw)) {
+    if (!scope?.isConnected || !range || rangeDisconnected || range.toString() !== raw) {
       if (!scope?.isConnected) scope = queryAnchorSelector(anchor.selector)
-      range = scope ? findRange(scope, raw) : null
-      if (scope && !range && raw.includes('\n')) {
-        const flat = raw.replace(/\n/g, '')
-        range = findRange(scope, flat)
-        if (range) raw = flat
-      }
+      range = scope
+        ? (findRange(scope, raw) ??
+          (raw.includes('\n') ? findRange(scope, raw.replace(/\n/g, '')) : null))
+        : null
     }
-    remember(anchor.textId, scope, range, raw)
+    remember(anchor.textId, scope, range, range?.toString() ?? raw)
   }
   if (!range) return null
   if (!measure) return anchor
