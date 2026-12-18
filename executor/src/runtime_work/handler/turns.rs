@@ -1916,7 +1916,7 @@ impl RuntimeWorkRpcHandler {
         }
         .await;
         if preparation.is_ok() {
-            {
+            let proceed = {
                 let mut preparing = self
                     .preparing_turns
                     .lock()
@@ -1931,10 +1931,17 @@ impl RuntimeWorkRpcHandler {
                     {
                         preparing.remove(&turn.local_task_id);
                     }
-                    drop(preparing);
-                    return Ok(self.start_queued_turn(turn));
+                    true
+                } else {
+                    preparing.remove(&turn.local_task_id);
+                    false
                 }
-                preparing.remove(&turn.local_task_id);
+            };
+            if proceed {
+                if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+                    return Ok(self.acquire_restore_permit_and_start(turn).await);
+                }
+                return Ok(self.start_queued_turn(turn));
             }
             self.cleanup_cancelled_worktree(&turn, &mut ledger).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
@@ -1992,18 +1999,75 @@ impl RuntimeWorkRpcHandler {
             return Ok(false);
         }
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
-            return Ok(self.start_queued_turn(turn));
+            return self.launch_restored_turn(turn).await;
+        }
+        if turn.request.extra.contains_key(quota_recovery::MARKER) {
+            return Ok(self.start_quota_turn(turn).await);
         }
         if project_preparation::needs_preparation(&turn)
             && !turn
                 .request
                 .extra
                 .contains_key(project_preparation::DEFERRED_ENVIRONMENT)
-            && !turn.request.extra.contains_key(quota_recovery::MARKER)
         {
             return self.prepare_and_start_reserved_turn(turn).await;
         }
         Ok(self.start_queued_turn(turn))
+    }
+
+    async fn acquire_restore_permit_and_start(&self, turn: SpawnTurnRequest) -> bool {
+        log_executor_event(
+            "runtime restored turn waiting for startup permit",
+            &[("local_task_id", turn.local_task_id.clone())],
+        );
+        let waits_for_issue = self.issue_grant_preparation_cancelled(&turn).is_some();
+        let permit = tokio::select! {
+            biased;
+            _ = self.wait_for_issue_grant_cancellation(&turn), if waits_for_issue => None,
+            permit = Arc::clone(&self.restore_startup_semaphore).acquire_owned() => permit.ok(),
+        };
+        if let Some(permit) = permit {
+            self.start_turn_with_restore_permit(turn, Some(permit))
+        } else {
+            if waits_for_issue {
+                self.finish_cancelled_issue_grant(&turn).await;
+            }
+            false
+        }
+    }
+
+    async fn launch_restored_turn(&self, turn: SpawnTurnRequest) -> Result<bool, AppIpcError> {
+        if self.turn_is_archiving_or_archived(&turn, None) {
+            self.cancel_unlaunched_archived_turn(turn);
+            return Ok(false);
+        }
+        if let Err(error) = self
+            .record_assistant_execution_placement(&turn.request, &turn.local_task_id)
+            .await
+        {
+            if error.code == "stand_in_role_stopped"
+                && self
+                    .cancel_task_with_stop_policy(
+                        json!({"taskId": turn.local_task_id}),
+                        Duration::from_secs(10),
+                        true,
+                        None,
+                    )
+                    .await
+                    .is_ok()
+            {
+                return Ok(false);
+            }
+            self.fail_session_shell_preparation(turn, error);
+            return Ok(false);
+        }
+        if turn.request.extra.contains_key(quota_recovery::MARKER) {
+            return Ok(self.start_quota_turn(turn).await);
+        }
+        if project_preparation::needs_preparation(&turn) {
+            return self.prepare_and_start_reserved_turn(turn).await;
+        }
+        Ok(self.acquire_restore_permit_and_start(turn).await)
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) -> bool {
@@ -2014,27 +2078,7 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
             let handler = self.clone();
             tokio::spawn(async move {
-                if let Err(error) = handler
-                    .record_assistant_execution_placement(&turn.request, &turn.local_task_id)
-                    .await
-                {
-                    if error.code == "stand_in_role_stopped"
-                        && handler
-                            .cancel_task_with_stop_policy(
-                                json!({"taskId": turn.local_task_id}),
-                                Duration::from_secs(10),
-                                true,
-                                None,
-                            )
-                            .await
-                            .is_ok()
-                    {
-                        return;
-                    }
-                    handler.fail_session_shell_preparation(turn, error);
-                    return;
-                }
-                handler.start_registered_queued_turn(turn);
+                let _ = handler.launch_restored_turn(turn).await;
             });
             return true;
         }
@@ -2044,7 +2088,9 @@ impl RuntimeWorkRpcHandler {
     fn start_registered_queued_turn(&self, turn: SpawnTurnRequest) -> bool {
         if turn.request.extra.contains_key(quota_recovery::MARKER) {
             let handler = self.clone();
-            tokio::spawn(async move { handler.start_quota_turn(turn).await });
+            tokio::spawn(async move {
+                let _ = handler.start_quota_turn(turn).await;
+            });
             return true;
         }
         if project_preparation::needs_preparation(&turn) {
@@ -2063,21 +2109,7 @@ impl RuntimeWorkRpcHandler {
         {
             let handler = self.clone();
             tokio::spawn(async move {
-                log_executor_event(
-                    "runtime restored turn waiting for startup permit",
-                    &[("local_task_id", turn.local_task_id.clone())],
-                );
-                let waits_for_issue = handler.issue_grant_preparation_cancelled(&turn).is_some();
-                let permit = tokio::select! {
-                    biased;
-                    _ = handler.wait_for_issue_grant_cancellation(&turn), if waits_for_issue => None,
-                    permit = Arc::clone(&handler.restore_startup_semaphore).acquire_owned() => permit.ok(),
-                };
-                if let Some(permit) = permit {
-                    handler.start_turn_with_restore_permit(turn, Some(permit));
-                } else if waits_for_issue {
-                    handler.finish_cancelled_issue_grant(&turn).await;
-                }
+                let _ = handler.acquire_restore_permit_and_start(turn).await;
             });
             return true;
         }
@@ -3247,9 +3279,11 @@ impl RuntimeWorkRpcHandler {
 
     fn settle_removed_queued_tasks(
         &self,
+        local_task_id: &str,
         affected_tasks: &[String],
         still_queued_or_active: &HashSet<String>,
     ) {
+        let mut emitted = false;
         for task_id in affected_tasks {
             if still_queued_or_active.contains(task_id) {
                 continue;
@@ -3273,7 +3307,13 @@ impl RuntimeWorkRpcHandler {
             });
             if changed {
                 emit_runtime_work_changed(&self.event_tx, &self.device_id, task_id);
+                emitted = true;
             }
+        }
+        // Always emit at least one work-changed signal when queued turns were removed so
+        // the desktop sidebar refreshes live queue positions for any shifted subsequent tasks.
+        if !emitted {
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, local_task_id);
         }
     }
 
@@ -3365,7 +3405,7 @@ impl RuntimeWorkRpcHandler {
             }
             return Err(error);
         }
-        self.settle_removed_queued_tasks(&affected_tasks, &still_queued_or_active);
+        self.settle_removed_queued_tasks(local_task_id, &affected_tasks, &still_queued_or_active);
         drop(_operation);
         self.wake_message_sequence(local_task_id);
         let mut first_error = None;
@@ -3638,18 +3678,20 @@ impl RuntimeWorkRpcHandler {
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
-            if scheduler.queued_turns.is_empty() {
+            // Parking already released its reservation. Wake the queue without releasing a successor.
+            if !already_released {
                 scheduler.release_session(local_task_id);
+            }
+            if !scheduler.has_schedulable_kind() {
+                return;
+            }
+            scheduler.refresh_automatic_waits(&self.store, None);
+            let seqs = scheduler.peek_available_seqs();
+            if seqs.is_empty() {
                 return;
             }
             let previous = scheduler.clone();
-            scheduler.refresh_automatic_waits(&self.store, None);
-            // Parking already released its reservation. Wake the queue without releasing a successor.
-            let turns = if already_released {
-                scheduler.take_available()
-            } else {
-                scheduler.finish(local_task_id)
-            };
+            let turns = scheduler.admit_seqs(seqs);
             let remaining_turns = scheduler.queued_turns.snapshot_with_seq();
             (previous, turns, remaining_turns)
         };
@@ -3693,34 +3735,35 @@ impl RuntimeWorkRpcHandler {
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
-            if scheduler.queued_turns.is_empty() {
-                scheduler.settings = settings;
+            scheduler.settings = settings.clone();
+            if !scheduler.has_schedulable_kind() {
+                return;
+            }
+            scheduler.refresh_automatic_waits(&self.store, None);
+            let seqs = scheduler.peek_available_seqs();
+            if seqs.is_empty() {
                 return;
             }
             let previous = scheduler.clone();
-            scheduler.refresh_automatic_waits(&self.store, None);
-            let turns = scheduler.update_limits(settings.clone());
-            let remaining_turns =
-                (!turns.is_empty()).then(|| scheduler.queued_turns.snapshot_with_seq());
+            let turns = scheduler.admit_seqs(seqs);
+            let remaining_turns = scheduler.queued_turns.snapshot_with_seq();
             (previous, turns, remaining_turns)
         };
-        if let Some(remaining_turns) = remaining_turns {
-            if let Err(error) = self
-                .persist_turn_queue(remaining_turns, Some(&previous), &turns)
-                .await
-            {
-                let mut scheduler = self
-                    .turn_scheduler
-                    .lock()
-                    .expect("runtime turn scheduler lock should not be poisoned");
-                *scheduler = previous;
-                scheduler.settings = settings;
-                log_executor_event(
-                    "runtime turn queue limit persistence failed",
-                    &[("error", error.message)],
-                );
-                return;
-            }
+        if let Err(error) = self
+            .persist_turn_queue(remaining_turns, Some(&previous), &turns)
+            .await
+        {
+            let mut scheduler = self
+                .turn_scheduler
+                .lock()
+                .expect("runtime turn scheduler lock should not be poisoned");
+            *scheduler = previous;
+            scheduler.settings = settings;
+            log_executor_event(
+                "runtime turn queue limit persistence failed",
+                &[("error", error.message)],
+            );
+            return;
         }
         self.dispatch_queued_turns(operation, turns);
     }
@@ -3749,25 +3792,35 @@ impl RuntimeWorkRpcHandler {
                 return Ok(false);
             }
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            if scheduler.queued_turns.is_empty()
-                || forced_task.is_some_and(|id| scheduler.queued_position(id).is_none())
-            {
-                return Ok(false);
-            }
-            let previous = scheduler.clone();
-            scheduler.refresh_automatic_waits(&self.store, None);
-            let turns = match forced_task {
-                Some(id) => vec![scheduler.force_start(id).ok_or_else(|| {
-                    AppIpcError::new(
-                        "runtime_queue_failed",
-                        "queued turn is waiting for its session",
-                    )
-                })?],
-                None => scheduler.take_available(),
+            let (previous, turns) = match forced_task {
+                Some(id) => {
+                    if scheduler.queued_position(id).is_none() {
+                        return Ok(false);
+                    }
+                    let previous = scheduler.clone();
+                    scheduler.refresh_automatic_waits(&self.store, None);
+                    let turn = scheduler.force_start(id).ok_or_else(|| {
+                        AppIpcError::new(
+                            "runtime_queue_failed",
+                            "queued turn is waiting for its session",
+                        )
+                    })?;
+                    (previous, vec![turn])
+                }
+                None => {
+                    if !scheduler.has_schedulable_kind() {
+                        return Ok(false);
+                    }
+                    scheduler.refresh_automatic_waits(&self.store, None);
+                    let seqs = scheduler.peek_available_seqs();
+                    if seqs.is_empty() {
+                        return Ok(false);
+                    }
+                    let previous = scheduler.clone();
+                    let turns = scheduler.admit_seqs(seqs);
+                    (previous, turns)
+                }
             };
-            if turns.is_empty() {
-                return Ok(false);
-            }
             (previous, turns, scheduler.queued_turns.snapshot_with_seq())
         };
         self.commit_reserved_turns(previous, remaining, &turns)

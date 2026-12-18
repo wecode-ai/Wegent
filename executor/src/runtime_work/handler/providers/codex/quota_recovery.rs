@@ -466,7 +466,7 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) async fn start_quota_turn(&self, mut turn: SpawnTurnRequest) {
+    pub(super) async fn start_quota_turn(&self, mut turn: SpawnTurnRequest) -> bool {
         let gate = self.task_send_gate(&turn.local_task_id);
         let send = gate.lock().await;
         if !self
@@ -476,7 +476,7 @@ impl RuntimeWorkRpcHandler {
             })
         {
             self.finish_quota_command(&turn).await;
-            return;
+            return false;
         }
         let (cancel, mut cancelled) = oneshot::channel();
         let (stopped, stopped_rx) = oneshot::channel();
@@ -501,13 +501,13 @@ impl RuntimeWorkRpcHandler {
         };
         let Some(execution) = execution else {
             self.finish_quota_command(&turn).await;
-            return;
+            return false;
         };
         let Some(mut wait) = wait(&turn) else {
             self.finish_local_task_execution(&turn.local_task_id, execution);
             self.end_quota_turn(&turn, "Invalid saved quota recovery record")
                 .await;
-            return;
+            return false;
         };
         // Cancellation must acquire the send gate while native account reads are pending.
         drop(send);
@@ -515,7 +515,7 @@ impl RuntimeWorkRpcHandler {
             biased;
             _ = &mut cancelled => {
                 self.finish_cancelled_quota_check(&turn, execution).await;
-                return;
+                return false;
             }
             checked = self.check_quota_turn(&turn, &wait) => checked,
         };
@@ -523,13 +523,13 @@ impl RuntimeWorkRpcHandler {
             biased;
             _ = cancelled => {
                 self.finish_cancelled_quota_check(&turn, execution).await;
-                return;
+                return false;
             }
             send = gate.lock() => send,
         };
         if !self.is_local_task_execution_accepting_notifications(&turn.local_task_id, execution) {
             self.finish_cancelled_quota_check(&turn, execution).await;
-            return;
+            return false;
         }
         match checked {
             Ok(Some(reset_at)) => {
@@ -543,12 +543,11 @@ impl RuntimeWorkRpcHandler {
                 if let Err(error) = self.clear_quota_recheck(&turn).await {
                     self.finish_local_task_execution(&turn.local_task_id, execution);
                     self.end_quota_turn(&turn, &error.message).await;
-                    return;
+                    return false;
                 }
                 // The queue reservation is still owned while the native runner starts.
                 self.finish_local_task_execution(&turn.local_task_id, execution);
-                self.start_turn(turn);
-                return;
+                return self.start_turn(turn);
             }
             Err(error) if error.code == "quota_recovery_cancelled" => {
                 log_executor_event(
@@ -560,7 +559,7 @@ impl RuntimeWorkRpcHandler {
                 );
                 self.finish_local_task_execution(&turn.local_task_id, execution);
                 self.end_quota_turn(&turn, &error.message).await;
-                return;
+                return false;
             }
             Err(error) => {
                 log_executor_event(
@@ -579,13 +578,13 @@ impl RuntimeWorkRpcHandler {
         if !self.is_local_task_execution_accepting_notifications(&task, execution) {
             drop(operation);
             self.finish_cancelled_quota_check(&turn, execution).await;
-            return;
+            return false;
         }
         if let Err(error) = self.park_quota_turn_locked(turn.clone(), None).await {
             drop(operation);
             self.finish_local_task_execution(&turn.local_task_id, execution);
             self.end_quota_turn(&turn, &error.message).await;
-            return;
+            return false;
         }
         let cancelled = !self.is_local_task_execution_accepting_notifications(&task, execution);
         self.finish_local_task_execution(&task, execution);
@@ -602,10 +601,11 @@ impl RuntimeWorkRpcHandler {
                 );
             }
             self.finish_quota_command(&turn).await;
-            return;
+            return false;
         }
         self.finish_owned_scheduled_turn_locked(&task, turn.reservation_owner(), operation)
             .await;
+        false
     }
 
     async fn check_quota_turn(

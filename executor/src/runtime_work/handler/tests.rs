@@ -991,6 +991,168 @@ async fn remove_all_queued_turns_front_removal_preserves_remaining_sqlite_positi
 }
 
 #[tokio::test]
+async fn force_start_restored_turn_waits_for_permit_and_returns_false_when_archived() {
+    let root = temp_runtime_work_index_path("force-start-restored-archived-before-permit")
+        .with_extension("directory");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root
+        .join("runtime-work")
+        .join(turn_queue_store::FILE_NAME)
+        .into();
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-restored".to_owned(),
+        "/tmp/project".to_owned(),
+        "Restored task".to_owned(),
+    );
+    link.runtime = "claude_code".to_owned();
+    handler.upsert_local_task(link);
+
+    let mut request = ExecutionRequest {
+        task_id: "task-restored".to_owned(),
+        subtask_id: "sub-restored".to_owned(),
+        ..Default::default()
+    };
+    request
+        .extra
+        .insert(RESTORED_TURN_MARKER.to_owned(), json!(true));
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue_queued(SpawnTurnRequest::new(
+            "task-restored".to_owned(),
+            "claude_code".to_owned(),
+            request,
+        ));
+
+    // Exhaust all restore startup permits so launch_restored_turn must wait.
+    let available = handler.restore_startup_semaphore.available_permits() as u32;
+    let held_permits = Arc::clone(&handler.restore_startup_semaphore)
+        .acquire_many_owned(available)
+        .await
+        .unwrap();
+
+    let force_handler = handler.clone();
+    let force_task = tokio::spawn(async move {
+        force_handler
+            .force_start_task(json!({"taskId": "task-restored"}))
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("restored turn should dequeue for force start");
+    tokio::task::yield_now().await;
+    assert!(
+        !force_task.is_finished(),
+        "force_start_task must not report started before restore startup permit is acquired"
+    );
+
+    let archived = handler
+        .archive_task(json!({
+            "taskId": "task-restored",
+            "workspacePath": "/tmp/project"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(archived["accepted"], true);
+
+    drop(held_permits);
+    let response = tokio::time::timeout(Duration::from_secs(2), force_task)
+        .await
+        .expect("force_start_task should settle once restore permit is released")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["accepted"], false, "{response}");
+    assert_ne!(response["started"], true, "{response}");
+    assert!(!handler.is_active_local_task("task-restored"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn remove_all_queued_turns_emits_work_changed_and_updates_subsequent_queue_position() {
+    let root = temp_runtime_work_index_path("remove-all-queued-notifies-sidebar-positions")
+        .with_extension("directory");
+    let (event_tx, mut event_rx) = broadcast::channel(16);
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.event_tx = Some(event_tx);
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.turn_queue_path = root
+        .join("runtime-work")
+        .join(turn_queue_store::FILE_NAME)
+        .into();
+    {
+        let mut scheduler = handler.turn_scheduler.lock().unwrap();
+        scheduler.settings.max_concurrent_tasks = 1;
+        scheduler.enqueue_forced(SpawnTurnRequest::new(
+            "t1".to_owned(),
+            "codex".to_owned(),
+            ExecutionRequest {
+                task_id: "t1".to_owned(),
+                subtask_id: "sub-t1-active".to_owned(),
+                ..Default::default()
+            },
+        ));
+    }
+    for id in ["t1", "t2"] {
+        handler.upsert_local_task(RuntimeTaskLink::new_pending(
+            id.to_owned(),
+            "/tmp/project".to_owned(),
+            format!("Task {id}"),
+        ));
+    }
+    for (id, sub) in [("t1", "sub-t1-queued"), ("t2", "sub-t2-queued")] {
+        handler
+            .queue_turn(SpawnTurnRequest::new(
+                id.to_owned(),
+                "codex".to_owned(),
+                ExecutionRequest {
+                    task_id: id.to_owned(),
+                    subtask_id: sub.to_owned(),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap();
+    }
+    while event_rx.try_recv().is_ok() {}
+    let before = handler.get_task(&json!({"taskId": "t2"})).unwrap();
+    assert_eq!(before["task"]["queuePosition"], 2);
+
+    // t1 remains active while its front queued follow-up is removed; desktop sidebar
+    // must still receive runtime.work.changed and observe t2 shifted to position 1.
+    assert!(handler.remove_all_queued_turns("t1").await.unwrap());
+    let mut saw_work_changed = false;
+    while let Ok(event) = event_rx.try_recv() {
+        if event["event"] == "runtime.work.changed" {
+            saw_work_changed = true;
+        }
+    }
+    assert!(
+        saw_work_changed,
+        "removing front queued turns must emit runtime.work.changed for sidebar refresh"
+    );
+    let after = handler.get_task(&json!({"taskId": "t2"})).unwrap();
+    assert_eq!(after["task"]["queuePosition"], 1);
+    let snapshot = handler
+        .project_task_snapshot(&json!({"taskId": "t2"}))
+        .unwrap();
+    assert_eq!(snapshot["task"]["queuePosition"], 1);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");

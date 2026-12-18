@@ -245,6 +245,8 @@ pub(super) struct QueuedTurns {
     entries: super::order_queue::OrderQueue<SpawnTurnRequest>,
     tasks: HashMap<String, QueuedTask>,
     platform_keys: HashMap<platform_turns::Key, std::collections::BTreeSet<i64>>,
+    by_kind: [std::collections::BTreeSet<i64>; 3],
+    automatic_seqs: std::collections::BTreeSet<i64>,
 }
 
 impl std::ops::Index<usize> for QueuedTurns {
@@ -310,6 +312,7 @@ impl QueuedTurns {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -351,7 +354,18 @@ impl QueuedTurns {
         *self = Self::new(turns);
     }
 
-    fn index_turn(&mut self, seq: i64, task_id: String, platform_command: Option<String>) {
+    fn index_turn(
+        &mut self,
+        seq: i64,
+        task_id: String,
+        platform_command: Option<String>,
+        kind: RuntimeTaskKind,
+        automatic_input: bool,
+    ) {
+        self.by_kind[kind as usize].insert(seq);
+        if automatic_input {
+            self.automatic_seqs.insert(seq);
+        }
         let task = self.tasks.entry(task_id.clone()).or_default();
         task.seqs.insert(seq);
         if let Some(command_id) = platform_command {
@@ -365,6 +379,10 @@ impl QueuedTurns {
     }
 
     fn unindex_turn(&mut self, seq: i64, turn: &SpawnTurnRequest) {
+        self.by_kind[turn.task_kind() as usize].remove(&seq);
+        if turn.is_automatic_input() {
+            self.automatic_seqs.remove(&seq);
+        }
         if let Some(task) = self.tasks.get_mut(&turn.local_task_id) {
             task.seqs.remove(&seq);
             if turn.platform_command.is_none() {
@@ -394,22 +412,28 @@ impl QueuedTurns {
     pub(super) fn push_back(&mut self, turn: SpawnTurnRequest) {
         let task_id = turn.local_task_id.clone();
         let platform_command = turn.platform_command.clone();
+        let kind = turn.task_kind();
+        let automatic_input = turn.is_automatic_input();
         let seq = self.entries.push_back(turn);
-        self.index_turn(seq, task_id, platform_command);
+        self.index_turn(seq, task_id, platform_command, kind, automatic_input);
     }
 
     pub(super) fn push_front(&mut self, turn: SpawnTurnRequest) {
         let task_id = turn.local_task_id.clone();
         let platform_command = turn.platform_command.clone();
+        let kind = turn.task_kind();
+        let automatic_input = turn.is_automatic_input();
         let seq = self.entries.push_front(turn);
-        self.index_turn(seq, task_id, platform_command);
+        self.index_turn(seq, task_id, platform_command, kind, automatic_input);
     }
 
     pub(super) fn insert_with_seq(&mut self, seq: i64, turn: SpawnTurnRequest) {
         let task_id = turn.local_task_id.clone();
         let platform_command = turn.platform_command.clone();
+        let kind = turn.task_kind();
+        let automatic_input = turn.is_automatic_input();
         self.entries.insert_with_seq(seq, turn);
-        self.index_turn(seq, task_id, platform_command);
+        self.index_turn(seq, task_id, platform_command, kind, automatic_input);
     }
 
     pub(super) fn entries_for_task(&self, task_id: &str) -> Vec<(String, i64, SpawnTurnRequest)> {
@@ -608,10 +632,7 @@ impl RuntimeTurnScheduler {
 
     #[cfg(test)]
     pub(super) fn queued(&self, kind: RuntimeTaskKind) -> usize {
-        self.queued_turns
-            .iter()
-            .filter(|turn| turn.task_kind() == kind)
-            .count()
+        self.queued_turns.by_kind[kind as usize].len()
     }
 
     pub(super) fn available(&self, kind: RuntimeTaskKind) -> usize {
@@ -827,9 +848,10 @@ impl RuntimeTurnScheduler {
     fn ready_queued_turns(&self, kind: RuntimeTaskKind) -> impl Iterator<Item = &SpawnTurnRequest> {
         let now = now_ms();
         let control = OnceCell::new();
-        self.queued_turns
+        self.queued_turns.by_kind[kind as usize]
             .iter()
-            .filter(move |turn| turn.task_kind() == kind && self.ready(turn, now, &control))
+            .filter_map(|seq| self.queued_turns.entries.get_by_seq(*seq))
+            .filter(move |turn| self.ready(turn, now, &control))
     }
 
     pub(super) fn has_ready_queued_kind(&self, kind: RuntimeTaskKind) -> bool {
@@ -841,11 +863,16 @@ impl RuntimeTurnScheduler {
         store: &RuntimeWorkStore,
         incoming: Option<&str>,
     ) {
+        if self.queued_turns.automatic_seqs.is_empty() && incoming.is_none() {
+            self.waiting_automatic_task_ids.clear();
+            return;
+        }
         store.refresh_index_from_disk_if_changed();
         self.waiting_automatic_task_ids = self
             .queued_turns
+            .automatic_seqs
             .iter()
-            .filter(|turn| turn.is_automatic_input())
+            .filter_map(|seq| self.queued_turns.entries.get_by_seq(*seq))
             .map(|turn| turn.local_task_id.as_str())
             .chain(incoming)
             .filter(|id| {
@@ -944,6 +971,7 @@ impl RuntimeTurnScheduler {
         Ok(reordered)
     }
 
+    #[cfg(test)]
     pub(super) fn finish(&mut self, local_task_id: &str) -> Vec<SpawnTurnRequest> {
         self.release_session(local_task_id);
         self.take_available()
@@ -961,22 +989,44 @@ impl RuntimeTurnScheduler {
         Some(self.enqueue_forced(turn))
     }
 
+    #[cfg(test)]
     pub(super) fn update_limits(&mut self, settings: RuntimeSettings) -> Vec<SpawnTurnRequest> {
         self.settings = settings;
         self.take_available()
     }
 
-    pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
+    fn active_counts_by_kind(&self) -> [usize; 3] {
         let mut active_by_kind = [0usize; 3];
         for reservation in self.active_task_ids.values() {
             active_by_kind[reservation.kind as usize] += 1;
         }
-        let limits = [
+        active_by_kind
+    }
+
+    fn limits_by_kind(&self) -> [usize; 3] {
+        [
             self.settings.limit(RuntimeTaskKind::Personal),
             self.settings.limit(RuntimeTaskKind::StandIn),
             self.settings.limit(RuntimeTaskKind::Agent),
-        ];
-        if (0..3).all(|kind| active_by_kind[kind] >= limits[kind]) {
+        ]
+    }
+
+    pub(super) fn has_schedulable_kind(&self) -> bool {
+        let active = self.active_counts_by_kind();
+        let limits = self.limits_by_kind();
+        (0..3)
+            .any(|kind| active[kind] < limits[kind] && !self.queued_turns.by_kind[kind].is_empty())
+    }
+
+    pub(super) fn peek_available_seqs(&self) -> Vec<i64> {
+        let mut active_by_kind = self.active_counts_by_kind();
+        let limits = self.limits_by_kind();
+        let mut iterators: [Option<std::iter::Peekable<std::collections::btree_set::Iter<'_, i64>>>;
+            3] = std::array::from_fn(|kind| {
+            (active_by_kind[kind] < limits[kind] && !self.queued_turns.by_kind[kind].is_empty())
+                .then(|| self.queued_turns.by_kind[kind].iter().peekable())
+        });
+        if iterators.iter().all(Option::is_none) {
             return Vec::new();
         }
         let now = now_ms();
@@ -984,11 +1034,28 @@ impl RuntimeTurnScheduler {
         let mut pending_tasks = HashSet::new();
         let mut pending_sessions = HashSet::new();
         let mut admitted_seqs = Vec::new();
-        for (seq, turn) in self.queued_turns.iter_with_seq() {
-            let kind = turn.task_kind() as usize;
-            if active_by_kind[kind] >= limits[kind] {
-                continue;
+        loop {
+            let mut next: Option<(usize, i64)> = None;
+            for (kind, iter) in iterators.iter_mut().enumerate() {
+                if let Some(peekable) = iter.as_mut() {
+                    if let Some(&&seq) = peekable.peek() {
+                        if next.is_none_or(|(_, best)| seq < best) {
+                            next = Some((kind, seq));
+                        }
+                    } else {
+                        *iter = None;
+                    }
+                }
             }
+            let Some((kind, seq)) = next else {
+                break;
+            };
+            if let Some(peekable) = iterators[kind].as_mut() {
+                peekable.next();
+            }
+            let Some(turn) = self.queued_turns.entries.get_by_seq(seq) else {
+                continue;
+            };
             if !self.ready(turn, now, &control) || self.automatic_waits(turn) {
                 continue;
             }
@@ -1009,12 +1076,16 @@ impl RuntimeTurnScheduler {
                 pending_sessions.insert(bound.clone());
             }
             admitted_seqs.push(seq);
-            if (0..3).all(|idx| active_by_kind[idx] >= limits[idx]) {
-                break;
+            if active_by_kind[kind] >= limits[kind] {
+                iterators[kind] = None;
             }
         }
-        let mut turns = Vec::with_capacity(admitted_seqs.len());
-        for seq in admitted_seqs {
+        admitted_seqs
+    }
+
+    pub(super) fn admit_seqs(&mut self, seqs: Vec<i64>) -> Vec<SpawnTurnRequest> {
+        let mut turns = Vec::with_capacity(seqs.len());
+        for seq in seqs {
             if let Some(turn) = self.queued_turns.remove_by_seq(seq) {
                 turns.push(self.enqueue_forced(turn));
             }
@@ -1022,18 +1093,22 @@ impl RuntimeTurnScheduler {
         turns
     }
 
+    pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
+        let seqs = self.peek_available_seqs();
+        if seqs.is_empty() {
+            return Vec::new();
+        }
+        self.admit_seqs(seqs)
+    }
+
     pub(super) fn capacity_by_kind(&self) -> Value {
         let mut active = [Vec::new(), Vec::new(), Vec::new()];
-        let mut queued = [0usize; 3];
         for (task_id, reservation) in &self.active_task_ids {
             active[reservation.kind as usize].push(task_id);
         }
-        for turn in self.queued_turns.iter() {
-            queued[turn.task_kind() as usize] += 1;
-        }
         let capacity = |kind: RuntimeTaskKind| {
             let ids = &active[kind as usize];
-            json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":queued[kind as usize]})
+            json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":self.queued_turns.by_kind[kind as usize].len()})
         };
         json!({"personal":capacity(RuntimeTaskKind::Personal),"standIn":capacity(RuntimeTaskKind::StandIn),"agent":capacity(RuntimeTaskKind::Agent)})
     }

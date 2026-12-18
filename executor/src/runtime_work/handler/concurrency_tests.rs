@@ -413,3 +413,40 @@ fn take_available_at_capacity_preserves_queue_sequences_without_churn() {
         "admitting the front turn must preserve remaining queued sequences"
     );
 }
+
+#[test]
+fn take_available_skips_full_kind_and_merges_open_kinds_in_fifo_order() {
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 1,
+            max_concurrent_stand_in_tasks: 1,
+            max_concurrent_agent_tasks: 1,
+        },
+        VecDeque::new(),
+    );
+    assert!(scheduler.enqueue(turn("p-active", Value::Null)).is_some());
+    for i in 0..32 {
+        assert!(scheduler
+            .enqueue(turn(&format!("p-q{i}"), Value::Null))
+            .is_none());
+    }
+    // Personal is full, StandIn & Agent have open slots but no queued work -> not schedulable.
+    assert!(!scheduler.has_schedulable_kind());
+    assert!(scheduler.peek_available_seqs().is_empty());
+
+    // Enqueue one StandIn and one Agent turn behind the 32 Personal turns.
+    scheduler.enqueue_queued(turn(
+        "s-q1",
+        json!({"type":"connection_work","initiatedBy":"stand_in","userId":1}),
+    ));
+    scheduler.enqueue_queued(turn("a-q1", json!({"type":"project_automation"})));
+    assert!(scheduler.has_schedulable_kind());
+
+    let admitted = scheduler.take_available();
+    let ids: Vec<&str> = admitted.iter().map(|t| t.local_task_id.as_str()).collect();
+    assert_eq!(ids, vec!["s-q1", "a-q1"]);
+    assert_eq!(scheduler.queued(RuntimeTaskKind::Personal), 32);
+    assert_eq!(scheduler.queued(RuntimeTaskKind::StandIn), 0);
+    assert_eq!(scheduler.queued(RuntimeTaskKind::Agent), 0);
+    assert!(!scheduler.has_schedulable_kind());
+}
