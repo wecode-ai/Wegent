@@ -100,6 +100,7 @@ impl CodexAppServerClient {
             configuration,
             thread_reloaded || process_restarted,
         );
+        mcp_reload::log_thread_credential_record(&resumed, &next_configuration);
         self.state
             .lock()
             .await

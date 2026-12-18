@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,7 +29,11 @@ from tests.e2e.cloud_gateway_goal_recovery import Executor, bearer, checked, wai
 
 TASK_TOKEN_ENDPOINT = "/api/users/me/wegent-runtime"
 USER_ENDPOINT = "/api/users/me"
-TOKEN_PATTERN = re.compile(r"E2E_TOKEN=([^\s\"\\]+) E2E_STATUS=(\d{3})")
+FINGERPRINT_PATTERN = re.compile(r"E2E_FINGERPRINT=([0-9a-f]{64}) E2E_STATUS=(\d{3})")
+CREDENTIAL_RECORD_PATTERN = re.compile(
+    r"codex thread credential recorded thread_id=(\S+) "
+    r"task_shell_identity_sha256=([0-9a-f]{64})"
+)
 
 
 class CodexTaskTokenRefresh(unittest.TestCase):
@@ -126,10 +131,19 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             payload["project_group_execution"] = True
         return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
+    def fingerprint(self, token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
     def execution_request(
-        self, subtask: int, prompt: str, token: str, *, new_session: bool
+        self,
+        subtask: int,
+        prompt: str,
+        token: str,
+        *,
+        new_session: bool,
+        mcp_enabled: bool = True,
     ) -> dict[str, Any]:
-        return {
+        request = {
             "task_id": 0,
             "subtask_id": subtask,
             "user_id": self.owner,
@@ -139,9 +153,13 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             "bot": [{"shell_type": "Codex"}],
             "model_config": self.model_config(),
             "auth_token": token,
-            "backend_url": self.base + "/api",
             "system_prompt": "Return deterministic E2E responses.",
         }
+        if mcp_enabled:
+            request["backend_url"] = self.base + "/api"
+        else:
+            request["origin"] = {"type": "connection_work"}
+        return request
 
     def configure_turn(
         self,
@@ -152,9 +170,10 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         command = (
             "set -eu\n"
             'token="$(printenv AUTH_TOKEN)"\n'
+            'fingerprint="$(printf \'%s\' "$token" | sha256sum | cut -d " " -f 1)"\n'
             "status=\"$(curl -sS -o /dev/null -w '%{http_code}' "
             f'-H "Authorization: Bearer $token" \'{self.base}{endpoint}\')"\n'
-            'printf \'E2E_TOKEN=%s E2E_STATUS=%s\\n\' "$token" "$status"'
+            'printf \'E2E_FINGERPRINT=%s E2E_STATUS=%s\\n\' "$fingerprint" "$status"'
         )
         scenario = {
             "matchText": prompt,
@@ -188,7 +207,12 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         )
 
     def create_task(
-        self, executor: Executor, prompt: str, token: str
+        self,
+        executor: Executor,
+        prompt: str,
+        token: str,
+        *,
+        mcp_enabled: bool = True,
     ) -> tuple[str, dict[str, str]]:
         task_id = f"{self.marker}-{uuid.uuid4().hex[:8]}"
         started = executor.rpc(
@@ -198,7 +222,9 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             runtime="codex",
             workspacePath=str(self.workspace),
             message=prompt,
-            executionRequest=self.execution_request(1, prompt, token, new_session=True),
+            executionRequest=self.execution_request(
+                1, prompt, token, new_session=True, mcp_enabled=mcp_enabled
+            ),
         )
         self.assertTrue(started.get("accepted"), started)
         address = {
@@ -216,6 +242,8 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         prompt: str,
         token: str,
         subtask: int,
+        *,
+        mcp_enabled: bool = True,
     ) -> None:
         sent = executor.rpc(
             "runtime.tasks.send",
@@ -223,7 +251,11 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             address=address,
             message=prompt,
             executionRequest=self.execution_request(
-                subtask, prompt, token, new_session=False
+                subtask,
+                prompt,
+                token,
+                new_session=False,
+                mcp_enabled=mcp_enabled,
             ),
         )
         self.assertTrue(sent.get("accepted"), sent)
@@ -253,10 +285,20 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             response.raise_for_status()
             scenario = response.json()
             payload = json.dumps(scenario.get("capturedRequests", []))
-            matches = TOKEN_PATTERN.findall(payload)
+            matches = FINGERPRINT_PATTERN.findall(payload)
             return (matches[-1][0], int(matches[-1][1])) if matches else None
 
         return wait_for(f"authenticated tool output for {prompt}", captured, 30)
+
+    def unload_count(self, log: str) -> int:
+        return log.count("codex thread admission requires unloading")
+
+    def recorded_credentials(self, log: str, thread_id: str) -> list[str]:
+        return [
+            fingerprint
+            for match_thread_id, fingerprint in CREDENTIAL_RECORD_PATTERN.findall(log)
+            if match_thread_id == thread_id
+        ]
 
     def backend_status(self, token: str, endpoint: str) -> int:
         return self.api.get(endpoint, headers=bearer(token)).status_code
@@ -403,6 +445,7 @@ raise SystemExit(code)
                                 for marker in (
                                     "codex thread admission requires unloading",
                                     "codex model action reloads thread configuration",
+                                    "codex thread credential recorded",
                                     "codex MCP request config compiled",
                                     "codex shared thread request started",
                                     "codex shared thread request finished",
@@ -428,38 +471,56 @@ raise SystemExit(code)
         token_a = self.task_token(1, ttl_seconds=7200)
         with self.executor() as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
-            task_id, address = self.create_task(executor, first, token_a)
+            task_id, address = self.create_task(
+                executor, first, token_a, mcp_enabled=False
+            )
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(self.observed_credentials(first), (token_a, 200))
+            self.assertEqual(
+                self.observed_credentials(first), (self.fingerprint(token_a), 200)
+            )
+            unloads_before = self.unload_count(executor.log.read_text())
 
             self.configure_turn(
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
             )
-            self.send_turn(executor, task_id, address, second, token_a, 2)
+            self.send_turn(
+                executor,
+                task_id,
+                address,
+                second,
+                token_a,
+                2,
+                mcp_enabled=False,
+            )
             self.wait_done(executor, task_id)
             credential, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
+            self.assertEqual(
+                self.unload_count(executor.log.read_text()), unloads_before
+            )
 
-        self.assertEqual(credential, token_a)
+        self.assertEqual(credential, self.fingerprint(token_a))
         self.assertEqual(status, 200)
         self.assertEqual(self.backend_status(token_a, TASK_TOKEN_ENDPOINT), 200)
 
     def test_expired_token_is_rejected_and_followup_uses_new_token(self) -> None:
         first = "expiry-first-" + self.marker
         second = "expiry-second-" + self.marker
-        expired = self.task_token(1, ttl_seconds=90)
+        expired = self.task_token(1, ttl_seconds=45)
         fresh = self.task_token(2, ttl_seconds=3600)
         with self.executor() as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, expired)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(self.observed_credentials(first), (expired, 200))
+            self.assertEqual(
+                self.observed_credentials(first), (self.fingerprint(expired), 200)
+            )
             wait_for(
                 "old task token rejection",
                 lambda: self.backend_status(expired, TASK_TOKEN_ENDPOINT) == 401,
-                120,
+                90,
             )
 
             self.configure_turn(
@@ -467,7 +528,9 @@ raise SystemExit(code)
             )
             self.send_turn(executor, task_id, address, second, fresh, 2)
             self.wait_done(executor, task_id)
-            self.assertEqual(self.observed_credentials(second), (fresh, 200))
+            self.assertEqual(
+                self.observed_credentials(second), (self.fingerprint(fresh), 200)
+            )
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
 
     def test_authorization_downgrade_reloads_before_next_turn(self) -> None:
@@ -482,7 +545,9 @@ raise SystemExit(code)
             task_id, address = self.create_task(executor, first, personal)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(self.observed_credentials(first), (personal, 200))
+            self.assertEqual(
+                self.observed_credentials(first), (self.fingerprint(personal), 200)
+            )
 
             self.configure_turn(
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
@@ -492,7 +557,7 @@ raise SystemExit(code)
             used, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
 
-        self.assertEqual(used, project_group)
+        self.assertEqual(used, self.fingerprint(project_group))
         self.assertEqual(status, 401)
         self.assertEqual(self.backend_status(personal, TASK_TOKEN_ENDPOINT), 200)
         self.assertEqual(self.backend_status(project_group, TASK_TOKEN_ENDPOINT), 401)
@@ -500,10 +565,7 @@ raise SystemExit(code)
     def test_compact_recovery_records_the_restarted_credential(self) -> None:
         first = "compact-first-" + self.marker
         second = "compact-second-" + self.marker
-        # The first token remains outside the renewal window during compact, so
-        # only the supplied replacement credential can cause the resume.
-        previous = self.task_token(1, ttl_seconds=3700)
-        previous_exp = int(jwt.get_unverified_claims(previous)["exp"])
+        previous = self.task_token(1, ttl_seconds=7200)
         current = self.task_token(2, ttl_seconds=7200)
         final = self.task_token(3, ttl_seconds=7200)
         with self.executor(cloud_failure_proxy=True) as executor:
@@ -511,7 +573,9 @@ raise SystemExit(code)
             task_id, address = self.create_task(executor, first, previous)
             self.wait_done(executor, task_id)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(self.observed_credentials(first), (previous, 200))
+            self.assertEqual(
+                self.observed_credentials(first), (self.fingerprint(previous), 200)
+            )
 
             flag = self.home / "fail-resume-once"
             flag.write_text("1")
@@ -535,15 +599,10 @@ raise SystemExit(code)
                 "codex auth degraded after cloud config failure",
                 log,
             )
+            recorded = self.recorded_credentials(log, original_thread)
+            self.assertTrue(recorded, "Compact did not record a credential")
+            self.assertEqual(recorded[-1], self.fingerprint(current))
 
-            # Move the original token into the renewal window. A stale recorded
-            # credential would force an unnecessary reload, while the current
-            # credential loaded by the recovered compact keeps the thread warm.
-            renewal_deadline = previous_exp - 60 * 60
-            time.sleep(max(0, renewal_deadline - time.time() + 2))
-            self.assertGreater(time.time(), renewal_deadline)
-            self.assertLess(time.time(), previous_exp)
-            self.assertEqual(self.backend_status(previous, TASK_TOKEN_ENDPOINT), 200)
             self.configure_turn(
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
             )
@@ -552,7 +611,7 @@ raise SystemExit(code)
             used, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
 
-        self.assertEqual(used, final)
+        self.assertEqual(used, self.fingerprint(final))
         self.assertEqual(status, 200)
 
 

@@ -749,12 +749,13 @@ impl CodexAppServerClient {
             let can_degrade = if active_threads.is_empty() {
                 true
             } else {
-                // A model action may restart its own thread, but native Goal work
-                // is reported outside raw active_threads and must still block the
-                // shared process restart.
+                // A model action may restart its own thread only when it is the
+                // sole activity and has no native turn or Goal running.
                 may_restart_active_thread
                     && thread_id.is_some_and(|expected| {
-                        active_threads.keys().all(|active| active == expected)
+                        active_threads.len() == 1
+                            && active_threads.get(expected) == Some(&1)
+                            && !state.thread_has_busy_native_work(expected)
                     })
             };
             if !can_degrade {
@@ -3254,6 +3255,7 @@ async fn drive_codex_turn(
                 mcp_configuration,
                 requested_thread_reloaded || process_restarted,
             );
+            mcp_reload::log_thread_credential_record(&thread_id, &next_configuration);
             client
                 .state
                 .lock()

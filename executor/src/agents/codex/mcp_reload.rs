@@ -221,6 +221,27 @@ pub(super) fn thread_reload_decision_fields(
     ]
 }
 
+pub(super) fn log_thread_credential_record(thread_id: &str, configuration: &Map<String, Value>) {
+    if std::env::var_os("VITE_WEWORK_E2E").is_none()
+        && std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_none()
+    {
+        return;
+    }
+    let Some(fingerprint) = configuration
+        .get("taskShellIdentity.sha256")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    log_executor_event(
+        "codex thread credential recorded",
+        &[
+            ("thread_id", thread_id.to_owned()),
+            ("task_shell_identity_sha256", fingerprint.to_owned()),
+        ],
+    );
+}
+
 pub(super) fn config_reload_resume_thread_id<'a>(
     thread_plan: &'a CodexThreadPlan,
     request: &ExecutionRequest,
