@@ -142,7 +142,11 @@ function WorkspaceTabButton({
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
       ? interactions.pending.length + (interactions.pendingProjectCount ?? 0)
       : null
-  const label = pendingTab ? t('interactions.title', '待你处理') : tab.title
+  const label = pendingTab
+    ? t('interactions.title', '待你处理')
+    : tab.kind === 'agent'
+      ? t('workbench.workspace_tab_agent', 'Wegent')
+      : tab.title
   const title =
     pendingCount !== null
       ? t('interactions.tab_title_with_count', '待你处理（{{count}}）', {
@@ -544,7 +548,7 @@ export function WorkspaceTabStrip({
     [
       ['task', CheckSquare2, t('workbench.workspace_tab_task', '任务')],
       ['board', Columns3, t('workbench.workspace_tab_board', '协作')],
-      ['agent', Bot, t('workbench.workspace_tab_agent', '智能体')],
+      ['agent', Bot, t('workbench.workspace_tab_agent', 'Wegent')],
     ] as const
   ).filter(([kind]) => availableKindSet.has(kind))
   const groupTabMenu = addMenuKinds.length > 0 && availableKindSet.has('auxiliary')

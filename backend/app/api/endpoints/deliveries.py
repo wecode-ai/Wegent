@@ -250,6 +250,22 @@ def list_my_work(
     )
 
 
+def _collaborator_user(
+    request: Request,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> User:
+    """Only accept task credentials for a project matched by the Issue lookup."""
+    if project_id and project_id.strip():
+        return user
+    if getattr(request.state, "execution_task_identity", None) is not None or (
+        request.method == "POST"
+        and getattr(request.state, "user_session_id", None) != user.id
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User session required")
+    return user
+
+
 @router.get(
     "/loop-items/{item_id}/collaborators",
     response_model=list[LoopItemCollaboratorResponse],
@@ -257,7 +273,7 @@ def list_my_work(
 def list_loop_item_collaborators(
     item_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible_for_executor),
+    current_user: User = Depends(_collaborator_user),
     project_id: str | None = None,
 ) -> list[LoopItemCollaboratorResponse]:
     collaborators = loop_item_service.list_collaborators(
@@ -278,7 +294,7 @@ def add_loop_item_collaborator(
     item_id: str,
     values: LoopItemCollaboratorCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_collaborator_user),
     project_id: str | None = None,
 ) -> LoopItemCollaboratorResponse:
     collaborator = loop_item_service.add_collaborator(

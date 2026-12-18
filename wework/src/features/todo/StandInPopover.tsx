@@ -1,6 +1,5 @@
 import { StandInCloudConnectionPrompt } from './StandInCloudConnectionPrompt'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { BetaBadge } from '@/components/common/BetaBadge'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
@@ -183,7 +182,6 @@ export function StandInPopover({
       >
         <StandInIcon enabled={enabled} className="size-5 shrink-0 -translate-y-0.5" />
         <span>{t('standIn.title')}</span>
-        <BetaBadge testId="stand-in-project-beta" />
         {enabled && (
           <span
             data-testid="stand-in-enabled"

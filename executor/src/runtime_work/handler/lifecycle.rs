@@ -128,7 +128,7 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
     ) {
         let mut changed = false;
-        let bind = |link: &mut RuntimeTaskLink| {
+        let link = self.update_current_execution_task(task_id, execution_id, |link| {
             let Some(mut state) = native_execution_state(link) else {
                 return;
             };
@@ -169,12 +169,7 @@ impl RuntimeWorkRpcHandler {
             clear_preparation_failure(link);
             project_native_execution(link, &state);
             changed = true;
-        };
-        let link = self
-            .with_current_local_task_execution(task_id, execution_id, || {
-                self.store.update_task(task_id, bind)
-            })
-            .flatten();
+        });
         if let Some(link) = link.filter(|_| changed) {
             self.publish_native_execution(task_id, request, link);
         }

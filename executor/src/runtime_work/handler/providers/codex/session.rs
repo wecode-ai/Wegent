@@ -135,15 +135,11 @@ impl RuntimeWorkRpcHandler {
                             completion.settle(command_journal::CommandState::RecoveryRequired);
                             return;
                         }
-                        handler.with_current_local_task_execution(
+                        handler.update_current_execution_task(
                             &turn_local_task_id,
                             execution_id,
-                            || {
-                                handler
-                                    .store
-                                    .update_task_metadata(&turn_local_task_id, |link| {
-                                        apply_local_task_failure(link, &error);
-                                    })
+                            |link| {
+                                apply_local_task_failure(link, &error);
                             },
                         );
                         completion.settle(command_journal::CommandState::Failed);

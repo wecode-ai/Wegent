@@ -71,7 +71,7 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Interface language                         | Select system language, Chinese or English                                                                   | Changes this device's UI, not task content                                                                                                          |
 | Message send shortcut                      | Select Enter or Command/Ctrl+Enter                                                                           | Check the option's newline behavior; composition input should not submit prematurely                                                                |
 | Follow-up behavior                         | Select queue or guide                                                                                        | Queue waits for the current turn; guide sends instructions to it. See [Task controls](./tasks.md#task-controls)                                     |
-| Fixed tabs                                 | Add Tasks, Collaboration or Agent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
+| Fixed tabs                                 | Add Tasks, Collaboration or Wegent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
@@ -297,7 +297,7 @@ Select **Edit** to change an instance or choose **Remove** and confirm. Conversa
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
 harness. These switches apply to terminal sessions. For example, turning off Claude Code here
 still allows you to use a configured Claude Code instance in the conversation model picker.
-Under **Settings → Coding → Coding tools → Terminal coding tools** (experimental), you can:
+Under **Settings → Coding → Coding tools → Terminal coding tools**, you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.
@@ -359,7 +359,7 @@ Responses, or OpenAI Chat Completions according to the selected model. Native An
 requests and responses preserve their original fields. Closing or exiting a harness unregisters
 its route; abandoned routes expire after an idle timeout.
 
-Harnesses are experimental; Codex itself is not marked experimental. OpenCode, Claude Code, and
+OpenCode, Claude Code, and
 Kimi Code load Agent Plugins-standard Skills and MCP servers from the Wework plugins selected for
 the task. They also connect automatically to the `wework_browser` MCP server so they can operate
 the Wework built-in browser through controlled tools. Plugin data is isolated by plugin and reused

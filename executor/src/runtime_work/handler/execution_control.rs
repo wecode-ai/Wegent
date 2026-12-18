@@ -309,28 +309,45 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
     ) -> bool {
-        self.active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned")
-            .get(local_task_id)
-            .is_some_and(|control| control.execution_id == execution_id)
+        self.current_execution_guard(local_task_id, execution_id)
+            .is_some()
     }
 
-    // Match settlement's lock order: execution ownership before the task store.
+    fn current_execution_guard(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+    ) -> Option<std::sync::MutexGuard<'_, HashMap<String, ActiveLocalExecution>>> {
+        let active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        (active.get(local_task_id)?.execution_id == execution_id).then_some(active)
+    }
+
     pub(super) fn with_current_local_task_execution<T>(
         &self,
         local_task_id: &str,
         execution_id: u64,
         operation: impl FnOnce() -> T,
     ) -> Option<T> {
-        let active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned");
-        if active.get(local_task_id)?.execution_id != execution_id {
-            return None;
-        }
+        let _active = self.current_execution_guard(local_task_id, execution_id)?;
         Some(operation())
+    }
+
+    pub(super) fn update_current_execution_task(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<RuntimeTaskLink> {
+        // Match settlement's lock order. Release the execution claim before persistence
+        // and telemetry, while the index still serializes task updates.
+        let active = self.current_execution_guard(local_task_id, execution_id)?;
+        self.store.update_task(local_task_id, |link| {
+            update(link);
+            drop(active);
+        })
     }
 
     pub(super) fn is_local_task_execution_accepting_notifications(
@@ -889,16 +906,9 @@ impl RuntimeWorkRpcHandler {
         status: &str,
         update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> bool {
-        let active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned");
-        if !active
-            .get(local_task_id)
-            .is_some_and(|control| control.execution_id == execution_id)
-        {
+        let Some(active) = self.current_execution_guard(local_task_id, execution_id) else {
             return false;
-        }
+        };
         self.finish_claimed_local_task(local_task_id, active, status, update)
     }
 
