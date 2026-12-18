@@ -420,8 +420,9 @@ export async function verifyRemoteAntigravityModelSync({
         },
       }),
     })
-    assert.equal(createRes.ok, true, `Peer Antigravity create failed: ${await createRes.text()}`)
-    const createdTask = await createRes.json()
+    const createBody = await createRes.text()
+    assert.equal(createRes.ok, true, `Peer Antigravity create failed: ${createBody}`)
+    const createdTask = JSON.parse(createBody)
     const remoteWorkspacePath = createdTask.workspacePath
     assert.ok(remoteWorkspacePath, 'Machine B create must return the task workspacePath')
 
