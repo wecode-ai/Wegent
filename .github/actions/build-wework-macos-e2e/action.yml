@@ -16,9 +16,6 @@ inputs:
   optimized-executor:
     description: Require an optimized Executor even when the compiler cache is cold.
     default: "false"
-  executor-inputs-changed:
-    description: The PR changes inputs of the native Executor.
-    default: "false"
 outputs:
   cache-hit:
     description: Shared macOS build result.
@@ -62,9 +59,9 @@ runs:
       shell: bash
       id: macos-source
       env:
-        EXECUTOR_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || inputs.optimized-executor != 'true' && '0' || inputs.executor-inputs-changed == 'true' && '1' || '3' }}
+        EXECUTOR_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || inputs.optimized-executor == 'true' && '1' || '0' }}
       run: |
-        echo "Executor entry crate optimization level: $EXECUTOR_OPT_LEVEL"
+        echo "Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
         echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         executor_digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
         backend_digest="$(node .github/scripts/macos-e2e-source-digest.mjs backend-rs)"
@@ -72,7 +69,6 @@ runs:
         echo "backend-rs=$backend_digest" >> "$GITHUB_OUTPUT"
 
     - name: Resolve shared macOS Wework E2E build
-      if: steps.macos-source.outputs.executor-opt-level != '1'
       shell: bash
       id: macos-build
       env:
@@ -117,7 +113,7 @@ runs:
 
     - name: Restore macOS arm64 executor runtime
       id: macos-executor-runtime-cache
-      if: steps.macos-build.outputs.cache-hit != 'true' && steps.macos-source.outputs.executor-opt-level != '1'
+      if: steps.macos-build.outputs.cache-hit != 'true'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor
@@ -145,22 +141,19 @@ runs:
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
         executor_references=("$EXECUTOR_SOURCE_REF" "$EXECUTOR_HEAD_REF")
-        if [[ "$EXECUTOR_OPT_LEVEL" == 1 ]]; then
-          # Partial performance runs have a dedicated, reproducible profile.
-          executor_references=()
-          if [[ -n "$CACHE_PR_NUMBER" ]]; then
+        # A matching release is valid for every check. Restrict lighter builds
+        # to this PR and never use an unoptimized binary for performance gates.
+        if [[ -n "$CACHE_PR_NUMBER" ]]; then
+          executor_references+=("$EXECUTOR_SOURCE_REF-pr-$CACHE_PR_NUMBER")
+          if [[ "$EXECUTOR_OPT_LEVEL" != 3 ]]; then
             executor_references+=("$EXECUTOR_SOURCE_REF-opt1-pr-$CACHE_PR_NUMBER")
           fi
-        elif [[ -n "$CACHE_PR_NUMBER" ]]; then
-          executor_references+=("$EXECUTOR_SOURCE_REF-pr-$CACHE_PR_NUMBER")
           if [[ "$EXECUTOR_OPT_LEVEL" == 0 ]]; then
             executor_references+=("$EXECUTOR_SOURCE_REF-opt0-pr-$CACHE_PR_NUMBER")
           fi
         fi
-        if ((${#executor_references[@]})); then
-          .github/scripts/restore-macos-e2e-runtime-oci.sh \
-            "$runtime_root/wegent-executor" wegent-executor "${executor_references[@]}"
-        fi
+        .github/scripts/restore-macos-e2e-runtime-oci.sh \
+          "$runtime_root/wegent-executor" wegent-executor "${executor_references[@]}"
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
           .github/scripts/restore-macos-e2e-runtime-oci.sh \
             "$runtime_root/wegent-backend-rs" \
@@ -252,7 +245,8 @@ runs:
           children+=("$!")
         elif [[ ! -x "$runtime_root/wegent-executor" ]]; then
           # Compile alongside pnpm. Reuse the O3 dependency cache when warm,
-          # and keep the changed entry crate optimized for performance gates.
+          # and keep the entry crate optimized for performance gates even
+          # when a new base commit has not yet been warmed.
           (
             if [[ "$EXECUTOR_OPT_LEVEL" == 0 && "$WARM_EXECUTOR_TARGET" != true ]]; then
               export CARGO_PROFILE_RELEASE_OPT_LEVEL=0

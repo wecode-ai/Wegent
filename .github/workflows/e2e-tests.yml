@@ -40,6 +40,12 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          # Diff the full history, materialize only the classifiers and their catalog.
+          sparse-checkout: |
+            .github
+            wework/e2e/desktop/catalog
+            wework/electron/src/runtime
+            wework/scripts
 
       - name: Classify changed paths
         if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:all'

@@ -117,7 +117,7 @@ test('a mixed PR keeps feature, catalog and permission checks across modules', t
       },
     })
     const lines = readFileSync(output, 'utf8').split('\n')
-    if (event === 'pull_request' && !forceAll) assert(lines.includes('executor_inputs_changed=true'))
+    if (event === 'pull_request' && !forceAll) assert(lines.includes('executor=true'))
     const checkpoints = new Set()
     for (const line of lines) {
       const match = line.match(/^wework_desktop_(core|cloud)_e2e_matrix=(.*)$/)

@@ -42,15 +42,6 @@ const groups = [
   ".github/actions/setup-rust-cache/action.yml",
   ".github/scripts/build-macos-e2e-runtimes.sh",
 ];
-// The Executor uses literal file and directory inputs. Use the same inventory
-// to choose a PR build profile before checking any caches.
-if (component === "executor" && process.argv[3] === "--changed-paths") {
-  const changed = readFileSync(process.argv[4], "utf8").split("\n");
-  console.log(changed.some((path) =>
-    groups.some((input) => path === input || path.startsWith(input + "/")),
-  ));
-  process.exit(0);
-}
 const result = createHash("sha256").update("macos-arm64-e2e-v2\n");
 for (const pattern of groups) {
   const files = execFileSync("git", ["ls-files", "-z", "--", pattern], {

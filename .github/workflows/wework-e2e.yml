@@ -72,7 +72,6 @@ jobs:
       wework_desktop_other_e2e: ${{ steps.classify.outputs.wework_desktop_other_e2e }}
       wework_desktop_other_e2e_matrix: ${{ steps.classify.outputs.wework_desktop_other_e2e_matrix }}
       wework_desktop_macos_inspector_e2e: ${{ steps.classify.outputs.wework_desktop_macos_inspector_e2e }}
-      executor_inputs_changed: ${{ steps.classify.outputs.executor_inputs_changed }}
       wework_desktop_renderer_profile: ${{ steps.classify.outputs.renderer_profile == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
 
     steps:
@@ -109,10 +108,6 @@ jobs:
           else
             changed_files="$(mktemp)"
             git diff --name-only "$BASE_SHA...$HEAD_SHA" > "$changed_files"
-            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-              changed="$(node .github/scripts/macos-e2e-source-digest.mjs executor --changed-paths "$changed_files")"
-              echo "executor_inputs_changed=$changed" >> "$GITHUB_OUTPUT"
-            fi
             while IFS= read -r path; do
               case "$path" in
                 *.test.*|*.spec.*|*.testFixtures.*|*TestFixtures.*|*TestHelpers.*|wework/src/test/*)
@@ -1571,7 +1566,6 @@ jobs:
           publish: ${{ !inputs.macos_codex_native_catalog_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
           optimized-executor: ${{ needs.changes.outputs.wework_desktop_renderer_profile }}
-          executor-inputs-changed: ${{ needs.changes.outputs.executor_inputs_changed }}
 
       - name: Enforce renderer performance budgets
         id: renderer-profile

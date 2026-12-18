@@ -376,12 +376,12 @@ The desktop build validates the source fingerprint
 and SHA-256 before unpacking Harness archives cached by the main branch.
 When repackaging with all runtimes cached, the build only installs the pinned
 Rust toolchain to compile the launcher.
-On a macOS Executor cache miss, ordinary PRs
-compile the release profile alongside frontend dependency installation.
-For PRs changing Executor inputs, performance checks compile the entry crate
-at level 1 with level 3 dependencies and use a dedicated PR cache. Unchanged
-inputs and complete macOS builds retain level 3. Functional-only checks can
-use level 0. Use a
+macOS first looks for a complete application or release Executor with matching
+inputs. On a miss, ordinary PRs compile the Executor alongside frontend
+dependency installation, including when the base branch has just changed.
+Performance checks compile the entry crate at level 1 with level 3 dependencies.
+Functional-only checks can use level 0. Both variants stay scoped to the PR.
+Complete macOS builds always require level 3. Use a
 `ci:all` run when you need the complete macOS build or native backend artifact
 from a PR.
 
