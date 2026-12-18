@@ -686,7 +686,11 @@ export function createElectronCapabilityRouter(
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
   router.register('browser.setFindOpen', params =>
-    browser.setFindOpen(stringParam(params, 'label'), booleanParam(params, 'open') ?? false)
+    browser.setFindOpen(
+      stringParam(params, 'label'),
+      booleanParam(params, 'open') ?? false,
+      booleanParam(params, 'enabled') ?? false
+    )
   )
   router.register('browser.setBounds', params =>
     browser.setBounds(

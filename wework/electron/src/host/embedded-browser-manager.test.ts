@@ -1153,7 +1153,15 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []
     const host = Object.assign(new FakeWebContents(), { focus: vi.fn() })
-    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    let annotating = false
+    const manager = new EmbeddedBrowserManager(
+      directory,
+      event => events.push(event),
+      undefined,
+      undefined,
+      undefined,
+      label => annotating && label === input.label
+    )
     const contents = Object.assign(new FakeWebContents(), {
       isFocused: vi.fn(() => true),
       hostWebContents: host,
@@ -1190,6 +1198,25 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       const escape = { key: 'Escape', code: 'Escape' }
       const findEvents = () => events.filter(event => event.type === 'find-request')
 
+      for (const open of [false, true]) {
+        manager.setFindOpen(input.label, open, true)
+        annotating = true
+        for (const key of [findKey, nextKey, previousKey, escape, { key: 'F3', code: 'F3' }]) {
+          expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
+        }
+        expect(host.focus).not.toHaveBeenCalled()
+        expect(findEvents()).toHaveLength(0)
+        annotating = false
+        expect(
+          emitBeforeInput(contents, { ...findKey, isAutoRepeat: true }).preventDefault
+        ).toHaveBeenCalledOnce()
+      }
+      manager.setFindOpen(input.label, false, false)
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      expect(host.focus).not.toHaveBeenCalled()
+      manager.setFindOpen(input.label, false, true)
+
       // The page owns Escape and match navigation while page find is closed.
       expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
@@ -1204,7 +1231,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       expect(
         emitBeforeInput(contents, { ...findKey, isAutoRepeat: true }).preventDefault
       ).toHaveBeenCalledOnce()
-      manager.setFindOpen(input.label, true)
+      manager.setFindOpen(input.label, true, true)
       expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
       expect(
         emitBeforeInput(contents, { ...nextKey, isAutoRepeat: true }).preventDefault
@@ -1244,9 +1271,9 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       })
       expect(findEvents().map(event => event.payload)).toEqual(expectedFindEvents)
       expect(contents.hostWebContents.focus).toHaveBeenCalledTimes(1)
-      manager.setFindOpen(input.label, false)
+      manager.setFindOpen(input.label, false, true)
       expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
-      manager.setFindOpen(input.label, true)
+      manager.setFindOpen(input.label, true, true)
       for (const extra of [
         { isComposing: true },
         { shift: true },
@@ -1362,7 +1389,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       manager.setRightPanelShortcut('main', null)
       expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
       expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
-      manager.setFindOpen(input.label, true)
+      manager.setFindOpen(input.label, true, true)
       expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
       expect(findEvents().map(event => event.payload)).toEqual([
         { label: input.label, nativeLabel: state.nativeLabel, action: 'open' },

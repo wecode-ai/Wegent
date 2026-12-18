@@ -457,7 +457,7 @@ function WorkspaceBrowserSession({
           ) : null}
         </div>
       )}
-      {active && findOpen && (!annotationMode || internalExtensionPage) ? (
+      {active && findOpen && canUsePageFind && !annotationMode ? (
         <BrowserFindBar
           ownerLabel={label}
           query={findQuery}

@@ -568,12 +568,8 @@ export class EmbeddedBrowserManager {
         !input.control &&
         !input.alt &&
         (input.key === 'F3' || input.code === 'F3')
-      // Annotation mode hides the find bar and handles Escape in the guest preload.
       const closeFind =
-        entry.findOpen &&
-        bareKey &&
-        (input.key === 'Escape' || input.code === 'Escape') &&
-        !this.annotationActive(entry.label)
+        entry.findOpen && bareKey && (input.key === 'Escape' || input.code === 'Escape')
       if (input.meta || input.control || isF3 || closeFind) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
@@ -619,7 +615,8 @@ export class EmbeddedBrowserManager {
           } else if (entry.findOpen && isF3 && (key === 'F3' || key === 'Shift+F3')) {
             findAction = key === 'Shift+F3' ? 'previous' : 'next'
           }
-          if (findAction) {
+          // Annotation owns keyboard focus and handles Escape in the guest preload.
+          if (findAction && !this.annotationActive(entry.label)) {
             event.preventDefault()
             if (!input.isAutoRepeat) {
               this.emit('find-request', {
@@ -780,9 +777,11 @@ export class EmbeddedBrowserManager {
     entry.visible = visible
   }
 
-  setFindOpen(label: string, open: boolean): void {
+  setFindOpen(label: string, open: boolean, enabled: boolean): void {
     const entry = this.entries.get(requiredLabel(label))
-    if (entry) entry.findOpen = open
+    if (!entry) return
+    entry.pageFindEnabled = enabled
+    entry.findOpen = enabled && open
   }
 
   guestIdentity(label: string): number | null {

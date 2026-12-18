@@ -59,6 +59,8 @@ export function createWorkspaceBrowserSession(
   let observationGeneration = 0
   let scheduled = false
   let previousState: BrowserSessionState | null = null
+  let previousFindEnabled = false
+  let previousFindHost: string | null = null
   let previousOptions: BrowserSessionOptions | null = null
   let registeredVisibleLabel: string | null = null
   let stopFindRequests: (() => void) | null = null
@@ -186,10 +188,13 @@ export function createWorkspaceBrowserSession(
     get canUsePageFind() {
       return Boolean(model.activePageUrl) && !model.internalExtensionPage
     },
+    scheduleReconciliation,
     set(key, update) {
       if (!model.observed) return
       const value = typeof update === 'function' ? update(state[key]) : update
       if (Object.is(state[key], value)) return
+      // Invalidate pending guest replies immediately, before the next debounced search.
+      if (key === 'findQuery' || key === 'pageUrl') model.runtime.findRequestSequence += 1
       state = { ...state, [key]: value }
       for (const listener of listeners) listener()
       scheduleReconciliation()
@@ -240,6 +245,11 @@ export function createWorkspaceBrowserSession(
   function reconcileSession() {
     const before = previousState
     const configuration = previousOptions
+    const pageChanged = !before || (before.pageUrl ?? before.currentUrl) !== model.activePageUrl
+    const findEnabled = pageChanged ? model.canUsePageFind : previousFindEnabled
+    if (state.findOpen && (!options.active || !findEnabled)) {
+      model.actions.closeFindBar()
+    }
     previousState = state
     previousOptions = options
     const activeChanged = configuration?.active !== options.active
@@ -268,11 +278,20 @@ export function createWorkspaceBrowserSession(
         state.agentState?.status === 'running' || Boolean(state.agentCursor?.visible)
       )
     }
-    if (before?.findOpen !== state.findOpen) {
-      void setEmbeddedBrowserFindOpen(state.findOpen, model.options.label).catch(error =>
+    const findHost = model.runtime.nativeBrowserOpen ? model.runtime.nativeLabel : null
+    if (
+      model.runtime.nativeBrowserOpen &&
+      (findHost !== previousFindHost ||
+        configuration?.label !== options.label ||
+        previousFindEnabled !== findEnabled ||
+        before?.findOpen !== state.findOpen)
+    ) {
+      void setEmbeddedBrowserFindOpen(state.findOpen, options.label, findEnabled).catch(error =>
         console.error('Failed to synchronize browser find state:', error)
       )
     }
+    previousFindHost = findHost
+    previousFindEnabled = findEnabled
     if (activeChanged) {
       model.runtime.pageStateRequestGeneration += 1
       // Visibility changes do not move focus; only real focus/pointer
@@ -281,7 +300,6 @@ export function createWorkspaceBrowserSession(
       if (options.active && model.runtime.nativeLabel)
         model.actions.reconcileDownloadSnapshot(model.runtime.nativeLabel)
       if (!options.active) {
-        if (state.findOpen) model.actions.closeFindBar()
         model.set('originalViewHeld', false)
         model.set('occlusionSnapshot', null)
       }

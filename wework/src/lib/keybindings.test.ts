@@ -1,5 +1,10 @@
 import { describe, expect, test, vi } from 'vitest'
-import { renderHook } from '@testing-library/react'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
+import { createElement } from 'react'
+import { deviceSurfaceExtension } from '@extensions/device-surface'
+import { WorkspaceBrowserTabPanel } from '@/components/layout/workspace-panels/WorkspaceBrowserPanel'
+import * as browser from './embedded-browser'
+import { getPlatform } from './platform'
 import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
 import {
   createNativePanelShortcutSync,
@@ -121,6 +126,96 @@ test('panel shortcuts remain available in browser chrome while text editing keep
         command
       )
     ).toBe(true)
+  }
+})
+
+test('browser find releases shortcuts on internal pages and discards late replies', async () => {
+  const page = 'https://example.test/page'
+  const internal = 'https://example.test/internal'
+  const label = 'browser-tab'
+  let url = page
+  // The public build has no internal device surface.
+  vi.spyOn(deviceSurfaceExtension, 'isInternalPageUrl').mockImplementation(
+    value => value === internal
+  )
+  vi.spyOn(browser, 'canUseEmbeddedBrowser').mockReturnValue(true)
+  vi.spyOn(browser, 'setEmbeddedBrowserViewportObserver').mockResolvedValue()
+  vi.spyOn(browser, 'setEmbeddedBrowserBounds').mockResolvedValue()
+  vi.spyOn(browser, 'navigateEmbeddedBrowser').mockImplementation(async next => {
+    url = next
+  })
+  vi.spyOn(browser, 'readEmbeddedBrowserPageState').mockImplementation(async () => ({
+    nativeLabel: label,
+    title: null,
+    url,
+    isLoading: false,
+  }))
+  const syncFind = vi.spyOn(browser, 'setEmbeddedBrowserFindOpen').mockResolvedValue()
+  const evaluate = vi.spyOn(browser, 'evalEmbeddedBrowserJson').mockResolvedValue(null)
+  const view = render(
+    createElement(WorkspaceBrowserTabPanel, {
+      active: true,
+      expanded: true,
+      label,
+      transferFromLabel: 'previous-tab',
+      transferredUrl: page,
+      transferredNativeLabel: label,
+    })
+  )
+  const find = () =>
+    fireEvent.keyDown(window, {
+      key: 'f',
+      ...(getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }),
+    })
+  const navigate = async (target: string) => {
+    const address = view.getByTestId('workspace-browser-url-input') as HTMLInputElement
+    fireEvent.change(address, { target: { value: target } })
+    await act(async () => {
+      fireEvent.submit(address.form!)
+    })
+    expect(url).toBe(target)
+  }
+  const selection = Promise.withResolvers<string>()
+  const step = Promise.withResolvers<unknown>()
+  try {
+    evaluate.mockReturnValueOnce(selection.promise)
+    await act(async () => {
+      expect(find()).toBe(false)
+    })
+    expect(evaluate.mock.results.at(-1)?.value).toBe(selection.promise)
+    for (let cycle = 0; cycle < 2; cycle++) {
+      expect(syncFind).toHaveBeenLastCalledWith(true, label, true)
+      const input = view.getByTestId('workspace-browser-find-input')
+      expect(input).toHaveValue('')
+      fireEvent.change(input, { target: { value: 'query' } })
+      if (cycle === 1) {
+        evaluate.mockReturnValueOnce(step.promise)
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(evaluate.mock.results.at(-1)?.value).toBe(step.promise)
+      }
+      await navigate(internal)
+      expect(view.queryByTestId('workspace-browser-find-bar')).toBeNull()
+      expect(syncFind).toHaveBeenLastCalledWith(false, label, false)
+      expect(find()).toBe(true)
+      await navigate(page)
+      expect(syncFind).toHaveBeenLastCalledWith(false, label, true)
+      expect(view.queryByTestId('workspace-browser-find-bar')).toBeNull()
+      expect(find()).toBe(false)
+      await act(async () => {
+        if (cycle === 0) selection.resolve('old selection')
+        else step.resolve({ query: 'query', matches: 5, active: 1 })
+      })
+    }
+    const current = view.getByTestId('workspace-browser-find-input')
+    expect(current).toHaveValue('')
+    fireEvent.change(current, { target: { value: 'new' } })
+    expect(view.getByTestId('workspace-browser-find-next-button')).toBeDisabled()
+  } finally {
+    selection.resolve('')
+    step.resolve(null)
+    view.unmount()
+    await Promise.resolve()
+    vi.restoreAllMocks()
   }
 })
 

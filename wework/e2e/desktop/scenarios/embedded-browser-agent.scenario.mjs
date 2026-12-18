@@ -166,8 +166,13 @@ export function fixtureHtml() {
       const menuSlot = document.getElementById('agent-menu-slot');
       const menuStatus = document.getElementById('agent-menu-status');
       let escapeCount = 0;
+      let findCount = 0;
       document.addEventListener('keydown', event => {
         if (event.isTrusted && event.key === 'Escape') escapeCount++;
+        if (event.isTrusted && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') findCount++;
+      });
+      Object.defineProperty(globalThis, '__weworkE2eGuestFinds', {
+        get: () => document.hasFocus() ? String(findCount) : 'unfocused'
       });
       Object.defineProperty(globalThis, '__weworkE2eGuestEscapes', {
         get: () => document.hasFocus() ? String(escapeCount) : 'unfocused'
@@ -777,6 +782,17 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       )
       await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
       await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+      await waitForValue(
+        () =>
+          control.command('getEmbeddedBrowserWindowValue', 'body', {
+            value: JSON.stringify({ label, key: '__weworkE2eGuestFinds' }),
+            timeoutMs,
+          }),
+        count => count === String(cycle + 1),
+        'Page find must leave the annotation shortcut and focus in the guest',
+        timeoutMs
+      )
       await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
       await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
       assert.equal(await control.command('getValue', browserFindInput), 'agent')

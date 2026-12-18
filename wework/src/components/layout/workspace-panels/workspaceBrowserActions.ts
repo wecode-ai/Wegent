@@ -146,13 +146,13 @@ export function createBrowserActions(model: BrowserSessionModel) {
   const clearLocalFilePreviewToast = (): void => model.set('localFilePreviewToast', null)
   const clearClearDataNotice = (): void => model.set('clearDataNotice', null)
   const runFindSearch = (query: string): void => {
-    const request = ++model.runtime.findRequestSequence
     if (!query) {
       model.set('findResult', null)
       model.set('findUnavailable', false)
       void clearEmbeddedBrowserFind(model.options.label)
       return
     }
+    const request = ++model.runtime.findRequestSequence
     void searchEmbeddedBrowserPage(query, model.options.label)
       .then(state => {
         if (model.runtime.findRequestSequence !== request) return
@@ -166,6 +166,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
       })
   }
   const openFindBar = (): void => {
+    if (!model.canUsePageFind || model.state.annotationMode) return
     model.runtime.findFocusOwned = true
     model.set('findOpen', true)
     model.set('findFocusRequest', current => current + 1)
@@ -175,12 +176,20 @@ export function createBrowserActions(model: BrowserSessionModel) {
       })
     )
     if (!model.runtime.nativeBrowserOpen) return
+    const request = model.runtime.findRequestSequence
+    const focusRequest = model.state.findFocusRequest
     // Mirror Codex: prefill the find query with the current page selection.
     void evalEmbeddedBrowserJson<string | null>(
       'window.getSelection()?.toString()?.trim() || null',
       model.options.label
     )
       .then(selection => {
+        if (
+          request !== model.runtime.findRequestSequence ||
+          focusRequest !== model.state.findFocusRequest ||
+          !model.state.findOpen
+        )
+          return
         if (typeof selection === 'string' && selection && !/[\r\n]/.test(selection)) {
           model.set('findQuery', selection)
         }
@@ -196,10 +205,13 @@ export function createBrowserActions(model: BrowserSessionModel) {
     if (model.runtime.nativeBrowserOpen) void clearEmbeddedBrowserFind(model.options.label)
   }
   const stepFind = (direction: 1 | -1): void => {
-    if (!model.state.findQuery) return
+    if (!model.state.findOpen || !model.state.findQuery) return
+    const request = ++model.runtime.findRequestSequence
     void stepEmbeddedBrowserFind(direction, model.options.label)
       .then(state => {
-        if (state) model.set('findResult', state)
+        if (request !== model.runtime.findRequestSequence || state?.query !== model.state.findQuery)
+          return
+        model.set('findResult', state)
       })
       .catch(() => undefined)
   }

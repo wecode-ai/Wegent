@@ -577,9 +577,10 @@ export async function setEmbeddedBrowserBounds(
 
 export async function setEmbeddedBrowserFindOpen(
   open: boolean,
-  label = DEFAULT_EMBEDDED_BROWSER_LABEL
+  label: string,
+  enabled: boolean
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.setFindOpen', { label, open })
+  await invokeDesktopHost<void>('browser.setFindOpen', { label, open, enabled })
 }
 
 export async function setEmbeddedBrowserDeviceMetrics(

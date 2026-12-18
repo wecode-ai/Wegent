@@ -371,6 +371,7 @@ export interface BrowserSessionModel {
   hasQueuedTweaks: boolean
   originalViewEnabled: boolean
   canUsePageFind: boolean
+  scheduleReconciliation: () => void
   set: <K extends keyof BrowserSessionState>(
     key: K,
     value: BrowserSessionState[K] | ((current: BrowserSessionState[K]) => BrowserSessionState[K])
