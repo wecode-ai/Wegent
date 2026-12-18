@@ -4813,6 +4813,7 @@ class TestSandboxManager:
             ({"success": True, "archive": {"storageKey": "  "}}, False, False),
             ({"success": True}, False, False),
             ({"archive": None}, False, False),
+            ({"detail": "workspace_archive_disabled"}, False, False),
         ],
     )
     async def test_cleanup_distinguishes_empty_sandbox_from_written_backup(
@@ -4834,7 +4835,9 @@ class TestSandboxManager:
         ).return_value
         executor.delete_executor.return_value = {"status": "success"}
         response = httpx.Response(
-            200, json=body, request=httpx.Request("POST", "http://backend")
+            409 if "detail" in body else 200,
+            json=body,
+            request=httpx.Request("POST", "http://backend"),
         )
         client = MagicMock()
         client.post = AsyncMock(return_value=response)
