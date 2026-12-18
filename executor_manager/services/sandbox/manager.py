@@ -742,8 +742,6 @@ class SandboxManager(metaclass=SingletonMeta):
         base_url = await self._wait_for_container_ready(executor, container_name)
         if lease is not None and lease.lost.is_set():
             return SANDBOX_LIFECYCLE_LOCK_LOST
-        if base_url is None:
-            return f"Container {container_name} failed to become ready"
 
         recovered_id = result.get("recovered_container_id")
         if recovered_id:
@@ -765,6 +763,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
             if lease is not None and lease.lost.is_set():
                 return SANDBOX_LIFECYCLE_LOCK_LOST
+
+        if base_url is None:
+            return f"Container {container_name} failed to become ready"
 
         try:
             await self._runtime_binder.bind(base_url, sandbox.sandbox_id)

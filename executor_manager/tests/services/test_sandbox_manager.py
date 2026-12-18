@@ -1464,6 +1464,7 @@ class TestSandboxManager:
             "timeout",
             "docker",
             "stopped",
+            "stopped_during_readiness",
             "inspect_recovery",
             "inspect_activation",
             "ownership",
@@ -1527,7 +1528,10 @@ class TestSandboxManager:
                     raise subprocess.TimeoutExpired(command, kwargs["timeout"])
                 if issue == "docker":
                     raise OSError("Docker CLI unavailable")
-            running = "false" if issue in {"stopped", "ownership"} else "true"
+            stopped = issue in {"stopped", "ownership"} or (
+                readiness_reached and issue == "stopped_during_readiness"
+            )
+            running = "false" if stopped else "true"
             owner = "another-service" if issue == "ownership" else CONTAINER_OWNER
             name = binding["executor_name"]
             return SimpleNamespace(
@@ -1564,6 +1568,8 @@ class TestSandboxManager:
         async def wait_for_ready(executor, container_name):
             nonlocal readiness_reached
             readiness_reached = True
+            if issue == "stopped_during_readiness":
+                return None
             return "http://sandbox:8080"
 
         ready = mocker.patch.object(
