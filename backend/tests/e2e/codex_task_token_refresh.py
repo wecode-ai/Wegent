@@ -558,7 +558,6 @@ raise SystemExit(code)
         second = "compact-second-" + self.marker
         previous = self.task_token(1, ttl_seconds=7200)
         current = self.task_token(2, ttl_seconds=7200)
-        final = self.task_token(3, ttl_seconds=7200)
         with self.executor(cloud_failure_proxy=True) as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, previous)
@@ -597,7 +596,7 @@ raise SystemExit(code)
             self.configure_turn(
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
             )
-            self.send_turn(executor, task_id, address, second, final, 3)
+            self.send_turn(executor, task_id, address, second, current, 3)
             self.wait_done(executor, task_id)
             used, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
