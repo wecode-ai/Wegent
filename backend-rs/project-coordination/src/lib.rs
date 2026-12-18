@@ -41,7 +41,7 @@ pub mod project_store;
 
 mod cloud_files;
 mod cloud_project_automations;
-pub use cloud_project_automations::schedule as automation_schedule;
+pub use cloud_project_automations::{feedback_handoff, schedule as automation_schedule};
 mod cloud_projects_members;
 mod cloud_projects_runtime_default;
 mod loop_deliveries;

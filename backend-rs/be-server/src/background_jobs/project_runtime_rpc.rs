@@ -14,6 +14,20 @@ use anyhow::{Context, Result, bail};
 use brz_redis::Redis;
 use serde_json::{Value, json};
 
+/// Claim-time signing and later command verification must agree on whose
+/// identity the device is acting under, including a shared project runner.
+pub(crate) fn dispatch_actor(
+    execution: &wegent_project_coordination::project_execution::Execution,
+    context: &Value,
+    owner: i64,
+) -> i64 {
+    if execution.routed() || context.get("project_coordination").is_some() {
+        execution.assigner_user_id
+    } else {
+        owner
+    }
+}
+
 pub(crate) async fn continue_task(
     state: &AppState,
     binding: &Node,
@@ -163,6 +177,7 @@ pub(crate) async fn direct_execution(
         project_group_execution,
         &Default::default(),
         None,
+        None,
     )
     .await
 }
@@ -179,6 +194,7 @@ pub(crate) async fn direct_execution_with_offer(
     project_group_execution: bool,
     offer: &crate::loop_item_executions::agent_offer::AgentOffer,
     issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
+    feedback_execution_id: Option<i64>,
 ) -> Result<Value> {
     // A project device offer does not authorize sharing the assigner's
     // personal session, skill identity or unrestricted model token.
@@ -186,16 +202,20 @@ pub(crate) async fn direct_execution_with_offer(
         || project_group_execution
         || offer.device.is_some()
         || offer.model.is_some();
-    let auth = tokens::create_scoped_task_token(
-        &state.auth,
+    let mut claims = tokens::scoped_task_claims(
         0,
         0,
         i64::from(user.id),
         &user.user_name,
         device_manager_execution_id,
         scoped_credentials,
-    )
-    .map_err(|error| anyhow::anyhow!("Task identity creation failed: {error:?}"))?;
+    );
+    if let Some(id) = feedback_execution_id {
+        claims["feedback_execution"] =
+            json!({"execution_id":id,"device_id":device_id,"task_id":task_id});
+    }
+    let auth = tokens::sign(&state.auth, &claims, "the task token")
+        .map_err(|error| anyhow::anyhow!("Task identity creation failed: {error:?}"))?;
     let skill = if scoped_credentials {
         String::new()
     } else {

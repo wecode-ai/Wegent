@@ -18,7 +18,7 @@ mod incoming;
 mod incoming_hooks;
 
 pub use due::{check, permits_scheduled_run};
-pub use events::AutomationEvent;
+pub use events::{AutomationEvent, event_run_public_id};
 pub use incoming::{pending, process};
 
 pub struct Scheduler<'a> {
@@ -47,8 +47,34 @@ pub enum DispatchStatus<'a> {
     Skipped(&'a str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedbackHandoff {
+    Delivered,
+    Unclassified,
+    Unavailable,
+    Stale,
+}
+
+impl FeedbackHandoff {
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Unclassified => "unclassified",
+            Self::Unavailable => "unavailable",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub trait AutomationHost: Sync {
+    async fn handoff_feedback(
+        &self,
+        event: &AutomationEvent,
+        source_rule: &str,
+        revision: &str,
+    ) -> Result<FeedbackHandoff>;
+
     async fn assign(
         &self,
         project: &Node,

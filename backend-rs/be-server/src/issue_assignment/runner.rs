@@ -516,7 +516,7 @@ pub(super) async fn finish_group(
                 actor,
                 "assignment",
                 &format!("请协调：{}", issue.title),
-                "你是该协作小组的负责人。请打开事项分配本轮任务并验收结果。",
+                groups::COORDINATOR_NOTICE,
                 payload,
             )
             .await?,

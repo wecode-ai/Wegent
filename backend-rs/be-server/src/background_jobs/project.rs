@@ -60,7 +60,7 @@ impl AppState {
     }
 }
 
-struct AutomationGateway<'a>(&'a AppState);
+pub(crate) struct AutomationGateway<'a>(pub(crate) &'a AppState);
 
 impl AutomationGateway<'_> {
     fn scheduler(&self) -> Scheduler<'_> {
@@ -74,6 +74,21 @@ impl AutomationGateway<'_> {
 
 #[async_trait::async_trait]
 impl AutomationHost for AutomationGateway<'_> {
+    async fn handoff_feedback(
+        &self,
+        event: &scheduler::AutomationEvent,
+        source_rule: &str,
+        revision: &str,
+    ) -> Result<scheduler::FeedbackHandoff> {
+        crate::cloud_projects::issue_creation::handoff_feedback(
+            self.0,
+            event,
+            source_rule,
+            revision,
+        )
+        .await
+    }
+
     async fn assign(
         &self,
         project: &store::Node,

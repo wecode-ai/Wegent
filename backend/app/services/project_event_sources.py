@@ -49,6 +49,7 @@ _SOURCES = {
         resource_types=("repository",),
         event_types=(
             "change_request.checks_failed",
+            "change_request.checks_completed",
             "change_request.merge_conflict",
             "change_request.review_submitted",
             "change_request.comment_created",

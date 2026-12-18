@@ -24,7 +24,7 @@ from app.schemas.project_automation import (
 )
 from app.services import project_automations as project_automations_module
 from app.services.loop_item_executions.service import loop_item_execution_service
-from app.services.project_automation_domain import utc_aware
+from app.services.project_automation_domain import issue_creation_observation, utc_aware
 from app.services.project_automations import (
     _canonical_event_config,
     _next_run,
@@ -743,6 +743,28 @@ def test_run_view_exposes_only_failure_descriptions_as_errors(
     result = project_automation_service._run_view(row)
 
     assert result["error"] == expected_error
+
+
+def test_triage_latency_needs_a_matching_issue_and_observed_start() -> None:
+    run = {
+        "event": {
+            "type": "task.created",
+            "source": "wework",
+            "subject_id": "issue",
+            "payload": {"created_at": "2026-12-18T16:00:00.125Z", "title": "private"},
+        },
+        "feedback_handoff_status": "delivered",
+    }
+    assert "triage_latency_ms" not in issue_creation_observation(run, "issue")
+    run["first_started_at"] = "2026-12-19T00:00:01.500+08:00"
+    assert issue_creation_observation(run, "other") == {}
+    result = issue_creation_observation(run, "issue")
+    assert result["triage_latency_ms"] == 1375
+    assert result["feedback_handoff_status"] == "delivered"
+    assert "private" not in str(result)
+    for timestamp in ("invalid", "2026-12-18T15:59:59Z", "2026-12-18T16:00:01"):
+        run["first_started_at"] = timestamp
+        assert "triage_latency_ms" not in issue_creation_observation(run, "issue")
 
 
 @pytest.mark.asyncio

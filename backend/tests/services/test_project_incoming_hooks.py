@@ -4,6 +4,7 @@
 """Tests for project event-source normalization."""
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ from fastapi import HTTPException
 from app.models.delivery import (
     CloudProject,
     LoopItem,
+    LoopItemChangeRequestIndex,
     LoopItemTaskBinding,
     ProjectAutomationRule,
     ProjectAutomationRun,
@@ -20,11 +22,12 @@ from app.models.delivery import (
     ProjectIncomingHook,
 )
 from app.schemas.project_incoming_hook import ChangeRequestBindingInput
-from app.services import runtime_work_service
+from app.services import project_change_request_index, runtime_work_service
 from app.services.project_automation_domain import ProjectAutomationEvent
 from app.services.project_change_request_bindings import (
     project_change_request_binding_service,
 )
+from app.services.project_change_request_index import index_key
 from app.services.project_event_sources import (
     event_source_catalog,
     normalize_observed_resource,
@@ -247,6 +250,8 @@ def test_event_source_catalog_event_types_per_source() -> None:
     catalog = {item["source_type"]: item for item in event_source_catalog()}
 
     assert "change_request.review_submitted" in catalog["github"]["event_types"]
+    assert "change_request.checks_completed" in catalog["github"]["event_types"]
+    assert "change_request.checks_completed" not in catalog["gitlab"]["event_types"]
     assert "change_request.approved" not in catalog["github"]["event_types"]
     assert "change_request.approved" not in catalog["gitlab"]["event_types"]
     assert "change_request.review_submitted" not in catalog["gitlab"]["event_types"]
@@ -502,10 +507,23 @@ async def test_unresolved_change_request_event_resumes_after_binding(
     send_runtime_message.assert_awaited_once()
 
 
-def test_change_request_cannot_bind_to_two_active_tasks(
+def _active_pr_indexes(test_db):
+    return test_db.query(LoopItemChangeRequestIndex).filter(
+        LoopItemChangeRequestIndex.sort_order >= 0
+    )
+
+
+def test_pr_lookup_key_is_shared_by_the_webhook_worker() -> None:
+    identity = ("github", "https://github.com", "acme/app", 7)
+    assert index_key("42", identity) == "6c88e59df556341dd200c74cca14c8c8c55b"
+    assert index_key("42", identity) != index_key("43", identity)
+
+
+@pytest.fixture
+def bound_change_request(
     test_db,
     test_user,
-) -> None:
+) -> tuple[LoopItemTaskBinding, LoopItemTaskBinding, ChangeRequestBindingInput]:
     project = CloudProject(
         project_key="UNIQUECR",
         name="Unique change request",
@@ -564,20 +582,146 @@ def test_change_request_cannot_bind_to_two_active_tasks(
         binding=first,
         values=values,
     )
-    with pytest.raises(HTTPException) as exc_info:
-        project_change_request_binding_service.upsert(
-            test_db,
-            binding=second,
-            values=values,
-        )
+    return first, second, values
 
-    assert exc_info.value.status_code == 409
+
+def test_change_request_cannot_bind_to_two_active_tasks(
+    test_db,
+    bound_change_request,
+) -> None:
+    first, second, values = bound_change_request
+    for duplicate in (
+        values,
+        values.model_copy(update={"url": "https://github.com/ACME/App/pull/7"}),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            project_change_request_binding_service.upsert(
+                test_db, binding=second, values=duplicate
+            )
+        assert exc_info.value.status_code == 409
+    index = _active_pr_indexes(test_db).one()
+    assert index.parent_id == first.id
+    assert index.sort_order == 0
+    assert index.cloud_project_id == first.cloud_project_id
+
+
+def test_index_is_atomic_and_requeues_only_the_confirmed_revision(
+    test_db, bound_change_request
+) -> None:
+    first, _, values = bound_change_request
+    index = _active_pr_indexes(test_db).one()
+    first_id = first.id
+    previous = index.public_id
+
+    # A delivery that rolls back must leave both the link and index untouched.
+    additional = values.model_copy(
+        update={"number": 8, "url": "https://github.com/acme/app/pull/8"}
+    )
+    project_change_request_binding_service.upsert(
+        test_db, binding=first, values=additional, commit=False
+    )
+    assert _active_pr_indexes(test_db).count() == 2
+    test_db.rollback()
+    assert len(first.change_requests) == 1
+    assert _active_pr_indexes(test_db).one().public_id == previous
+    assert index.parent_id == first_id
+
+    project_change_request_binding_service.upsert(
+        test_db, binding=first, values=additional
+    )
+    # The Rust consumer stores one normalized completion per delivery. A
+    # refresh must only requeue completions for the head just confirmed.
+    pending = []
+    for sha in ("a" * 40, "b" * 40):
+        signal = {
+            "event_type": "change_request.checks_completed",
+            "subject": {**first.change_requests[1], "head_commit": sha},
+        }
+        pending.append(
+            ProjectIncomingEvent(
+                source="github",
+                status="unresolved",
+                cloud_project_id=first.cloud_project_id,
+                metadata_json={"normalized_events": [signal]},
+            )
+        )
+    test_db.add_all(pending)
+    test_db.flush()
+    updated = additional.model_copy(update={"head_commit": "a" * 40})
+    project_change_request_binding_service.upsert(
+        test_db, binding=first, values=updated
+    )
+    other = (
+        _active_pr_indexes(test_db)
+        .filter(LoopItemChangeRequestIndex.public_id != previous)
+        .one()
+    )
+    assert first.change_requests[other.sort_order]["head_commit"] == "a" * 40
+    assert other.sort_order == 1
+    assert [event.status for event in pending] == ["received", "unresolved"]
+
+
+def test_exact_receipts_survive_backlog_and_concurrent_confirmation(
+    test_db, bound_change_request
+) -> None:
+    binding, _, values = bound_change_request
+    key = _active_pr_indexes(test_db).one().public_id
+    path = f"pr-wait:{key}:{'a' * 40}"
+    receipts = [
+        ProjectIncomingEvent(
+            source="github",
+            cloud_project_id=binding.cloud_project_id,
+            status=state,
+            path=route,
+            created_at=datetime(2026, 1, 1),
+            metadata_json={"attempt_count": 1, "payload": {"original": True}},
+        )
+        for state, route in [
+            ("unresolved", path),
+            ("processing", path),
+            ("unresolved", f"pr-wait:{key}:{'b'*40}"),
+            ("processed", path),
+        ]
+    ]
+    test_db.add_all(receipts)
+    test_db.add_all(
+        ProjectIncomingEvent(
+            source="github",
+            cloud_project_id=binding.cloud_project_id,
+            status="unresolved",
+            created_at=datetime(2026, 2, 1),
+            metadata_json={},
+        )
+        for _ in range(201)
+    )
+    test_db.flush()
+    claimed = receipts[1].version
+    project_change_request_binding_service.upsert(
+        test_db,
+        binding=binding,
+        values=values.model_copy(update={"head_commit": "A" * 40}),
+    )
+    for receipt in receipts:
+        test_db.refresh(receipt)
+    assert [receipt.status for receipt in receipts] == [
+        "received",
+        "received",
+        "unresolved",
+        "processed",
+    ]
+    assert receipts[1].version == claimed + 1 and not receipts[1].path
+    assert receipts[1].metadata_json["payload"] == {"original": True}
+    assert receipts[1].metadata_json["attempt_count"] == 0
+    assert test_db.query(ProjectIncomingEvent).filter_by(status="received").count() == 2
 
 
 def test_ambiguous_change_request_resolution_does_not_guess(
     test_db,
     test_user,
+    monkeypatch,
 ) -> None:
+    # Duplicate legacy owners can arrive in different discovery pages.
+    monkeypatch.setattr(project_change_request_index, "_PAGE_SIZE", 1)
     project = CloudProject(
         project_key="AMBIGCR",
         name="Ambiguous change request",
@@ -595,6 +739,15 @@ def test_ambiguous_change_request_resolution_does_not_guess(
         "url": "https://github.com/acme/app/pull/7",
     }
     for index in range(2):
+        requests = [change_request]
+        if index == 0:
+            requests.append(
+                {
+                    **change_request,
+                    "number": 9,
+                    "url": "https://github.com/acme/app/pull/9",
+                }
+            )
         item = LoopItem(
             cloud_project_id=project.id,
             title=f"Task {index}",
@@ -611,7 +764,7 @@ def test_ambiguous_change_request_resolution_does_not_guess(
                 device_id=f"desktop-{index}",
                 task_id=f"runtime-{index}",
                 linked_by_user_id=test_user.id,
-                metadata_json={"change_requests": [change_request]},
+                metadata_json={"change_requests": requests},
             )
         )
     test_db.commit()
@@ -626,6 +779,48 @@ def test_ambiguous_change_request_resolution_does_not_guess(
     assert (
         resolution.reason == "Multiple active task bindings matched the change request"
     )
+    with pytest.raises(HTTPException) as rejected:
+        project_change_request_binding_service.upsert(
+            test_db,
+            binding=test_db.query(LoopItemTaskBinding)
+            .filter_by(task_id="runtime-0")
+            .one(),
+            values=ChangeRequestBindingInput(
+                provider="github", url=change_request["url"], number=7, source="runtime"
+            ),
+        )
+    assert rejected.value.status_code == 409
+    test_db.rollback()
+    assert test_db.query(LoopItemChangeRequestIndex).count() == 0
+
+    # A different PR can initialize the project after the aborted attempt.
+    first, second = (
+        test_db.query(LoopItemTaskBinding).order_by(LoopItemTaskBinding.task_id).all()
+    )
+    project_change_request_binding_service.upsert(
+        test_db,
+        binding=first,
+        values=ChangeRequestBindingInput(
+            provider="github",
+            url="https://github.com/acme/app/pull/8",
+            number=8,
+            source="runtime",
+        ),
+    )
+    lookup = {row.public_id: row for row in _active_pr_indexes(test_db)}
+    legacy = index_key(str(project.id), ("github", "https://github.com", "acme/app", 9))
+    assert len(lookup) == 2 and lookup[legacy].parent_id == first.id
+    assert lookup[legacy].sort_order == 1
+    second.unlinked_at = datetime(2026, 10, 16)
+    test_db.commit()
+    project_change_request_binding_service.upsert(
+        test_db,
+        binding=first,
+        values=ChangeRequestBindingInput(
+            provider="github", url=change_request["url"], number=7, source="runtime"
+        ),
+    )
+    assert _active_pr_indexes(test_db).count() == 3
 
 
 @pytest.mark.asyncio
@@ -671,8 +866,6 @@ async def test_internal_event_is_persisted_before_rule_matching(
 def test_removed_session_cannot_resume_a_change_request(
     test_db, test_user, removed: str
 ) -> None:
-    from datetime import datetime
-
     project = CloudProject(
         project_key="REMOVEDCR",
         name="Removed session",
@@ -708,6 +901,8 @@ def test_removed_session_cannot_resume_a_change_request(
         ),
     )
     setattr(binding, removed, datetime(2026, 10, 16))
+    if removed == "deleted_at":
+        _active_pr_indexes(test_db).one().deleted_at = binding.deleted_at
     test_db.commit()
 
     resolution = project_change_request_binding_service.resolve(
@@ -716,3 +911,33 @@ def test_removed_session_cannot_resume_a_change_request(
 
     assert resolution.binding is None
     assert resolution.reason == "No active task binding was found"
+
+    with pytest.raises(HTTPException) as rejected:
+        project_change_request_binding_service.upsert(
+            test_db,
+            binding=binding,
+            values=ChangeRequestBindingInput(
+                provider="github", url=change_request["url"], number=7, source="runtime"
+            ),
+        )
+    assert rejected.value.status_code == 404
+    replacement = LoopItemTaskBinding(
+        cloud_project_id=project.id,
+        loop_item_id=item.id,
+        task_user_id=test_user.id,
+        device_id="electron-device",
+        task_id="current-session",
+        linked_by_user_id=test_user.id,
+    )
+    test_db.add(replacement)
+    test_db.flush()
+    project_change_request_binding_service.upsert(
+        test_db,
+        binding=replacement,
+        values=ChangeRequestBindingInput(
+            provider="github", url=change_request["url"], number=7, source="runtime"
+        ),
+    )
+    index = _active_pr_indexes(test_db).one()
+    assert index.parent_id == replacement.id
+    assert index.deleted_at is None

@@ -981,6 +981,7 @@ pub fn creation_event_payload(item: &TaskItemFullRow) -> Value {
         "sequence_number":item.sequence_number, "title":item.title, "description":item.description,
         "priority":item.priority, "status":item.status, "assignee_user_id":item.assignee_user_id,
         "created_by_user_id":item.created_by_user_id,
+        "created_at":utc_datetime_string(item.created_at),
         "tags":normalize_tags(metadata.tags.as_ref()),
         "workflow":json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         "execution_config":execution_config_view(metadata.execution_config.as_ref()),

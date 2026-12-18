@@ -15,6 +15,12 @@ struct Name {
 #[path = "historical_tests.rs"]
 mod historical;
 
+#[path = "project_check_signals.rs"]
+mod project_check_signals;
+
+#[path = "feedback_handoff.rs"]
+mod feedback_handoff;
+
 #[path = "../task_continuation_mysql_tests.rs"]
 mod task_continuation;
 

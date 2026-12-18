@@ -22,6 +22,9 @@ pub(crate) use group_access::{authorize, authorize_snapshot_on, current_dispatch
 
 type Id = (i64,);
 
+pub(crate) const COORDINATOR_NOTICE: &str =
+    "你是这次协作的负责人。请打开事项，分配本轮任务并验收结果。";
+
 // Keep the same independent routing inputs for every group member.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn runner_requirements(
@@ -264,7 +267,7 @@ pub(super) async fn assign(
             let assignment_key=format!("group:{id}:{key}");
             let existing:Option<Id>=tx.fetch_optional("SELECT 1 AS id FROM wework_notifications WHERE user_id=? AND kind='assignment' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.collaborationGroupAssignmentKey'))=? LIMIT 1",(leader,assignment_key.as_str())).await?;
             payload["action"]=json!("coordinate_collaboration_group");payload["issueId"]=json!(issue.id);payload["collaborationGroupId"]=json!(id);payload["collaborationGroupAssignmentKey"]=json!(assignment_key);payload["instructions"]=json!(human_instructions(project,issue,group).map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?);
-            let pending=if existing.is_none(){Some(notifications::create_on(tx,leader,actor,"assignment",&format!("请协调：{}",issue.title),"你是该协作小组的负责人。请打开事项分配本轮任务并验收结果。",payload).await?)}else{None};
+            let pending=if existing.is_none(){Some(notifications::create_on(tx,leader,actor,"assignment",&format!("请协调：{}",issue.title),COORDINATOR_NOTICE,payload).await?)}else{None};
             tx.execute("UPDATE loop_items SET status='succeeded',completed_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=?",(run.id.as_str(),)).await?;(pending, None)
         };
         Ok(result)
@@ -279,11 +282,11 @@ pub(super) async fn assign(
     Ok(())
 }
 
-const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nCoordinate the collaboration group through the project-space management tools.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
+const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nUse the project-space management tools to coordinate the assigned collaborators.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
 fn manager_message(project: &Node, issue: &Node, group: &Value) -> Result<String> {
     let rules = json!({"group":{"id":group["id"],"name":group["name"],"description":group["description"],"coordination_mode":group["coordination_mode"]},"group_instructions":group["instructions"],"leader":group["leader"],"members":group["members"],"group_stages":group["stages"],"project_workflow":project.metadata.0.get("workflow_definition").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
     Ok(format!(
-        "Issue: {}\n\nIssue description:\n{}\n\nProject collaboration rules and workflow:\n{}\n\nCoordinate this Issue with the configured collaboration group. Use the Issue status tool only after you have evaluated the member results.",
+        "Issue: {}\n\nIssue description:\n{}\n\nProject collaboration rules and workflow:\n{}\n\nCoordinate this Issue using the assigned roles. Use the Issue status tool only after you have evaluated the member results.",
         issue.title,
         issue.description,
         serde_json::to_string_pretty(&rules)?
@@ -291,7 +294,7 @@ fn manager_message(project: &Node, issue: &Node, group: &Value) -> Result<String
 }
 fn human_instructions(project: &Node, issue: &Node, group: &Value) -> Result<String> {
     Ok(format!(
-        "{}\n\n协作规则：{}\n\n参考阶段：{}\n\n项目流程：{}\n\n请协调小组成员完成工作，并在验收后更新 Issue 状态。",
+        "{}\n\n协作规则：{}\n\n参考阶段：{}\n\n项目流程：{}\n\n请按分工推进任务，验收后更新事项状态。",
         if issue.description.is_empty() {
             &issue.title
         } else {

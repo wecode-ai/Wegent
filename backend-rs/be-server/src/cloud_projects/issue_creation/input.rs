@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use brz_http_server::StatusCode;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +15,8 @@ pub(super) struct Input {
     pub(super) description: String,
     pub(super) request_id: Option<String>,
     pub(super) workbench_link: Option<Value>,
+    #[serde(default)]
+    pub(super) require_native_project: bool,
     pub(super) parent_id: Option<String>,
     pub(super) status: Option<String>,
     pub(super) milestone_id: Option<String>,
@@ -35,6 +38,8 @@ pub(super) struct Input {
     pub(super) priority: Priority,
     #[serde(default)]
     pub(super) tags: Vec<String>,
+    #[serde(skip)]
+    pub(super) repeated_feedback_tag: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -123,7 +128,7 @@ impl Input {
         }
         input.start_at = start.map(mysql_datetime);
         input.due_at = due.map(mysql_datetime);
-        normalize_tags(&mut input.tags)?;
+        input.repeated_feedback_tag = normalize_tags(&mut input.tags)?;
         if let Some(selection) = input.runner_selection.as_mut() {
             wegent_project_coordination::cloud_projects::normalize_runner_selection(
                 selection,
@@ -137,6 +142,18 @@ impl Input {
             input.workflow = super::workflow::snapshot(&input, None)?;
         }
         Ok(input)
+    }
+
+    pub(super) fn check_provider(&self, provider: Option<&str>) -> Result<(), FastApiError> {
+        // An omitted provider is the native board default. Never interpret an
+        // unknown provider as native for an explicitly restricted submission.
+        if self.require_native_project && !matches!(provider, None | Some("local")) {
+            return Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "This submission requires a native Issue project",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn is_local_human_assignment(&self) -> bool {
@@ -180,11 +197,15 @@ fn validation(fields: &[&str], message: &str) -> FastApiError {
     }]))
 }
 
-fn normalize_tags(tags: &mut Vec<String>) -> Result<(), FastApiError> {
+fn normalize_tags(tags: &mut Vec<String>) -> Result<bool, FastApiError> {
     let mut normalized = Vec::with_capacity(tags.len().min(20));
+    let mut repeated_feedback_tag = false;
     for value in tags.drain(..) {
         let tag = value.trim();
         if tag.is_empty() || normalized.iter().any(|previous: &String| previous == tag) {
+            // Ordinary Issue tags are still normalized as a set. Do not let
+            // normalization make an ambiguous classification authoritative.
+            repeated_feedback_tag |= tag.starts_with("feedback:");
             continue;
         }
         if tag.chars().count() > 32 || normalized.len() == 20 {
@@ -193,12 +214,49 @@ fn normalize_tags(tags: &mut Vec<String>) -> Result<(), FastApiError> {
         normalized.push(tag.to_owned());
     }
     *tags = normalized;
-    Ok(())
+    Ok(repeated_feedback_tag)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_classification_labels_do_not_become_authoritative_after_normalization() {
+        let repeated = Input::decode(json!({"title":"Report","tags":["feedback:area:assistant"," feedback:area:assistant "]})).unwrap();
+        assert!(repeated.repeated_feedback_tag);
+        assert_eq!(repeated.tags, ["feedback:area:assistant"]);
+        let ordinary = Input::decode(
+            json!({"title":"Report","tags":["client","client"],"repeated_feedback_tag":true}),
+        )
+        .unwrap();
+        assert!(!ordinary.repeated_feedback_tag);
+        assert_eq!(ordinary.tags, ["client"]);
+    }
+
+    #[test]
+    fn native_only_submissions_reject_provider_changes_and_non_boolean_flags() {
+        let restricted =
+            Input::decode(json!({"title":"Review","require_native_project":true})).unwrap();
+        let normal = Input::decode(json!({"title":"Issue"})).unwrap();
+        for provider in ["github", "gitlab", "dingtalk_aitable", "unknown", ""] {
+            assert_eq!(
+                restricted
+                    .check_provider(Some(provider))
+                    .unwrap_err()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            normal.check_provider(Some(provider)).unwrap();
+        }
+        restricted.check_provider(None).unwrap();
+        restricted.check_provider(Some("local")).unwrap();
+        for flag in [json!("true"), json!(1), Value::Null] {
+            assert!(
+                Input::decode(json!({"title":"Review","require_native_project":flag})).is_err()
+            );
+        }
+    }
 
     #[test]
     fn desktop_schedule_dates_use_midnight_and_validate_calendar_order() {

@@ -7,6 +7,10 @@
 mod automation;
 pub(crate) mod delivery;
 mod external;
+mod feedback;
+pub(crate) use feedback::handoff_feedback;
+#[cfg(test)]
+pub(crate) use feedback::triage;
 mod input;
 mod repository;
 pub(crate) mod workflow;
@@ -104,8 +108,9 @@ async fn create_once(
                 return Err(FastApiError::forbidden("Insufficient permission"));
             }
             let metadata = context.metadata.as_ref().and_then(|v| v.0.value.as_ref());
-            let provider = metadata
-                .and_then(|v| v.task_provider.as_deref())
+            let configured = metadata.and_then(|v| v.task_provider.as_deref());
+            input.check_provider(configured)?;
+            let provider = configured
                 .filter(|v| matches!(*v, "github" | "gitlab" | "dingtalk_aitable"))
                 .unwrap_or("local");
             if input.workbench_link.is_some() && provider != "local" {
@@ -317,6 +322,17 @@ async fn write_issue(
     };
 
     let project = repository::lock_project(tx, project_id).await?;
+    // The locked row may be newer than the transaction's initial read.
+    if input.require_native_project
+        && let Err(error) = input.check_provider(
+            project
+                .metadata
+                .as_ref()
+                .and_then(|m| m.0["task_provider"].as_str()),
+        )
+    {
+        return Ok(Err(error));
+    }
     if let Some(request_id) = input.request_id.as_deref()
         && let Some((id, deleted)) =
             repository::existing_issue(tx, project_id, user.id, request_id).await?
@@ -347,13 +363,7 @@ async fn write_issue(
             return Ok(Err(invalid("Milestone is not in this project")));
         }
     }
-    let empty = serde_json::Map::new();
-    let board = project
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.0.as_object())
-        .unwrap_or(&empty);
-    let statuses = metadata_board_statuses(board);
+    let statuses = issue_statuses(&project);
     let (status, bucket_name) = match creation_status(
         &statuses,
         input.status.as_deref(),
@@ -378,47 +388,18 @@ async fn write_issue(
         )
     };
 
-    let mut issue = NewIssue {
-        id: format!("{}-{}", project.key, project.next_item_number),
+    let draft = NativeIssue {
+        project: &project,
+        input,
         actor: user.id,
-        assignee,
-        status,
-        metadata: initial_metadata(
-            input,
-            user.id,
-            assignee,
-            status,
-            bucket_name,
-            parent_security,
-        ),
+        security: parent_security,
+        definition,
     };
-    match workflow::resolve(tx, input, definition, user.id).await? {
-        Ok(Some(value)) => issue.metadata["workflow"] = value,
-        Ok(None) => {
-            issue.metadata.as_object_mut().unwrap().remove("workflow");
-        }
-        Err(error) => return Ok(Err(error)),
-    }
-    let implicit_robot = input.assignee_agent_id.is_some() && input.execution_config.is_none();
-    if let Some(id) = input
-        .assignee_agent_id
-        .as_deref()
-        .filter(|_| implicit_robot)
+    let (issue, schema, implicit_robot) = match draft.insert(state, tx, status, bucket_name).await?
     {
-        match workflow::robot_config(tx, state, &project.id, id, user.id).await? {
-            Ok(config) => issue.metadata["execution_config"] = config,
-            Err(error) => return Ok(Err(error)),
-        }
-    }
-    if !input.is_local_human_assignment() {
-        issue
-            .metadata
-            .as_object_mut()
-            .unwrap()
-            .remove("assignment_history");
-    }
-    let schema = LoopNodeSchema::load(tx).await?;
-    repository::insert_issue(tx, &schema, &project, &issue, input).await?;
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
     if !input.is_local_human_assignment() {
         let assignment = crate::issue_assignment::InitialAssignment {
             implicit_robot,
@@ -527,6 +508,78 @@ async fn write_issue(
             pending: !explicit || assignee != issue.actor || !input.notify_assignee,
         }),
     }))
+}
+
+fn issue_statuses(project: &repository::LockedProject) -> Vec<(String, String)> {
+    let empty = serde_json::Map::new();
+    let board = project
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.0.as_object())
+        .unwrap_or(&empty);
+    metadata_board_statuses(board)
+}
+
+struct NativeIssue<'a> {
+    project: &'a repository::LockedProject,
+    input: &'a Input,
+    actor: i32,
+    security: &'a str,
+    definition: Option<&'a Value>,
+}
+
+impl NativeIssue<'_> {
+    async fn insert<'a>(
+        &self,
+        state: &AppState,
+        tx: &mut brz_mysql::MysqlTransactionService,
+        status: &'a str,
+        bucket_name: &str,
+    ) -> brz_mysql::MysqlResult<Result<(NewIssue<'a>, LoopNodeSchema, bool), FastApiError>> {
+        let Self {
+            project,
+            input,
+            actor,
+            security,
+            definition,
+        } = *self;
+        let assignee = input.assignee_user_id.unwrap_or(actor);
+        let mut issue = NewIssue {
+            id: format!("{}-{}", project.key, project.next_item_number),
+            actor,
+            assignee,
+            status,
+            metadata: initial_metadata(input, actor, assignee, status, bucket_name, security),
+        };
+        match workflow::resolve(tx, input, definition, actor).await? {
+            Ok(Some(value)) => issue.metadata["workflow"] = value,
+            Ok(None) => {
+                issue.metadata.as_object_mut().unwrap().remove("workflow");
+            }
+            Err(error) => return Ok(Err(error)),
+        }
+        let implicit_robot = input.assignee_agent_id.is_some() && input.execution_config.is_none();
+        if let Some(id) = input
+            .assignee_agent_id
+            .as_deref()
+            .filter(|_| implicit_robot)
+        {
+            match workflow::robot_config(tx, state, &project.id, id, actor).await? {
+                Ok(config) => issue.metadata["execution_config"] = config,
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+        if !input.is_local_human_assignment() {
+            issue
+                .metadata
+                .as_object_mut()
+                .unwrap()
+                .remove("assignment_history");
+        }
+        let schema = LoopNodeSchema::load(tx).await?;
+        repository::insert_issue(tx, &schema, project, &issue, input).await?;
+        Ok(Ok((issue, schema, implicit_robot)))
+    }
 }
 
 fn creation_status<'a>(

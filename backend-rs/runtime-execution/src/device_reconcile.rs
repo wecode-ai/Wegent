@@ -545,7 +545,13 @@ async fn observe_running<T: MysqlTransaction>(
             (next_status, now, started_at, version, now, row.id),
         )
         .await?;
-    set_automation_run_status(transaction, row.automation_run_id.as_deref(), "running").await
+    set_automation_run_status(
+        transaction,
+        row.automation_run_id.as_deref(),
+        "running",
+        Some(started_at),
+    )
+    .await
 }
 
 /// `row.lease_expires_at = now + timedelta(seconds=DEFAULT_LEASE_SECONDS)` for
@@ -665,7 +671,13 @@ async fn fail_reconciled<T: MysqlTransaction>(
     let effects = project_terminal(transaction, activities, row, "failed", error, now).await?;
     if row.retry_attempt.unwrap_or(0) < row.max_retries.unwrap_or(0) {
         let retry_id = insert_retry_attempt(transaction, row, now).await?;
-        set_automation_run_status(transaction, row.automation_run_id.as_deref(), "queued").await?;
+        set_automation_run_status(
+            transaction,
+            row.automation_run_id.as_deref(),
+            "queued",
+            None,
+        )
+        .await?;
         let runtime_task_id = retry_runtime_task_id(row.execution_payload.as_deref(), retry_id);
         transaction
             .execute(
@@ -804,7 +816,7 @@ async fn project_terminal<T: MysqlTransaction>(
         "failed" => "failed",
         _ => "cancelled",
     };
-    set_automation_run_status(tx, row.automation_run_id.as_deref(), run_status).await?;
+    set_automation_run_status(tx, row.automation_run_id.as_deref(), run_status, None).await?;
     let messages = runtime_projection::finish_runtime_activity(
         tx,
         activities,

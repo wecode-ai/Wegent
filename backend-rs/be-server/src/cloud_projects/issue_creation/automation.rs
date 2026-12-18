@@ -10,7 +10,7 @@ use wegent_project_scheduler::AutomationEvent;
 
 use wegent_storage::s3_signing::hex_sha256;
 
-#[derive(FromMysqlRow)]
+#[derive(Debug, FromMysqlRow)]
 struct Candidate {
     id: String,
     title: Option<String>,
@@ -21,10 +21,10 @@ struct Candidate {
 fn choose(
     mut rules: Vec<Candidate>,
     requested: Option<&str>,
-) -> Result<Option<String>, FastApiError> {
+) -> Result<Option<Candidate>, FastApiError> {
     if let Some(id) = requested.filter(|id| !id.is_empty()) {
-        if rules.iter().any(|rule| rule.id == id) {
-            return Ok(Some(id.to_owned()));
+        if let Some(index) = rules.iter().position(|rule| rule.id == id) {
+            return Ok(Some(rules.swap_remove(index)));
         }
         return Err(FastApiError::json_body(
             StatusCode::CONFLICT,
@@ -44,7 +44,17 @@ fn choose(
             }}),
         ));
     }
-    Ok(rules.pop().map(|r| r.id))
+    Ok(rules.pop())
+}
+
+pub(super) struct Selection {
+    pub(super) id: String,
+    pub(super) feedback: Option<Feedback>,
+}
+
+pub(super) enum Feedback {
+    SourceRevision(String),
+    Receipt(String),
 }
 
 pub(super) async fn select(
@@ -53,15 +63,39 @@ pub(super) async fn select(
     provider: &str,
     input: &Input,
     has_bound_workflow: bool,
-) -> MysqlResult<Result<Option<String>, FastApiError>> {
+) -> MysqlResult<Result<Option<Selection>, FastApiError>> {
     if input.assignee_user_id.is_some() {
         return Ok(Ok(None));
     }
     let requested = input.automation_rule_id.as_deref();
     if has_bound_workflow {
-        return Ok(choose(Vec::new(), requested));
+        return Ok(choose(Vec::new(), requested).map(|_| None));
     }
-    let event = AutomationEvent {
+    let event = creation_event(&project_id.to_string(), provider, input);
+    let mut rules:Vec<Candidate>=tx.fetch_all(format!("SELECT id,title,description,metadata FROM loop_items WHERE cloud_project_id=? AND status='enabled' AND {LIVE} AND resource_type='automation_rule'"),(event.project_id.as_str(),)).await?;
+    rules.retain(|rule| {
+        rule.metadata
+            .as_ref()
+            .is_some_and(|m| event.matches_rule(&rule.id, &m.0, &Value::Null))
+    });
+    Ok(choose(rules, requested).map(|selected| {
+        selected.map(|rule| {
+            let feedback_revision = rule
+                .metadata
+                .as_ref()
+                .filter(|_| provider == "local" && !input.repeated_feedback_tag)
+                .and_then(|m| m.0["feedback_handoff_grant"]["revision"].as_str())
+                .map(str::to_owned);
+            Selection {
+                id: rule.id,
+                feedback: feedback_revision.map(Feedback::SourceRevision),
+            }
+        })
+    }))
+}
+
+pub(super) fn creation_event(project_id: &str, provider: &str, input: &Input) -> AutomationEvent {
+    AutomationEvent {
         project_id: project_id.to_string(),
         event_type: "task.created".into(),
         source: provider.to_owned(),
@@ -71,14 +105,7 @@ pub(super) async fn select(
         event_id: String::new(),
         subscription_id: String::new(),
         actor_user_id: 0,
-    };
-    let mut rules:Vec<Candidate>=tx.fetch_all(format!("SELECT id,title,description,metadata FROM loop_items WHERE cloud_project_id=? AND status='enabled' AND {LIVE} AND resource_type='automation_rule'"),(event.project_id.as_str(),)).await?;
-    rules.retain(|rule| {
-        rule.metadata
-            .as_ref()
-            .is_some_and(|m| event.matches_rule(&rule.id, &m.0, &Value::Null))
-    });
-    Ok(choose(rules, requested))
+    }
 }
 
 #[derive(FromMysqlRow)]
@@ -122,8 +149,19 @@ async fn internal_hook(
     }))
 }
 
-fn public_id(hook: &str, issue: &str) -> String {
+pub(super) fn public_id(hook: &str, issue: &str) -> String {
     hex_sha256(json!(["task.created", hook, issue]).to_string().as_bytes())[..36].to_string()
+}
+
+pub(super) async fn already_enqueued(
+    tx: &mut impl MysqlTransaction,
+    public: &str,
+) -> MysqlResult<bool> {
+    let existing: Option<(String,)> = tx.fetch_optional(
+        "SELECT id FROM loop_items WHERE resource_type='incoming_event' AND public_id=? LIMIT 1",
+        (public,),
+    ).await?;
+    Ok(existing.is_some())
 }
 
 pub(super) async fn enqueue(
@@ -132,25 +170,36 @@ pub(super) async fn enqueue(
     actor: i32,
     issue: &str,
     payload: Value,
-    selected: &str,
+    selected: &Selection,
 ) -> MysqlResult<Option<String>> {
     let Some(hook) = internal_hook(tx, project).await? else {
         return Err(brz_mysql::MysqlError::InvalidQuery {
             reason: "Missing project for Issue automation".into(),
         });
     };
-    let public = public_id(&hook.id, issue);
-    let existing:Option<(String,)>=tx.fetch_optional("SELECT id FROM loop_items WHERE resource_type='incoming_event' AND public_id=? LIMIT 1",(public.as_str(),)).await?;
-    if existing.is_some() {
-        return Ok(None);
-    }
+    let public = match &selected.feedback {
+        // A feedback receipt is checked under the destination project lock
+        // before allocating an Issue number.
+        Some(Feedback::Receipt(id)) => id.clone(),
+        _ => {
+            let id = public_id(&hook.id, issue);
+            if already_enqueued(tx, &id).await? {
+                return Ok(None);
+            }
+            id
+        }
+    };
     let resource = hook.metadata.as_ref().map(|m| &m.0["resource"]);
+    let mut metadata = json!({"schema_version":1,"collection_mode":"internal","attempt_count":0,
+        "automation_id":selected.id,"actor_user_id":actor,"payload":payload,
+        "normalized_events":[{"event_type":"task.created","resource":resource,"subject":{"type":"task","id":issue}}]});
+    if let Some(Feedback::SourceRevision(revision)) = &selected.feedback {
+        metadata["feedback_handoff_revision"] = json!(revision);
+    }
     let id=store::insert(tx,"incoming_event",json!({
         "public_id":public,"cloud_project_id":project,"parent_id":hook.id,"title":"task.created",
         "source":"wework","status":"received","created_by_user_id":actor,
-        "metadata":{"schema_version":1,"collection_mode":"internal","attempt_count":0,
-            "automation_id":selected,"actor_user_id":actor,"payload":payload,
-            "normalized_events":[{"event_type":"task.created","resource":resource,"subject":{"type":"task","id":issue}}]}
+        "metadata": metadata
     })).await?;
     Ok(Some(id))
 }
@@ -185,7 +234,10 @@ mod tests {
             json!({"id":"2","name":"Automation","description":""})
         );
         assert_eq!(
-            choose(candidates(), Some("2")).unwrap().as_deref(),
+            choose(candidates(), Some("2"))
+                .unwrap()
+                .map(|rule| rule.id)
+                .as_deref(),
             Some("2")
         );
         assert_eq!(
@@ -202,10 +254,11 @@ mod tests {
         crate::migrations::mysql_tests::isolated(async |mysql| {
             mysql.execute("CREATE TABLE loop_items(id VARCHAR(64) PRIMARY KEY,resource_type VARCHAR(30),public_id VARCHAR(36) UNIQUE,cloud_project_id VARCHAR(64),parent_id VARCHAR(64),title TEXT,source VARCHAR(20),status VARCHAR(32),metadata JSON,deleted_at DATETIME)",()).await?;
             mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,source) VALUES ('hook','incoming_hook','1','wework')",()).await?;
+            let selected = Selection { id: "rule".into(), feedback: Some(Feedback::SourceRevision("first-revision".into())) };
             for commit in [false,true] {
                 run(mysql,async |tx| {
                     tx.execute("INSERT INTO loop_items (id,resource_type) VALUES ('42','task')",()).await?;
-                    let id=enqueue(tx,"1",7,"42",json!({"title":"first"}),"rule").await?;
+                    let id=enqueue(tx,"1",7,"42",json!({"title":"first"}),&selected).await?;
                     assert!(id.is_some());
                     Ok::<_,anyhow::Error>(if commit {Completion::Commit(())} else {Completion::Rollback(())})
                 },||anyhow::anyhow!("transaction failed")).await?;
@@ -213,10 +266,11 @@ mod tests {
                 assert_eq!(count, if commit {2} else {0});
             }
             // No immediate dispatch. A later retry with a changed Issue cannot replace the event.
-            let retry=mysql.with_transaction(async |tx| enqueue(tx,"1",7,"42",json!({"title":"changed"}),"rule").await).await?;
+            let retry=mysql.with_transaction(async |tx| enqueue(tx,"1",7,"42",json!({"title":"changed"}),&selected).await).await?;
             assert!(retry.is_none());
             let (payload,):(Json<Value>,)=mysql.fetch_one("SELECT metadata FROM loop_items WHERE status='received'",()).await?;
             assert_eq!(payload.0["payload"]["title"],"first");
+            assert_eq!(payload.0["feedback_handoff_revision"],"first-revision");
             Ok(())
         }).await
     }
