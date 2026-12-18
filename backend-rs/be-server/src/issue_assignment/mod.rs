@@ -22,9 +22,8 @@ use std::sync::Arc;
 use brz_http_server::StatusCode;
 use brz_mysql::{MysqlError, MysqlResult};
 use serde_json::Value;
-use wegent_identity::auth::{
-    TransactionSessionUser, UserRow, session_auth_error, session_user_in_transaction,
-};
+use wegent_identity::auth::{UserRow, session_auth_error};
+use wegent_identity::flexible_auth::{TransactionFlexibleUser, flexible_user_in_transaction};
 use wegent_project_coordination::{
     LoopItemReads,
     cloud_projects::{members, parse_project_id},
@@ -85,7 +84,7 @@ async fn assign_loop_item(
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     item_id: &str,
-    #[auth] principal: TransactionSessionUser,
+    #[auth] principal: TransactionFlexibleUser,
     body: Value,
 ) -> Result<LoopItemResponse, FastApiError> {
     let project_number = parse_project_id(project_id)?;
@@ -94,16 +93,16 @@ async fn assign_loop_item(
     let saved = state
         .mysql
         .with_transaction(async move |tx| {
-            let actor = match session_user_in_transaction(tx, &principal.user_name).await {
+            let actor = match flexible_user_in_transaction(tx, principal).await {
                 Ok(actor) => actor,
                 Err(error) => return Ok(Err(session_auth_error(error))),
             };
-            if find_external_project_on(&mut &mut *tx, item_id)
-                .await?
-                .is_some()
-            {
+            if let Some(project) = find_external_project_on(&mut &mut *tx, item_id).await? {
+                if project.id != project_number.to_string() {
+                    return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+                }
                 return Ok(
-                    external::assign(tx, state, &http, actor, item_id, assignment)
+                    external::assign(tx, state, &http, actor, project, item_id, assignment)
                         .await?
                         .map(|saved| Outcome::External(Box::new(saved))),
                 );
@@ -111,11 +110,6 @@ async fn assign_loop_item(
             let Some(unlocked) = repository::item_on(&mut &mut *tx, item_id, false).await? else {
                 return Ok(Err(HttpError::todo_not_found().into_fastapi()));
             };
-            if let Err(error) =
-                repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await
-            {
-                return Ok(Err(error.into_fastapi()));
-            }
             let access =
                 match repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
                     Ok(access) => access,
@@ -293,7 +287,11 @@ async fn assign_human(
             } else {
                 input.trigger.as_str()
             },
-            redeliver: input.redeliver,
+            repeat: if input.redeliver {
+                journal::Repeat::Redeliver
+            } else {
+                journal::Repeat::Reuse
+            },
         },
     )
     .await?;

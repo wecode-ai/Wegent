@@ -252,7 +252,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
             aria-label={t('workbench.open_project_ide_with', {
               opener: defaultOpenerLabel,
             })}
-            title={ideTitle}
+            tooltip={ideTitle}
           >
             {ideLoading ? (
               <Loader2 className="animate-spin" />
@@ -332,9 +332,9 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
           data-testid="workspace-opener-load-error"
           className="flex max-w-72 items-center gap-1 text-xs text-destructive"
         >
-          <span className="min-w-0 truncate" title={openerLoadError}>
-            {openerLoadError}
-          </span>
+          <Tooltip label={openerLoadError ?? ''} onlyWhenTruncated="not-full">
+            <span className="min-w-0 truncate">{openerLoadError}</span>
+          </Tooltip>
           <Tooltip
             label={t('workbench.workspace_openers_refresh')}
             side="bottom"

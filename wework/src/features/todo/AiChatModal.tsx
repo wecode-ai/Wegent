@@ -675,11 +675,6 @@ export function AiChatModal({
             variant="unstyled"
             type="button"
             data-testid="ai-chat-new-conversation"
-            title={
-              composeNew
-                ? t('workbench.project_space_chat.back_to_conversation')
-                : t('workbench.project_space_chat.new_conversation')
-            }
             aria-label={
               composeNew
                 ? t('workbench.project_space_chat.back_to_conversation')

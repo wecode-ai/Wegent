@@ -202,7 +202,6 @@ function DispatchReceipt({
           type="button"
           data-testid="issue-assignment-dispatch-repair"
           aria-label={t('todo.dispatch.repair')}
-          title={t('todo.dispatch.repair')}
           className="inline-grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-muted"
           onClick={() => navigateTo('/stand-in?profileId=@primary')}
         >
@@ -245,7 +244,6 @@ const ReceiptIcon = memo(function ReceiptIcon({
             ? 'issue-assignment-receipt-secondary inline-flex shrink-0 items-center'
             : 'inline-flex shrink-0 items-center'
         }
-        title={description}
       >
         <span
           className={

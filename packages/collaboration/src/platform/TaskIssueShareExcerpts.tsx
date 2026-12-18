@@ -122,11 +122,9 @@ export function TaskIssueShareExcerpts({
       )}
       <Button
         variant="unstyled"
-        showTooltip={false}
         type="button"
         data-testid="task-issue-share-select-all"
         aria-label={t('taskIssueShare.selectVisibleMessages')}
-        title={t('taskIssueShare.selectVisibleMessages')}
         aria-pressed={allSelected}
         disabled={loading || displayed.length === 0}
         onClick={() => {
@@ -230,11 +228,6 @@ export function TaskIssueShareExcerpts({
                       data-testid="task-issue-share-whole-message"
                       aria-pressed={shareWholeMessage}
                       aria-label={t(
-                        shareWholeMessage
-                          ? 'taskIssueShare.shareSelectionOnly'
-                          : 'taskIssueShare.shareWholeMessage'
-                      )}
-                      title={t(
                         shareWholeMessage
                           ? 'taskIssueShare.shareSelectionOnly'
                           : 'taskIssueShare.shareWholeMessage'

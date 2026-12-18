@@ -283,6 +283,7 @@ mod tokens_probe;
 pub(crate) use wegent_backend_persistence::transaction_outcome;
 mod user_git_accounts_sync_summary;
 mod user_login_probe;
+mod user_runtime_auth_sync;
 pub use wegent_backend_users::user_profile;
 use wegent_backend_users::users_features;
 use wegent_backend_users::users_me_proxy_config;

@@ -11,6 +11,7 @@ export interface WorkbenchComposerFocusDetail {
 
 export interface NewWorkbenchChatOptions {
   initialInput?: string
+  standalone?: boolean
   localDeviceId?: string
   workspace?: { deviceId: string; path: string }
   modelSelection?: { model: UnifiedModel; options: ModelOptions }

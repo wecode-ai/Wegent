@@ -59,6 +59,8 @@ export interface RuntimeMessageSequencePolicy {
   readonly showDuringApproval: boolean
 }
 
+export const OPENCODE_ACP_PROVIDER_ID = 'acp-opencode'
+
 export interface ConversationToolInstance {
   id: string
   label: string
@@ -68,6 +70,7 @@ export interface ConversationToolInstance {
 }
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
+  providerAvailable?: boolean
   models: UnifiedModel[]
   selectableModels?: Map<string, UnifiedModel>
   preferredModel: UnifiedModel | null

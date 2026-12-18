@@ -44,8 +44,9 @@ pub(crate) async fn handle_token_route(
     body: Bytes,
 ) -> Result<Response, HttpError> {
     let body = request_body::decode(&mut headers, body)?;
-    let token = token_route_token(token, &body)?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    let token = token_route_token(token, identity.as_ref())?;
+    handle_for_token(token, headers, body, identity).await
 }
 
 #[cfg(test)]
@@ -268,12 +269,15 @@ pub(super) async fn handle_bound_thread(
         });
     }
     let body = request_body::decode(&mut headers, body)?;
-    let token = bound_thread_token(&body)?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    let token = bound_thread_token(identity.as_ref())?;
+    handle_for_token(token, headers, body, identity).await
 }
 
-pub(super) fn bound_thread_token(body: &[u8]) -> Result<String, HttpError> {
-    let identity = request_thread_identity(body).ok_or_else(|| HttpError {
+pub(super) fn bound_thread_token(
+    identity: Option<&RequestThreadIdentity>,
+) -> Result<String, HttpError> {
+    let identity = identity.ok_or_else(|| HttpError {
         status: StatusCode::CONFLICT,
         detail: "Codex Responses request is missing task thread metadata".to_owned(),
     })?;
@@ -281,14 +285,18 @@ pub(super) fn bound_thread_token(body: &[u8]) -> Result<String, HttpError> {
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    bound_thread_token_in_registry(&registry, &identity)
+    bound_thread_token_in_registry(&registry, identity)
 }
 
 /// Reports whether a Codex thread resolves to a local model route.
 #[cfg(any(test, feature = "test-support"))]
 pub fn thread_has_bound_route(thread_id: &str) -> bool {
-    let body = serde_json::json!({"client_metadata": {"thread_id": thread_id}}).to_string();
-    bound_thread_token(body.as_bytes()).is_ok()
+    bound_thread_token(Some(&RequestThreadIdentity {
+        thread_id: thread_id.to_owned(),
+        turn_id: None,
+        parent_thread_id: None,
+    }))
+    .is_ok()
 }
 
 pub(super) fn bound_thread_token_in_registry(
@@ -316,7 +324,10 @@ pub(super) fn bound_thread_token_in_registry(
     Ok(token)
 }
 
-pub(super) fn token_route_token(token: String, body: &[u8]) -> Result<String, HttpError> {
+pub(super) fn token_route_token(
+    token: String,
+    identity: Option<&RequestThreadIdentity>,
+) -> Result<String, HttpError> {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
@@ -335,12 +346,12 @@ pub(super) fn token_route_token(token: String, body: &[u8]) -> Result<String, Ht
             Ok(token)
         };
     }
-    let identity = request_thread_identity(body).ok_or_else(unknown_token)?;
-    let recovered = bound_thread_token_in_registry(&registry, &identity)?;
+    let identity = identity.ok_or_else(unknown_token)?;
+    let recovered = bound_thread_token_in_registry(&registry, identity)?;
     log_executor_event(
         "local model proxy stale token recovered",
         &[
-            ("thread_id", identity.thread_id),
+            ("thread_id", identity.thread_id.clone()),
             ("active_registrations", registry.routes.len().to_string()),
         ],
     );
@@ -358,7 +369,11 @@ pub(super) struct AuthorizedRequest {
     require_text_only: bool,
 }
 
-pub(super) fn authorize_request(token: &str, body: &[u8]) -> Result<AuthorizedRequest, HttpError> {
+pub(super) fn authorize_request(
+    token: &str,
+    body: &[u8],
+    identity: Option<&RequestThreadIdentity>,
+) -> Result<AuthorizedRequest, HttpError> {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
@@ -377,7 +392,7 @@ pub(super) fn authorize_request(token: &str, body: &[u8]) -> Result<AuthorizedRe
             detail: "inactive model gateway route".to_owned(),
         });
     }
-    authorize_task_thread(route, body)?;
+    authorize_task_thread(route, identity)?;
     route.last_used = Instant::now();
     Ok(AuthorizedRequest {
         upstream: route.upstream.clone(),
@@ -403,12 +418,14 @@ impl AuthorizedRequest {
         } else if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
             std::borrow::Cow::Borrowed(body)
         } else {
+            let text_only;
             let body = if self.text_only {
-                text_only_request(body)?
+                text_only = text_only_request(body)?;
+                &text_only[..]
             } else {
-                body.to_vec()
+                body
             };
-            std::borrow::Cow::Owned(progressive_tools::prepare(&body).map_err(|error| {
+            std::borrow::Cow::Owned(progressive_tools::prepare(body).map_err(|error| {
                 HttpError {
                     status: StatusCode::BAD_REQUEST,
                     detail: format!("Invalid native Code Mode request: {error}"),
@@ -432,10 +449,11 @@ pub(super) async fn handle_for_token(
     token: String,
     headers: HeaderMap,
     body: Bytes,
+    identity: Option<RequestThreadIdentity>,
 ) -> Result<Response, HttpError> {
     let request_started_at = Instant::now();
     let forked_from_thread_id = codex_forked_from_thread_id(&headers);
-    let request = authorize_request(&token, &body)?;
+    let request = authorize_request(&token, &body, identity.as_ref())?;
     let request_policy::PreparedRequest {
         body: request_body,
         conversion,
@@ -540,7 +558,7 @@ pub(super) async fn handle_for_token(
         &request_url,
         &request_body,
         &headers,
-        retry_notifications::RetryWait::for_request(&body),
+        identity.and_then(retry_notifications::RetryWait::for_identity),
     )
     .await?;
     let status = upstream_response.status();

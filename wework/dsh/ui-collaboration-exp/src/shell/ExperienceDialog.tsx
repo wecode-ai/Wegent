@@ -52,7 +52,6 @@ export function ExperienceDialog({
             className="experience-dialog-close"
             data-testid={`${testId}-close`}
             aria-label={closeLabel}
-            title={closeLabel}
             onClick={onClose}
           >
             <X size={18} aria-hidden="true" />

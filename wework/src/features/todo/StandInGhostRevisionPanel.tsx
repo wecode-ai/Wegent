@@ -3,7 +3,12 @@ import { useRuntimeConversationSnapshot } from '@/features/workbench/useRuntimeC
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ArrowRight, LoaderCircle, RotateCw } from 'lucide-react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import type { StandInExecutorApi, StandInGhostRevision, StandInLearningReport } from '@/api/standIn'
+import type {
+  StandInExecutorApi,
+  StandInGhostRevision,
+  StandInLearningReport,
+  StandInLearningResult,
+} from '@/api/standIn'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { Button } from '@wegent/collaboration/markdown/Button'
@@ -29,6 +34,13 @@ function LearningSummary({
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: 1 })
   const date = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' })
   const { latest } = report
+  const outcome = (result: StandInLearningResult) => {
+    if (result.status !== 'unchanged') return null
+    if (result.blockedBy) return t(`standIn.workspace.learning_report.outcome.${result.blockedBy}`)
+    return result.baselineScore != null && result.baselineScore === result.candidateScore
+      ? t('standIn.workspace.learning_report.outcome.tie')
+      : null
+  }
   const comparison = [
     ['baseline_score', latest?.baselineScore],
     ['candidate_score', latest?.candidateScore],
@@ -121,13 +133,21 @@ function LearningSummary({
         {latest && (
           <p className="flex flex-wrap gap-x-2 border-t border-border pt-3 text-xs">
             <span className="font-medium">
-              {t(`standIn.workspace.learning_report.status.${latest.status}`)}
+              {outcome(latest) ?? t(`standIn.workspace.learning_report.status.${latest.status}`)}
             </span>
             <time className="text-text-secondary" dateTime={latest.evaluatedAt}>
               {t('standIn.workspace.learning_report.evaluated_at', {
                 date: date.format(new Date(latest.evaluatedAt)),
               })}
             </time>
+          </p>
+        )}
+        {latest?.blockReason && (
+          <p
+            className="break-words text-sm text-text-secondary"
+            data-testid="stand-in-learning-block-reason"
+          >
+            {latest.blockReason}
           </p>
         )}
         {latest?.status === 'pending' && onViewProposal && (
@@ -160,6 +180,13 @@ function LearningSummary({
           >
             {formatScore(latest?.currentScore)}
           </dd>
+          {latest?.currentScore == null && report.lastAcceptedScore != null && (
+            <dd className="text-xs text-text-secondary">
+              {t('standIn.workspace.learning_report.last_accepted_score', {
+                score: formatScore(report.lastAcceptedScore),
+              })}
+            </dd>
+          )}
         </div>
         <div>
           <dt className="text-text-secondary">
@@ -175,11 +202,13 @@ function LearningSummary({
       </dl>
       {latest && (
         <p className="text-text-secondary">
-          {latest.sampleCount == null
-            ? t('standIn.workspace.learning_report.no_score')
-            : t('standIn.workspace.learning_report.score_help', {
-                count: latest.sampleCount,
-              })}
+          {latest.blockedBy && latest.checked
+            ? t('standIn.workspace.learning_report.stopped', { count: latest.checked })
+            : latest.sampleCount == null
+              ? t('standIn.workspace.learning_report.no_score')
+              : t('standIn.workspace.learning_report.score_help', {
+                  count: latest.sampleCount,
+                })}
         </p>
       )}
       {!!report.history?.length && (
@@ -197,6 +226,9 @@ function LearningSummary({
                     {t('standIn.workspace.learning_report.round', { number: round.iteration })} ·{' '}
                     {t(`standIn.workspace.learning_report.status.${round.status}`)}
                   </p>
+                  {outcome(round) && (
+                    <p className="text-xs text-text-secondary">{outcome(round)}</p>
+                  )}
                   <time className="text-xs text-text-secondary" dateTime={round.evaluatedAt}>
                     {date.format(new Date(round.evaluatedAt))}
                   </time>

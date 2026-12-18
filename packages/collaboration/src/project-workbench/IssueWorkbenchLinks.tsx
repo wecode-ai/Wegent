@@ -98,7 +98,6 @@ function LinkedObjects({ scope, issueId }: { scope: Scope; issueId: string }) {
             size="icon"
             className="shrink-0 max-md:min-h-11 max-md:min-w-11"
             data-testid="issue-workbench-links"
-            title={label}
             aria-label={label}
           >
             <Link2 ref={attach} className="size-4" />

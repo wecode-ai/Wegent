@@ -102,7 +102,6 @@ export function StandInDelegationPopover({
               variant="unstyled"
               type="button"
               aria-label={allActivity}
-              title={allActivity}
               data-testid="stand-in-sidebar-all-tasks"
               onClick={() => {
                 onClose()

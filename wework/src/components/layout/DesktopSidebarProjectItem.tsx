@@ -455,15 +455,16 @@ export function ProjectItem({
                   {project.name}
                 </span>
                 {!expanded && projectActiveTaskCount > 0 && (
-                  <span
-                    data-testid={`project-running-status-${project.id}`}
-                    role="status"
-                    aria-label={projectRunningLabel}
-                    title={projectRunningLabel}
-                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                  >
-                    <SteppedDotSpinner className="h-4 w-4" />
-                  </span>
+                  <Tooltip label={projectRunningLabel ?? ''} onlyWhenTruncated="not-full">
+                    <span
+                      data-testid={`project-running-status-${project.id}`}
+                      role="status"
+                      aria-label={projectRunningLabel}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                    >
+                      <SteppedDotSpinner className="h-4 w-4" />
+                    </span>
+                  </Tooltip>
                 )}
                 <ChevronRight
                   data-testid={`project-collapsed-hover-indicator-${project.id}`}

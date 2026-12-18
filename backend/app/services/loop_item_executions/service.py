@@ -651,6 +651,7 @@ class LoopItemExecutionService:
         priority: Optional[str],
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        manager_intent: dict[str, Any] | None = None,
     ) -> LoopItemExecution:
         """Prepare and enqueue an assignment that requires synchronous planning."""
         from app.services.loop_item_executions.assignment import prepare_assignment
@@ -669,6 +670,7 @@ class LoopItemExecutionService:
                 priority=priority,
                 automation_context=automation_context,
                 instruction=instruction,
+                manager_intent=manager_intent,
             ),
         )
 

@@ -35,6 +35,7 @@ import {
   projectItemId,
   type PendingProjectIssueWithAge,
 } from './usePendingProjectIssues'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const EMPTY_PROJECT_ROWS: PendingProjectIssueWithAge[] = []
 
@@ -99,21 +100,24 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
       >
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-baseline justify-between gap-2">
-            <span className="truncate text-base" title={projectItem ? question : title}>
-              {projectItem ? question : title || question}
-            </span>
+            <Tooltip label={(projectItem ? question : title) ?? ''} onlyWhenTruncated="not-full">
+              <span className="truncate text-base">
+                {projectItem ? question : title || question}
+              </span>
+            </Tooltip>
             <span className="shrink-0 tabular-nums">
               <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
             </span>
           </span>
           {title && question && title !== question && (
-            <span
-              data-testid="interaction-list-summary"
-              className="block truncate text-xs text-text-secondary"
-              title={projectItem ? title : question}
-            >
-              {projectItem ? title : question}
-            </span>
+            <Tooltip label={(projectItem ? title : question) ?? ''} onlyWhenTruncated="not-full">
+              <span
+                data-testid="interaction-list-summary"
+                className="block truncate text-xs text-text-secondary"
+              >
+                {projectItem ? title : question}
+              </span>
+            </Tooltip>
           )}
           {!history && source === 'project' && waitingSince && (
             <IssueWaitingTime since={waitingSince} />
@@ -126,7 +130,6 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
           type="button"
           data-testid="interaction-dismiss"
           aria-label={dismissLabel}
-          title={dismissLabel}
           disabled={dismissDisabled}
           className="absolute right-1 top-1.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           onClick={() => onDismiss(id)}
@@ -545,17 +548,21 @@ export function RuntimeInteractionsPage({
               {!projectPreview && (
                 <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-5 py-3">
                   <div className="min-w-0 flex-1 basis-52">
-                    <h2
-                      ref={element => {
-                        detailFocus.current = element
-                      }}
-                      tabIndex={0}
-                      data-testid="interaction-question-heading"
-                      className="line-clamp-2 break-words text-heading-sm font-medium outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
-                      title={row.projectItem ? row.question : row.title || row.question}
+                    <Tooltip
+                      label={(row.projectItem ? row.question : row.title || row.question) ?? ''}
+                      onlyWhenTruncated="not-full"
                     >
-                      {row.projectItem ? row.question : row.title || row.question}
-                    </h2>
+                      <h2
+                        ref={element => {
+                          detailFocus.current = element
+                        }}
+                        tabIndex={0}
+                        data-testid="interaction-question-heading"
+                        className="line-clamp-2 break-words text-heading-sm font-medium outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                      >
+                        {row.projectItem ? row.question : row.title || row.question}
+                      </h2>
+                    </Tooltip>
                     {detailTime}
                   </div>
                   {discussion && liveQuestion && canDiscussQuestion(liveQuestion.payload) && (

@@ -6,6 +6,7 @@ import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  conversationToolSetup,
   modelForNewChatToolSwitch,
   defaultNewChatModelSelection,
   requiresNewConversationForModelSwitch,
@@ -60,6 +61,46 @@ describe('runtimeModelSelection', () => {
     expect(conversationExecutionToolLabel('claude_code', undefined, sharedModel)).toBe(
       'Claude Code'
     )
+  })
+
+  test('distinguishes missing presets from incomplete inventory and managed model access', () => {
+    const noSetup = { antigravity: false, openCode: false, claudeCode: false }
+    expect(conversationToolSetup(new Map())).toEqual(noSetup)
+    const tools = conversationExecutionTools(
+      [
+        {
+          name: 'managed',
+          type: 'runtime',
+          runtime: { family: 'acp' },
+          config: { providerInstanceId: 'antigravity', weworkAntigravityModel: 'managed' },
+        },
+      ],
+      [
+        {
+          id: 'antigravity',
+          label: 'Antigravity',
+          runtime: 'acp',
+          available: false,
+          managed_model_available: true,
+        },
+        { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: false },
+      ]
+    )
+    expect(tools.get('acp:antigravity')?.preferredModel?.name).toBe('managed')
+    expect(conversationToolSetup(tools)).toEqual({
+      antigravity: true,
+      openCode: true,
+      claudeCode: true,
+    })
+    const connected = conversationExecutionTools(
+      [],
+      [
+        { id: 'antigravity', label: 'Antigravity', runtime: 'acp', available: true },
+        { id: 'acp-opencode', label: 'OpenCode', runtime: 'acp', available: true },
+        { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
+      ]
+    )
+    expect(conversationToolSetup(connected)).toEqual(noSetup)
   })
 
   test('groups every Antigravity model by its stable instance without including other tools', () => {

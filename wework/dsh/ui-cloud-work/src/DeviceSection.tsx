@@ -1,3 +1,5 @@
+import { useProjectDeviceVisibility } from '@/features/cloud-devices/useProjectDeviceVisibility'
+import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { ApiError } from '@/api/http'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -54,6 +56,7 @@ import {
   createSettingsDeviceApi,
   createSettingsRemoteTerminalClientFactory,
 } from '@/components/settings/settings-cloud-api'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 const DeviceSurfaceDeviceAction = deviceSurfaceExtension.DeviceAction
 const keepConnectionsSettingsOpen = () => undefined
@@ -293,7 +296,9 @@ function DeviceCard({
   device,
   onChanged,
   isCurrentComputer,
+  visibility,
 }: {
+  visibility: ReturnType<typeof useProjectDeviceVisibility>
   device: DeviceInfo
   isCurrentComputer: boolean
   onChanged: (deletedRegistrationId?: number) => void | Promise<void>
@@ -508,6 +513,8 @@ function DeviceCard({
   const metrics =
     metricsEnabled && metricsSnapshot.status !== 'error' ? (metricsSnapshot.data ?? null) : null
   const displayName = deviceDisplayName(device)
+  const [savingVisibility, setSavingVisibility] = useState(false)
+  const [visibilityError, setVisibilityError] = useState(false)
   const canUseCloudLifecycleActions = supportsCloudLifecycleActions(device)
   const lifecyclePending = isCloudDevice(device) && cloudRestarts?.isRestarting(device)
   const requestRestart = () => cloudRestarts?.requestRestart([device])
@@ -566,19 +573,17 @@ function DeviceCard({
               </div>
             ) : (
               <div className="flex min-w-0 items-center gap-1">
-                <h3
-                  className="truncate text-sm font-semibold text-text-primary"
-                  title={displayName}
-                >
-                  {displayName}
-                </h3>
+                <Tooltip label={displayName ?? ''} onlyWhenTruncated="not-full">
+                  <h3 className="truncate text-sm font-semibold text-text-primary">
+                    {displayName}
+                  </h3>
+                </Tooltip>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   onClick={handleStartEdit}
                   data-testid={`connection-rename-button-${deviceId}`}
                   aria-label={t('workbench.connection_rename_action')}
-                  title={t('workbench.connection_rename_action')}
                   className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted hover:text-text-primary md:h-8 md:w-8"
                 >
                   <Pencil className="h-3 w-3" />
@@ -684,13 +689,41 @@ function DeviceCard({
                 density="compact"
                 data-testid={`connection-delete-button-${device.device_id}`}
                 aria-label={t('workbench.connection_delete_action')}
-                title={t('workbench.connection_delete_action')}
                 onClick={openDeleteDialog}
                 disabled={deleting}
               />
             )}
           </div>
         </div>
+        {!isCurrentComputer && (
+          <div className="mt-2">
+            <label className="flex min-h-11 items-center justify-between gap-3 text-sm text-text-secondary md:min-h-8">
+              {t('workbench.show_device_projects')}
+              <SettingsSwitch
+                data-testid={`show-device-projects-${deviceId}`}
+                aria-label={t('workbench.show_named_device_projects', { name: displayName })}
+                checked={!visibility.hidden.has(deviceId)}
+                disabled={savingVisibility}
+                onCheckedChange={async visible => {
+                  setSavingVisibility(true)
+                  setVisibilityError(false)
+                  try {
+                    await visibility.setVisible(deviceId, visible)
+                  } catch {
+                    setVisibilityError(true)
+                  } finally {
+                    setSavingVisibility(false)
+                  }
+                }}
+              />
+            </label>
+            {visibilityError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t('workbench.show_device_projects_failed')}
+              </p>
+            )}
+          </div>
+        )}
         {editing && renameError && (
           <p role="alert" className="mt-2 text-sm text-destructive">
             {t('workbench.connection_rename_failed')}
@@ -818,6 +851,7 @@ export function DeviceSection({
   icon: ComponentType<{ className?: string }>
   currentRuntimeInstanceId?: string | null
 }) {
+  const visibility = useProjectDeviceVisibility()
   return (
     <section className="space-y-2.5">
       <div className="flex items-center justify-between">
@@ -830,6 +864,7 @@ export function DeviceSection({
       <div className="space-y-3">
         {devices.map(device => (
           <DeviceCard
+            visibility={visibility}
             key={device.device_id}
             device={device}
             onChanged={onChanged}

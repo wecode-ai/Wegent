@@ -1,6 +1,5 @@
 import { StandInCloudConnectionPrompt } from './StandInCloudConnectionPrompt'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { BetaBadge } from '@/components/common/BetaBadge'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
@@ -178,12 +177,11 @@ export function StandInPopover({
           setOpen(true)
           void settingsResource?.reload()
         }}
-        title={t(enabled ? 'standIn.enabled' : 'standIn.title')}
+        tooltip={enabled ? t('standIn.enabled') : undefined}
         className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted"
       >
         <StandInIcon enabled={enabled} className="size-5 shrink-0 -translate-y-0.5" />
         <span>{t('standIn.title')}</span>
-        <BetaBadge testId="stand-in-project-beta" />
         {enabled && (
           <span
             data-testid="stand-in-enabled"

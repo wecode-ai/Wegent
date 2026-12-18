@@ -121,7 +121,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | 生产组件与适用状态                                                       |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | 生产组件与适用状态                                                       |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | 关闭、初始展开；保留面板输入值                                           |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 三条生产输入链，以及运行时速度与缓存命中摘要、零命中、结算后状态；在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | 生产组件与适用状态                                                       |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | 生产组件与适用状态                                                       |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | 生产组件与适用状态                                                       |

@@ -123,7 +123,7 @@ export function PersonalHomeIssueActivity({
           disabled={!onOpenTask || (tasks.length === 1 && tasks[0].status === 'reserved')}
           aria-haspopup={tasks.length > 1 ? 'dialog' : undefined}
           aria-expanded={tasks.length > 1 ? Boolean(taskAnchor) : undefined}
-          title={tasks.map(task => `${task.title} · ${statusLabel(task.status)}`).join('\n')}
+          tooltip={tasks.map(task => `${task.title} · ${statusLabel(task.status)}`).join('\n')}
           className="mt-1.5 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface/70 px-2 py-0.5 text-xs text-text-secondary transition-colors hover:border-border hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] md:min-h-6"
           onClick={event => {
             event.stopPropagation()

@@ -155,8 +155,8 @@ export function createEventHumanWait({
               `${selector} must fit the narrow window`
             )
         }
-        const title = await control.command('getAttribute', `${status} span[title]`, {
-          value: 'title',
+        const title = await control.command('getAttribute', `${status} span[data-tooltip-label]`, {
+          value: 'data-tooltip-label',
         })
         assert.ok(title.length > 80, 'The long source name must remain available in full')
         await captureScreenshot(control, 'conversation-event-human-narrow-dark.png')

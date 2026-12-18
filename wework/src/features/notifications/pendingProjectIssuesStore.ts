@@ -1,3 +1,4 @@
+import { isOpenHomeAssignment } from '@wegent/collaboration/platform'
 import type { CloudMyWorkItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
@@ -21,6 +22,7 @@ interface WorkReader {
 }
 type LiveClient = WorkbenchServices['projectChatClient']
 interface PendingSnapshot {
+  assigned: Record<Store, number>
   items: PendingProjectIssue[]
   errors: Record<string, string>
   loading: Record<Store, boolean>
@@ -48,6 +50,7 @@ export function createPendingProjectIssuesStore({
   let epoch = 0
   let disconnect: (() => void) | undefined
   let snapshot: PendingSnapshot = {
+    assigned: { local: 0, backend: 0 },
     items: [],
     errors: {},
     ready: { local: !local, backend: !cloud || userId == null },
@@ -76,12 +79,15 @@ export function createPendingProjectIssuesStore({
           generation === epoch && listeners.size > 0 && sequences.get(store) === sequence
         publish({ ...snapshot, loading: { ...snapshot.loading, [store]: true } })
         try {
-          const collected = new Map<string, CloudMyWorkItem>()
+          const identity = typeof viewer === 'number' ? viewer : new Set(viewer.map(String))
+          const collected = new Map<string, PendingProjectIssue>()
           const seen = new Set<string>()
-          const collectItems = () => [
-            ...snapshot.items.filter(row => row.store !== store),
-            ...[...collected.values()].map(item => ({ item, store, userId: viewer })),
-          ]
+          let assigned = 0
+          const pageSnapshot = () => ({
+            ...snapshot,
+            items: [...snapshot.items.filter(row => row.store !== store), ...collected.values()],
+            assigned: { ...snapshot.assigned, [store]: assigned },
+          })
           let cursor: string | undefined
           do {
             const response = await api.listMyWork({
@@ -91,19 +97,21 @@ export function createPendingProjectIssuesStore({
                 store === 'local' ? (typeof viewer === 'number' ? [viewer] : viewer) : undefined,
             })
             if (!current()) return
-            for (const item of response.items)
-              collected.set(`${item.cloud_project_id}:${item.id}`, item)
+            for (const item of response.items) {
+              const key = `${item.cloud_project_id}:${item.id}`
+              const previous = collected.get(key)
+              if (previous && isOpenHomeAssignment(previous.item, identity)) assigned--
+              if (isOpenHomeAssignment(item, identity)) assigned++
+              collected.set(key, { item, store, userId: viewer })
+            }
             if (response.errors?.length) throw new Error(response.errors.join('\n'))
             cursor = response.next_cursor || undefined
             if (cursor && seen.has(cursor)) throw new Error('Repeated project-work cursor')
             if (cursor) seen.add(cursor)
-            if (cursor && !snapshot.ready[store]) {
-              publish({ ...snapshot, items: collectItems() })
-            }
+            if (cursor && !snapshot.ready[store]) publish(pageSnapshot())
           } while (cursor)
           publish({
-            ...snapshot,
-            items: collectItems(),
+            ...pageSnapshot(),
             errors: { ...snapshot.errors, [store]: '' },
             ready: { ...snapshot.ready, [store]: true },
           })

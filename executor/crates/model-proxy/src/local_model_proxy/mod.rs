@@ -897,7 +897,8 @@ pub(super) async fn handle(headers: HeaderMap, body: Bytes) -> Result<Response, 
         status: StatusCode::UNAUTHORIZED,
         detail: "missing local model proxy token".to_owned(),
     })?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    handle_for_token(token, headers, body, identity).await
 }
 
 struct RequestThreadIdentity {

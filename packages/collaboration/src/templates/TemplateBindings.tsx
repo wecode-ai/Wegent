@@ -75,7 +75,6 @@ export function TemplateBindings({
       data-testid={`template-remove-role-${groupKey}-${roleKey}`}
       disabled={disabled || leader}
       aria-label={leader ? m.keepLeader : m.removeRole.replace('{name}', name)}
-      title={leader ? m.keepLeader : m.removeRole.replace('{name}', name)}
       onClick={() => source.removeRole(groupKey, roleKey)}
     >
       <X size={16} aria-hidden="true" />

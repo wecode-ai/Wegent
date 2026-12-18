@@ -14,6 +14,7 @@ import type {
   SharedIssueDetailDeliveryDetail,
 } from './createSharedIssueDetailPort'
 import { formatIssueTimestamp } from './issueTimestamp'
+import { Tooltip } from '../controls/Tooltip'
 
 const PREVIEW_LIMIT = 255
 
@@ -22,7 +23,10 @@ function deliverySummary(delivery: SharedIssueDetailDelivery) {
   return {
     creatorId: delivery.created_by_user_id,
     hasNotes: Boolean(markdown),
-    preview: markdown?.slice(0, PREVIEW_LIMIT).split(/\r?\n/, 1)[0].replace(/^#{1,6}\s+/, ''),
+    preview: markdown
+      ?.slice(0, PREVIEW_LIMIT)
+      .split(/\r?\n/, 1)[0]
+      .replace(/^#{1,6}\s+/, ''),
     messageCount: delivery.message_count ?? deliveryMessages(delivery.chat).length,
   }
 }
@@ -121,23 +125,21 @@ export function IssueDeliveryRow({
       <Package className="h-4 w-4 shrink-0 text-text-muted" />
       <span className="min-w-0 flex-1 py-1">
         {notePreview && (
-          <span
-            className="block truncate text-sm font-medium text-text-primary"
-            title={notePreview}
-          >
-            {notePreview}
-          </span>
+          <Tooltip label={notePreview ?? ''} onlyWhenTruncated="not-full">
+            <span className="block truncate text-sm font-medium text-text-primary">
+              {notePreview}
+            </span>
+          </Tooltip>
         )}
         {contents.length > 0 && (
           <span className="block text-sm text-text-primary">{contents.join(' · ')}</span>
         )}
         {delivery.assets.length > 0 && (
-          <span
-            className="mt-0.5 block truncate text-xs text-text-secondary"
-            title={attachments.paths}
-          >
-            {attachments.names}
-          </span>
+          <Tooltip label={attachments.paths ?? ''} onlyWhenTruncated="not-full">
+            <span className="mt-0.5 block truncate text-xs text-text-secondary">
+              {attachments.names}
+            </span>
+          </Tooltip>
         )}
         <span className="mt-0.5 block text-xs text-text-muted">
           {translate('todo.delivery_by', '{{name}} 交付', { name: creator })} ·{' '}

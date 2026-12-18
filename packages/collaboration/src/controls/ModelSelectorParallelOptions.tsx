@@ -5,6 +5,7 @@ import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button } from '../markdown/Button'
 import { Checkbox } from './Checkbox'
 import { controlOption } from './recipes'
+import { Tooltip } from './Tooltip'
 
 export function ParallelModelOption({
   model,
@@ -34,7 +35,7 @@ export function ParallelModelOption({
         'shrink-0',
         limitReached && !selected && !primary
           ? 'cursor-not-allowed text-text-muted'
-          : 'text-text-primary hover:bg-muted',
+          : 'text-text-primary hover:bg-muted'
       )}
     >
       <Checkbox
@@ -43,13 +44,15 @@ export function ParallelModelOption({
         data-testid={testId}
         onCheckedChange={checked => onToggle(model, checked === true)}
       />
-      <span className="min-w-0 flex-1 truncate" title={label}>
-        {unavailable
-          ? t('workbench.parallel_model_unavailable', '{{model}} is no longer available', {
-              model: label,
-            })
-          : label}
-      </span>
+      <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
+        <span className="min-w-0 flex-1 truncate">
+          {unavailable
+            ? t('workbench.parallel_model_unavailable', '{{model}} is no longer available', {
+                model: label,
+              })
+            : label}
+        </span>
+      </Tooltip>
       {primary && (
         <span className="shrink-0 text-xs text-text-secondary">
           {t('workbench.parallel_model_primary_label', 'Primary model')}

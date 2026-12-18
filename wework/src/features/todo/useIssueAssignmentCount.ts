@@ -1,4 +1,5 @@
-import { useMemo, useRef, useSyncExternalStore } from 'react'
+import { ProjectAssignmentCountContext } from '@/features/notifications/RuntimeInteractionsContext'
+import { useContext, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -10,13 +11,14 @@ import { ISSUE_ASSIGNMENTS_CHANGED } from './issueAssignmentEvents'
 import { useCloudIssueApis } from './useCloudIssueApis'
 
 export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enabled: boolean) {
+  const projects = useContext(ProjectAssignmentCountContext)
   const personal = useCloudIssueApis(cloud)?.personal
   const resource = useMemo(
     () =>
       enabled && personal
         ? createAsyncResource(
             'issue-assignment-count',
-            signal => personal.assignmentCount(signal),
+            signal => personal.independentAssignmentCount(signal),
             { delayMs: 180 }
           )
         : null,
@@ -41,5 +43,9 @@ export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enab
     resource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  return snapshot.data?.count ?? null
+  if (!enabled || projects == null) return null
+  const independent = !personal ? 0 : snapshot.error ? undefined : snapshot.data?.unlinked_count
+  const count = projects.count + (independent ?? 0)
+  if (projects.complete && independent != null) return count
+  return count > 0 ? `${count}+` : null
 }

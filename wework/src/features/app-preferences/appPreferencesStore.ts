@@ -10,8 +10,15 @@ import { subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { AppPreferencesState } from './appPreferencesContext'
+import { setRuntimeTokenMetricsCollectionEnabled } from '@wegent/chat-core/runtime-token-metrics'
 
-export function createAppPreferencesStore(ownsLanguage = false) {
+export function createAppPreferencesStore({
+  ownsLanguage = false,
+  publishesRuntimeTokenMetrics = false,
+}: {
+  ownsLanguage?: boolean
+  publishesRuntimeTokenMetrics?: boolean
+} = {}) {
   let generation = 0
   const listeners = new Set<() => void>()
   let appliedLanguage: AppPreferencesState['preferences']['language'] | undefined
@@ -22,6 +29,10 @@ export function createAppPreferencesStore(ownsLanguage = false) {
     retry,
   }
   const publish = (state: AppPreferencesState) => {
+    if (publishesRuntimeTokenMetrics)
+      setRuntimeTokenMetricsCollectionEnabled(
+        state.loaded && state.loadStatus === 'ready' && state.preferences.runtimeTokenMetricsEnabled
+      )
     if (
       ownsLanguage &&
       state.loadStatus === 'ready' &&
