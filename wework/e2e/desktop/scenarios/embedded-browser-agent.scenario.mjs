@@ -26,6 +26,7 @@ import {
 } from './browser-history-resume-regression.mjs'
 import {
   handleBrowserDownloadHttp,
+  verifyAgentDownloadPolicy,
   verifyBrowserDownloadHistory,
   verifyBrowserDownloadPolicy,
 } from './browser-download-policy-regression.mjs'
@@ -272,6 +273,53 @@ export function fixtureHtml() {
           menuSlot.append(hiddenItem, visibleItem, dupA, dupB);
         }, 80);
       });
+    </script>
+  </body>
+</html>`
+}
+
+function dialogFixtureHtml() {
+  return `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Browser dialog fixture</title></head>
+  <body>
+    <h1>Browser dialog fixture</h1>
+    <button id="dialog-alert" type="button">Show alert</button>
+    <button id="dialog-confirm" type="button">Show confirm</button>
+    <button id="dialog-prompt" type="button">Show prompt</button>
+    <button id="dialog-navigate" type="button">Confirm and navigate</button>
+    <button id="dialog-navigate-away" type="button">Navigate then show late dialog</button>
+    <output id="dialog-result">idle</output>
+    <script>
+      const params = new URLSearchParams(location.search)
+      const result = document.getElementById('dialog-result')
+      document.body.dataset.navigated = params.get('navigated') || ''
+      document.body.dataset.late = params.get('late') || ''
+      if (params.get('late') === '1') {
+        result.textContent = confirm('Late dialog after navigation')
+          ? 'late-accepted'
+          : 'late-dismissed'
+      }
+      document.getElementById('dialog-alert').addEventListener('click', () => {
+        alert('Approve browser alert')
+        result.textContent = 'alert-dismissed'
+      })
+      document.getElementById('dialog-confirm').addEventListener('click', () => {
+        result.textContent = confirm('Approve browser confirm')
+          ? 'confirm-accepted'
+          : 'confirm-dismissed'
+      })
+      document.getElementById('dialog-prompt').addEventListener('click', () => {
+        const value = prompt('Approve browser prompt', 'initial')
+        result.textContent = 'prompt:' + (value ?? 'dismissed')
+      })
+      document.getElementById('dialog-navigate').addEventListener('click', () => {
+        if (confirm('Navigate after dialog')) location.search = '?dialogs&navigated=1'
+        else result.textContent = 'navigation-dismissed'
+      })
+      document.getElementById('dialog-navigate-away').addEventListener('click', () => {
+        location.search = '?dialogs&late=1'
+      })
     </script>
   </body>
 </html>`
@@ -1325,6 +1373,168 @@ async function verifyScopedBrowserTab(
   })
 }
 
+async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutMs) {
+  const run = async (name, args, expectError = false) =>
+    parseToolJson(await callTool(name, args, expectError))
+  const tabs = await run('browser_tabs')
+  const foreground = tabs.tabs.find(tab => tab.active)
+  assert.ok(foreground?.tabId, 'Expected an active browser tab before dialog checks')
+  let createdTabId = ''
+  let currentDocumentId = ''
+  const target = () => ({ tabId: createdTabId, documentId: currentDocumentId })
+  const refreshTarget = async () => {
+    const state = await run('browser_tab', { tabId: createdTabId })
+    assert.ok(state.documentId, 'Dialog fixture tab did not expose its document identity')
+    currentDocumentId = state.documentId
+  }
+  const waitForResult = async expected => {
+    const waited = await run('browser_wait_for', {
+      ...target(),
+      condition: {
+        expression: `document.getElementById('dialog-result')?.textContent === ${JSON.stringify(expected)}`,
+      },
+      timeoutMs: 5_000,
+    })
+    assert.equal(waited.ok, true, JSON.stringify(waited))
+    assert.equal(waited.condition?.expressionMatched, true, JSON.stringify(waited))
+  }
+  const approveClick = async (selector, options, expectError = false) => {
+    const pending = await beginBrowserApproval(
+      control,
+      async () => run('browser_click', { ...target(), selector, ...options }, expectError),
+      BROWSER_AGENT_APPROVE_SELECTOR,
+      timeoutMs
+    )
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`
+    )
+    await control.command(
+      'waitFor',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`,
+      { visible: false, timeoutMs }
+    )
+    return pending.result()
+  }
+  try {
+    const created = await run('browser_new_tab', {
+      url: `${fixtureUrl}?dialogs`,
+      temporary: true,
+      timeoutMs: 8_000,
+    })
+    createdTabId = created.tabId ?? ''
+    currentDocumentId = created.documentId ?? ''
+    assert.ok(createdTabId && currentDocumentId, 'Dialog fixture tab did not open')
+
+    const alert = await run('browser_click', {
+      ...target(),
+      selector: '#dialog-alert',
+      expect: 'dialog',
+      dialogText: 'Approve browser alert',
+      eventTimeoutMs: 5_000,
+    })
+    assert.equal(alert.ok, true, JSON.stringify(alert))
+    assert.equal(alert.kind, 'browser.dialog')
+    assert.equal(alert.type, 'alert')
+    assert.equal(alert.accepted, false)
+    await waitForResult('alert-dismissed')
+
+    const confirm = await approveClick('#dialog-confirm', {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Approve browser confirm',
+      eventTimeoutMs: 5_000,
+    })
+    assert.equal(confirm.ok, true, JSON.stringify(confirm))
+    assert.equal(confirm.kind, 'browser.dialog')
+    assert.equal(confirm.type, 'confirm')
+    assert.equal(confirm.accepted, true)
+    await waitForResult('confirm-accepted')
+
+    const prompt = await approveClick('#dialog-prompt', {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Approve browser prompt',
+      promptText: 'approved prompt value',
+      eventTimeoutMs: 5_000,
+    })
+    assert.equal(prompt.ok, true, JSON.stringify(prompt))
+    assert.equal(prompt.kind, 'browser.dialog')
+    assert.equal(prompt.type, 'prompt')
+    assert.equal(prompt.accepted, true)
+    await waitForResult('prompt:approved prompt value')
+
+    const navigation = await approveClick('#dialog-navigate', {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Navigate after dialog',
+      waitForNavigation: true,
+      eventTimeoutMs: 8_000,
+    })
+    assert.equal(navigation.ok, true, JSON.stringify(navigation))
+    assert.equal(navigation.navigated, true, JSON.stringify(navigation))
+    await refreshTarget()
+    const navigated = await run('browser_wait_for', {
+      ...target(),
+      condition: { expression: "document.body.dataset.navigated === '1'" },
+      timeoutMs: 5_000,
+    })
+    assert.equal(navigated.ok, true, JSON.stringify(navigated))
+
+    const reset = await run('browser_navigate', {
+      ...target(),
+      url: `${fixtureUrl}?dialogs`,
+      timeoutMs: 8_000,
+    })
+    assert.equal(reset.ok, true, JSON.stringify(reset))
+    await refreshTarget()
+
+    // Navigation wins the race with the expected dialog: the late dialog belongs to a new
+    // document and must be dismissed instead of accepted.
+    const late = await approveClick(
+      '#dialog-navigate-away',
+      {
+        expect: 'dialog',
+        accept: true,
+        dialogText: 'Late dialog after navigation',
+        eventTimeoutMs: 8_000,
+      },
+      true
+    )
+    assert.equal(late.ok, false, JSON.stringify(late))
+    assert.equal(late.error?.code, 'dialog_changed', JSON.stringify(late))
+    await refreshTarget()
+    const lateState = await run('browser_wait_for', {
+      ...target(),
+      condition: {
+        expression:
+          "document.body.dataset.late === '1' && document.getElementById('dialog-result')?.textContent === 'late-dismissed'",
+      },
+      timeoutMs: 5_000,
+    })
+    assert.equal(lateState.ok, true, JSON.stringify(lateState))
+
+    await run('browser_select_tab', { tabId: foreground.tabId })
+    const finished = await run('browser_finish_tabs', { keep: [] })
+    assert.ok(
+      finished.closed.includes(createdTabId),
+      'Dialog fixture tab was not released after dialog checks'
+    )
+    const remaining = await run('browser_tabs')
+    assert.equal(
+      remaining.tabs.find(tab => tab.active)?.tabId,
+      foreground.tabId,
+      'Dialog checks did not restore the foreground tab'
+    )
+    createdTabId = ''
+  } finally {
+    if (createdTabId) {
+      await run('browser_select_tab', { tabId: foreground.tabId }).catch(() => undefined)
+      await run('browser_finish_tabs', { keep: [] }).catch(() => undefined)
+    }
+  }
+}
+
 function findNode(inspect, predicate, description) {
   const node = inspect.nodes.find(predicate)
   assert.ok(node, `${description} was not present in inspect result`)
@@ -1402,9 +1612,11 @@ export function createDesktopScenario({
       if (request.method !== 'GET' || url.pathname !== FIXTURE_PATH) return false
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       response.end(
-        url.searchParams.has('video-settings')
-          ? videoSettingsFixtureHtml(READY_TEXT)
-          : fixtureHtml()
+        url.searchParams.has('dialogs')
+          ? dialogFixtureHtml()
+          : url.searchParams.has('video-settings')
+            ? videoSettingsFixtureHtml(READY_TEXT)
+            : fixtureHtml()
       )
       return true
     },
@@ -2726,6 +2938,7 @@ export function createDesktopScenario({
           electronUserDataDirectory,
           uiTimeoutMs
         )
+        await verifyBrowserDialogEvents(callTool, control, fixtureUrl, uiTimeoutMs)
 
         return {
           openText,
@@ -3289,6 +3502,11 @@ export function createDesktopScenario({
         resultDir,
         uiTimeoutMs,
         extensionKey: mcpResult.profileEvidence?.extensionKey,
+      })
+      await withBrowserMcp(bridgeIdentity, browserLabel, async callTool => {
+        const run = async (name, args, error = false) =>
+          parseToolJson(await callTool(name, args, error))
+        await verifyAgentDownloadPolicy({ run, control, downloadsPath, uiTimeoutMs })
       })
 
       await writeFile(

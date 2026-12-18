@@ -590,6 +590,80 @@ test('allows a foreground workspace with no selected browser tab and rejects mal
   ).rejects.toThrow(/activeTabLabel/)
 })
 
+test('forwards browser open source through open, navigate, and reload capabilities', async () => {
+  const browser = {
+    open: vi.fn(async () => ({})),
+    navigate: vi.fn(async () => undefined),
+    reload: vi.fn(),
+  }
+  const { router } = createIsolatedClipboardRouter(
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    browser as never
+  )
+  const bounds = { x: 0, y: 0, width: 800, height: 600 }
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.open', {
+    label: 'agent-tab',
+    url: 'https://example.test/',
+    bounds,
+    visible: true,
+    navigateExisting: true,
+    source: 'agent',
+  })
+  expect(browser.open).toHaveBeenCalledWith(
+    expect.objectContaining({ label: 'agent-tab', source: 'agent' })
+  )
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.open', {
+    label: 'popup-tab',
+    url: 'https://example.test/popup',
+    bounds,
+    visible: true,
+    navigateExisting: true,
+    source: 'popup',
+    agentAttributed: true,
+  })
+  expect(browser.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({ label: 'popup-tab', source: 'popup', agentAttributed: true })
+  )
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.navigate', {
+    label: 'agent-tab',
+    url: 'https://example.test/',
+    source: 'agent',
+  })
+  expect(browser.navigate).toHaveBeenCalledWith('agent-tab', 'https://example.test/', {
+    actor: 'agent',
+  })
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.navigate', {
+    label: 'popup-tab',
+    url: 'https://example.test/popup',
+    agentAttributed: true,
+  })
+  expect(browser.navigate).toHaveBeenLastCalledWith('popup-tab', 'https://example.test/popup', {
+    actor: 'agent',
+  })
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.reload', {
+    label: 'agent-tab',
+    source: 'agent',
+  })
+  expect(browser.reload).toHaveBeenCalledWith('agent-tab', false, 'agent')
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.reload', {
+    label: 'popup-tab',
+    agentAttributed: true,
+  })
+  expect(browser.reload).toHaveBeenLastCalledWith('popup-tab', false, 'agent')
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.open', {
+      label: 'agent-tab',
+      url: 'https://example.test/',
+      bounds,
+      source: 'unexpected',
+    })
+  ).rejects.toThrow()
+})
+
 describe('external browser capability', () => {
   test('routes explicit browser opens through the host and keeps unsafe protocols rejected', async () => {
     const { router } = createIsolatedClipboardRouter()

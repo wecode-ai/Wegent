@@ -3,12 +3,16 @@ import type {
   RightWorkspaceBrowserState,
   RightWorkspacePanelProps,
 } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
+import { HotSuffixIndex, type SuffixState } from './browserMentionSuffixIndex'
 
 const FIELD_SEP = '\u0000'
 const BROWSER_MENTION_LIMIT = 50
-const INDEXED_WINDOW_CHARS = 512
-const INDEXED_WINDOW_STRIDE = 256
+// Bound per-tab indexing work while covering URLs well beyond the old 512-character edge window.
 const MAX_INDEXED_TERM_CHARS = 16_384
+const GRAM_TWO_UNIT = 0x10000
+const GRAM_THREE_HIGH_UNIT = 0x100000000
+// Cold buckets stay bounded at 64 keys; hot buckets index remaining states in ordered suffix indexes.
+const COLD_BUCKET_LIMIT = 64
 
 type BrowserStatesMap = RightWorkspacePanelProps['browserStates']
 type BrowserTabKey = keyof BrowserStatesMap
@@ -74,197 +78,103 @@ function sanitizeSegment(value: string): string {
 }
 
 function normalizeIndexedTerm(value: string): string {
-  const clean = sanitizeSegment(value)
+  const clean = sanitizeSegment(value).toLocaleLowerCase()
   return clean.length <= MAX_INDEXED_TERM_CHARS ? clean : clean.slice(0, MAX_INDEXED_TERM_CHARS)
 }
 
-function suffixOffsets(text: string): number[] {
-  const offsets: number[] = []
-  for (let offset = 0; offset < text.length; ) {
-    const code = text.codePointAt(offset)!
-    if (code !== 0) offsets.push(offset)
-    offset += code > 0xffff ? 2 : 1
-  }
-  return offsets
+interface HotText<K extends string> extends SuffixState<K> {
+  /** Hot 4-gram buckets this text state is indexed in, keyed by gram. */
+  hotBuckets: Map<string, HotSuffixIndex<K>>
 }
 
-function compareSuffixes(textA: string, offA: number, textB: string, offB: number): number {
-  let i = offA
-  let j = offB
-  const lenA = textA.length
-  const lenB = textB.length
-  while (i < lenA && j < lenB) {
-    const ca = textA.charCodeAt(i)
-    const cb = textB.charCodeAt(j)
-    if (ca !== cb) return ca < cb ? -1 : 1
-    i++
-    j++
-  }
-  const remA = lenA - i
-  const remB = lenB - j
-  return remA < remB ? -1 : remA > remB ? 1 : 0
+type ShortBuckets<K extends string> = K | Set<K>
+
+interface HotFourGramBucket<K extends string> {
+  cold: Set<K>
+  suffixes: HotSuffixIndex<K>
 }
 
-function suffixStartsWith(text: string, offset: number, needle: string): boolean {
-  if (text.length - offset < needle.length) return false
-  for (let i = 0; i < needle.length; i++) {
-    if (text.charCodeAt(offset + i) !== needle.charCodeAt(i)) return false
-  }
-  return true
+type FourGramBuckets<K extends string> = K | Set<K> | HotFourGramBucket<K>
+
+function isHotFourGram<K extends string>(
+  bucket: FourGramBuckets<K>
+): bucket is HotFourGramBucket<K> {
+  return typeof bucket === 'object' && !(bucket instanceof Set)
 }
 
-interface SuffixNode<K extends string> {
+function addToBucket<K extends string>(
+  bucket: ShortBuckets<K> | undefined,
   key: K
-  text: string
-  offset: number
-  height: number
-  left: SuffixNode<K> | null
-  right: SuffixNode<K> | null
+): ShortBuckets<K> {
+  if (bucket === undefined) return key
+  if (typeof bucket === 'string') return bucket === key ? bucket : new Set([bucket, key])
+  bucket.add(key)
+  return bucket
 }
 
-function suffixHeight<K extends string>(node: SuffixNode<K> | null): number {
-  return node ? node.height : 0
-}
-
-function updateSuffixHeight<K extends string>(node: SuffixNode<K>): void {
-  const left = suffixHeight(node.left)
-  const right = suffixHeight(node.right)
-  node.height = (left > right ? left : right) + 1
-}
-
-function rotateSuffixRight<K extends string>(y: SuffixNode<K>): SuffixNode<K> {
-  const x = y.left!
-  y.left = x.right
-  updateSuffixHeight(y)
-  x.right = y
-  updateSuffixHeight(x)
-  return x
-}
-
-function rotateSuffixLeft<K extends string>(x: SuffixNode<K>): SuffixNode<K> {
-  const y = x.right!
-  x.right = y.left
-  updateSuffixHeight(x)
-  y.left = x
-  updateSuffixHeight(y)
-  return y
-}
-
-function rebalanceSuffix<K extends string>(node: SuffixNode<K>): SuffixNode<K> {
-  const balance = suffixHeight(node.left) - suffixHeight(node.right)
-  if (balance > 1) {
-    if (suffixHeight(node.left!.left) < suffixHeight(node.left!.right)) {
-      node.left = rotateSuffixLeft(node.left!)
-    }
-    return rotateSuffixRight(node)
-  }
-  if (balance < -1) {
-    if (suffixHeight(node.right!.right) < suffixHeight(node.right!.left)) {
-      node.right = rotateSuffixRight(node.right!)
-    }
-    return rotateSuffixLeft(node)
-  }
-  updateSuffixHeight(node)
-  return node
-}
-
-function compareSuffixEntries<K extends string>(
-  textA: string,
-  offA: number,
-  keyA: K,
-  textB: string,
-  offB: number,
-  keyB: K
-): number {
-  const cmp = compareSuffixes(textA, offA, textB, offB)
-  if (cmp !== 0) return cmp
-  if (keyA !== keyB) return keyA < keyB ? -1 : 1
-  return offA - offB
-}
-
-function insertSuffixNode<K extends string>(
-  node: SuffixNode<K> | null,
-  key: K,
-  text: string,
-  offset: number
-): SuffixNode<K> {
-  if (!node) return { key, text, offset, height: 1, left: null, right: null }
-  const cmp = compareSuffixEntries(text, offset, key, node.text, node.offset, node.key)
-  if (cmp === 0) return node
-  if (cmp < 0) node.left = insertSuffixNode(node.left, key, text, offset)
-  else node.right = insertSuffixNode(node.right, key, text, offset)
-  return rebalanceSuffix(node)
-}
-
-function detachMinSuffix<K extends string>(
-  node: SuffixNode<K>
-): { min: SuffixNode<K>; rest: SuffixNode<K> | null } {
-  if (!node.left) return { min: node, rest: node.right }
-  const { min, rest } = detachMinSuffix(node.left)
-  node.left = rest
-  return { min, rest: rebalanceSuffix(node) }
-}
-
-function deleteSuffixNode<K extends string>(
-  node: SuffixNode<K> | null,
-  key: K,
-  text: string,
-  offset: number
-): SuffixNode<K> | null {
-  if (!node) return null
-  const cmp = compareSuffixEntries(text, offset, key, node.text, node.offset, node.key)
-  if (cmp < 0) {
-    node.left = deleteSuffixNode(node.left, key, text, offset)
-    return rebalanceSuffix(node)
-  }
-  if (cmp > 0) {
-    node.right = deleteSuffixNode(node.right, key, text, offset)
-    return rebalanceSuffix(node)
-  }
-  if (!node.left) return node.right
-  if (!node.right) return node.left
-  const { min, rest } = detachMinSuffix(node.right)
-  min.left = node.left
-  min.right = rest
-  return rebalanceSuffix(min)
+function removeFromBucket<K extends string>(
+  bucket: ShortBuckets<K>,
+  key: K
+): ShortBuckets<K> | undefined {
+  if (typeof bucket === 'string') return bucket === key ? undefined : bucket
+  bucket.delete(key)
+  if (bucket.size === 0) return undefined
+  if (bucket.size === 1) return bucket.values().next().value as K
+  return bucket
 }
 
 interface IndexedEntry<T> {
   signature: string
   item: T
   search: string
-  windows: Array<{ text: string; offsets: number[] }>
+  texts: string[]
 }
 
-function indexedWindows(text: string): Array<{ text: string; offsets: number[] }> {
-  if (!text) return []
-  const unique = new Set<string>()
-  const windows: string[] = []
-  const addWindow = (start: number) => {
-    const value = text.slice(start, start + INDEXED_WINDOW_CHARS)
-    if (unique.has(value)) return
-    unique.add(value)
-    windows.push(value)
-  }
-  if (text.length <= INDEXED_WINDOW_CHARS) {
-    addWindow(0)
-  } else {
-    for (
-      let start = 0;
-      start + INDEXED_WINDOW_CHARS <= text.length;
-      start += INDEXED_WINDOW_STRIDE
-    ) {
-      addWindow(start)
+function gramTwo(first: number, second: number): number {
+  return first * GRAM_TWO_UNIT + second
+}
+
+function gramThree(first: number, second: number, third: number): number {
+  return first * GRAM_THREE_HIGH_UNIT + second * GRAM_TWO_UNIT + third
+}
+
+function collectGrams(terms: readonly string[]): { short: Set<number>; four: Set<string> } {
+  const short = new Set<number>()
+  const four = new Set<string>()
+  for (const text of terms) {
+    for (let i = 0; i < text.length; i++) {
+      const first = text.charCodeAt(i)
+      if (first !== 0) short.add(first)
+      if (i + 1 < text.length) {
+        const second = text.charCodeAt(i + 1)
+        if (first !== 0 && second !== 0) short.add(gramTwo(first, second))
+      }
+      if (i + 2 < text.length) {
+        const second = text.charCodeAt(i + 1)
+        const third = text.charCodeAt(i + 2)
+        if (first !== 0 && second !== 0 && third !== 0) short.add(gramThree(first, second, third))
+      }
+      if (i + 3 < text.length) four.add(text.slice(i, i + 4))
     }
-    addWindow(text.length - INDEXED_WINDOW_CHARS)
   }
-  return windows.map(value => ({ text: value, offsets: suffixOffsets(value) }))
+  return { short, four }
 }
 
-/** Incrementally maintained AVL suffix index supporting O(log N + k) substring search for any query length. */
+function threeGramAt(text: string, offset: number): number {
+  return gramThree(
+    text.charCodeAt(offset),
+    text.charCodeAt(offset + 1),
+    text.charCodeAt(offset + 2)
+  )
+}
+
+/** Incrementally maintained n-gram index with bounded cold buckets and ordered 4-gram suffix indexes. */
 export class IncrementalTabIndex<K extends string, T> {
   private readonly records = new Map<K, IndexedEntry<T>>()
-  private root: SuffixNode<K> | null = null
+  private readonly byShortGram = new Map<number, ShortBuckets<K>>()
+  private readonly byFourGram = new Map<string, FourGramBuckets<K>>()
+  private readonly textStates = new Map<string, HotText<K>>()
+  private nextTextId = 0
   private updates = 0
   private lastVisitedNodes = 0
 
@@ -283,16 +193,44 @@ export class IncrementalTabIndex<K extends string, T> {
   upsert(key: K, signature: string, build: () => { item: T; terms: string[] }): boolean {
     const existing = this.records.get(key)
     if (existing && existing.signature === signature) return false
-    if (existing) this.detachSuffixes(key, existing.windows)
     const { item, terms } = build()
-    const search = terms.map(normalizeIndexedTerm).join(FIELD_SEP).toLocaleLowerCase()
-    const windows = indexedWindows(search)
-    for (const window of windows) {
-      for (const offset of window.offsets) {
-        this.root = insertSuffixNode(this.root, key, window.text, offset)
-      }
+    const nextTexts = [...new Set(terms.map(normalizeIndexedTerm))].filter(Boolean)
+    const search = nextTexts.join(FIELD_SEP)
+    const oldTexts = existing?.texts ?? []
+    const oldGrams = existing
+      ? collectGrams(oldTexts)
+      : { short: new Set<number>(), four: new Set<string>() }
+    const nextGrams = collectGrams(nextTexts)
+
+    const nextTextSet = new Set(nextTexts)
+    for (const text of oldTexts) {
+      if (!nextTextSet.has(text)) this.releaseTextStateKey(text, key)
     }
-    this.records.set(key, { signature, item, search, windows })
+    for (const gram of oldGrams.short) {
+      if (!nextGrams.short.has(gram)) this.removeShortGram(key, gram)
+    }
+    for (const gram of oldGrams.four) {
+      if (!nextGrams.four.has(gram)) this.removeFourGram(key, gram)
+    }
+
+    for (const gram of nextGrams.short) {
+      if (!oldGrams.short.has(gram)) this.addShortGram(key, gram)
+    }
+    for (const gram of nextGrams.four) {
+      if (oldGrams.four.has(gram)) continue
+      this.byFourGram.set(gram, this.addFourGram(key, gram))
+    }
+
+    for (const text of nextTexts) {
+      let state = this.textStates.get(text)
+      if (!state) {
+        state = { id: this.nextTextId++, text, keys: new Set(), hotBuckets: new Map() }
+        this.textStates.set(text, state)
+      }
+      state.keys.add(key)
+      this.indexHotTextState(state)
+    }
+    this.records.set(key, { signature, item, search, texts: nextTexts })
     this.updates++
     return true
   }
@@ -300,7 +238,10 @@ export class IncrementalTabIndex<K extends string, T> {
   remove(key: K): boolean {
     const existing = this.records.get(key)
     if (!existing) return false
-    this.detachSuffixes(key, existing.windows)
+    for (const text of existing.texts) this.releaseTextStateKey(text, key)
+    const oldGrams = collectGrams(existing.texts)
+    for (const gram of oldGrams.short) this.removeShortGram(key, gram)
+    for (const gram of oldGrams.four) this.removeFourGram(key, gram)
     this.records.delete(key)
     this.updates++
     return true
@@ -310,37 +251,186 @@ export class IncrementalTabIndex<K extends string, T> {
     return this.records.get(key)?.item
   }
 
-  private detachSuffixes(key: K, windows: Array<{ text: string; offsets: number[] }>): void {
-    for (const window of windows) {
-      for (const offset of window.offsets) {
-        this.root = deleteSuffixNode(this.root, key, window.text, offset)
-      }
+  private addShortGram(key: K, gram: number): void {
+    this.byShortGram.set(gram, addToBucket(this.byShortGram.get(gram), key))
+  }
+
+  private removeShortGram(key: K, gram: number): void {
+    const bucket = this.byShortGram.get(gram)
+    if (!bucket) return
+    const next = removeFromBucket(bucket, key)
+    if (next === undefined) this.byShortGram.delete(gram)
+    else this.byShortGram.set(gram, next)
+  }
+
+  private releaseTextStateKey(text: string, key: K): void {
+    const state = this.textStates.get(text)
+    if (!state) return
+    state.keys.delete(key)
+    if (state.keys.size > 0) return
+    this.textStates.delete(text)
+    for (const [gram, suffixes] of state.hotBuckets) {
+      suffixes.removeState(state)
+      const bucket = this.byFourGram.get(gram)
+      if (bucket && isHotFourGram(bucket)) this.deleteEmptyHotBucket(gram, bucket)
+    }
+    state.hotBuckets.clear()
+  }
+
+  private deleteEmptyHotBucket(gram: string, bucket: HotFourGramBucket<K>): void {
+    if (bucket.cold.size === 0 && bucket.suffixes.size === 0) {
+      if (this.byFourGram.get(gram) === bucket) this.byFourGram.delete(gram)
     }
   }
 
-  private visitMatches(needle: string, visit: (node: SuffixNode<K>) => boolean): void {
-    const stack: SuffixNode<K>[] = []
-    let cursor = this.root
-    while (cursor) {
+  private indexHotTextState(state: HotText<K>): void {
+    const { text } = state
+    const occurrences = new Map<string, number[]>()
+    for (let offset = 0; offset + 3 < text.length; offset++) {
+      const gram = text.slice(offset, offset + 4)
+      if (state.hotBuckets.has(gram)) continue
+      const bucket = this.byFourGram.get(gram)
+      if (!bucket || !isHotFourGram(bucket)) continue
+      let offsets = occurrences.get(gram)
+      if (!offsets) occurrences.set(gram, (offsets = []))
+      offsets.push(offset)
+    }
+    if (occurrences.size === 0) return
+    for (const [gram, offsets] of occurrences) {
+      const bucket = this.byFourGram.get(gram)
+      if (!bucket || !isHotFourGram(bucket)) continue
+      bucket.suffixes.addState(state, offsets)
+      state.hotBuckets.set(gram, bucket.suffixes)
+    }
+  }
+
+  private addFourGram(key: K, gram: string): FourGramBuckets<K> {
+    const bucket = this.byFourGram.get(gram)
+    if (bucket === undefined) return key
+    if (typeof bucket === 'string') return bucket === key ? bucket : new Set([bucket, key])
+    if (bucket instanceof Set) {
+      if (bucket.has(key)) return bucket
+      if (bucket.size >= COLD_BUCKET_LIMIT) {
+        return {
+          cold: bucket,
+          suffixes: new HotSuffixIndex<K>(),
+        }
+      }
+      bucket.add(key)
+      return bucket
+    }
+    return bucket
+  }
+
+  private removeFourGram(key: K, gram: string): void {
+    const bucket = this.byFourGram.get(gram)
+    if (!bucket) return
+    if (typeof bucket === 'string') {
+      if (bucket === key) this.byFourGram.delete(gram)
+      return
+    }
+    if (bucket instanceof Set) {
+      const next = removeFromBucket(bucket, key)
+      if (next === undefined) this.byFourGram.delete(gram)
+      else this.byFourGram.set(gram, next)
+      return
+    }
+    bucket.cold.delete(key)
+    this.deleteEmptyHotBucket(gram, bucket)
+  }
+
+  private collectShortMatches(
+    bucket: ShortBuckets<K>,
+    limit: number,
+    accept: ((key: K) => boolean) | undefined,
+    hits: T[]
+  ): T[] {
+    const visit = (key: K): boolean => {
       this.lastVisitedNodes++
-      if (compareSuffixes(cursor.text, cursor.offset, needle, 0) >= 0) {
-        stack.push(cursor)
-        cursor = cursor.left
-      } else {
-        cursor = cursor.right
+      if (accept && !accept(key)) return false
+      const entry = this.records.get(key)
+      if (!entry) return false
+      hits.push(entry.item)
+      return hits.length >= limit
+    }
+    if (typeof bucket === 'string') {
+      visit(bucket)
+      return hits
+    }
+    for (const key of bucket) {
+      if (visit(key)) break
+    }
+    return hits
+  }
+
+  private collectStateKeys(
+    state: SuffixState<K>,
+    limit: number,
+    accept: ((key: K) => boolean) | undefined,
+    seen: Set<K>,
+    hits: T[]
+  ): boolean {
+    for (const key of state.keys) {
+      this.lastVisitedNodes++
+      if (seen.has(key) || (accept && !accept(key))) continue
+      const entry = this.records.get(key)
+      if (!entry) continue
+      seen.add(key)
+      hits.push(entry.item)
+      if (hits.length >= limit) return true
+    }
+    return false
+  }
+
+  private collectFourGramMatches(
+    bucket: FourGramBuckets<K>,
+    needle: string,
+    limit: number,
+    accept: ((key: K) => boolean) | undefined,
+    hits: T[]
+  ): T[] {
+    if (!isHotFourGram(bucket)) {
+      const exact = needle.length === 4
+      const visit = (key: K): boolean => {
+        this.lastVisitedNodes++
+        if (accept && !accept(key)) return false
+        const entry = this.records.get(key)
+        if (entry && (exact || entry.search.includes(needle))) {
+          hits.push(entry.item)
+          return hits.length >= limit
+        }
+        return false
+      }
+      if (typeof bucket === 'string') {
+        visit(bucket)
+        return hits
+      }
+      for (const key of bucket) {
+        if (visit(key)) break
+      }
+      return hits
+    }
+    const seen = new Set<K>()
+    for (const key of bucket.cold) {
+      this.lastVisitedNodes++
+      if (accept && !accept(key)) continue
+      const entry = this.records.get(key)
+      if (entry && (needle.length === 4 || entry.search.includes(needle))) {
+        seen.add(key)
+        hits.push(entry.item)
+        if (hits.length >= limit) return hits
       }
     }
-    while (stack.length > 0) {
-      const node = stack.pop()!
-      this.lastVisitedNodes++
-      if (!suffixStartsWith(node.text, node.offset, needle)) break
-      if (visit(node)) break
-      let next = node.right
-      while (next) {
-        stack.push(next)
-        next = next.left
+    if (needle.length === 4) {
+      for (const state of bucket.suffixes.states()) {
+        if (this.collectStateKeys(state, limit, accept, seen, hits)) return hits
       }
+      return hits
     }
+    this.lastVisitedNodes += bucket.suffixes.queryPrefix(needle, state =>
+      this.collectStateKeys(state, limit, accept, seen, hits)
+    )
+    return hits
   }
 
   search(query: string, limit = Infinity, accept?: (key: K) => boolean): T[] {
@@ -356,29 +446,34 @@ export class IncrementalTabIndex<K extends string, T> {
       }
       return hits
     }
-    const seen = new Set<K>()
-    if (needle.length > INDEXED_WINDOW_STRIDE) {
-      const prefix = needle.slice(0, INDEXED_WINDOW_STRIDE)
-      this.visitMatches(prefix, node => {
-        if (seen.has(node.key)) return false
-        seen.add(node.key)
-        if (accept && !accept(node.key)) return false
-        const entry = this.records.get(node.key)
-        if (!entry || !entry.search.includes(needle)) return false
-        hits.push(entry.item)
-        return hits.length >= limit
-      })
-      return hits
+    if (needle.length > MAX_INDEXED_TERM_CHARS) return hits
+    if (needle.length <= 3) {
+      const gram =
+        needle.length === 1
+          ? needle.charCodeAt(0)
+          : needle.length === 2
+            ? gramTwo(needle.charCodeAt(0), needle.charCodeAt(1))
+            : threeGramAt(needle, 0)
+      const bucket = this.byShortGram.get(gram)
+      return bucket === undefined ? hits : this.collectShortMatches(bucket, limit, accept, hits)
     }
-    this.visitMatches(needle, node => {
-      if (seen.has(node.key)) return false
-      seen.add(node.key)
-      if (accept && !accept(node.key)) return false
-      const entry = this.records.get(node.key)
-      if (entry) hits.push(entry.item)
-      return hits.length >= limit
-    })
-    return hits
+    if (needle.length === 4) {
+      const bucket = this.byFourGram.get(needle)
+      return bucket ? this.collectFourGramMatches(bucket, needle, limit, accept, hits) : hits
+    }
+    const firstBucket = this.byFourGram.get(needle.slice(0, 4))
+    if (!firstBucket) return hits
+    if (!isHotFourGram(firstBucket)) {
+      return this.collectFourGramMatches(firstBucket, needle, limit, accept, hits)
+    }
+    for (let offset = 1; offset + 3 < needle.length; offset++) {
+      const bucket = this.byFourGram.get(needle.slice(offset, offset + 4))
+      if (!bucket) return hits
+      if (!isHotFourGram(bucket)) {
+        return this.collectFourGramMatches(bucket, needle, limit, accept, hits)
+      }
+    }
+    return this.collectFourGramMatches(firstBucket, needle, limit, accept, hits)
   }
 }
 
@@ -402,16 +497,19 @@ function buildMentionEntry(
   ) {
     return null
   }
-  const host = new URL(tab.url).host
-  const title =
-    sanitizeSegment(tab.customTitle || tab.title || host)
-      .replace(/[[\]\\\r\n]/g, ' ')
-      .trim()
-      .slice(0, 120) || host
+  const parsed = new URL(tab.url)
+  const host = parsed.host
+  const fullTitle = sanitizeSegment(tab.customTitle || tab.title || host)
+    .replace(/[[\]\\\r\n]/g, ' ')
+    .trim()
+  const title = fullTitle.slice(0, 120) || host
   const id = sanitizeSegment(tab.nativeLabel)
   const documentId = sanitizeSegment(tab.documentId)
   const cleanHost = sanitizeSegment(host)
-  const signature = [id, documentId, title, cleanHost, category].join(FIELD_SEP)
+  const searchableUrl = sanitizeSegment(
+    parsed.origin + parsed.pathname + parsed.search + parsed.hash
+  )
+  const signature = [id, documentId, fullTitle, cleanHost, category, searchableUrl].join(FIELD_SEP)
   return {
     signature,
     build: () => {
@@ -421,7 +519,7 @@ function buildMentionEntry(
         '&documentId=' +
         encodeURIComponent(documentId).replace('%40', '@')
       return {
-        terms: [title, category, cleanHost, 'browser'],
+        terms: [fullTitle, category, cleanHost, searchableUrl, 'browser'],
         item: {
           type: 'browser',
           id,
@@ -504,7 +602,7 @@ export interface BrowserMentionIndex {
   search(query: string): ComposerExternalMentionCandidate[]
 }
 
-/** Create a persistent incremental browser-mention index with unbounded O(Δ) sync and O(log N + k) search. */
+/** Create a persistent incremental mention index with O(Δ) sync and exact high-frequency fallback search. */
 export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): BrowserMentionIndex {
   const index = new IncrementalTabIndex<string, ComposerExternalMentionCandidate>()
   const tracker = new TimelineSyncedIndex()
@@ -559,7 +657,7 @@ export interface BrowserSwitchTabIndex<T extends string> {
   search(activeView: string, query: string): Array<{ id: T; title: string; url: string }>
 }
 
-/** Create a persistent incremental switch-tab index with unbounded O(Δ) sync and O(log N + k) search. */
+/** Create a persistent incremental switch-tab index with O(Δ) sync and exact high-frequency fallback search. */
 export function createBrowserSwitchTabIndex<T extends string>(
   isBrowserTab: (tab: T) => tab is T & BrowserTabKey,
   limit = 4
@@ -577,7 +675,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
     } else {
       const title = sanitizeSegment(state.customTitle || state.title || state.url)
       const url = sanitizeSegment(state.url)
-      const signature = title + FIELD_SEP + url
+      const signature = title === url ? title : title + FIELD_SEP + url
       index.upsert(key, signature, () => ({
         terms: [title, url],
         item: { id: key, title, url },

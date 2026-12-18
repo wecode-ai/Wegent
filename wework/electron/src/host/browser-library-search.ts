@@ -171,9 +171,9 @@ export async function libraryRows<T extends { id: string }>(
   before?: LibraryCursor
 ): Promise<T[]> {
   const date = table === 'bookmarks' ? 'updated' : 'startedAtMs'
-  const query = text.trim().toLocaleLowerCase()
-  if (query.includes('\0')) return []
-  if (!query) {
+  const rawQuery = text.trim()
+  if (rawQuery.includes('\0')) return []
+  if (!rawQuery) {
     if (!before) {
       return db
         .prepare(`SELECT ${columns} FROM ${table} ORDER BY ${date} DESC,id DESC LIMIT ?`)
@@ -193,6 +193,9 @@ export async function libraryRows<T extends { id: string }>(
     .split(',')
     .map(col => `t.${col.trim()}`)
     .join(',')
+  // FTS5 trigram performs its own ASCII case folding; Unicode case expansion
+  // (for example İ -> i + combining dot) must not corrupt the MATCH phrase.
+  const query = rawQuery.toLocaleLowerCase()
   if ([...query].length < 3) {
     const shortTable = table + LIBRARY_SHORT_GRAMS_SUFFIX
     if (!before) {
@@ -214,7 +217,7 @@ export async function libraryRows<T extends { id: string }>(
       .all(query, cursorRowid, limit) as unknown as T[]
   }
   const fts = table + '_search'
-  const match = '"' + query.replaceAll('"', '""') + '"'
+  const match = '"' + rawQuery.replaceAll('"', '""') + '"'
   if (!before) {
     return db
       .prepare(

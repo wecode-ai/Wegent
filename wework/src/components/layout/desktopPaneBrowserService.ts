@@ -161,7 +161,7 @@ export function createDesktopPaneBrowserService(
         request.action as DesktopPaneBrowserPanelShortcut,
         snapshot.rightPanelView
       )
-    })
+    }, label)
   }
   return {
     reconcile(next: DesktopPaneBrowserInput) {
@@ -193,6 +193,7 @@ export function createDesktopPaneBrowserService(
             source: 'popup',
             disposition: 'new-tab',
             parentLabel: request.parentLabel,
+            ...(request.agentAttributed ? { agentAttributed: true } : {}),
           })
         })
       }

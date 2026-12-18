@@ -132,12 +132,16 @@ function splitRight(node: AvlNode | null, minKey: number): AvlNode | null {
   return joinTrees(splitRight(node.left, minKey), node.key, node.url, node.right)
 }
 
-/** Deterministic AVL tree supporting worst-case O(log n) get, set, delete, and tail truncation. */
+/** Deterministic AVL tree supporting worst-case O(log n) get, set, delete, and pruning. */
 export class DirtyHistoryIndex {
   private root: AvlNode | null = null
 
   get height(): number {
     return nodeHeight(this.root)
+  }
+
+  get empty(): boolean {
+    return this.root === null
   }
 
   get(index: number): string | undefined {

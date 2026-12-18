@@ -76,13 +76,21 @@ export interface EmbeddedBrowserNavigationError {
   url: string | null
 }
 
+export type EmbeddedBrowserOpenSource = 'user' | 'agent' | 'popup' | 'restore'
+
+export interface EmbeddedBrowserRequestContext {
+  source?: EmbeddedBrowserOpenSource
+  agentAttributed?: boolean
+}
+
 export interface EmbeddedBrowserOpenRequest {
   id: string
   url: string
   /** @deprecated Use baseLabel for routing. */
   label?: string
   baseLabel: string
-  source: 'user' | 'agent' | 'popup' | 'restore'
+  source: EmbeddedBrowserOpenSource
+  agentAttributed?: boolean
   disposition: 'new-tab' | 'current-tab' | 'restore-tab' | 'select-tab' | 'hide-panel'
   background?: boolean
   expiresAt?: number
@@ -166,6 +174,7 @@ export interface EmbeddedBrowserPopupRequest {
   status: string
   createdAtUnixMs: number
   warning: string | null
+  agentAttributed?: boolean
 }
 
 export interface EmbeddedBrowserAnnotationRequest {
@@ -228,10 +237,15 @@ export interface EmbeddedBrowserShortcutRequest {
 }
 
 type ElectronBrowserEventHandler = (event: Record<string, unknown>) => void
-const electronBrowserEventHandlers = new Map<
-  ElectronBrowserHostEvent['type'],
-  Set<ElectronBrowserEventHandler>
->()
+type BrowserEventType = ElectronBrowserHostEvent['type']
+interface ElectronBrowserEventRoute {
+  all: Set<ElectronBrowserEventHandler>
+  byLabel: Map<string, Set<ElectronBrowserEventHandler>>
+}
+const electronBrowserEventRoutes = new Map<BrowserEventType, ElectronBrowserEventRoute>()
+type BrowserAnnotationStateHandler = (state: BrowserAnnotationState) => void
+const browserAnnotationStateHandlers = new Map<string, Set<BrowserAnnotationStateHandler>>()
+let browserAnnotationStateUnlisten: UnlistenFn | null = null
 type BrowserPanelShortcut = 'toggle-panel-request' | 'close-panel-tab-request'
 type BrowserPanelTarget = { label: string; nativeLabel: string }
 type BrowserPanelShortcutHandler = (
@@ -271,10 +285,11 @@ export function listenEmbeddedBrowserPanelShortcuts(
 }
 
 export function listenEmbeddedBrowserShortcuts(
-  handler: (request: EmbeddedBrowserShortcutRequest) => void
+  handler: (request: EmbeddedBrowserShortcutRequest) => void,
+  label?: string
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('browser-shortcut-request', handler)
+  return listenElectronBrowserEvents('browser-shortcut-request', handler, label)
 }
 
 export interface BrowserDraftImageRequest {
@@ -282,12 +297,6 @@ export interface BrowserDraftImageRequest {
   label: string
   nativeLabel: string
   documentId: string
-}
-export function listenEmbeddedBrowserDraftImages(
-  handler: (event: BrowserDraftImageRequest) => void
-) {
-  if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('draft-image', handler)
 }
 
 export async function readBrowserDraftImage(request: BrowserDraftImageRequest) {
@@ -298,24 +307,6 @@ export async function readBrowserDraftImage(request: BrowserDraftImageRequest) {
   if (!dataUrl.startsWith('data:image/png;base64,')) throw new Error('Unexpected draft image')
   const bytes = await (await fetch(dataUrl)).blob()
   return new File([bytes], name, { type: bytes.type })
-}
-
-export function listenEmbeddedBrowserAnnotationRequests(
-  handler: (request: EmbeddedBrowserAnnotationRequest) => void
-): Promise<UnlistenFn> | null {
-  if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('annotation-request', handler)
-}
-
-export function listenEmbeddedBrowserAnnotationState(
-  handler: (state: BrowserAnnotationState) => void
-): Promise<UnlistenFn> | null {
-  if (!canUseEmbeddedBrowser()) return null
-  const unlisten = subscribeDesktopHostEvents(event => {
-    if (event.type !== 'browser.annotation-state') return
-    handler(event.payload as unknown as BrowserAnnotationState)
-  })
-  return Promise.resolve(unlisten)
 }
 
 export function listEmbeddedBrowserDownloads() {
@@ -395,40 +386,165 @@ export function listenEmbeddedBrowserDownloads(
   return listenElectronBrowserEvents('download', handler)
 }
 
-export function listenEmbeddedBrowserLocalFilePreview(
-  handler: (event: EmbeddedBrowserLocalFilePreviewEvent) => void
-): Promise<UnlistenFn> | null {
-  if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('local-file-preview', handler)
+export interface EmbeddedBrowserTabEventHandlers {
+  agentCursor?: (event: EmbeddedBrowserAgentCursorEvent) => void
+  annotationRequest?: (request: EmbeddedBrowserAnnotationRequest) => void
+  annotationState?: (state: BrowserAnnotationState) => void
+  closeRequest?: (event: EmbeddedBrowserCloseRequest) => void
+  draftImage?: (request: BrowserDraftImageRequest) => void
+  localFilePreview?: (event: EmbeddedBrowserLocalFilePreviewEvent) => void
+  pageState?: (event: EmbeddedBrowserPageState) => void
+  resizeRequest?: (request: BrowserViewportResizeRequest) => void
+  shortcut?: (request: EmbeddedBrowserShortcutRequest) => void
 }
 
-export function listenEmbeddedBrowserPageStateChanges(
-  handler: (event: EmbeddedBrowserPageState) => void
-): Promise<UnlistenFn> | null {
+export interface EmbeddedBrowserTabEventSubscription {
+  stop: () => void
+  setLabel: (label: string) => void
+}
+
+function browserEventRoute(type: BrowserEventType): ElectronBrowserEventRoute {
+  let route = electronBrowserEventRoutes.get(type)
+  if (!route) {
+    route = { all: new Set(), byLabel: new Map() }
+    electronBrowserEventRoutes.set(type, route)
+  }
+  return route
+}
+
+function addKeyedBrowserEventHandler(
+  type: BrowserEventType,
+  label: string,
+  handler: ElectronBrowserEventHandler
+): void {
+  const route = browserEventRoute(type)
+  let bucket = route.byLabel.get(label)
+  if (!bucket) {
+    bucket = new Set()
+    route.byLabel.set(label, bucket)
+  }
+  bucket.add(handler)
+  startElectronBrowserEventListening()
+}
+
+function removeKeyedBrowserEventHandler(
+  type: BrowserEventType,
+  label: string,
+  handler: ElectronBrowserEventHandler
+): void {
+  const route = electronBrowserEventRoutes.get(type)
+  if (!route) return
+  const bucket = route.byLabel.get(label)
+  bucket?.delete(handler)
+  if (bucket?.size === 0) route.byLabel.delete(label)
+  if (route.all.size === 0 && route.byLabel.size === 0) electronBrowserEventRoutes.delete(type)
+  stopElectronBrowserEventListeningIfUnused()
+}
+
+function addAnnotationStateHandler(label: string, handler: BrowserAnnotationStateHandler): void {
+  let bucket = browserAnnotationStateHandlers.get(label)
+  if (!bucket) {
+    bucket = new Set()
+    browserAnnotationStateHandlers.set(label, bucket)
+  }
+  bucket.add(handler)
+  if (browserAnnotationStateUnlisten) return
+  browserAnnotationStateUnlisten = subscribeDesktopHostEvents(event => {
+    if (event.type !== 'browser.annotation-state') return
+    const state = event.payload as unknown as BrowserAnnotationState
+    if (typeof state?.label !== 'string') return
+    browserAnnotationStateHandlers.get(state.label)?.forEach(listener => listener(state))
+  })
+}
+
+function removeAnnotationStateHandler(label: string, handler: BrowserAnnotationStateHandler): void {
+  const bucket = browserAnnotationStateHandlers.get(label)
+  bucket?.delete(handler)
+  if (bucket?.size === 0) browserAnnotationStateHandlers.delete(label)
+  if (browserAnnotationStateHandlers.size) return
+  browserAnnotationStateUnlisten?.()
+  browserAnnotationStateUnlisten = null
+}
+
+/** One native browser tab owns its event handlers; dispatch only visits that tab's label bucket. */
+export function listenEmbeddedBrowserTabEvents(
+  initialLabel: string,
+  handlers: EmbeddedBrowserTabEventHandlers
+): EmbeddedBrowserTabEventSubscription | null {
   if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('page-state', handler)
+  let label = initialLabel
+  let stopped = false
+  const bindings: Array<{ type: BrowserEventType; handler: ElectronBrowserEventHandler }> = []
+  const bind = <EventPayload>(
+    type: BrowserEventType,
+    handler: ((event: EventPayload) => void) | undefined
+  ) => {
+    if (!handler) return
+    const wrapped: ElectronBrowserEventHandler = event => handler(event as EventPayload)
+    addKeyedBrowserEventHandler(type, label, wrapped)
+    bindings.push({ type, handler: wrapped })
+  }
+  bind('agent-cursor', handlers.agentCursor)
+  bind('annotation-request', handlers.annotationRequest)
+  bind('close-request', handlers.closeRequest)
+  bind('draft-image', handlers.draftImage)
+  bind('local-file-preview', handlers.localFilePreview)
+  bind('page-state', handlers.pageState)
+  bind('resize-request', handlers.resizeRequest)
+  bind('browser-shortcut-request', handlers.shortcut)
+  const annotationState = handlers.annotationState
+  if (annotationState) addAnnotationStateHandler(label, annotationState)
+
+  return {
+    setLabel(nextLabel: string) {
+      if (stopped || nextLabel === label) return
+      for (const binding of bindings) {
+        addKeyedBrowserEventHandler(binding.type, nextLabel, binding.handler)
+        removeKeyedBrowserEventHandler(binding.type, label, binding.handler)
+      }
+      if (annotationState) {
+        addAnnotationStateHandler(nextLabel, annotationState)
+        removeAnnotationStateHandler(label, annotationState)
+      }
+      label = nextLabel
+    },
+    stop() {
+      if (stopped) return
+      stopped = true
+      for (const binding of bindings) {
+        removeKeyedBrowserEventHandler(binding.type, label, binding.handler)
+      }
+      bindings.length = 0
+      if (annotationState) removeAnnotationStateHandler(label, annotationState)
+    },
+  }
 }
 
 function listenElectronBrowserEvents<EventPayload>(
-  type: ElectronBrowserHostEvent['type'],
-  handler: (event: EventPayload) => void
+  type: BrowserEventType,
+  handler: (event: EventPayload) => void,
+  label?: string
 ): Promise<UnlistenFn> {
   const wrappedHandler: ElectronBrowserEventHandler = event => handler(event as EventPayload)
-  const handlers = electronBrowserEventHandlers.get(type) ?? new Set<ElectronBrowserEventHandler>()
-  handlers.add(wrappedHandler)
-  electronBrowserEventHandlers.set(type, handlers)
+  if (label !== undefined) {
+    addKeyedBrowserEventHandler(type, label, wrappedHandler)
+    return Promise.resolve(() => removeKeyedBrowserEventHandler(type, label, wrappedHandler))
+  }
+  const route = browserEventRoute(type)
+  route.all.add(wrappedHandler)
   startElectronBrowserEventListening()
-
   return Promise.resolve(() => {
-    const currentHandlers = electronBrowserEventHandlers.get(type)
-    currentHandlers?.delete(wrappedHandler)
-    if (currentHandlers?.size === 0) electronBrowserEventHandlers.delete(type)
+    const currentRoute = electronBrowserEventRoutes.get(type)
+    currentRoute?.all.delete(wrappedHandler)
+    if (currentRoute && currentRoute.all.size === 0 && currentRoute.byLabel.size === 0) {
+      electronBrowserEventRoutes.delete(type)
+    }
     stopElectronBrowserEventListeningIfUnused()
   })
 }
 
 function stopElectronBrowserEventListeningIfUnused(): void {
-  if (electronBrowserEventHandlers.size || browserPanelShortcutHandlers.size) return
+  if (electronBrowserEventRoutes.size || browserPanelShortcutHandlers.size) return
   electronBrowserEventUnlisten?.()
   electronBrowserEventUnlisten = null
 }
@@ -449,17 +565,23 @@ function startElectronBrowserEventListening(): void {
     }
     if (browserEvent.type === 'agent-cursor' && import.meta.env.VITE_WEWORK_E2E === 'true') {
       const cursor = browserEvent.payload
+      const route = electronBrowserEventRoutes.get(browserEvent.type)
+      const label = typeof cursor.label === 'string' ? cursor.label : undefined
       logRuntimeTaskCreateStage('browser-cursor-received', {
         eventSequence: event.sequence,
         label: cursor.label,
         moveSequence: cursor.moveSequence,
         visible: cursor.visible,
-        listenerCount: electronBrowserEventHandlers.get(browserEvent.type)?.size ?? 0,
+        listenerCount:
+          (route?.all.size ?? 0) + (label ? (route?.byLabel.get(label)?.size ?? 0) : 0),
       })
     }
-    electronBrowserEventHandlers
-      .get(browserEvent.type)
-      ?.forEach(handler => handler(browserEvent.payload))
+    const route = electronBrowserEventRoutes.get(browserEvent.type)
+    if (!route) return
+    const payload = browserEvent.payload
+    route.all.forEach(handler => handler(payload))
+    const label = typeof payload.label === 'string' ? payload.label : undefined
+    if (label !== undefined) route.byLabel.get(label)?.forEach(handler => handler(payload))
   })
   electronBrowserEventUnlisten = () => {
     stopEvents()
@@ -507,17 +629,11 @@ function observeBrowserLongFrames(): () => void {
 }
 
 export function listenEmbeddedBrowserCloseRequests(
-  handler: (event: EmbeddedBrowserCloseRequest) => void
+  handler: (event: EmbeddedBrowserCloseRequest) => void,
+  label?: string
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('close-request', handler)
-}
-
-export function listenEmbeddedBrowserResizeRequests(
-  handler: (request: BrowserViewportResizeRequest) => void
-): Promise<UnlistenFn> | null {
-  if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('resize-request', handler)
+  return listenElectronBrowserEvents('close-request', handler, label)
 }
 
 export function listenEmbeddedBrowserAgentState(
@@ -525,13 +641,6 @@ export function listenEmbeddedBrowserAgentState(
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   return listenElectronBrowserEvents('agent-state', handler)
-}
-
-export function listenEmbeddedBrowserAgentCursor(
-  handler: (event: EmbeddedBrowserAgentCursorEvent) => void
-): Promise<UnlistenFn> | null {
-  if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('agent-cursor', handler)
 }
 
 export function canUseEmbeddedBrowser(): boolean {
@@ -571,7 +680,8 @@ export async function openEmbeddedBrowser(
   navigateExisting = true,
   viewportObserverId?: string,
   rightWorkspacePanel = false,
-  ownerLabel?: string
+  ownerLabel?: string,
+  context?: EmbeddedBrowserRequestContext
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -582,6 +692,8 @@ export async function openEmbeddedBrowser(
     navigateExisting,
     rightWorkspacePanel,
     ownerLabel,
+    ...(context?.source && { source: context.source }),
+    ...(context?.agentAttributed && { agentAttributed: true }),
     ...(viewportObserverId && {
       viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
     }),
@@ -685,18 +797,26 @@ export async function setEmbeddedBrowserAnnotationOriginalView(
 
 export async function navigateEmbeddedBrowser(
   url: string,
-  label = DEFAULT_EMBEDDED_BROWSER_LABEL
+  label = DEFAULT_EMBEDDED_BROWSER_LABEL,
+  context?: EmbeddedBrowserRequestContext
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.navigate', { label, url })
+  await invokeDesktopHost<void>('browser.navigate', {
+    label,
+    url,
+    ...(context?.source && { source: context.source }),
+    ...(context?.agentAttributed && { agentAttributed: true }),
+  })
 }
 
 export async function reloadEmbeddedBrowser(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL,
-  options?: { ignoreCache?: boolean }
+  options?: { ignoreCache?: boolean } & EmbeddedBrowserRequestContext
 ): Promise<void> {
   await invokeDesktopHost<void>('browser.reload', {
     label,
     ...(options?.ignoreCache ? { ignoreCache: true } : {}),
+    ...(options?.source && { source: options.source }),
+    ...(options?.agentAttributed && { agentAttributed: true }),
   })
 }
 

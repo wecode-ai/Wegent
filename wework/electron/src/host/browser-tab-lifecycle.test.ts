@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -6,6 +7,7 @@ import type { WebContents } from 'electron'
 import { expect, test, vi } from 'vitest'
 import { browserTrigger } from './browser-trigger-events.js'
 import { BrowserWebTools } from './browser-web-tools.js'
+import { accessibilityTree } from './browser-diagnostics.js'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
 import { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { BrowserTabLifecycle, lowMemory } from './browser-tab-lifecycle.js'
@@ -228,6 +230,242 @@ test('cancels a stalled WebMCP registration without waiting for a late protocol 
     )
   ).rejects.toThrow(/cancelled/)
   expect(page.debugger.sendCommand).toHaveBeenCalledWith('WebMCP.disable', undefined)
+})
+
+test('bounds a stalled accessibility-tree request without holding a debugger lease', async () => {
+  vi.useFakeTimers()
+  const page = new FakeWebContents()
+  page.debugger.isAttached.mockReturnValue(true)
+  page.debugger.sendCommand.mockImplementation(method =>
+    method === 'Accessibility.getFullAXTree' ? new Promise(() => {}) : Promise.resolve({})
+  )
+  try {
+    const pending = accessibilityTree(page as unknown as WebContents, {}, undefined, 50)
+    await vi.advanceTimersByTimeAsync(60)
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'accessibility_unavailable' },
+    })
+    expect(page.debugger.sendCommand).toHaveBeenCalledWith('Accessibility.getFullAXTree', {
+      depth: 12,
+    })
+    const abort = new AbortController()
+    const cancelled = accessibilityTree(page as unknown as WebContents, {}, abort.signal, 5_000)
+    abort.abort()
+    await expect(cancelled).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'accessibility_unavailable' },
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test.each(['did-navigate-in-page', 'did-start-navigation'] as const)(
+  'cancels an active WebMCP invocation on main-frame %s',
+  async eventName => {
+    const page = new FakeWebContents()
+    const debuggerEvents = new EventEmitter()
+    page.debugger.isAttached.mockReturnValue(true)
+    page.debugger.on.mockImplementation((event, listener) => debuggerEvents.on(event, listener))
+    page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
+    let resolveInvoked!: () => void
+    const invoked = new Promise<void>(resolve => {
+      resolveInvoked = resolve
+    })
+    page.debugger.sendCommand.mockImplementation(async method => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'main', loaderId: 'loader-1' } } }
+      }
+      if (method === 'WebMCP.enable') {
+        debuggerEvents.emit('message', {}, 'WebMCP.toolsAdded', {
+          frameId: 'main',
+          tools: [{ frameId: 'main', name: 'run', description: 'Run tool', inputSchema: {} }],
+        })
+        return {}
+      }
+      if (method === 'WebMCP.invokeTool') {
+        resolveInvoked()
+        return { invocationId: 'invocation-1' }
+      }
+      return {}
+    })
+    const tools = new BrowserWebTools()
+    const context = {
+      page: page as unknown as WebContents,
+      documentId: 'tab@1',
+      options: {},
+      signal: new AbortController().signal,
+      valid: () => true,
+    }
+    const listed = await tools.dispatch(context, false)
+    expect(listed).toMatchObject({ ok: true })
+    const toolId = (listed as { tools: Array<{ toolId: string }> }).tools[0]?.toolId
+    expect(toolId).toBeTruthy()
+
+    const pending = tools.dispatch(
+      { ...context, options: { toolId, name: 'run', arguments: {} } },
+      true
+    )
+    await invoked
+    let settled = false
+    void pending.then(() => {
+      settled = true
+    })
+    if (eventName === 'did-navigate-in-page') {
+      page.emit(eventName, {}, 'https://site.test/next', false)
+    } else {
+      page.emit(eventName, { isMainFrame: false }, 'https://site.test/next', true, false)
+    }
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    if (eventName === 'did-navigate-in-page') {
+      page.emit(eventName, {}, 'https://site.test/next', true)
+    } else {
+      page.emit(eventName, { isMainFrame: true }, 'https://site.test/next', true, true)
+    }
+
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'web_tool_failed' },
+    })
+    expect(page.debugger.sendCommand).toHaveBeenCalledWith('WebMCP.cancelInvocation', {
+      invocationId: 'invocation-1',
+    })
+  }
+)
+
+test.each(['Completed', 'Failed'] as const)(
+  'does not send a redundant WebMCP cancel after a %s tool response',
+  async status => {
+    const page = new FakeWebContents()
+    const debuggerEvents = new EventEmitter()
+    page.debugger.isAttached.mockReturnValue(true)
+    page.debugger.on.mockImplementation((event, listener) => debuggerEvents.on(event, listener))
+    page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
+    page.debugger.sendCommand.mockImplementation(async method => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'main', loaderId: 'loader-1' } } }
+      }
+      if (method === 'WebMCP.enable') {
+        debuggerEvents.emit('message', {}, 'WebMCP.toolsAdded', {
+          frameId: 'main',
+          tools: [{ frameId: 'main', name: 'run', description: 'Run tool', inputSchema: {} }],
+        })
+        return {}
+      }
+      if (method === 'WebMCP.invokeTool') {
+        setTimeout(
+          () =>
+            debuggerEvents.emit('message', {}, 'WebMCP.toolResponded', {
+              invocationId: 'invocation-1',
+              status,
+              output: { done: true },
+            }),
+          0
+        )
+        return { invocationId: 'invocation-1' }
+      }
+      return {}
+    })
+    const tools = new BrowserWebTools()
+    const context = {
+      page: page as unknown as WebContents,
+      documentId: 'tab@1',
+      options: {},
+      signal: new AbortController().signal,
+      valid: () => true,
+    }
+    const listed = await tools.dispatch(context, false)
+    const toolId = (listed as { tools: Array<{ toolId: string }> }).tools[0]?.toolId
+    expect(toolId).toBeTruthy()
+    const result = await tools.dispatch(
+      { ...context, options: { toolId, name: 'run', arguments: {} } },
+      true
+    )
+    if (status === 'Completed') {
+      expect(result).toMatchObject({ ok: true, kind: 'browser.webToolResult' })
+    } else {
+      expect(result).toMatchObject({ ok: false, error: { code: 'web_tool_failed' } })
+    }
+    expect(page.debugger.sendCommand).not.toHaveBeenCalledWith(
+      'WebMCP.cancelInvocation',
+      expect.anything()
+    )
+    expect(page.debugger.sendCommand).toHaveBeenCalledWith('WebMCP.disable', undefined)
+  }
+)
+
+test('runs WebMCP cancel and disable concurrently within one cleanup timeout', async () => {
+  vi.useFakeTimers()
+  const page = new FakeWebContents()
+  const debuggerEvents = new EventEmitter()
+  page.debugger.isAttached.mockReturnValue(true)
+  page.debugger.on.mockImplementation((event, listener) => debuggerEvents.on(event, listener))
+  page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
+  let resolveInvoked!: () => void
+  const invoked = new Promise<void>(resolve => {
+    resolveInvoked = resolve
+  })
+  let stallCleanup = false
+  page.debugger.sendCommand.mockImplementation(method => {
+    if (method === 'Page.getFrameTree') {
+      return Promise.resolve({ frameTree: { frame: { id: 'main', loaderId: 'loader-1' } } })
+    }
+    if (method === 'WebMCP.enable') {
+      debuggerEvents.emit('message', {}, 'WebMCP.toolsAdded', {
+        frameId: 'main',
+        tools: [{ frameId: 'main', name: 'run', description: 'Run tool', inputSchema: {} }],
+      })
+      return Promise.resolve({})
+    }
+    if (method === 'WebMCP.invokeTool') {
+      resolveInvoked()
+      return Promise.resolve({ invocationId: 'invocation-1' })
+    }
+    if (method === 'WebMCP.cancelInvocation' || method === 'WebMCP.disable') {
+      return stallCleanup ? new Promise(() => {}) : Promise.resolve({})
+    }
+    return Promise.resolve({})
+  })
+  try {
+    const tools = new BrowserWebTools()
+    const context = {
+      page: page as unknown as WebContents,
+      documentId: 'tab@1',
+      options: {},
+      signal: new AbortController().signal,
+      valid: () => true,
+    }
+    const listed = await tools.dispatch(context, false)
+    const toolId = (listed as { tools: Array<{ toolId: string }> }).tools[0]?.toolId
+    expect(toolId).toBeTruthy()
+    stallCleanup = true
+    const pending = tools.dispatch(
+      { ...context, options: { toolId, name: 'run', arguments: {} } },
+      true
+    )
+    await invoked
+    await Promise.resolve()
+    page.emit('did-navigate', {}, 'https://site.test/next', 200, 'OK')
+    let settled = false
+    void pending.then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(249)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'web_tool_failed' },
+    })
+    expect(page.debugger.sendCommand).toHaveBeenCalledWith('WebMCP.cancelInvocation', {
+      invocationId: 'invocation-1',
+    })
+    expect(page.debugger.sendCommand).toHaveBeenCalledWith('WebMCP.disable', undefined)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('wakes a tab shown mid-freeze and does not suspend dirty, visible or low-pressure tabs', async () => {

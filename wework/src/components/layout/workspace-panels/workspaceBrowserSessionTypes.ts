@@ -9,6 +9,7 @@ import {
   type EmbeddedBrowserNavigationError,
   type EmbeddedBrowserOpenRequest,
   type EmbeddedBrowserPageState,
+  type EmbeddedBrowserRequestContext,
 } from '@/lib/embedded-browser'
 import { browserDiagnosticOrigin } from '@/lib/browser-url'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
@@ -254,6 +255,7 @@ export interface BrowserSessionState {
   occlusionCaptureRetry: number
   address: string
   currentUrl: string | null
+  documentId?: string
   browserOpenAttempt: number
   pageUrl: string | null
   status: BrowserStatus
@@ -300,7 +302,7 @@ export interface BrowserSessionState {
   findQuery: string
   findResult: BrowserFindState | null
   findUnavailable: boolean
-  bookmarkDialogRequest: { id: number; url: string } | null
+  bookmarkDialogRequest: { id: number; url: string; documentId?: string } | null
   deviceToolbar: BrowserDeviceToolbarState
   deviceVisualRect: {
     x: number
@@ -316,6 +318,7 @@ export interface BrowserSessionRuntime {
   nativeBrowserOpen: boolean
   nativeBrowserOpening: boolean
   pendingNavigationUrl: string | null
+  pendingOpenContext: EmbeddedBrowserRequestContext | null
   addressEditing: boolean
   nativeLabel: string | null
   adoptedDownloadOwnerLabel: string | null
@@ -407,6 +410,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     occlusionCaptureRetry: 0,
     address: initialTransferredUrl ?? '',
     currentUrl: initialTransferredUrl,
+    documentId: undefined,
     browserOpenAttempt: 0,
     pageUrl: initialTransferredUrl,
     status: initialTransferredUrl ? 'ready' : 'idle',
@@ -450,6 +454,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     nativeBrowserOpen: Boolean(initialTransferredUrl),
     nativeBrowserOpening: false,
     pendingNavigationUrl: null,
+    pendingOpenContext: null,
     addressEditing: false,
     nativeLabel: initialTransferredUrl ? (transferredNativeLabel ?? null) : null,
     adoptedDownloadOwnerLabel: initialTransferredUrl && transferredNativeLabel ? label : null,

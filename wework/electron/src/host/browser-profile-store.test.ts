@@ -14,7 +14,7 @@ import { buildLibrarySearchIndexes, libraryRows } from './browser-library-search
 import { canReadSite, checkSiteAccess } from './browser-site-access.js'
 import { openBrowserWindow, trackStandaloneBrowserContents } from './browser-window.js'
 import { EmbeddedBrowserBridge } from './embedded-browser-bridge.js'
-import { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
 
 test('a timed clear revokes only removed grants, respecting defaults, overrides and one-time access', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-browser-permissions-'))
@@ -348,12 +348,18 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       expect(manager.tabProtected('tab-a')).toBeNull()
 
       // FIFO session-history eviction prunes retired dirty-history entries instead of retaining old keys forever.
-      const historyEntries: Array<{ url: string }> = Array.from({ length: 50 }, (_, index) => ({
-        url: `${allowed}/history-${index}`,
-      }))
+      const historyEntries: Array<{ url: string; title: string }> = Array.from(
+        { length: 50 },
+        (_, index) => ({
+          url: `${allowed}/history-${index}`,
+          title: '',
+        })
+      )
       tabPage.navigationHistory.getEntryAtIndex.mockImplementation(
         index => historyEntries[index] ?? { url: 'about:blank' }
       )
+      tabPage.navigationHistory.length.mockReturnValue(historyEntries.length)
+      tabPage.navigationHistory.getAllEntries.mockImplementation(() => historyEntries)
       tabPage.navigationHistory.getActiveIndex.mockReturnValue(0)
       tabPage.navigationHistory.canGoForward.mockReturnValue(false)
       tabPage.commitUrl(`${allowed}/history-0`)
@@ -363,20 +369,343 @@ test('view-source inherits site access blocks, callWebTool approval exposes subm
       tabPage.commitUrl(`${allowed}/history-49`)
       tabPage.emit('did-navigate', {}, `${allowed}/history-49`)
       manager.markFormEdited(tabPage.id)
-      historyEntries[0] = { url: `${allowed}/history-evicted` }
-      historyEntries[49] = { url: `${allowed}/history-50` }
+      historyEntries.shift()
+      historyEntries.push({ url: `${allowed}/history-50`, title: '' })
       tabPage.commitUrl(`${allowed}/history-50`)
       tabPage.emit('did-navigate', {}, `${allowed}/history-50`)
       const tabEntry = (
         manager as unknown as {
-          entries: Map<string, { dirtyHistory?: DirtyHistoryIndex }>
+          entries: Map<string, { dirtyHistory?: DirtyHistoryIndex; dirtyHistoryOffset?: number }>
         }
       ).entries.get('tab-a')
+      expect(tabEntry?.dirtyHistoryOffset).toBe(1)
       expect(tabEntry?.dirtyHistory?.get(0)).toBeUndefined()
       expect(tabEntry?.dirtyHistory?.get(49)).toBe(`${allowed}/history-49`)
     } finally {
       untrack()
     }
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('keeps dirty history aligned across in-page FIFO eviction and duplicate head URLs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-dirty-fifo-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const origin = 'https://history.test'
+  const createPage = (entries: Array<{ url: string; title: string }>) => {
+    const page = Object.assign(new FakeWebContents(), {
+      isCurrentlyAudible: () => false,
+      isAudioMuted: () => false,
+    })
+    page.loadURL.mockResolvedValue(undefined)
+    page.navigationHistory.length.mockReturnValue(entries.length)
+    page.navigationHistory.getAllEntries.mockImplementation(() => entries)
+    page.navigationHistory.getEntryAtIndex.mockImplementation(
+      index => entries[index] ?? { url: 'about:blank' }
+    )
+    return page
+  }
+  const attachAtEnd = async (
+    label: string,
+    page: FakeWebContents,
+    entries: Array<{ url: string; title: string }>
+  ) => {
+    page.navigationHistory.getActiveIndex.mockReturnValue(entries.length - 1)
+    page.navigationHistory.canGoForward.mockReturnValue(false)
+    page.commitUrl(entries.at(-1)!.url)
+    manager.attach(label, page as unknown as WebContents)
+    await manager.open({
+      label,
+      url: entries.at(-1)!.url,
+      visible: false,
+      navigateExisting: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    page.emit('did-navigate', {}, entries.at(-1)!.url, 200, 'OK')
+  }
+  try {
+    // In-page pushState at the 50-entry cap evicts index 0 while activeIndex remains 49.
+    const entries = Array.from({ length: 50 }, (_, index) => ({
+      url: `${origin}/page-${index}`,
+      title: '',
+    }))
+    const page = createPage(entries)
+    await attachAtEnd('inline-fifo', page, entries)
+    page.navigationHistory.getActiveIndex.mockReturnValue(10)
+    page.navigationHistory.canGoForward.mockReturnValue(true)
+    page.commitUrl(entries[10]!.url)
+    page.emit('did-navigate', {}, entries[10]!.url, 200, 'OK')
+    manager.markFormEdited(page.id)
+    page.navigationHistory.getActiveIndex.mockReturnValue(49)
+    page.navigationHistory.canGoForward.mockReturnValue(false)
+    page.commitUrl(entries[49]!.url)
+    page.emit('did-navigate', {}, entries[49]!.url, 200, 'OK')
+    entries.shift()
+    entries.push({ url: `${origin}/page-50`, title: '' })
+    page.commitUrl(entries[49]!.url)
+    page.emit('did-navigate-in-page', {}, entries[49]!.url, true)
+    const inlineEntry = (
+      manager as unknown as {
+        entries: Map<string, { dirtyHistory?: DirtyHistoryIndex; dirtyHistoryOffset?: number }>
+      }
+    ).entries.get('inline-fifo')
+    expect(inlineEntry?.dirtyHistoryOffset).toBe(1)
+    expect(inlineEntry?.dirtyHistory?.get(10)).toBe(`${origin}/page-10`)
+    page.navigationHistory.getActiveIndex.mockReturnValue(9)
+    page.navigationHistory.canGoForward.mockReturnValue(true)
+    page.commitUrl(`${origin}/page-10`)
+    page.emit('did-navigate', {}, `${origin}/page-10`, 200, 'OK')
+    manager.noteNavigationCommitted(page.id, true)
+    expect(manager.tabProtected('inline-fifo')).toBe('unsaved_input')
+
+    // Duplicate URLs at slots 0 and 1 must still be detected on a cross-document FIFO shift.
+    const duplicateEntries = Array.from({ length: 50 }, (_, index) => ({
+      url: index < 2 ? `${origin}/duplicate` : `${origin}/duplicate-${index}`,
+      title: '',
+    }))
+    const duplicatePage = createPage(duplicateEntries)
+    await attachAtEnd('duplicate-fifo', duplicatePage, duplicateEntries)
+    duplicatePage.navigationHistory.getActiveIndex.mockReturnValue(10)
+    duplicatePage.navigationHistory.canGoForward.mockReturnValue(true)
+    duplicatePage.commitUrl(duplicateEntries[10]!.url)
+    duplicatePage.emit('did-navigate', {}, duplicateEntries[10]!.url, 200, 'OK')
+    manager.markFormEdited(duplicatePage.id)
+    duplicatePage.navigationHistory.getActiveIndex.mockReturnValue(49)
+    duplicatePage.navigationHistory.canGoForward.mockReturnValue(false)
+    duplicatePage.commitUrl(duplicateEntries[49]!.url)
+    duplicatePage.emit('did-navigate', {}, duplicateEntries[49]!.url, 200, 'OK')
+    duplicateEntries.shift()
+    duplicateEntries.push({ url: `${origin}/duplicate-50`, title: '' })
+    duplicatePage.commitUrl(duplicateEntries[49]!.url)
+    duplicatePage.emit('did-navigate', {}, duplicateEntries[49]!.url, 200, 'OK')
+    const duplicateEntry = (
+      manager as unknown as {
+        entries: Map<string, { dirtyHistory?: DirtyHistoryIndex; dirtyHistoryOffset?: number }>
+      }
+    ).entries.get('duplicate-fifo')
+    expect(duplicateEntry?.dirtyHistoryOffset).toBe(1)
+    expect(duplicateEntry?.dirtyHistory?.get(10)).toBe(`${origin}/duplicate-10`)
+    duplicatePage.navigationHistory.getActiveIndex.mockReturnValue(9)
+    duplicatePage.navigationHistory.canGoForward.mockReturnValue(true)
+    duplicatePage.commitUrl(`${origin}/duplicate-10`)
+    duplicatePage.emit('did-navigate', {}, `${origin}/duplicate-10`, 200, 'OK')
+    manager.noteNavigationCommitted(duplicatePage.id, true)
+    expect(manager.tabProtected('duplicate-fifo')).toBe('unsaved_input')
+
+    // An all-identical history cannot distinguish replaceState from FIFO eviction from URLs alone.
+    // Keep the conservative offset while dirty-history URL fallback preserves protection.
+    const identicalEntries = Array.from({ length: 50 }, () => ({
+      url: `${origin}/same`,
+      title: '',
+    }))
+    const identicalPage = createPage(identicalEntries)
+    await attachAtEnd('identical-fifo', identicalPage, identicalEntries)
+    identicalPage.navigationHistory.getActiveIndex.mockReturnValue(10)
+    identicalPage.navigationHistory.canGoForward.mockReturnValue(true)
+    identicalPage.commitUrl(identicalEntries[10]!.url)
+    identicalPage.emit('did-navigate', {}, identicalEntries[10]!.url, 200, 'OK')
+    manager.markFormEdited(identicalPage.id)
+    identicalPage.navigationHistory.getActiveIndex.mockReturnValue(49)
+    identicalPage.navigationHistory.canGoForward.mockReturnValue(false)
+    identicalPage.commitUrl(identicalEntries[49]!.url)
+    identicalPage.emit('did-navigate', {}, identicalEntries[49]!.url, 200, 'OK')
+    identicalPage.emit('did-navigate', {}, identicalEntries[49]!.url, 200, 'OK')
+    const identicalEntry = (
+      manager as unknown as {
+        entries: Map<string, { dirtyHistory?: DirtyHistoryIndex; dirtyHistoryOffset?: number }>
+      }
+    ).entries.get('identical-fifo')
+    expect(identicalEntry?.dirtyHistoryOffset).toBeUndefined()
+    identicalEntries.shift()
+    identicalEntries.push({ url: `${origin}/next`, title: '' })
+    identicalPage.commitUrl(`${origin}/next`)
+    identicalPage.emit('did-navigate', {}, `${origin}/next`, 200, 'OK')
+    expect(identicalEntry?.dirtyHistoryOffset).toBeUndefined()
+    // The unseen FIFO shift moves the edited entry from index 10 to index 9.
+    identicalPage.navigationHistory.getActiveIndex.mockReturnValue(9)
+    identicalPage.navigationHistory.canGoForward.mockReturnValue(true)
+    identicalPage.commitUrl(`${origin}/same`)
+    identicalPage.emit('did-navigate', {}, `${origin}/same`, 200, 'OK')
+    manager.noteNavigationCommitted(identicalPage.id, true)
+    expect(manager.tabProtected('identical-fifo')).toBe('unsaved_input')
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('does not treat replaceState below or at the history cap as FIFO head eviction', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-dirty-replace-state-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const origin = 'https://history-replace.test'
+  const createPage = (entries: Array<{ url: string; title: string }>) => {
+    const page = Object.assign(new FakeWebContents(), {
+      isCurrentlyAudible: () => false,
+      isAudioMuted: () => false,
+    })
+    page.loadURL.mockResolvedValue(undefined)
+    page.navigationHistory.length.mockReturnValue(entries.length)
+    page.navigationHistory.getAllEntries.mockImplementation(() => entries)
+    page.navigationHistory.getEntryAtIndex.mockImplementation(
+      index => entries[index] ?? { url: 'about:blank' }
+    )
+    return page
+  }
+  try {
+    // Below the 50-entry cap, [A, B, A] -> [A, B, C] is an in-place replacement.
+    const shortEntries = [
+      { url: `${origin}/a`, title: '' },
+      { url: `${origin}/b`, title: '' },
+      { url: `${origin}/a`, title: '' },
+    ]
+    const shortPage = createPage(shortEntries)
+    manager.attach('replace-short', shortPage as unknown as WebContents)
+    shortPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+    shortPage.navigationHistory.canGoForward.mockReturnValue(false)
+    shortPage.commitUrl(shortEntries[0]!.url)
+    await manager.open({
+      label: 'replace-short',
+      url: shortEntries[0]!.url,
+      visible: false,
+      navigateExisting: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    shortPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+    shortPage.navigationHistory.canGoForward.mockReturnValue(false)
+    shortPage.emit('did-navigate', {}, shortEntries[0]!.url, 200, 'OK')
+    manager.markFormEdited(shortPage.id)
+    shortPage.navigationHistory.getActiveIndex.mockReturnValue(2)
+    shortPage.navigationHistory.canGoForward.mockReturnValue(false)
+    shortPage.commitUrl(shortEntries[2]!.url)
+    shortPage.emit('did-navigate', {}, shortEntries[2]!.url, 200, 'OK')
+    manager.noteNavigationCommitted(shortPage.id, false)
+    shortEntries[2]!.url = `${origin}/c`
+    shortPage.commitUrl(shortEntries[2]!.url)
+    shortPage.emit('did-navigate-in-page', {}, shortEntries[2]!.url, true)
+    const shortEntry = (
+      manager as unknown as {
+        entries: Map<string, { dirtyHistory?: DirtyHistoryIndex; dirtyHistoryOffset?: number }>
+      }
+    ).entries.get('replace-short')
+    expect(shortEntry?.dirtyHistoryOffset).toBeUndefined()
+    shortPage.navigationHistory.getActiveIndex.mockReturnValue(0)
+    shortPage.navigationHistory.canGoForward.mockReturnValue(true)
+    shortPage.commitUrl(shortEntries[0]!.url)
+    shortPage.emit('did-navigate', {}, shortEntries[0]!.url, 200, 'OK')
+    manager.noteNavigationCommitted(shortPage.id, true)
+    expect(manager.tabProtected('replace-short')).toBe('unsaved_input')
+
+    // At the cap, replaceState updates the active entry without evicting index 0.
+    const fullEntries = Array.from({ length: 50 }, (_, index) => ({
+      url: `${origin}/page-${index}`,
+      title: '',
+    }))
+    const fullPage = createPage(fullEntries)
+    manager.attach('replace-full', fullPage as unknown as WebContents)
+    fullPage.navigationHistory.getActiveIndex.mockReturnValue(10)
+    fullPage.navigationHistory.canGoForward.mockReturnValue(false)
+    fullPage.commitUrl(fullEntries[10]!.url)
+    await manager.open({
+      label: 'replace-full',
+      url: fullEntries[10]!.url,
+      visible: false,
+      navigateExisting: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    fullPage.navigationHistory.getActiveIndex.mockReturnValue(10)
+    fullPage.navigationHistory.canGoForward.mockReturnValue(false)
+    fullPage.commitUrl(fullEntries[10]!.url)
+    fullPage.emit('did-navigate', {}, fullEntries[10]!.url, 200, 'OK')
+    manager.markFormEdited(fullPage.id)
+    fullPage.navigationHistory.getActiveIndex.mockReturnValue(49)
+    fullPage.navigationHistory.canGoForward.mockReturnValue(false)
+    fullPage.commitUrl(fullEntries[49]!.url)
+    fullPage.emit('did-navigate', {}, fullEntries[49]!.url, 200, 'OK')
+    manager.noteNavigationCommitted(fullPage.id, false)
+    fullEntries[49]!.url = `${origin}/replaced`
+    fullPage.commitUrl(fullEntries[49]!.url)
+    fullPage.emit('did-navigate-in-page', {}, fullEntries[49]!.url, true)
+    const fullEntry = (
+      manager as unknown as {
+        entries: Map<string, { dirtyHistory?: DirtyHistoryIndex; dirtyHistoryOffset?: number }>
+      }
+    ).entries.get('replace-full')
+    expect(fullEntry?.dirtyHistoryOffset).toBeUndefined()
+    fullPage.navigationHistory.getActiveIndex.mockReturnValue(10)
+    fullPage.navigationHistory.canGoForward.mockReturnValue(true)
+    fullPage.commitUrl(fullEntries[10]!.url)
+    fullPage.emit('did-navigate', {}, fullEntries[10]!.url, 200, 'OK')
+    manager.noteNavigationCommitted(fullPage.id, true)
+    expect(manager.tabProtected('replace-full')).toBe('unsaved_input')
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('keeps draft protection aligned across a coalesced two-entry FIFO shift at the history cap', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-dirty-duplicate-shift-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const origin = 'https://history-duplicate.test'
+  const entries = Array.from({ length: 50 }, (_, index) => ({
+    url: index === 0 ? `${origin}/a` : `${origin}/page-${index}`,
+    title: '',
+  }))
+  const page = Object.assign(new FakeWebContents(), {
+    isCurrentlyAudible: () => false,
+    isAudioMuted: () => false,
+  })
+  page.loadURL.mockResolvedValue(undefined)
+  page.navigationHistory.length.mockReturnValue(entries.length)
+  page.navigationHistory.getAllEntries.mockImplementation(() => entries)
+  page.navigationHistory.getEntryAtIndex.mockImplementation(
+    index => entries[index] ?? { url: 'about:blank' }
+  )
+  page.navigationHistory.getActiveIndex.mockReturnValue(entries.length - 1)
+  page.navigationHistory.canGoForward.mockReturnValue(false)
+  page.commitUrl(entries[49]!.url)
+  try {
+    manager.attach('duplicate-shift', page as unknown as WebContents)
+    await manager.open({
+      label: 'duplicate-shift',
+      url: entries[49]!.url,
+      visible: false,
+      navigateExisting: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    page.emit('did-navigate', {}, entries[49]!.url, 200, 'OK')
+    page.navigationHistory.getActiveIndex.mockReturnValue(10)
+    page.navigationHistory.canGoForward.mockReturnValue(true)
+    page.commitUrl(entries[10]!.url)
+    page.emit('did-navigate', {}, entries[10]!.url, 200, 'OK')
+    manager.markFormEdited(page.id)
+    page.navigationHistory.getActiveIndex.mockReturnValue(49)
+    page.navigationHistory.canGoForward.mockReturnValue(false)
+    page.commitUrl(entries[49]!.url)
+    page.emit('did-navigate', {}, entries[49]!.url, 200, 'OK')
+    // Two coalesced FIFO evictions transform [a, page-1..page-49] into [page-2..page-49, b, c].
+    entries.splice(
+      0,
+      50,
+      ...entries.slice(2),
+      { url: `${origin}/b`, title: '' },
+      { url: `${origin}/c`, title: '' }
+    )
+    page.navigationHistory.getActiveIndex.mockReturnValue(49)
+    page.navigationHistory.canGoForward.mockReturnValue(false)
+    page.commitUrl(entries[49]!.url)
+    page.emit('did-navigate', {}, entries[49]!.url, 200, 'OK')
+    manager.noteNavigationCommitted(page.id, false)
+    expect(manager.tabProtected('duplicate-shift')).toBeNull()
+
+    page.navigationHistory.getActiveIndex.mockReturnValue(8)
+    page.navigationHistory.canGoForward.mockReturnValue(true)
+    page.commitUrl(entries[8]!.url)
+    page.emit('did-navigate', {}, entries[8]!.url, 200, 'OK')
+    manager.noteNavigationCommitted(page.id, true)
+    expect(manager.tabProtected('duplicate-shift')).toBe('unsaved_input')
   } finally {
     await manager.stop()
     await rm(directory, { recursive: true, force: true })
@@ -524,6 +853,24 @@ test('short-keyword bookmark search uses the short-term B-tree index without sca
         expect((await manager.profile.bookmarks('split', 10)).map(row => row.id)).toEqual([
           splitBookmark.id,
         ])
+        const turkishBookmark = await manager.profile.saveBookmark({
+          url: 'https://turkish.example.test/istanbul',
+          title: 'İstanbul Rehberi',
+        })
+        expect((await manager.profile.bookmarks('İstanbul', 10)).map(row => row.id)).toEqual([
+          turkishBookmark.id,
+        ])
+        expect((await manager.profile.bookmarks('İSTANBUL', 10)).map(row => row.id)).toEqual([
+          turkishBookmark.id,
+        ])
+        const roadmapBookmark = await manager.profile.saveBookmark({
+          url: 'https://roadmap.example.test/ai',
+          title: 'AI Roadmap',
+        })
+        expect((await manager.profile.bookmarks('ai roadmap', 10)).map(row => row.id)).toEqual([
+          roadmapBookmark.id,
+        ])
+        await manager.profile.removeBookmark(roadmapBookmark.id)
       } finally {
         clock.mockRestore()
       }
@@ -852,7 +1199,7 @@ test('browser-media-preload revokes in-flight getUserMedia tracks, monitors srcd
   ])
 })
 
-test('DirtyHistoryIndex maintains AVL balance and truncates forward history in O(log n)', () => {
+test('DirtyHistoryIndex maintains AVL balance and truncates history in O(log n)', () => {
   const index = new DirtyHistoryIndex()
   for (let i = 0; i < 200; i++) {
     index.set(i, `https://history.test/p/${i}`)
@@ -866,6 +1213,14 @@ test('DirtyHistoryIndex maintains AVL balance and truncates forward history in O
   expect(index.get(24)).toBe('https://history.test/p/24')
   expect(index.get(26)).toBe('https://history.test/p/26')
 
+  index.set(300, 'https://history.test/p/0')
+  index.delete(0)
+  expect(index.get(0)).toBeUndefined()
+  expect(index.get(300)).toBe('https://history.test/p/0')
+  index.set(300, 'https://history.test/other')
+  expect(index.get(300)).toBe('https://history.test/other')
+  index.set(0, 'https://history.test/p/0')
+
   index.pruneAbove(50)
   expect(index.height).toBeLessThanOrEqual(9)
   for (let i = 0; i <= 50; i++) {
@@ -874,9 +1229,11 @@ test('DirtyHistoryIndex maintains AVL balance and truncates forward history in O
   for (let i = 51; i < 200; i++) {
     expect(index.get(i)).toBeUndefined()
   }
+  expect(index.get(300)).toBeUndefined()
 
   index.pruneAbove(-1)
   expect(index.height).toBe(0)
+  expect(index.empty).toBe(true)
   expect(index.get(0)).toBeUndefined()
 
   for (let i = 0; i < 100; i++) index.set(i, `https://history.test/q/${i}`)
@@ -884,8 +1241,33 @@ test('DirtyHistoryIndex maintains AVL balance and truncates forward history in O
   expect(index.height).toBeLessThanOrEqual(8)
   for (let i = 0; i < 40; i++) expect(index.get(i)).toBeUndefined()
   for (let i = 40; i < 100; i++) expect(index.get(i)).toBe(`https://history.test/q/${i}`)
-})
+  index.clear()
+  expect(index.empty).toBe(true)
+  expect(index.get(40)).toBeUndefined()
 
+  // Pruning splits the tree without walking or deleting discarded nodes one by one.
+  const large = new DirtyHistoryIndex()
+  for (let i = 0; i < 2_000; i++) large.set(i, `https://history.test/r/${i}`)
+  const pruneGet = vi.spyOn(large, 'get')
+  large.pruneAbove(1_000)
+  expect(pruneGet.mock.calls.length).toBeLessThan(20)
+  expect(large.get(1_000)).toBe('https://history.test/r/1000')
+  expect(large.get(1_001)).toBeUndefined()
+  pruneGet.mockClear()
+  large.pruneAbove(-1)
+  expect(pruneGet).not.toHaveBeenCalled()
+  expect(large.empty).toBe(true)
+  pruneGet.mockRestore()
+
+  const lower = new DirtyHistoryIndex()
+  for (let i = 0; i < 2_000; i++) lower.set(i, `https://history.test/s/${i}`)
+  const lowerGet = vi.spyOn(lower, 'get')
+  lower.pruneBelow(1_000)
+  expect(lowerGet.mock.calls.length).toBeLessThan(20)
+  expect(lower.get(999)).toBeUndefined()
+  expect(lower.get(1_000)).toBe('https://history.test/s/1000')
+  lowerGet.mockRestore()
+})
 test('openBrowserWindow enables sandboxed subframe preload so same-origin iframe media can be revoked', async () => {
   electronMocks.browserWindowOptions.length = 0
   const fakeSession = { id: 'browser-session' }
@@ -939,6 +1321,214 @@ test('installDevicePermissions fails closed on unmodeled Electron permissions wi
       expect(decision).toBe(false)
     }
     expect(electronMocks.showMessageBox).not.toHaveBeenCalled()
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('pre-approved media checks revoke pending captures and background pages after rule changes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-device-preauth-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const origin = 'https://media.example.test'
+  let checkHandler!: (
+    page: WebContents,
+    permission: string,
+    requestingOrigin: string,
+    details: Record<string, unknown>
+  ) => boolean
+  const fakeSession = {
+    setPermissionCheckHandler: vi.fn(handler => {
+      checkHandler = handler
+    }),
+    setPermissionRequestHandler: vi.fn(),
+  } as unknown as Session
+  const background = Object.assign(new FakeWebContents(), { send: vi.fn() })
+  background.loadURL.mockImplementation(async url => {
+    background.commitUrl(url)
+  })
+  electronMocks.createBackgroundWebContents.mockReturnValue(background)
+  try {
+    installDevicePermissions(
+      fakeSession,
+      manager.profile,
+      () => 'en',
+      (page, keys) => manager.recordDeviceGrant(page, keys)
+    )
+    await manager.setSiteRule({ origin, permission: 'camera', decision: 'allow' })
+    await manager.setSiteRule({ origin, permission: 'microphone', decision: 'allow' })
+
+    const tab = Object.assign(new FakeWebContents(), {
+      isCurrentlyAudible: () => false,
+      isAudioMuted: () => false,
+      send: vi.fn(),
+    })
+    tab.loadURL.mockImplementation(async url => {
+      tab.commitUrl(url)
+    })
+    manager.attach('media-tab', tab as unknown as WebContents)
+    await manager.open({
+      label: 'media-tab',
+      url: `${origin}/meeting`,
+      visible: false,
+      navigateExisting: true,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+
+    // A pre-approved getUserMedia request that has not resolved yet has no media-state IPC.
+    expect(
+      checkHandler(tab as unknown as WebContents, 'media', origin, { mediaType: 'video' })
+    ).toBe(true)
+    await manager.setSiteRule({ origin, permission: 'camera', decision: 'block' })
+    expect(tab.send).toHaveBeenCalledWith('wework:browser-revoke-device', 'camera')
+
+    manager.createBackgroundPage('plugin:media')
+    await manager.navigateBackgroundPage('plugin:media', `${origin}/background`)
+    expect(
+      checkHandler(background as unknown as WebContents, 'media', origin, { mediaType: 'audio' })
+    ).toBe(true)
+    await manager.setSiteRule({ origin, permission: 'microphone', decision: 'block' })
+    expect(background.send).toHaveBeenCalledWith('wework:browser-revoke-device', 'microphone')
+
+    tab.send.mockClear()
+    background.send.mockClear()
+    await manager.clearData(['permissions'], 'all')
+    expect(tab.send).toHaveBeenCalledWith('wework:browser-revoke-device', 'camera')
+    expect(background.send).toHaveBeenCalledWith('wework:browser-revoke-device', 'microphone')
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('attributes downloads triggered while an agent opens a tab to the agent', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-agent-tab-download-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const willDownload = electronMocks.browserSession.on.mock.calls
+    .filter(([eventName]) => eventName === 'will-download')
+    .at(-1)?.[1] as
+    | ((
+        event: { defaultPrevented: boolean; preventDefault: () => void },
+        item: Record<string, unknown>,
+        webContents: WebContents
+      ) => void)
+    | undefined
+  const downloadEvent = {
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true
+    },
+  }
+  const contents = new FakeWebContents()
+  contents.loadURL.mockImplementation(async url => {
+    contents.commitUrl(url)
+    contents.emit('did-navigate', {}, url, 200, 'OK')
+    willDownload?.(
+      downloadEvent,
+      {
+        getURL: () => 'https://blocked.example.test/export.zip',
+        getURLChain: () => ['https://blocked.example.test/export.zip'],
+        getFilename: () => 'export.zip',
+        getSavePath: () => '',
+        getState: () => 'completed',
+        getReceivedBytes: () => 0,
+        getTotalBytes: () => 1,
+        setSavePath: vi.fn(),
+        cancel: vi.fn(),
+        on: vi.fn(),
+        once: vi.fn(),
+      },
+      contents as unknown as WebContents
+    )
+  })
+  try {
+    await manager.setSiteRule({
+      origin: 'https://blocked.example.test',
+      permission: 'download',
+      decision: 'block',
+    })
+    manager.attach('agent-tab', contents as unknown as WebContents)
+    await manager.open({
+      label: 'agent-tab',
+      url: 'https://blocked.example.test/start',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: false,
+      source: 'agent',
+    })
+    expect(downloadEvent.defaultPrevented).toBe(true)
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('inherits agent download attribution on popup opens and window-open requests', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-popup-attribution-'))
+  const events: BrowserHostEvent[] = []
+  const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+  const willDownload = electronMocks.browserSession.on.mock.calls
+    .filter(([eventName]) => eventName === 'will-download')
+    .at(-1)?.[1] as
+    | ((
+        event: { defaultPrevented: boolean; preventDefault: () => void },
+        item: Record<string, unknown>,
+        webContents: WebContents
+      ) => void)
+    | undefined
+  const downloadEvent = {
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true
+    },
+  }
+  const contents = new FakeWebContents()
+  contents.loadURL.mockImplementation(async url => {
+    contents.commitUrl(url)
+    contents.emit('did-navigate', {}, url, 200, 'OK')
+    willDownload?.(
+      downloadEvent,
+      {
+        getURL: () => 'https://blocked.example.test/export.zip',
+        getURLChain: () => ['https://blocked.example.test/export.zip'],
+      } as never,
+      contents as unknown as WebContents
+    )
+  })
+  try {
+    await manager.setSiteRule({
+      origin: 'https://blocked.example.test',
+      permission: 'download',
+      decision: 'block',
+    })
+    manager.attach('agent-parent', contents as unknown as WebContents)
+    await manager.open({
+      label: 'agent-parent',
+      url: 'https://blocked.example.test/start',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: false,
+      source: 'popup',
+      agentAttributed: true,
+    })
+    expect(downloadEvent.defaultPrevented).toBe(true)
+
+    const windowOpenHandler = contents.setWindowOpenHandler.mock.calls.at(-1)?.[0] as
+      | ((details: { url: string }) => { action: string })
+      | undefined
+    expect(windowOpenHandler?.({ url: 'https://popup.example.test/from-agent' })).toEqual({
+      action: 'deny',
+    })
+    expect(events.filter(event => event.type === 'popup').at(-1)?.payload).toMatchObject({
+      url: 'https://popup.example.test/from-agent',
+      agentAttributed: true,
+    })
+    manager.markInteraction('agent-parent', 'user')
+    windowOpenHandler?.({ url: 'https://popup.example.test/from-user' })
+    expect(events.filter(event => event.type === 'popup').at(-1)?.payload).toMatchObject({
+      url: 'https://popup.example.test/from-user',
+      agentAttributed: false,
+    })
   } finally {
     await manager.stop()
     await rm(directory, { recursive: true, force: true })

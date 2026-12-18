@@ -29,7 +29,9 @@ export function installDevicePermissions(
     if (!scope || !page || page.isDestroyed() || scope !== siteOrigin(page.getURL())) return false
     const keys = deviceKeys(permission, details.mediaType ? [details.mediaType] : undefined)
     try {
-      return keys.length > 0 && keys.every(key => profile.rule(scope, key) === 'allow')
+      const allowed = keys.length > 0 && keys.every(key => profile.rule(scope, key) === 'allow')
+      if (allowed) onGranted?.(page, keys)
+      return allowed
     } catch {
       return false
     }

@@ -112,6 +112,7 @@ export class BrowserWebTools {
         if (method === 'WebMCP.toolsAdded' || method === 'WebMCP.toolsRemoved')
           collect(current, params.tools, frameId, method === 'WebMCP.toolsRemoved')
       }
+      let pendingCancelInvocationId: string | undefined
       page.debugger.on('message', receive)
       try {
         try {
@@ -126,10 +127,19 @@ export class BrowserWebTools {
         if (!call) return this.list(context, frameId, loaderId, current)
         if (!requested || current.get(requested.tool.name)?.signature !== requested.signature)
           return fail('web_tool_changed', 'The tool registration changed. Review a new list.')
-        return await this.invoke(context, session, frameId, requested.tool.name)
+        return await this.invoke(context, session, frameId, requested.tool.name, invocationId => {
+          pendingCancelInvocationId = invocationId
+        })
       } finally {
         page.debugger.off('message', receive)
-        await cleanupBrowserCommand(session, 'WebMCP.disable')
+        await Promise.all([
+          pendingCancelInvocationId
+            ? cleanupBrowserCommand(session, 'WebMCP.cancelInvocation', {
+                invocationId: pendingCancelInvocationId,
+              })
+            : Promise.resolve(),
+          cleanupBrowserCommand(session, 'WebMCP.disable'),
+        ])
       }
     })
   }
@@ -154,10 +164,12 @@ export class BrowserWebTools {
     { page, options, valid, signal }: ToolContext,
     session: DebuggerSession,
     frameId: string,
-    toolName: string
+    toolName: string,
+    onCancel: (invocationId: string) => void
   ) {
     let invocationId: string | undefined
     let settled = false
+    let toolResponded = false
     let complete!: (event: Record<string, unknown>) => void
     const earlyResponses = new Map<string, Record<string, unknown>>()
     const response = new Promise<Record<string, unknown>>(resolve => {
@@ -172,15 +184,36 @@ export class BrowserWebTools {
       const id = typeof event.invocationId === 'string' ? event.invocationId : undefined
       if (!id) return
       if (invocationId) {
-        if (id === invocationId) complete(event)
+        if (id === invocationId) {
+          toolResponded = true
+          complete(event)
+        }
         return
       }
       if (earlyResponses.size < 32) earlyResponses.set(id, event)
     }
     const changed = () => complete({ status: 'Canceled' })
+    const inPageNavigation = (_event: unknown, _url: string, isMainFrame: boolean) => {
+      if (isMainFrame) changed()
+    }
+    const startNavigation = (
+      details: unknown,
+      _url?: string,
+      _isInPlace?: boolean,
+      isMainFrame?: boolean
+    ) => {
+      const mainFrame =
+        typeof details === 'object' &&
+        details !== null &&
+        'isMainFrame' in details &&
+        (details as { isMainFrame?: unknown }).isMainFrame === true
+      if (mainFrame || isMainFrame === true) changed()
+    }
     page.debugger.on('message', receive)
     page.once('destroyed', changed)
     page.on('did-navigate', changed)
+    page.on('did-navigate-in-page', inPageNavigation)
+    page.on('did-start-navigation', startNavigation)
     try {
       if (!valid()) return staleTab()
       const started = session.sendCommand('WebMCP.invokeTool', {
@@ -193,7 +226,10 @@ export class BrowserWebTools {
         invocationId = invocation.invocationId
         const early = invocationId ? earlyResponses.get(invocationId) : undefined
         earlyResponses.clear()
-        if (early) complete(early)
+        if (early) {
+          toolResponded = true
+          complete(early)
+        }
       } catch (error) {
         // Abort may precede the invocation receipt. Only cancel the exact late ID.
         void started.then(
@@ -205,9 +241,11 @@ export class BrowserWebTools {
       }
       const event = await withTimeout(response, undefined, 'Tool invocation cancelled', signal)
       if (!valid()) return staleTab()
-      invocationId = undefined
-      if (event.status !== 'Completed')
+      if (event.status !== 'Completed') {
+        if (toolResponded) invocationId = undefined
         return fail('web_tool_failed', 'The site cancelled or failed this tool invocation.')
+      }
+      invocationId = undefined
       const output =
         typeof event.output === 'string' ? event.output : JSON.stringify(event.output ?? null)
       return {
@@ -226,8 +264,9 @@ export class BrowserWebTools {
       page.debugger.off('message', receive)
       page.off('destroyed', changed)
       page.off('did-navigate', changed)
-      if (invocationId)
-        await cleanupBrowserCommand(session, 'WebMCP.cancelInvocation', { invocationId })
+      page.off('did-navigate-in-page', inPageNavigation)
+      page.off('did-start-navigation', startNavigation)
+      if (invocationId && !toolResponded) onCancel(invocationId)
     }
   }
 }

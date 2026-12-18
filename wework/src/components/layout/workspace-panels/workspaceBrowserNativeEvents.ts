@@ -1,22 +1,18 @@
 import {
-  listenEmbeddedBrowserAnnotationState,
-  listenEmbeddedBrowserAnnotationRequests,
-  listenEmbeddedBrowserDraftImages,
   readBrowserDraftImage,
-  listenEmbeddedBrowserCloseRequests,
-  listenEmbeddedBrowserResizeRequests,
   listenEmbeddedBrowserInvalidTlsCertificates,
-  listenEmbeddedBrowserLocalFilePreview,
-  listenEmbeddedBrowserPageStateChanges,
-  listenEmbeddedBrowserShortcuts,
-  listenEmbeddedBrowserAgentCursor,
+  listenEmbeddedBrowserTabEvents,
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
 import { subscribeEmbeddedBrowserDownloadEvents } from '@/lib/embedded-browser-download-store'
 import { track } from '@/telemetry/client'
 import { resetElectronEmbeddedBrowserView } from './electronEmbeddedBrowserHost'
 import type { BrowserSessionModel } from './workspaceBrowserSessionTypes'
-export function observeBrowserNativeEvents(model: BrowserSessionModel) {
+export interface BrowserNativeEventObserver {
+  stop: () => void
+  setLabel: (label: string) => void
+}
+export function observeBrowserNativeEvents(model: BrowserSessionModel): BrowserNativeEventObserver {
   let listening = true
   let pageStateFrame: number | null = null
   let pendingPageState: { state: EmbeddedBrowserPageState; generation: number } | null = null
@@ -73,32 +69,21 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       }
     })
   )
-  retain(
-    listenEmbeddedBrowserAgentCursor(event => {
+  const tabEvents = listenEmbeddedBrowserTabEvents(model.options.label, {
+    agentCursor: event => {
       if (!model.observed) return
       if (event.label !== model.options.label) return
       model.set('agentCursor', event)
-    })
-  )
-  retain(
-    listenEmbeddedBrowserInvalidTlsCertificates(certificate => {
-      if (!model.observed) return
-      if (!model.options.active || certificate.nativeLabel !== model.runtime.nativeLabel) return
-      model.set('invalidTlsCertificate', certificate)
-    })
-  )
-  retain(
-    listenEmbeddedBrowserLocalFilePreview(event => {
+    },
+    localFilePreview: event => {
       if (!model.observed) return
       if (!model.options.active || event.nativeLabel !== model.runtime.nativeLabel) return
       model.set('localFilePreviewToast', {
         id: Date.now(),
         message: model.options.t('workbench.browser_local_file_notice'),
       })
-    })
-  )
-  retain(
-    listenEmbeddedBrowserResizeRequests(request => {
+    },
+    resizeRequest: request => {
       if (
         !model.observed ||
         request.label !== model.options.label ||
@@ -112,10 +97,8 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       } else {
         model.actions.updateDeviceToolbar({ isEnabled: false })
       }
-    })
-  )
-  retain(
-    listenEmbeddedBrowserCloseRequests(event => {
+    },
+    closeRequest: event => {
       if (!model.observed) return
       if (event.label !== model.options.label || event.nativeLabel !== model.runtime.nativeLabel) {
         return
@@ -166,25 +149,8 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       model.set('agentCursor', null)
       model.options.onTitleChange?.(null)
       model.options.onFaviconChange?.(null)
-    })
-  )
-  const ownsPageState = (pageState: EmbeddedBrowserPageState) =>
-    model.observed &&
-    (!pageState.label || pageState.label === model.options.label) &&
-    (!model.runtime.nativeLabel || pageState.nativeLabel === model.runtime.nativeLabel)
-  function applyPageState(pageState: EmbeddedBrowserPageState): void {
-    if (!ownsPageState(pageState)) return
-    model.actions.applyNativePageStatus(pageState)
-    if (pageState.isLoading) return
-    model.set('invalidTlsCertificate', pageState.invalidTlsCertificate ?? null)
-    const nextUrl = pageState.url || model.state.currentUrl
-    if (nextUrl && model.runtime.pendingNavigationUrl === nextUrl) {
-      model.runtime.pendingNavigationUrl = null
-    }
-    model.actions.updatePageUrl(nextUrl, pageState.title)
-  }
-  retain(
-    listenEmbeddedBrowserPageStateChanges(pageState => {
+    },
+    pageState: pageState => {
       if (!ownsPageState(pageState)) return
       pendingPageState = { state: pageState, generation: model.runtime.pageStateRequestGeneration }
       if (pageStateFrame !== null) return
@@ -195,10 +161,8 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
           applyPageState(latest.state)
         }
       })
-    })
-  )
-  retain(
-    listenEmbeddedBrowserDraftImages(request => {
+    },
+    draftImage: request => {
       const attach = model.options.onAttachBrowserImage
       const current = () =>
         model.observed &&
@@ -218,11 +182,9 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
               message: model.options.t('workbench.browser_draft_image_failed'),
             })
         })
-    })
-  )
-  retain(listenEmbeddedBrowserAnnotationState(model.actions.applyAnnotationState))
-  retain(
-    listenEmbeddedBrowserAnnotationRequests(request => {
+    },
+    annotationState: model.actions.applyAnnotationState,
+    annotationRequest: request => {
       if (!model.observed) return
       if (
         !model.options.active ||
@@ -235,10 +197,8 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
         mode: request.mode,
         point: { x: request.x, y: request.y },
       })
-    })
-  )
-  retain(
-    listenEmbeddedBrowserShortcuts(request => {
+    },
+    shortcut: request => {
       if (!model.observed || !model.options.active) return
       if (request.label !== model.options.label) return
       if (model.runtime.nativeLabel && request.nativeLabel !== model.runtime.nativeLabel) return
@@ -266,11 +226,37 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
         default:
           return
       }
+    },
+  })
+  retain(
+    listenEmbeddedBrowserInvalidTlsCertificates(certificate => {
+      if (!model.observed) return
+      if (!model.options.active || certificate.nativeLabel !== model.runtime.nativeLabel) return
+      model.set('invalidTlsCertificate', certificate)
     })
   )
-  return () => {
-    listening = false
-    clearPendingPageState()
-    stops.splice(0).forEach(stop => stop())
+  const ownsPageState = (pageState: EmbeddedBrowserPageState) =>
+    model.observed &&
+    (!pageState.label || pageState.label === model.options.label) &&
+    (!model.runtime.nativeLabel || pageState.nativeLabel === model.runtime.nativeLabel)
+  function applyPageState(pageState: EmbeddedBrowserPageState): void {
+    if (!ownsPageState(pageState)) return
+    model.actions.applyNativePageStatus(pageState)
+    if (pageState.isLoading) return
+    model.set('invalidTlsCertificate', pageState.invalidTlsCertificate ?? null)
+    const nextUrl = pageState.url || model.state.currentUrl
+    if (nextUrl && model.runtime.pendingNavigationUrl === nextUrl) {
+      model.runtime.pendingNavigationUrl = null
+    }
+    model.actions.updatePageUrl(nextUrl, pageState.title)
+  }
+  return {
+    setLabel: label => tabEvents?.setLabel(label),
+    stop: () => {
+      listening = false
+      clearPendingPageState()
+      tabEvents?.stop()
+      stops.splice(0).forEach(stop => stop())
+    },
   }
 }

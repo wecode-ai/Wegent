@@ -51,7 +51,11 @@ import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
 import type { OpenAiCatalogStore } from './openai-catalog-store.js'
-import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import type {
+  BrowserBounds,
+  BrowserOpenSource,
+  EmbeddedBrowserManager,
+} from './embedded-browser-manager.js'
 import type { ComputerUseService } from './computer-use-service.js'
 import type { AppshotsService } from './appshots-service.js'
 import { LocalAttachmentStore } from './local-attachment-store.js'
@@ -661,6 +665,8 @@ export function createElectronCapabilityRouter(
   router.register('browser.open', params => {
     const observer =
       params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed')
     return browser.open({
       ownerLabel: optionalStringParam(params, 'ownerLabel') ?? undefined,
       label: stringParam(params, 'label'),
@@ -669,6 +675,8 @@ export function createElectronCapabilityRouter(
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      ...(source ? { source } : {}),
+      ...(agentAttributed ? { agentAttributed: true } : {}),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -724,9 +732,16 @@ export function createElectronCapabilityRouter(
       requiredBooleanParam(params, 'observed')
     )
   )
-  router.register('browser.navigate', params =>
-    browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
-  )
+  router.register('browser.navigate', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    const actor = source === 'agent' || agentAttributed ? 'agent' : source ? 'user' : undefined
+    return browser.navigate(
+      stringParam(params, 'label'),
+      stringParam(params, 'url'),
+      actor ? { actor } : undefined
+    )
+  })
   router.register('browser.takeDraftImage', params =>
     browser.takeDraftImage(stringParam(params, 'label'), stringParam(params, 'id'))
   )
@@ -814,9 +829,15 @@ export function createElectronCapabilityRouter(
         : undefined
     )
   )
-  router.register('browser.reload', params =>
-    browser.reload(stringParam(params, 'label'), booleanParam(params, 'ignoreCache') === true)
-  )
+  router.register('browser.reload', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    return browser.reload(
+      stringParam(params, 'label'),
+      booleanParam(params, 'ignoreCache') === true,
+      source === 'agent' || agentAttributed ? 'agent' : 'user'
+    )
+  })
   router.register('browser.goBack', params => browser.goBack(stringParam(params, 'label')))
   router.register('browser.goForward', params => browser.goForward(stringParam(params, 'label')))
   registerBrowserHistoryCapabilities(router, browser)
@@ -2695,6 +2716,14 @@ function browserBoundsParam(params: Record<string, unknown>): BrowserBounds {
     width: numberParam(record, 'width'),
     height: numberParam(record, 'height'),
   }
+}
+
+function browserOpenSourceParam(params: Record<string, unknown>): BrowserOpenSource | undefined {
+  const source = optionalStringParam(params, 'source')
+  if (source === undefined) return undefined
+  if (source === 'user' || source === 'agent' || source === 'popup' || source === 'restore')
+    return source
+  invalidParam('source')
 }
 
 function ownerCaptureRectParam(params: Record<string, unknown>): BrowserBounds {

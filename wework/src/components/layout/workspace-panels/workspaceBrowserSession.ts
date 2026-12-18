@@ -50,6 +50,7 @@ export function createWorkspaceBrowserSession(
   let pendingListenerNotify = false
   let initializedDevice = false
   let stopEvents: (() => void) | null = null
+  let nativeEventObserver: ReturnType<typeof observeBrowserNativeEvents> | null = null
   let overlayObserver: MutationObserver | null = null
   let overlayFrame: number | null = null
   let stopPagePolling: (() => void) | undefined
@@ -512,7 +513,7 @@ export function createWorkspaceBrowserSession(
           sessionObserved = true
           listeners.add(listener)
           if (first) {
-            const stopNativeEvents = observeBrowserNativeEvents(model)
+            nativeEventObserver = observeBrowserNativeEvents(model)
             const initialDeviceState = state.deviceToolbar
             let unsubscribeDisplay: (() => void) | undefined
             const applyDevicePreference = () => {
@@ -538,11 +539,13 @@ export function createWorkspaceBrowserSession(
               }
             }
             stopEvents = () => {
-              stopNativeEvents()
+              nativeEventObserver?.stop()
+              nativeEventObserver = null
               unsubscribeDisplay?.()
               unsubscribeDisplay = undefined
             }
           }
+          nativeEventObserver?.setLabel(options.label)
           observeOverlays(options.active)
           observeViewport(options.label)
           // Restore the shared approval before hiding the floating notice.

@@ -18,6 +18,7 @@ const MEDIA_CAPTURE_PATH = '/embedded-browser-media-capture'
 const MEDIA_IFRAME_PATH = '/embedded-browser-media-iframe'
 const BFCACHE_A_PATH = '/embedded-browser-bfcache-a'
 const BFCACHE_B_PATH = '/embedded-browser-bfcache-b'
+const HISTORY_CAP_PATH = '/embedded-browser-history-cap'
 
 export function handleBrowserBoundaryHttp(request, response, url) {
   if (request.method !== 'GET') return false
@@ -154,6 +155,33 @@ export function handleBrowserBoundaryHttp(request, response, url) {
 <html>
   <head><meta charset="utf-8" /><title>BFCache B</title></head>
   <body><h1>BFCache B</h1></body>
+</html>`)
+    return true
+  }
+  if (url.pathname === HISTORY_CAP_PATH) {
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    })
+    response.end(`<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>History Cap Fixture</title></head>
+  <body>
+    <h1>History Cap Fixture</h1>
+    <label for="history-note">History note</label>
+    <input id="history-note" aria-label="History note" />
+    <button id="push-history" type="button">Push history</button>
+    <script>
+      const note = document.getElementById('history-note')
+      note.addEventListener('input', event => {
+        if (event.isTrusted) document.title = 'History cap draft'
+      })
+      document.getElementById('push-history').addEventListener('click', () => {
+        for (let i = 1; i <= 49; i++) history.pushState({ i }, '', '${HISTORY_CAP_PATH}?i=' + i)
+        document.title = 'History cap ' + history.length
+      })
+    </script>
+  </body>
 </html>`)
     return true
   }
@@ -676,6 +704,105 @@ export async function verifyBrowserBoundariesAndBookmarks({
   assert.ok(
     mediaFinished.closed.includes(bfTab.tabId),
     `Expected revoked media tab to lose media protection and close: ${JSON.stringify(mediaFinished)}`
+  )
+
+  // 3g. Real Chromium session history caps at 50 entries and evicts the head FIFO. Keep the
+  // unsaved-draft mapping aligned after eviction and back navigation.
+  const historyCapUrl = `${originUrl}${HISTORY_CAP_PATH}`
+  const capTab = await run('browser_new_tab', {
+    url: historyCapUrl,
+    temporary: true,
+    timeoutMs: 8_000,
+  })
+  await run('browser_select_tab', { tabId: capTab.tabId })
+  await waitForInputValue(
+    control,
+    historyCapUrl,
+    timeoutMs,
+    'History cap fixture did not load in the temporary tab'
+  )
+  const capInspect = await run('browser_inspect', {
+    tabId: capTab.tabId,
+    interactiveOnly: true,
+  })
+  const capNote = capInspect.nodes.find(
+    node => node.role === 'textbox' && node.name === 'History note' && node.ref
+  )
+  const pushHistoryButton = capInspect.nodes.find(
+    node => node.role === 'button' && node.name === 'Push history' && node.ref
+  )
+  assert.ok(capNote && pushHistoryButton, 'Expected history cap controls on fixture page')
+  await run('browser_click', {
+    tabId: capTab.tabId,
+    documentId: capInspect.documentId,
+    ref: pushHistoryButton.ref,
+  })
+  await waitForValue(
+    () => run('browser_tab', { tabId: capTab.tabId }),
+    tab => tab?.title === 'History cap 50',
+    'History cap fixture did not fill 50 history entries',
+    timeoutMs
+  )
+  await waitForInputValue(
+    control,
+    `${historyCapUrl}?i=49`,
+    timeoutMs,
+    'History cap fixture did not expose the final pushed URL'
+  )
+  await run('browser_fill', {
+    tabId: capTab.tabId,
+    documentId: capInspect.documentId,
+    ref: capNote.ref,
+    text: 'draft-',
+  })
+  const capLogicalLabel = await control.command('getAttribute', ACTIVE_BROWSER_PANEL, {
+    value: 'data-embedded-browser-label',
+  })
+  assert.ok(capLogicalLabel, 'Expected history cap tab to expose its logical label')
+  await control.command('pressWindowKey', 'body', { key: 'x', value: capLogicalLabel })
+  await waitForValue(
+    () => run('browser_tab', { tabId: capTab.tabId }),
+    tab => tab?.title === 'History cap draft',
+    'History cap fixture did not receive a trusted draft edit',
+    timeoutMs
+  )
+  await run('browser_navigate', {
+    tabId: capTab.tabId,
+    url: `${originUrl}${BFCACHE_B_PATH}`,
+    timeoutMs: 8_000,
+  })
+  await waitForValue(
+    () => run('browser_tab', { tabId: capTab.tabId }),
+    tab => tab?.title === 'BFCache B',
+    'History cap fixture did not commit an evicting cross-document navigation',
+    timeoutMs
+  )
+  await run('browser_back', { tabId: capTab.tabId, timeoutMs: 8_000 })
+  await waitForValue(
+    () => run('browser_tab', { tabId: capTab.tabId }),
+    tab => tab?.title === 'History Cap Fixture' && tab?.url === historyCapUrl,
+    'Back navigation did not restore the FIFO-shifted dirty history entry',
+    timeoutMs
+  )
+  await waitForInputValue(
+    control,
+    `${historyCapUrl}?i=49`,
+    timeoutMs,
+    'Back navigation did not restore the FIFO-shifted history URL'
+  )
+  await run('browser_select_tab', { tabId: foreground.tabId })
+  await waitForInputValue(
+    control,
+    fixtureUrl,
+    timeoutMs,
+    'Foreground tab did not activate before FIFO history protection check'
+  )
+  const capProtected = await run('browser_finish_tabs', { keep: [] })
+  assert.ok(
+    capProtected.retained?.some(
+      entry => entry.tabId === capTab.tabId && entry.reason === 'unsaved_input'
+    ),
+    `Expected FIFO-shifted dirty history entry to protect the tab: ${JSON.stringify(capProtected)}`
   )
 
   // 4. Seed a real MV3 extension so restartBrowser() verifies load + toggle + remove.

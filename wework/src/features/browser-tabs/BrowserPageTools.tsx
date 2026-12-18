@@ -12,14 +12,16 @@ import { BrowserSiteRules } from './BrowserSiteRules'
 
 interface ToolOptions {
   active: boolean
+  documentId?: string
   url?: string | null
   label: string
   title?: string | null
-  bookmarkRequest?: { id: number; url: string } | null
+  bookmarkRequest?: { id: number; url: string; documentId?: string } | null
   open: (url: string) => void
 }
 export function useBrowserPageTools({
   active,
+  documentId,
   url,
   label,
   title,
@@ -27,21 +29,30 @@ export function useBrowserPageTools({
   open,
 }: ToolOptions) {
   const { t } = useTranslation('common')
-  const [dialog, setDialog] = useState<{ kind: 'bookmark' | 'site'; url: string } | null>(null)
+  const [dialog, setDialog] = useState<{
+    kind: 'bookmark' | 'site'
+    url: string
+    documentId?: string
+  } | null>(null)
   const [dismissedBookmarkRequest, setDismissedBookmarkRequest] = useState(0)
   const [notice, setNotice] = useState<'copied' | 'failed' | null>(null)
+  if (dialog && (dialog.url !== url || dialog.documentId !== documentId)) {
+    setDialog(null)
+  }
   const { data } = useSyncExternalStore(
     active ? browserDisplay.subscribe : subscribeIdleResource,
     active ? browserDisplay.getSnapshot : getIdleResourceSnapshot
   )
   const display = data ?? DEFAULT_BROWSER_DISPLAY
   const origin = url ? siteOrigin(url) : null
-  const validDialog = dialog && dialog.url === url ? dialog : null
+  const validDialog =
+    dialog && dialog.url === url && dialog.documentId === documentId ? dialog : null
   const activeDialog =
     validDialog ??
     (bookmarkRequest &&
     bookmarkRequest.id > dismissedBookmarkRequest &&
     bookmarkRequest.url === url &&
+    bookmarkRequest.documentId === documentId &&
     url &&
     origin
       ? { kind: 'bookmark' as const, url }
@@ -70,7 +81,7 @@ export function useBrowserPageTools({
       testId: 'workspace-browser-bookmark-item',
       disabled: !origin,
       onSelect: () => {
-        if (url) setDialog({ url, kind: 'bookmark' })
+        if (url) setDialog({ url, documentId, kind: 'bookmark' })
       },
     },
     {
@@ -79,7 +90,7 @@ export function useBrowserPageTools({
       testId: 'workspace-browser-site-item',
       disabled: !origin,
       onSelect: () => {
-        if (url) setDialog({ url, kind: 'site' })
+        if (url) setDialog({ url, documentId, kind: 'site' })
       },
     },
     {

@@ -143,6 +143,7 @@ function WorkspaceBrowserSession({
     occlusionSnapshot,
     address,
     currentUrl,
+    documentId,
     pageUrl,
     status,
     canGoBack,
@@ -245,6 +246,7 @@ function WorkspaceBrowserSession({
   const hideDownloadsTrigger = hideToolbar || (annotationMode && !internalExtensionPage)
   const pageTools = useBrowserPageTools({
     active: active && embeddedBrowserAvailable && !hideDownloadsTrigger && !internalExtensionPage,
+    documentId,
     url: activePageUrl,
     title: tabTitle,
     label,

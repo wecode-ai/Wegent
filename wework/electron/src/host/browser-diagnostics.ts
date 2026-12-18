@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron'
 import { withDebuggerSession } from './debugger-session.js'
 import { publicPageUrl } from './browser-tab-directory.js'
+import { browserCommand } from './browser-debugger-command.js'
 
 const LOG_LIMIT = 200
 const LEVELS = ['debug', 'info', 'warning', 'error']
@@ -79,13 +80,22 @@ interface AxNode {
 }
 
 /** Never expose AX values, including form values, or platform-wide accessibility data. */
-export async function accessibilityTree(page: WebContents, options: Record<string, unknown>) {
+export async function accessibilityTree(
+  page: WebContents,
+  options: Record<string, unknown>,
+  signal?: AbortSignal,
+  timeoutMs = 10_000
+) {
   const limit = Math.min(1000, Math.max(1, Math.floor(Number(options.maxNodes)) || 100))
   try {
     return await withDebuggerSession(page, async session => {
-      const { nodes } = (await session.sendCommand('Accessibility.getFullAXTree', {
-        depth: 12,
-      })) as { nodes: AxNode[] }
+      const { nodes } = (await browserCommand(
+        session,
+        'Accessibility.getFullAXTree',
+        { depth: 12 },
+        signal,
+        Math.max(1, Math.min(30_000, timeoutMs))
+      )) as { nodes: AxNode[] }
       const tree = []
       for (const node of nodes) {
         if (node.ignored) continue

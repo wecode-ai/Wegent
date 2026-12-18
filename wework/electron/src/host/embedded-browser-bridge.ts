@@ -692,7 +692,12 @@ export class EmbeddedBrowserBridge {
         return this.browser.consoleEntries(label, request.options ?? {})
       case 'axProbe':
         return this.browser.has(label)
-          ? accessibilityTree(this.browser.webContents(label), request.options ?? {})
+          ? accessibilityTree(
+              this.browser.webContents(label),
+              request.options ?? {},
+              signal,
+              clampNumber(request.timeoutMs, 100, 10_000, 5_000)
+            )
           : staleTab()
       case 'newTab': {
         const owner = typeof baseLabel === 'string' ? baseLabel : baseLabel.owner
