@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { createServer, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   ManagedExecutorRuntime,
@@ -232,8 +233,7 @@ describe('managed executor runtime', () => {
         : `${directory.path}/executor.sock`
     const token = '0123456789abcdef0123456789abcdef'
     const server = createServer(socket => {
-      socket.setEncoding('utf8')
-      socket.once('data', line => {
+      createInterface({ input: socket }).once('line', line => {
         const message = JSON.parse(line) as {
           type: string
           protocol_version: number
@@ -702,20 +702,28 @@ describe('managed executor runtime', () => {
 
   test('rejects shutdown after an actual Windows root exits before owner authentication', async () => {
     const directory = await temporaryDirectory('managed-before-owner-')
-    const writerPidPath = join(directory.path, 'writer.pid')
     const writerFile = join(directory.path, 'writer.data')
+    const writer = `
+      const fs = require('node:fs')
+      const held = fs.openSync(process.argv[1], 'w')
+      fs.writeFileSync(held, String(process.pid))
+      process.stdout.write('W')
+      setInterval(() => fs.fsyncSync(held), 1000)
+    `
     const runtime = new ManagedExecutorRuntime({
       command: process.execPath,
       args: [
         '-e',
         `
         const { spawn } = require('node:child_process')
-        spawn(process.execPath, ['-e',
-          'const fs = require("node:fs"); const held = fs.openSync(process.argv[2], "w"); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => fs.fsyncSync(held), 1000)',
-          process.argv[1], process.argv[2]], { stdio: 'ignore', windowsHide: true })
-        setInterval(() => {}, 1000)
+        process.stdin.once('data', () => {
+          spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], {
+            stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true
+          })
+        })
+        process.stdout.write('R')
         `,
-        writerPidPath,
+        writer,
         writerFile,
       ],
       environment: {
@@ -728,6 +736,16 @@ describe('managed executor runtime', () => {
       deviceId: 'early-writer-test',
       deviceName: 'Early Writer Test',
     })
+    const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+    const waitForReady = async (name: string, marker: string) => {
+      const [signal] = await once(supervisor, 'stdout', {
+        signal: AbortSignal.timeout(3_000),
+      }).catch(cause => {
+        throw new Error(`${name} did not signal readiness within 3s`, { cause })
+      })
+      expect(signal).toBe(marker)
+    }
+    const rootReady = waitForReady('Managed root', 'R')
     const startup = runtime.start().then(
       () => undefined,
       (error: unknown) => error
@@ -737,20 +755,12 @@ describe('managed executor runtime', () => {
     let primaryFailure: { error: unknown } | undefined
     const cleanupErrors: unknown[] = []
     try {
-      await expect
-        .poll(
-          async () => {
-            try {
-              writerPid = Number(await readFile(writerPidPath, 'utf8'))
-              return writerPid > 0
-            } catch {
-              return false
-            }
-          },
-          { timeout: 3_000 }
-        )
-        .toBe(true)
-      const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+      await rootReady
+      const writerReady = waitForReady('Native writer', 'W')
+      supervisor.current()!.stdin.end('start')
+      await writerReady
+      writerPid = Number(await readFile(writerFile, 'utf8'))
+      expect(writerPid).toBeGreaterThan(0)
       const exited = once(supervisor, 'exit', { signal: AbortSignal.timeout(2_000) })
       Object.defineProperty(process, 'platform', { value: 'win32' })
 
