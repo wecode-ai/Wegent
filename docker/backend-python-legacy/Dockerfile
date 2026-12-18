@@ -17,8 +17,12 @@ ARG WEWORK_SOURCE_SHA
 ENV WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}
 RUN node scripts/stage-cloud-builtin-plugins.mjs
 
-FROM base AS runtime
+FROM base AS python-shared
 COPY shared /app/shared
+RUN rm -rf /app/shared/rust
+
+FROM base AS runtime
+COPY --from=python-shared /app/shared /app/shared
 COPY chat_shell /app/chat_shell
 COPY knowledge_engine /app/knowledge_engine
 
@@ -43,11 +47,14 @@ LABEL org.opencontainers.image.source="https://github.com/wecode-ai/Wegent" \
 ENV PORT=8000 \
     GRACEFUL_SHUTDOWN_TIMEOUT=600 \
     ENVIRONMENT=production \
-    DB_INITIALIZATION_OWNER=python \
+    LEGACY_API_ONLY=true \
+    SCHEDULED_TASKS_ENABLED=false \
+    EMBEDDED_CELERY_ENABLED=false \
+    DB_INITIALIZATION_OWNER=rust \
     DB_AUTO_MIGRATE=false \
     INIT_DATA_DIR=/app/init_data
 EXPOSE ${PORT}
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"$PORT\" --timeout-graceful-shutdown \"$GRACEFUL_SHUTDOWN_TIMEOUT\""]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --workers 1 --timeout-keep-alive 2400 --port \"$PORT\" --timeout-graceful-shutdown \"$GRACEFUL_SHUTDOWN_TIMEOUT\""]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/api/ready" || exit 1

@@ -192,6 +192,14 @@ async def lifespan(app: FastAPI):
 
     await cache_manager.start()
     try:
+        if settings.LEGACY_API_ONLY:
+            # The active Python backend owns periodic work, recovery and IM consumers.
+            require_internal_service_token_configured()
+            _load_system_initialization_state(_logger)
+            async with chat_shell_clients.lifespan():
+                yield
+            return
+
         async with (
             chat_shell_clients.lifespan(),
             _application_lifespan(app),
@@ -975,6 +983,14 @@ def create_app():
     if not settings.API_PREFIX:
         app.include_router(probe_router)
 
+    if settings.LEGACY_API_ONLY:
+        return app
+
+    if settings.LEGACY_BACKEND_URL:
+        from app.core.legacy_backend import install_legacy_backend
+
+        install_legacy_backend(app, settings.LEGACY_BACKEND_URL, settings.API_PREFIX)
+
     # Mount MCP Server endpoints
     # These provide system-level tools (silent_exit) and knowledge base tools
     try:
@@ -1044,4 +1060,4 @@ def create_socketio_asgi_app():
 
 
 # Combined ASGI app (Socket.IO + FastAPI)
-app = create_socketio_asgi_app()
+app = _fastapi_app if settings.LEGACY_API_ONLY else create_socketio_asgi_app()

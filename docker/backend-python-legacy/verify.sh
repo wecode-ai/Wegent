@@ -65,6 +65,30 @@ done
 docker exec "$api" curl -fsS http://127.0.0.1:8000/api/health |
   jq -e '.status == "healthy" and .shutting_down == false'
 
+# Exercise a route missing on the calling side over a real HTTP connection.
+docker exec -i "$api" uv run --offline --no-project python - <<'PY'
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.core.config import settings
+from app.core.legacy_backend import install_legacy_backend
+
+assert settings.LEGACY_API_ONLY
+assert not settings.SCHEDULED_TASKS_ENABLED
+assert not settings.EMBEDDED_CELERY_ENABLED
+assert not Path("/app/shared/rust").exists()
+assert not Path("/usr/local/bin/wegent-backend-rs").exists()
+
+caller = FastAPI()
+install_legacy_backend(caller, "http://127.0.0.1:8000", "/api")
+with TestClient(caller) as client:
+    assert client.get("/api/ready").json() == {"status": "ready"}
+    assert client.post("/api/auth/login", json={}).status_code == 422
+    assert client.get("/api/not-in-either-backend").status_code == 404
+PY
+
 # Check password hashing and login without exposing the password or bearer tokens.
 password=$(openssl rand -hex 18)
 for route in admin-password/setup login; do
