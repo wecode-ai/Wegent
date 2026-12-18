@@ -1901,8 +1901,8 @@ impl RuntimeWorkRpcHandler {
             self.dispatch_message_with_activity_checks(payload, context)
         })
         .await?;
-        // Release the preparation poll frame before scheduling or recovering a turn.
-        // Both paths still run under the caller's task send gate.
+        // Schedule or recover only after message preparation returns. Keeping both large
+        // poll frames on the worker stack can overflow in debug builds.
         let result = match dispatch {
             MessageDispatch::Completed(receipt) => receipt,
             MessageDispatch::Schedule {
@@ -1913,15 +1913,16 @@ impl RuntimeWorkRpcHandler {
             } => {
                 let local_task_id = turn.local_task_id.clone();
                 let runtime = turn.runtime.clone();
-                self.schedule_turn(*turn, admission, permission_source)
-                    .await?;
-                if let Some(settled_through) = settled_through {
-                    self.settle_pending_async_questions_through(&local_task_id, settled_through);
+                super::dispatch::boxed_rpc(|| {
+                    self.schedule_turn(*turn, admission, permission_source)
+                })
+                .await?;
+                if let Some(seq) = settled_through {
+                    self.settle_pending_async_questions_through(&local_task_id, seq);
                 }
                 let queue_position = self
                     .queued_local_task_position(&local_task_id)
                     .map(|position| position + 1);
-
                 json!({
                     "success": true,
                     "accepted": true,
