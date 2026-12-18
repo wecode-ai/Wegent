@@ -14,6 +14,7 @@ const execute = promisify(execFile)
 const SQLITE_PROBE_BUSY_TIMEOUT_MS = 250
 const SQLITE_PROBE_WORKER_TIMEOUT_MS = 2_000
 const IDLE_HOME_PROBE_TIMEOUT_MS = 5_000
+const LINUX_PROC_SCAN_CONCURRENCY = 16
 const STORAGE_COMMAND_MAX_STDOUT_BYTES = 16 * 1024
 const LINUX_HOME_WRITER_COMMS = ['wegent-executor', 'codex', 'wework', 'electron']
 
@@ -53,6 +54,7 @@ export type StartupRuntimeWorkMigrationStatus =
   | 'skipped'
   | 'already_migrated'
   | 'migrated'
+  | 'lock_unavailable'
   | 'failed'
 
 /** The caller owns stopped-release activation and has retained the source data. */
@@ -188,37 +190,57 @@ export async function assertRuntimeWorkHomeIdle(
     } catch {
       return
     }
-    for (const entry of entries) {
+    const pids = entries.filter(entry => entry !== selfPid && /^\d+$/.test(entry))
+    const candidates: string[] = []
+    for (let index = 0; index < pids.length; index += LINUX_PROC_SCAN_CONCURRENCY) {
       if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
       if (Date.now() > deadline) {
         throw new Error('Runtime work Home idle check timed out')
       }
-      if (entry === selfPid || !/^\d+$/.test(entry)) continue
-      let comm: string
-      try {
-        comm = await readFile(`/proc/${entry}/comm`, 'utf8')
-      } catch {
-        continue
+      const batch = pids.slice(index, index + LINUX_PROC_SCAN_CONCURRENCY)
+      const matched = await Promise.all(
+        batch.map(async pid => {
+          try {
+            const comm = await readFile(`/proc/${pid}/comm`, 'utf8')
+            return isCandidateLinuxHomeWriter(comm) ? pid : null
+          } catch {
+            return null
+          }
+        })
+      )
+      for (const pid of matched) {
+        if (pid) candidates.push(pid)
       }
-      if (!isCandidateLinuxHomeWriter(comm)) continue
+    }
+    for (const pid of candidates) {
+      if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
+      if (Date.now() > deadline) {
+        throw new Error('Runtime work Home idle check timed out')
+      }
       let fds: string[]
       try {
-        fds = await readdir(`/proc/${entry}/fd`)
+        fds = await readdir(`/proc/${pid}/fd`)
       } catch {
         continue
       }
-      for (const fd of fds) {
+      for (let index = 0; index < fds.length; index += LINUX_PROC_SCAN_CONCURRENCY) {
         if (signal?.aborted) throw new Error('Runtime work Home idle check aborted')
         if (Date.now() > deadline) {
           throw new Error('Runtime work Home idle check timed out')
         }
-        try {
-          const target = await readlink(`/proc/${entry}/fd/${fd}`)
-          if (files.has(target)) {
-            throw new Error('Runtime work Home is actively held by another process')
-          }
-        } catch (error) {
-          if (error instanceof Error && error.message.includes('actively held')) throw error
+        const batch = fds.slice(index, index + LINUX_PROC_SCAN_CONCURRENCY)
+        const held = await Promise.all(
+          batch.map(async fd => {
+            try {
+              const target = await readlink(`/proc/${pid}/fd/${fd}`)
+              return files.has(target)
+            } catch {
+              return false
+            }
+          })
+        )
+        if (held.some(Boolean)) {
+          throw new Error('Runtime work Home is actively held by another process')
         }
       }
     }
@@ -287,10 +309,23 @@ export async function ensureStartupRuntimeWorkStorageMigrated(options: {
   }
   if (signal?.aborted) return 'skipped'
 
-  const lockHome = acquireLock ?? executorMigrationLock(executorPath, { wait: false })
+  const lockHome = acquireLock ?? executorMigrationLock(executorPath, { wait: true, signal })
   onMigrationAttempt?.('started')
+  let lock
   try {
-    const lock = await lockHome([executorHome])
+    lock = await lockHome([executorHome])
+  } catch (error) {
+    onMigrationAttempt?.('failed')
+    if (signal?.aborted) return 'skipped'
+    console.warn(
+      '[runtime-work-storage] Unable to acquire Home migration lock; deferring local Executor',
+      {
+        reason: error instanceof Error ? error.message : String(error),
+      }
+    )
+    return 'lock_unavailable'
+  }
+  try {
     try {
       if (signal?.aborted) {
         onMigrationAttempt?.('failed')
@@ -467,11 +502,13 @@ function probeRuntimeWorkDatabaseInWorker(
           error: new Error(message?.message || 'Runtime work SQLite probe failed'),
         }
       }
+      // The worker closes SQLite synchronously inside finally before posting its result.
+      worker.unref()
+      finalize(outcome)
     })
     worker.once('error', error => {
       finalize({ status: 'error', error })
     })
-    // Wait for worker exit so SQLite handles are guaranteed closed before caller proceeds.
     worker.once('exit', code => {
       if (outcome) {
         finalize(outcome)

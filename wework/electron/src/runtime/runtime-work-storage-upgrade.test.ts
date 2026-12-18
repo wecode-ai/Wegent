@@ -268,6 +268,28 @@ describe('ensureStartupRuntimeWorkStorageMigrated', () => {
     }
   })
 
+  test('returns lock_unavailable without starting migration when the Home lock cannot be acquired', async () => {
+    const home = await createTempHome()
+    await seedLegacyIndex(home)
+    const migrate = vi.fn().mockResolvedValue(undefined)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const status = await ensureStartupRuntimeWorkStorageMigrated({
+        executorPath: '/usr/local/bin/wegent-executor',
+        environment: { WEWORK_DESKTOP_DATA_SCHEMA: '3', WEGENT_EXECUTOR_HOME: home },
+        migrate,
+        acquireLock: vi
+          .fn()
+          .mockRejectedValue(new Error('Workbench Home migration lock unavailable')),
+      })
+
+      expect(status).toBe('lock_unavailable')
+      expect(migrate).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   test('refuses to migrate when a live writer holds the Home and preserves legacy data', async () => {
     const home = await createTempHome()
     await seedLegacyIndex(home)

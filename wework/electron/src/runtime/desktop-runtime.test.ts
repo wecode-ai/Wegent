@@ -630,16 +630,15 @@ describe('DesktopRuntime lifecycle generation', () => {
       const slowMigrationEntered = deferred<void>()
       const releaseSlowMigration = deferred<void>()
       const deferredEvents: string[] = []
-      const deferredCreateExecutor = vi.fn(() => {
-        deferredEvents.push('create-executor')
+      const deferredCreateExecutor = vi.fn((options: ManagedExecutorRuntimeOptions) => {
+        deferredEvents.push(`create-executor:${options.endpoint ?? ''}:${options.token ?? ''}`)
         return new FakeExecutor()
       })
       const warnDeferred = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const errorDeferred = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
-        const onDeferredMigrationReady = vi.fn(() => {
-          void deferredRuntime.restartCoreDsh()
-        })
+        const coreCountBeforeDeferred = created.length
+        const onDeferredExecutorReady = vi.fn()
         const deferredRuntime = createRuntime(
           {
             ...EXTERNAL_DSH,
@@ -648,11 +647,12 @@ describe('DesktopRuntime lifecycle generation', () => {
             WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
           },
           {
+            requireExecutor: true,
             createExecutor: deferredCreateExecutor,
             acquireRuntimeWorkMigrationLock,
             assertRuntimeWorkHomeIdle: vi.fn().mockResolvedValue(undefined),
             startupMigrationWaitMs: 30,
-            onDeferredMigrationReady,
+            onDeferredExecutorReady,
             migrateRuntimeWorkStorage: async () => {
               deferredEvents.push('migrate-start')
               slowMigrationEntered.resolve()
@@ -663,20 +663,56 @@ describe('DesktopRuntime lifecycle generation', () => {
         )
         await deferredRuntime.start()
         await slowMigrationEntered.promise
-        // Workbench opens while migration is pending, without starting competing executor writes.
+        // Workbench opens within budget even for pending activations, with pre-reserved deferred endpoint.
         expect(deferredRuntime.state().ready).toBe(true)
         expect(deferredRuntime.state().executorUnavailable).toBe(true)
         expect(deferredCreateExecutor).not.toHaveBeenCalled()
-        expect(onDeferredMigrationReady).not.toHaveBeenCalled()
+        expect(onDeferredExecutorReady).not.toHaveBeenCalled()
+        expect(created).toHaveLength(coreCountBeforeDeferred + 1)
+        const deferredDsh = created.at(-1)!
+        const deferredDshEnv = createdOptions.at(-1)?.env
+        expect(deferredDshEnv?.WEWORK_MANAGED_EXECUTOR_DEFERRED).toBe('1')
+        expect(deferredDshEnv?.WEWORK_MANAGED_EXECUTOR_UNAVAILABLE).toBeUndefined()
+        expect(deferredDshEnv?.WEWORK_EXECUTOR_ENDPOINT).toBeTruthy()
+        expect(deferredDshEnv?.WEWORK_EXECUTOR_TOKEN).toBeTruthy()
 
         releaseSlowMigration.resolve()
         await vi.waitFor(() => {
-          expect(onDeferredMigrationReady).toHaveBeenCalledOnce()
+          expect(onDeferredExecutorReady).toHaveBeenCalledOnce()
           expect(deferredCreateExecutor).toHaveBeenCalledOnce()
           expect(deferredRuntime.state().executorUnavailable).toBeUndefined()
         })
-        expect(deferredEvents).toEqual(['migrate-start', 'migrate-end', 'create-executor'])
+        // Hot attach starts only the Executor on the pre-allocated endpoint without restarting Core DSH.
+        expect(created).toHaveLength(coreCountBeforeDeferred + 1)
+        expect(deferredDsh.stopCalls).toBe(0)
+        expect(deferredEvents).toEqual([
+          'migrate-start',
+          'migrate-end',
+          `create-executor:${deferredDshEnv?.WEWORK_EXECUTOR_ENDPOINT}:${deferredDshEnv?.WEWORK_EXECUTOR_TOKEN}`,
+        ])
         await deferredRuntime.stop()
+
+        // Lock contention must never start a competing legacy-JSON Executor.
+        const contendedCreateExecutor = vi.fn(() => new FakeExecutor())
+        const contendedRuntime = createRuntime(
+          {
+            ...EXTERNAL_DSH,
+            WEWORK_DESKTOP_DATA_SCHEMA: '3',
+            WEGENT_EXECUTOR_HOME: home,
+            WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+          },
+          {
+            createExecutor: contendedCreateExecutor,
+            acquireRuntimeWorkMigrationLock: vi
+              .fn()
+              .mockRejectedValue(new Error('Workbench Home migration lock unavailable')),
+          }
+        )
+        await contendedRuntime.start()
+        expect(contendedRuntime.state().ready).toBe(true)
+        expect(contendedRuntime.state().executorUnavailable).toBe(true)
+        expect(contendedCreateExecutor).not.toHaveBeenCalled()
+        await contendedRuntime.stop()
       } finally {
         warnDeferred.mockRestore()
         errorDeferred.mockRestore()

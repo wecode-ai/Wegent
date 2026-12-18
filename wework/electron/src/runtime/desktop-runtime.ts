@@ -21,7 +21,9 @@ import {
 } from './core-dsh-plugin-manager.js'
 import { DshRuntime, type DshRuntimeOptions } from './dsh-runtime.js'
 import {
+  createExecutorEndpointConfig,
   ManagedExecutorRuntime,
+  type ExecutorEndpointConfig,
   type ManagedExecutorRuntimeOptions,
 } from './managed-executor-runtime.js'
 import { managedMcpExecutorEnvironment } from './managed-mcp-environment.js'
@@ -44,6 +46,13 @@ class StartupMigrationPendingError extends Error {
   constructor() {
     super('Runtime work startup migration is still in progress')
     this.name = 'StartupMigrationPendingError'
+  }
+}
+
+class StartupMigrationLockUnavailableError extends Error {
+  constructor() {
+    super('Runtime work startup migration lock is unavailable')
+    this.name = 'StartupMigrationLockUnavailableError'
   }
 }
 
@@ -104,7 +113,7 @@ export interface DesktopRuntimeOptions {
   acquireRuntimeWorkMigrationLock?: WorkbenchMigrationLockAdapter
   assertRuntimeWorkHomeIdle?: (executorHome: string, signal?: AbortSignal) => Promise<void>
   startupMigrationWaitMs?: number
-  onDeferredMigrationReady?: () => void
+  onDeferredExecutorReady?: () => void
   onStartupStep?: (
     step: string,
     status: 'started' | 'completed' | 'failed',
@@ -169,6 +178,9 @@ export interface DesktopRuntimeDiagnostics {
 export class DesktopRuntime {
   private executor: ManagedExecutorHandle | null = null
   private executorUnavailable = false
+  private executorDeferred = false
+  private deferredExecutorEndpoint: ExecutorEndpointConfig | null = null
+  private deferredAttachOperation: Promise<void> | null = null
   private startupMigrationAbort: AbortController | null = null
   private startupMigrationDone: { generation: number; promise: Promise<unknown> } | null = null
   private startupMigrationSettledGeneration: number | null = null
@@ -217,9 +229,9 @@ export class DesktopRuntime {
       await this.startPreparedCoreDsh(preparedCoreDsh, generation)
       if (this.lifecycleGeneration !== generation) return
       this.started = true
-      if (this.deferredMigrationCompleted && this.executorUnavailable) {
+      if (this.deferredMigrationCompleted && this.executorDeferred) {
         this.deferredMigrationCompleted = false
-        this.options.onDeferredMigrationReady?.()
+        void this.attachDeferredExecutor(generation)
       }
     } catch (error) {
       if (this.lifecycleGeneration === generation) {
@@ -435,6 +447,10 @@ export class DesktopRuntime {
     this.coreDshPlugins = null
     await previous?.stop()
     if (this.lifecycleGeneration !== generation) return
+    if (this.deferredAttachOperation) {
+      await this.deferredAttachOperation
+      if (this.lifecycleGeneration !== generation) return
+    }
     try {
       if (this.executorUnavailable) await this.startExecutor(generation)
       if (this.lifecycleGeneration !== generation) return
@@ -452,6 +468,9 @@ export class DesktopRuntime {
     this.startupMigrationSettledGeneration = null
     this.deferredMigrationRecoveryAttached = false
     this.deferredMigrationCompleted = false
+    this.executorDeferred = false
+    this.deferredExecutorEndpoint = null
+    this.deferredAttachOperation = null
     this.startupMigrationAbort?.abort()
     const migrationDone = this.startupMigrationDone?.promise
     const coreDsh = this.coreDsh
@@ -484,11 +503,47 @@ export class DesktopRuntime {
       return executor
     } catch (error) {
       if (this.lifecycleGeneration !== generation) return null
+      if (error instanceof StartupMigrationPendingError) {
+        this.executorUnavailable = true
+        this.executorDeferred = true
+        return null
+      }
       if (this.options.requireExecutor) throw error
       this.executorUnavailable = true
+      this.executorDeferred = false
       console.error('[executor] Local execution is unavailable', error)
       return null
     }
+  }
+
+  private attachDeferredExecutor(generation: number): Promise<void> {
+    if (
+      this.lifecycleGeneration !== generation ||
+      !this.started ||
+      !this.executorDeferred ||
+      this.executor ||
+      this.restartOperation?.generation === generation
+    ) {
+      return Promise.resolve()
+    }
+    if (this.deferredAttachOperation) return this.deferredAttachOperation
+    const operation = (async () => {
+      try {
+        const executor = await this.startExecutor(generation)
+        if (this.lifecycleGeneration !== generation || !executor || this.executorUnavailable) {
+          return
+        }
+        this.executorDeferred = false
+        this.deferredExecutorEndpoint = null
+        this.options.onDeferredExecutorReady?.()
+      } catch (error) {
+        console.warn('[runtime-work-storage] Deferred local Executor attach failed', error)
+      }
+    })().finally(() => {
+      if (this.deferredAttachOperation === operation) this.deferredAttachOperation = null
+    })
+    this.deferredAttachOperation = operation
+    return operation
   }
 
   private async prepareExecutor(generation: number): Promise<ManagedExecutorHandle | null> {
@@ -524,7 +579,11 @@ export class DesktopRuntime {
         assertHomeIdle: this.options.assertRuntimeWorkHomeIdle,
         onMigrationAttempt: phase => this.startupStep('executor-storage-migration', phase),
       }).then(status => {
-        if (this.lifecycleGeneration === generation && !migrationAbort.signal.aborted) {
+        if (
+          this.lifecycleGeneration === generation &&
+          !migrationAbort.signal.aborted &&
+          status !== 'lock_unavailable'
+        ) {
           this.startupMigrationSettledGeneration = generation
         }
         return status
@@ -552,22 +611,27 @@ export class DesktopRuntime {
     ])
     if (this.lifecycleGeneration !== generation) return null
     if (trackedMigration) {
-      const migrationOutcome = this.options.requireExecutor
-        ? { settled: true as const, value: await trackedMigration }
-        : await waitWithinBudget(
-            trackedMigration,
-            this.options.startupMigrationWaitMs ?? DEFAULT_STARTUP_MIGRATION_WAIT_MS
-          )
+      const migrationOutcome = await waitWithinBudget(
+        trackedMigration,
+        this.options.startupMigrationWaitMs ?? DEFAULT_STARTUP_MIGRATION_WAIT_MS
+      )
       if (this.lifecycleGeneration !== generation) return null
       if (!migrationOutcome.settled) {
+        this.deferredExecutorEndpoint ??= createExecutorEndpointConfig()
         if (!this.deferredMigrationRecoveryAttached) {
           this.deferredMigrationRecoveryAttached = true
           void trackedMigration.then(
-            () => {
+            status => {
               this.deferredMigrationRecoveryAttached = false
               if (this.lifecycleGeneration !== generation) return
-              if (this.started && this.executorUnavailable) {
-                this.options.onDeferredMigrationReady?.()
+              if (status === 'lock_unavailable') {
+                console.warn(
+                  '[runtime-work-storage] Deferred startup migration could not acquire Home lock; keeping local execution unavailable'
+                )
+                return
+              }
+              if (this.started && this.executorDeferred) {
+                void this.attachDeferredExecutor(generation)
               } else {
                 this.deferredMigrationCompleted = true
               }
@@ -586,6 +650,12 @@ export class DesktopRuntime {
         )
         throw new StartupMigrationPendingError()
       }
+      if (migrationOutcome.value === 'lock_unavailable') {
+        console.warn(
+          '[runtime-work-storage] Home migration lock unavailable; refusing to start competing local Executor'
+        )
+        throw new StartupMigrationLockUnavailableError()
+      }
     }
     let executor: ManagedExecutorHandle | null = null
     const executorOptions: ManagedExecutorRuntimeOptions = {
@@ -596,6 +666,12 @@ export class DesktopRuntime {
       logDirectory: this.options.logDirectory,
       deviceId,
       deviceName,
+      ...(this.deferredExecutorEndpoint
+        ? {
+            endpoint: this.deferredExecutorEndpoint.endpoint,
+            token: this.deferredExecutorEndpoint.token,
+          }
+        : {}),
       onEvent: this.options.onExecutorEvent,
       onRestarted: () => {
         if (
@@ -628,6 +704,8 @@ export class DesktopRuntime {
       await executor.start()
       if (this.lifecycleGeneration !== generation) return
       this.executorUnavailable = false
+      this.executorDeferred = false
+      this.deferredExecutorEndpoint = null
       void this.syncLocalModels().catch(error => {
         console.warn('[runtime] initial local model synchronization failed', error)
       })
@@ -779,22 +857,36 @@ export class DesktopRuntime {
     launch: PreparedCoreDshLaunch,
     executor: ManagedExecutorHandle | null
   ): PreparedCoreDsh {
+    const deferredEndpoint =
+      this.executorDeferred && this.deferredExecutorEndpoint ? this.deferredExecutorEndpoint : null
     const env: NodeJS.ProcessEnv = {
       ...launch.runtimeOptions.env,
       ...executor?.environment(),
-      WEWORK_MANAGED_EXECUTOR_UNAVAILABLE: this.executorUnavailable ? '1' : undefined,
+      ...(deferredEndpoint
+        ? {
+            WEWORK_EXECUTOR_ENDPOINT: deferredEndpoint.endpoint,
+            WEWORK_EXECUTOR_TOKEN: deferredEndpoint.token,
+            WEWORK_MANAGED_EXECUTOR_DEFERRED: '1',
+          }
+        : {}),
+      WEWORK_MANAGED_EXECUTOR_UNAVAILABLE:
+        this.executorUnavailable && !deferredEndpoint ? '1' : undefined,
     }
-    if (this.executorUnavailable) {
+    if (this.executorUnavailable && !deferredEndpoint) {
       delete env.WEWORK_EXECUTOR_ENDPOINT
       delete env.WEWORK_EXECUTOR_TOKEN
+      delete env.WEWORK_MANAGED_EXECUTOR_DEFERRED
+    } else if (!deferredEndpoint) {
+      delete env.WEWORK_MANAGED_EXECUTOR_DEFERRED
     }
     return {
       plugins: launch.plugins,
       runtime: this.createCoreDsh({
         ...launch.runtimeOptions,
-        probeUrls: this.executorUnavailable
-          ? launch.runtimeOptions.probeUrls?.filter(url => !url.endsWith('/wework/executor/v1'))
-          : launch.runtimeOptions.probeUrls,
+        probeUrls:
+          this.executorUnavailable || deferredEndpoint
+            ? launch.runtimeOptions.probeUrls?.filter(url => !url.endsWith('/wework/executor/v1'))
+            : launch.runtimeOptions.probeUrls,
         env,
       }),
     }

@@ -12,7 +12,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -140,6 +140,7 @@ pub(crate) struct RuntimeWorkStore {
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     sqlite: Option<Arc<Mutex<MigratedDatabase>>>,
     runtime_event_ownership: Option<Arc<sqlite::RuntimeEventOwnershipReader>>,
+    legacy_storage_lock: Option<Arc<fs::File>>,
     persistence_unavailable: bool,
     #[cfg(test)]
     write_attempts: Arc<AtomicU64>,
@@ -1400,6 +1401,7 @@ impl RuntimeWorkStore {
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             sqlite: None,
             runtime_event_ownership: None,
+            legacy_storage_lock: None,
             persistence_unavailable: false,
             #[cfg(test)]
             write_attempts: Arc::new(AtomicU64::new(0)),
@@ -1473,39 +1475,58 @@ impl RuntimeWorkStore {
         database_path: &Path,
         initialize_fresh: bool,
     ) -> Self {
-        let database = (|| -> io::Result<Option<sqlite::TaskDatabase>> {
-            let database = sqlite::TaskDatabase::open_migrated(database_path)?;
-            if database.is_some() || !initialize_fresh || index_path.try_exists()? {
-                return Ok(database);
+        enum OpenedStorage {
+            Sqlite(sqlite::TaskDatabase),
+            Legacy(fs::File),
+        }
+        let opened = (|| -> io::Result<OpenedStorage> {
+            if let Some(database) = sqlite::TaskDatabase::open_migrated(database_path)? {
+                return Ok(OpenedStorage::Sqlite(database));
             }
-            // Existence of an older index requires the release supervisor's stopped handoff.
-            if let Some(parent) = database_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            sqlite::TaskDatabase::open(database_path, &index_path).map(Some)
-        })();
-        match database {
-            Ok(None) => Self::new(index_path),
-            Ok(Some(database)) => match database.read_index_with_native_catalog() {
-                Ok((generation, index)) => {
-                    let mut store = Self::from_loaded_index(
-                        index_path,
-                        persisted_index_into_runtime(index, false),
-                        None,
-                        false,
-                        None,
-                    );
-                    store.sqlite = Some(Arc::new(Mutex::new(MigratedDatabase {
-                        database,
-                        generation,
-                    })));
-                    store.runtime_event_ownership = Some(Arc::new(
-                        sqlite::RuntimeEventOwnershipReader::new(database_path.to_path_buf()),
-                    ));
-                    store
+            if initialize_fresh && !index_path.try_exists()? {
+                // Existence of an older index requires the release supervisor's stopped handoff.
+                if let Some(parent) = database_path.parent() {
+                    fs::create_dir_all(parent)?;
                 }
-                Err(error) => Self::unavailable(index_path, error),
-            },
+                return sqlite::TaskDatabase::open(database_path, &index_path)
+                    .map(OpenedStorage::Sqlite);
+            }
+            // Coordinate with any in-flight stopped migration before entering legacy JSON mode.
+            let legacy_lock =
+                acquire_legacy_storage_shared_lock(&index_path, LEGACY_STORAGE_LOCK_WAIT)?;
+            if let Some(database) = sqlite::TaskDatabase::open_migrated(database_path)? {
+                return Ok(OpenedStorage::Sqlite(database));
+            }
+            Ok(OpenedStorage::Legacy(legacy_lock))
+        })();
+        match opened {
+            Ok(OpenedStorage::Legacy(legacy_lock)) => {
+                let mut store = Self::new(index_path);
+                store.legacy_storage_lock = Some(Arc::new(legacy_lock));
+                store
+            }
+            Ok(OpenedStorage::Sqlite(database)) => {
+                match database.read_index_with_native_catalog() {
+                    Ok((generation, index)) => {
+                        let mut store = Self::from_loaded_index(
+                            index_path,
+                            persisted_index_into_runtime(index, false),
+                            None,
+                            false,
+                            None,
+                        );
+                        store.sqlite = Some(Arc::new(Mutex::new(MigratedDatabase {
+                            database,
+                            generation,
+                        })));
+                        store.runtime_event_ownership = Some(Arc::new(
+                            sqlite::RuntimeEventOwnershipReader::new(database_path.to_path_buf()),
+                        ));
+                        store
+                    }
+                    Err(error) => Self::unavailable(index_path, error),
+                }
+            }
             Err(error) => Self::unavailable(index_path, error),
         }
     }
@@ -3908,6 +3929,9 @@ pub fn runtime_work_storage_command(
     let legacy = workbench_home.join("runtime-work/index.json");
     match (command, export) {
         ("migrate", None) => {
+            // Hold exclusive legacy-storage lock across writer probes, snapshot import,
+            // verification, and SQLite commit so no concurrent Executor can enter legacy mode.
+            let _legacy_lock = acquire_legacy_storage_exclusive_lock(&legacy)?;
             assert_no_live_home_writers(workbench_home)?;
             fs::create_dir_all(workbench_home.join("data"))?;
             sqlite::TaskDatabase::migrate_stopped(&database, &legacy)?;
@@ -3941,6 +3965,66 @@ pub fn runtime_work_storage_command(
             database.export_legacy(destination)
         }
         _ => Err(io::Error::other("Unsupported runtime work storage command")),
+    }
+}
+
+const LEGACY_STORAGE_LOCK_WAIT: Duration = Duration::from_secs(5);
+const LEGACY_STORAGE_LOCK_POLL: Duration = Duration::from_millis(25);
+
+fn legacy_storage_lock_path(index_path: &Path) -> PathBuf {
+    index_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".legacy-storage.lock")
+}
+
+fn open_legacy_storage_lock_file(index_path: &Path) -> io::Result<fs::File> {
+    let lock_path = legacy_storage_lock_path(index_path);
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(&lock_path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(
+            "Runtime work legacy storage lock must be a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn acquire_legacy_storage_exclusive_lock(index_path: &Path) -> io::Result<fs::File> {
+    let file = open_legacy_storage_lock_file(index_path)?;
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work migration blocked by an active writer",
+        )
+    })?;
+    Ok(file)
+}
+
+fn acquire_legacy_storage_shared_lock(index_path: &Path, wait: Duration) -> io::Result<fs::File> {
+    let file = open_legacy_storage_lock_file(index_path)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if fs2::FileExt::try_lock_shared(&file).is_ok() {
+            return Ok(file);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work legacy storage is locked by an active migration",
+            ));
+        }
+        std::thread::sleep(LEGACY_STORAGE_LOCK_POLL.min(deadline - now));
     }
 }
 

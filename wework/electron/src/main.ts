@@ -3084,12 +3084,13 @@ async function configureDesktopRuntime(): Promise<void> {
     dataDirectory: app.getPath('userData'),
     logDirectory: app.getPath('logs'),
     onStartupStep: logStartupStep,
-    onDeferredMigrationReady: () => {
+    onDeferredExecutorReady: () => {
       if (isShuttingDown()) return
-      void (runtimeStartPromise ?? Promise.resolve()).finally(() => {
-        if (isShuttingDown() || !desktopRuntime?.state().executorUnavailable) return
-        scheduleCoreDshRestart()
-      })
+      notifyRuntimeChanged()
+      startStartupMaintenance('component startup confirmation', () =>
+        componentUpdates?.confirmStartup()
+      )
+      startupTelemetrySuccess.markRuntimeReady()
     },
     readWorkbenchMode: async () =>
       normalizeWorkbenchMode((await requiredPreferences().read()).workbenchMode),
@@ -3607,7 +3608,9 @@ function startDesktopRuntime(): Promise<void> {
       pluginDevelopmentChildRuntime?.writeState('ready')
     )
     logStartupStep('desktop-runtime-start', 'completed')
-    startupTelemetrySuccess.markRuntimeReady()
+    if (!releaseActivationPending || !desktopRuntime?.state().executorUnavailable) {
+      startupTelemetrySuccess.markRuntimeReady()
+    }
   })()
     .catch(async error => {
       const failurePublished = startupTelemetry.fail('desktop_runtime')
