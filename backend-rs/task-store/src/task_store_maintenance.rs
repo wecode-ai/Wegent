@@ -274,7 +274,7 @@ pub async fn reserve_archive_generation<M: Mysql>(
 ) -> MysqlResult<bool> {
     let sql = format!(
         "UPDATE `{table}` SET json = JSON_SET(json, '$.sandboxArchiveGeneration', ?)
-         WHERE id = ? AND user_id = ? AND is_active = 1 AND JSON_TYPE(json) = 'OBJECT'"
+         WHERE id = ? AND user_id = ? AND is_active IN (1, 2) AND JSON_TYPE(json) = 'OBJECT'"
     );
     Ok(mysql
         .execute(sql, (generation, task_id, owner_id))
@@ -300,7 +300,7 @@ pub async fn finish_archive_generation<M: Mysql>(
                  JSON_SET(COALESCE(JSON_EXTRACT(json, '$.status'), JSON_OBJECT()),
                           '$.archive', CAST(? AS JSON))) END,
             '$.sandboxArchiveGeneration'), updated_at = ?
-         WHERE id = ? AND user_id = ? AND is_active = 1
+         WHERE id = ? AND user_id = ? AND is_active IN (1, 2)
            AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.sandboxArchiveGeneration')) = ?
            AND (JSON_EXTRACT(json, '$.status') IS NULL
                 OR JSON_TYPE(JSON_EXTRACT(json, '$.status')) = 'OBJECT')"
@@ -504,9 +504,12 @@ mod tests {
             }
             assert_eq!(serde_json::from_str::<Value>(&actual).unwrap(), expected);
         }
-        db.execute("UPDATE tasks SET json = JSON_OBJECT() WHERE id = 7", ())
-            .await
-            .unwrap();
+        db.execute(
+            "UPDATE tasks SET json = JSON_OBJECT(), is_active = 2 WHERE id = 7",
+            (),
+        )
+        .await
+        .unwrap();
         let now = chrono::Utc::now().naive_utc();
         assert!(
             reserve_archive_generation(&db, "tasks", 7, 9, "old")
