@@ -1544,6 +1544,11 @@ jobs:
       MACOS_COMPLETE_BUILD: ${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
 
     steps:
+      # Keep checkout and build writes out of Spotlight's queue on the disposable VM.
+      - name: Disable Spotlight indexing for macOS performance measurements
+        if: runner.environment == 'github-hosted' && needs.changes.outputs.wework_desktop_renderer_profile == 'true'
+        run: sudo -n /usr/bin/mdutil -i off /
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
