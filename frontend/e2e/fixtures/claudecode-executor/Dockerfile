@@ -46,8 +46,12 @@ COPY shared/assets /workspace/src/shared/assets
 COPY sdk/plugin-creator /workspace/src/sdk/plugin-creator
 COPY sdk/plugin-auth /workspace/src/sdk/plugin-auth
 COPY shared/protocol /workspace/src/shared/protocol
+# The Executor crate alone took 313s at opt-level 1 in run 50295884160.
+# Keep the release profile and the exact optimized dependency layer for E2E.
 RUN find src crates /workspace/src/shared/rust -type f -exec touch {} + \
-    && cargo build --release --locked --bin wegent-executor --config 'profile.release.package."*".opt-level=3'
+    && cargo build --release --locked --bin wegent-executor \
+        --config 'profile.release.package."*".opt-level=3' \
+        --config 'profile.release.package.wegent-executor.opt-level=0'
 
 # Desktop consumers need only the compiled binary, before the image is exported.
 FROM scratch AS executor-binary

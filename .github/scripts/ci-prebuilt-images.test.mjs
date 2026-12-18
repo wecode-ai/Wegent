@@ -91,6 +91,17 @@ test("dependency keys follow build inputs and survive application-only changes",
       prebuiltImage(kind, "Example", base, directory).image;
     const executor = key();
     const backend = key("backend-rs-deps");
+    const dockerfile = join(directory, "frontend/e2e/fixtures/claudecode-executor/Dockerfile");
+    const recipe = readFileSync(dockerfile);
+    const fromBase = () =>
+      prebuiltImage("executor-deps", "Example", pinnedBase, directory, recipe).image;
+    writeFileSync(dockerfile, `${recipe}\n# Only the final image changed\n`);
+    assert.notEqual(key(), executor);
+    assert.equal(fromBase(), executor);
+    writeFileSync(dockerfile, recipe.toString().replace("gcc", "g++"));
+    assert.notEqual(fromBase(), executor);
+    assert.equal(fromBase(), key());
+    writeFileSync(dockerfile, recipe);
     mkdirSync(join(directory, "executor/src"), { recursive: true });
     writeFileSync(
       join(directory, "executor/src/new.rs"),
@@ -156,6 +167,7 @@ test("dependency keys follow build inputs and survive application-only changes",
     const originalManifest = readFileSync(manifest, "utf8");
     writeFileSync(manifest, `${originalManifest}\n# Changed manifest\n`);
     assert.notEqual(key(), executor);
+    assert.equal(fromBase(), key());
     writeFileSync(manifest, originalManifest);
     writeFileSync(
       join(directory, "executor/Cargo.lock"),

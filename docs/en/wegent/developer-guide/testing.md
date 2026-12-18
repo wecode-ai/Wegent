@@ -332,8 +332,8 @@ Platform E2E and Rust tests cover source-only changes in the task execution
 crates. Delivery-image verification still runs for packaging, startup and other
 Backend inputs, and during full regression runs.
 Ordinary PRs build the delivery image on the same CentOS base using the Rust
-release profile, with optimization level 1 for dependencies and level 0 for
-the gateway entry-point crate. The probes
+release profile, with optimization level 0 for dependencies and the gateway
+entry-point crate. The probes
 exercise real startup, health checks, and shutdown. Release builds and full
 regression runs use the default optimization level.
 Scheduled and manual runs retain full coverage. Executor device and sandbox
@@ -349,14 +349,23 @@ Linux Core runs `core-task-flow` and `human-interactions-hidden` in isolation
 before starting parallel checkpoints on their shards. The hidden-task check stays
 on Core shard 9. Native startup probes call the locked Electron installer directly to avoid
 the additional root workspace install triggered by invoking a package script.
-Platform E2E prepares its dependencies and services while the Rust backend builds,
-then waits for the backend artifact from the same CI run before using it. PRs
-from the same repository can reuse Linux desktop packages with identical build
-inputs from earlier runs of that PR. The
-macOS desktop checks on ordinary PRs build the local app and Executor. When no
-exact Executor artifact is available, they compile it with the release profile
-at optimization level 0 and cache it per PR. Complete macOS builds use the
-default optimization level. Use a
+Platform browser shards start after the frontend and Executor builds. They
+prepare services while the Rust backend builds and wait for its artifact
+from the same run and commit before use. Linux functional
+tests compile the Executor entry crate at optimization level 0 and retain
+optimized third-party dependencies. When the Dockerfile changes only after
+the dependency stages, a byte-for-byte match allows reuse of the base recipe
+with the current dependency manifests to compute the dependency image key.
+Each of the eight browser shards runs one provider shard. Shard 8 also runs
+the six MySQL contract checks. The sandbox job runs the independent Goal
+recovery and token refresh probes before restarting the Backend.
+Same-repository PRs can reuse Linux desktop packages with matching inputs from
+earlier runs of the same PR. On a macOS Executor cache miss, ordinary PRs
+compile the release profile alongside frontend dependency installation.
+For PRs changing Executor inputs, performance checks compile the entry crate
+at level 1 with level 3 dependencies and use a dedicated PR cache. Unchanged
+inputs and complete macOS builds retain level 3. Functional-only checks can
+use level 0. Use a
 `ci:all` run when you need the complete macOS build or native backend artifact
 from a PR.
 
@@ -378,16 +387,22 @@ the existing shards, spreading long checkpoints to reduce CPU contention
 between Electron sessions.
 Changes to CI scheduling, path classification, or Rust E2E build orchestration
 run desktop smoke checks for packaged startup, native lifecycle, and plugin
-routing. Product paths retain their scenario selection. Scheduled, manual, and
-`ci:all` runs execute the full desktop suites.
+routing. Ordinary PRs target 15 minutes. Cross-module PRs take the union of
+affected scenarios and deduplicate checkpoints. Shared paths also cover core
+tasks, project permissions, remote access, tool approvals and cloud authorization,
+plus checks specific to each affected module. Merge groups retain full regression
+for shared paths. Scheduled, manual, and `ci:all` runs execute the full desktop
+suites. Measure elapsed time from the first workflow creation to the last
+required check, and sum job execution time separately by runner OS to track cost.
 PR changes to the shared desktop test helper run native lifecycle, device
 artifact delivery, embedded browser, and plugin routing checks. These cover
 project creation, file operations, and window interactions. The full suites
 exercise the helper's other callers.
 
-The Backend Rust module check reuses workspace test binaries for package-specific
-MySQL and Redis regressions, retaining each step's service configuration and logs.
-A filter that matches no tests fails the check.
+Backend Rust MySQL and Redis regressions and Executor native Goal and personal
+coordination checks reuse their workspace test binaries, retaining each step's
+service configuration and logs. A filter that matches no tests fails the check.
+Linux Executor tests and low-priority Clippy share one runner. Both must pass.
 
 Windows desktop builds share the `build-wework-windows-e2e` action between PRs
 and main-branch cache warmup. Only `main` writes shared caches. Complete packages

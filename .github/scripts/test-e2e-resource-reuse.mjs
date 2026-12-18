@@ -253,6 +253,9 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
   );
   assert.equal(parsed.status, 0, parsed.stderr);
   const jobs = JSON.parse(parsed.stdout);
+  const web = jobs["e2e-tests"];
+  assert(web.needs.includes("build-executor-e2e-runtime"));
+  assert(jobs["platform-e2e-summary"].needs.includes("build-executor-e2e-runtime"));
   const executor = jobs["executor-e2e-tests"];
   const rows = executor.strategy.matrix.include;
   const deviceRows = rows.filter((row) => row.suite === "device");
@@ -276,8 +279,13 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
     "Verify retired artifact revision against real MySQL",
     "Run Responses device cancellation E2E",
     "Run cloud model gateway Goal recovery E2E",
+    "Run Codex task token refresh E2E",
   ]) {
-    const condition = executor.steps.find((step) => step.name === name).if;
+    const index = executor.steps.findIndex((step) => step.name === name);
+    const condition = executor.steps[index].if;
+    assert(index < executor.steps.findIndex(
+      (step) => step.name === "Restart Backend for stalled Chat SSE regression",
+    ), name);
     assert.equal(
       rows.filter((matrix) => runInNewContext(condition, { matrix })).length,
       1,
@@ -920,6 +928,14 @@ test("platform sharding uses eight runners and preserves every provider shard", 
     [1, 2, 3, 4, 5, 6, 7, 8],
   );
   assert(matrix.include.every((row) => row.shardTotal === 8));
+  const contracts = steps.filter((step) => /^Verify .*MySQL/.test(step.name));
+  assert.equal(contracts.length, 6);
+  for (const step of contracts) {
+    const assigned = matrix.include.filter((matrix) =>
+      runInNewContext(step.if, { matrix }),
+    );
+    assert.equal(assigned.length, 1, step.name);
+  }
   assert.deepEqual(
     matrix.include
       .filter((row) => row.dingtalkOAuth)

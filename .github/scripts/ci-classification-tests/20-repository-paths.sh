@@ -6,6 +6,11 @@ assert_case "Native Goal archive harness changes run Executor contracts" \
   "${all_false/executor=false/executor=true}" \
   ".github/scripts/verify-native-event-goal.sh"
 
+rust_test_consumers="${all_false/backend_rs=false/backend_rs=true}"
+assert_case "The shared ignored-test runner exercises both Rust workspaces" \
+  "${rust_test_consumers/executor=false/executor=true}" \
+  ".github/scripts/run-rust-ignored-test.sh"
+
 electron_cache_expected="${all_false/wework=false/wework=true}"
 for path in .github/scripts/prime-ci-electron-installer-cache.mjs \
   .github/actions/prepare-electron-installer-cache/action.yml; do

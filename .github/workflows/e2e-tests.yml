@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       platform_e2e: ${{ steps.classify.outputs.platform_e2e }}
+      executor_base_recipe: ${{ steps.classify.outputs.executor_base_recipe }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       backend_delivery_image: ${{ steps.delivery.outputs.required }}
 
@@ -54,8 +55,16 @@ jobs:
           else
             changed_files="$(mktemp)"
             git diff --name-only "$BASE_SHA...$HEAD_SHA" > "$changed_files"
+            # A change after builder-deps invalidates the final binary, but not
+            # the dependency image produced by the base branch.
+            recipe=frontend/e2e/fixtures/claudecode-executor/Dockerfile
+            if grep -Fxq "$recipe" "$changed_files" && git cat-file -e "$BASE_SHA:$recipe"; then
+              echo "executor_base_recipe=$(git show "$BASE_SHA:$recipe" | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
+            fi
             .github/scripts/classify-ci-changes.sh < "$changed_files"
-            .github/scripts/classify-wework-desktop-e2e.sh < "$changed_files"
+            desktop_args=()
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then desktop_args+=(--pull-request); fi
+            .github/scripts/classify-wework-desktop-e2e.sh "${desktop_args[@]}" < "$changed_files"
           fi
 
       - name: Classify Backend delivery image inputs
@@ -371,7 +380,7 @@ jobs:
           # Startup and shutdown probes exercise release behavior without benchmarking code generation.
           build-args: |
             WEWORK_SOURCE_SHA=${{ github.event.pull_request.head.sha || github.sha }}
-            ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:all') && 'CARGO_PROFILE_RELEASE_OPT_LEVEL=1' || '' }}
+            ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:all') && 'CARGO_PROFILE_RELEASE_OPT_LEVEL=0' || '' }}
           cache-from: |
             type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-backend:buildcache-amd64
             ${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0}', env.DELIVERY_PR_CACHE) || '' }}
@@ -474,6 +483,7 @@ jobs:
         id: dependencies
         env:
           BASE_IMAGE: ${{ steps.runtime.outputs.base-image }}
+          EXECUTOR_BASE_RECIPE: ${{ needs.changes.outputs.executor_base_recipe }}
         run: |
           metadata="$(node .github/scripts/ci-prebuilt-images.mjs executor-deps "$GITHUB_REPOSITORY_OWNER" "$BASE_IMAGE")"
           image="$(jq -r .restoreImage <<< "$metadata")"
@@ -711,7 +721,8 @@ jobs:
           - shardIndex: 1
             shardTotal: 8
             dingtalkOAuth: false
-            providerShardIndex: 3
+            # Leave the subscription and sandbox gateway probes on shard 1.
+            providerShardIndex: 4
           - shardIndex: 2
             shardTotal: 8
             dingtalkOAuth: false
@@ -741,7 +752,8 @@ jobs:
           - shardIndex: 8
             shardTotal: 8
             dingtalkOAuth: false
-            providerShardIndex: 4
+            providerShardIndex: 3
+            mysqlContracts: true
 
     services:
       mysql:
@@ -866,14 +878,11 @@ jobs:
           source .venv/bin/activate
           ../.github/scripts/prepare-chat-shell-tokenizers.sh
 
-      - name: Download frontend E2E build
-        env:
-          ACTIONS_ARTIFACT_WAIT_SECONDS: "300"
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/download-actions-artifact.sh \
-            frontend-next-build \
-            .ci-artifacts
+      - name: Install Knowledge Runtime dependencies
+        run: uv sync --project knowledge_runtime --frozen
+
+      - name: Install Knowledge Doc Converter dependencies
+        run: uv sync --project knowledge_doc_converter --frozen
 
       - name: Download Executor E2E binary
         env:
@@ -895,11 +904,15 @@ jobs:
             --file frontend/e2e/fixtures/remote-workspace-executor/Dockerfile \
             --tag wegent/e2e-workspace-executor:latest .ci-artifacts
 
-      - name: Install Knowledge Runtime dependencies
-        run: uv sync --project knowledge_runtime --frozen
-
-      - name: Install Knowledge Doc Converter dependencies
-        run: uv sync --project knowledge_doc_converter --frozen
+      # Keep the frontend archive out of the Docker build context above.
+      - name: Download frontend E2E build
+        env:
+          ACTIONS_ARTIFACT_WAIT_SECONDS: "300"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/download-actions-artifact.sh \
+            frontend-next-build \
+            .ci-artifacts
 
       - name: Restore frontend E2E build
         env:
@@ -998,7 +1011,7 @@ jobs:
           retention-days: 14
 
       - name: Verify DingTalk sync MySQL transaction rollback
-        if: matrix.shardIndex == 1
+        if: matrix.mysqlContracts
         working-directory: ./backend
         env:
           DINGTALK_SYNC_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1006,7 +1019,7 @@ jobs:
         run: uv run --no-sync python tests/integration/dingtalk_sync_mysql.py
 
       - name: Verify device registration MySQL serialization
-        if: matrix.shardIndex == 1
+        if: matrix.mysqlContracts
         working-directory: ./backend
         env:
           DEVICE_REGISTRATION_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1014,7 +1027,7 @@ jobs:
         run: uv run --no-sync python tests/integration/device_registration_mysql.py
 
       - name: Verify plugin local-sync MySQL transactions and recovery
-        if: matrix.shardIndex == 1
+        if: matrix.mysqlContracts
         working-directory: ./backend
         env:
           PLUGIN_LOCAL_SYNC_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1022,7 +1035,7 @@ jobs:
         run: uv run --no-sync python tests/integration/plugin_local_sync_mysql.py
 
       - name: Verify MySQL Runtime activity concurrency
-        if: matrix.shardIndex == 1
+        if: matrix.mysqlContracts
         working-directory: ./backend
         env:
           RUNTIME_ACTIVITY_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1030,7 +1043,7 @@ jobs:
         run: uv run --no-sync python tests/integration/runtime_activity_mysql.py
 
       - name: Verify MySQL project detachment concurrency
-        if: matrix.shardIndex == 1
+        if: matrix.mysqlContracts
         working-directory: ./backend
         env:
           PROJECT_TASK_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1038,7 +1051,7 @@ jobs:
         run: uv run --no-sync python tests/integration/project_task_detachment_mysql.py
 
       - name: Verify MySQL Issue assignment concurrency
-        if: matrix.shardIndex == 1
+        if: matrix.mysqlContracts
         working-directory: ./backend
         env:
           ISSUE_ASSIGNMENT_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -2412,8 +2425,10 @@ jobs:
           REDIS_URL: redis://127.0.0.1:6379/0
         run: uv run --no-sync python -m tests.e2e.responses_device_cancel
 
+      # These probes start their own devices. Reuse the shorter sandbox job
+      # while it still has the production Backend configuration.
       - name: Run cloud model gateway Goal recovery E2E
-        if: matrix.deviceChecks
+        if: matrix.suite == 'sandbox'
         working-directory: ./backend
         env:
           E2E_API_URL: http://127.0.0.1:8000
@@ -2425,7 +2440,7 @@ jobs:
         run: uv run --no-sync python -m tests.e2e.cloud_gateway_goal_recovery
 
       - name: Run Codex task token refresh E2E
-        if: matrix.name == 'device-conversations'
+        if: matrix.suite == 'sandbox'
         working-directory: ./backend
         env:
           E2E_API_URL: http://127.0.0.1:8000

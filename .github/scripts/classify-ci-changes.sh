@@ -28,6 +28,11 @@ classify_path() {
   local path="$1"
 
   case "$path" in
+    .github/scripts/run-rust-ignored-test.sh)
+      changed[backend_rs]=true
+      changed[executor]=true
+      return
+      ;;
     .github/scripts/verify-native-event-goal.sh)
       changed[executor]=true
       return
