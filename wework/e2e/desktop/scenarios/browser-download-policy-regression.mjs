@@ -742,6 +742,7 @@ export async function verifyBrowserDownloadHistory({
     })
     const freshTab = `${selectedTab}:not([data-testid="${owner}"])`
     await control.command('waitFor', freshTab, visible)
+    const freshTabId = await control.command('getAttribute', freshTab, { value: 'data-testid' })
     db.exec('BEGIN EXCLUSIVE')
     await control.command(
       'click',
@@ -758,7 +759,12 @@ export async function verifyBrowserDownloadHistory({
       'click',
       `${DOWNLOAD_PANEL} [data-testid="workspace-browser-downloads-close"]`
     )
-    await control.command('click', `${freshTab} [data-testid$="-close-button"]`)
+    await control.command('click', `[data-testid="${freshTabId}-close-button"]`)
+    await control.command('waitFor', `[data-testid="${freshTabId}"]`, {
+      visible: false,
+      timeoutMs: 5_000,
+    })
+    await control.command('click', `[data-testid="${owner}-select-button"]`)
     await control.command('waitFor', `[data-testid="${owner}"][aria-selected="true"]`, visible)
     await clickDownloadLink(bridgeCall, '#download-retry-race')
     gate.resolve()
