@@ -33,7 +33,7 @@ All endpoints require authentication via one of the following methods:
 
 ## Endpoints
 
-### List selectable models for an agent
+### List candidate models for an agent
 
 `GET /api/v1/agent-models` uses the same authentication as the Responses API. The required
 `agent` query parameter uses the format `namespace#team_name`. Encode `#` as `%23`
@@ -49,15 +49,18 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 { "models": ["fast-model", "reasoning-model"] }
 ```
 
-The list contains candidate model IDs for the agent's Shell types. It includes the caller's
+The endpoint suggests models based on the Shell type of each Bot in the agent. For an
+agent with multiple Shell types, it combines suggestions and returns each model ID once.
+The list includes the caller's
 personal models, visible public models, models shared directly with the caller, and models
-available to the caller in the agent's group. Models with an enabled user allowlist are
-listed only for callers on that list. To select
-`fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
+available to the caller in the agent's group. An enabled user allowlist admits only
+callers it contains. An enabled empty allowlist excludes the model.
+Verify that the candidate works with your agent and configuration before selecting it.
+After confirming `fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
 To use the agent's configured default model, send `"model": "default#my-assistant"`.
 Creating a response validates the Bot's model override allowlist, model bindings, and
 execution configuration. It can also resolve a selected model from the caller's other groups.
-If there are no selectable models, the endpoint returns `200 OK` with `{"models":[]}`.
+If there are no candidates, the endpoint returns `200 OK` with `{"models":[]}`.
 
 Omitting `agent` returns `400 Bad Request` with `{"detail":"agent is required"}`.
 A pipeline agent with a missing member bot also returns `400 Bad Request`. The error

@@ -67,8 +67,9 @@ impl ShellFilter {
     }
 }
 
-/// Offer models for the resolved Shell types, within the caller's existing Responses scopes.
-pub async fn list_models<M: Mysql + Sync, R: Redis>(
+/// Suggest visible models using the resolved Shells' compatibility rules.
+/// The Responses creation path validates Bot overrides, bindings and execution config.
+pub async fn list_candidates<M: Mysql + Sync, R: Redis>(
     mysql: &M,
     redis: Option<&R>,
     resolvers: &crate::permissions::EntityResolvers<R>,
@@ -244,6 +245,12 @@ mod tests {
                 &BTreeSet::from([shell("Codex"), shell("ClaudeCode")])
             ),
             ["chat-completions", "claude", "responses"],
+        );
+        let claude_only =
+            ShellFilter::new("ClaudeCode", &json!({"spec": {"supportModel": ["claude"]}}));
+        assert_eq!(
+            candidate_names(models(), &BTreeSet::from([claude_only])),
+            ["claude"],
         );
         assert!(
             candidate_names(models(), &BTreeSet::from([shell("Chat")]))

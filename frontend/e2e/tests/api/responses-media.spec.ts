@@ -112,7 +112,9 @@ async function createMediaAgent(
   return `default#${name}`
 }
 
-test('lists shell model candidates with a caller-scoped whitelist', async ({ request }) => {
+test('lists caller-visible shell candidates before validating model overrides', async ({
+  request,
+}) => {
   const cleanup: string[] = []
   const headers = await mediaTestHeaders(request)
   const path = '/api/v1/agent-models'
@@ -124,10 +126,10 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
       isCustomConfig: true,
       modelConfig: { bind_model: modelId },
     }
-    const unlistedByBot = `${modelId}-outside-bot-allowlist`
+    const missingBinding = `${modelId}-missing-binding`
     const allowed = `${modelId}-allowed-user`
     const disabledAllowlist = `${modelId}-disabled-allowlist`
-    await createMediaModel(request, headers, cleanup, unlistedByBot, {
+    await createMediaModel(request, headers, cleanup, missingBinding, {
       ...candidate,
       modelConfig: { bind_model: `${modelId}-missing` },
     })
@@ -194,8 +196,20 @@ test('lists shell model candidates with a caller-scoped whitelist', async ({ req
       modelId,
       allowed,
       disabledAllowlist,
-      unlistedByBot,
+      missingBinding,
     ])
+
+    const rejected = await request.post('/api/v1/responses', {
+      headers,
+      data: { model: `${agent}#${allowed}`, input: 'Draw a square.' },
+      timeout: 5_000,
+    })
+    expect(rejected.status(), 'a suggested model still needs to pass Bot override validation').toBe(
+      400
+    )
+    expect(await rejected.text()).toContain(
+      `Model '${allowed}' is not in the allowed models list for bot '${modelId}'`
+    )
   } finally {
     for (const url of cleanup) await request.delete(url, { headers })
   }

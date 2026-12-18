@@ -75,7 +75,7 @@ pub(crate) async fn list_models(
             response_catalog::ShellFilter::new(&shell_type, shell_json)
         })
         .collect();
-    response_catalog::list_models(
+    response_catalog::list_candidates(
         &state.mysql,
         state.redis.as_ref(),
         &resolvers,

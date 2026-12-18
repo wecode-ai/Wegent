@@ -33,7 +33,7 @@ sidebar_position: 1
 
 ## 端点
 
-### 获取智能体可选模型
+### 获取智能体候选模型
 
 `GET /api/v1/agent-models` 使用与 Responses API 相同的认证。必填参数 `agent` 格式为
 `namespace#team_name`。在 URL 中将 `#` 编码为 `%23`。
@@ -48,14 +48,15 @@ curl -G 'https://your-domain/api/v1/agent-models' \
 { "models": ["fast-model", "reasoning-model"] }
 ```
 
-返回值是按智能体的 Shell 类型筛选的候选模型 ID。候选范围包括调用方的个人模型、可见的公开模型、
+接口按智能体各 Bot 的 Shell 类型筛选可能可用的模型。智能体有多种 Shell 时，合并各 Shell 的候选并按模型 ID 去重。
+候选范围包括调用方的个人模型、可见的公开模型、
 直接共享给调用方的模型，以及调用方有权访问的智能体所在组的模型。
-启用用户白名单的模型仅对名单内的调用方列出。
-显式选择 `fast-model` 时，
+只有启用了用户白名单的模型才检查名单。请求者在名单内才会返回该模型，启用后名单为空时排除该模型。
+请先确认候选模型适用于当前智能体和配置。确认使用 `fast-model` 后，
 在创建响应的请求中传入 `"model": "default#my-assistant#fast-model"`。
 使用智能体配置的默认模型时传入 `"model": "default#my-assistant"`。
 创建响应时会校验机器人的模型覆盖白名单、模型绑定和执行配置，并可在调用方有权访问的其他组中解析指定模型。
-没有可选模型时，接口返回 `200 OK` 和 `{"models":[]}`。
+没有候选模型时，接口返回 `200 OK` 和 `{"models":[]}`。
 
 省略 `agent` 返回 `400 Bad Request` 和 `{"detail":"agent is required"}`。
 流水线智能体缺少成员机器人时也返回 `400 Bad Request`，错误详情中会指出缺失的成员。
