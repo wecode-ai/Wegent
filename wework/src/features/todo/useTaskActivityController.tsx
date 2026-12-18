@@ -634,8 +634,6 @@ export function useTaskActivityController({
         !unreadJumpPending
           ? markActivityRead
           : undefined,
-      linear,
-      compact,
       cardTestIdPrefix: 'cloud-task-activity-card-',
     })
   const notificationFocus = activitySnapshot.notificationFocus

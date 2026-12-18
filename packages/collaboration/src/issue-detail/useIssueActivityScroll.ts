@@ -18,8 +18,6 @@ export function useIssueActivityScroll({
   readRequestKey,
   visibilityRevision,
   onReadSequence,
-  linear = true,
-  compact = true,
   cardTestIdPrefix,
 }: IssueActivityScrollOptions) {
   const [owner] = useState(createIssueActivityScrollController)
@@ -35,8 +33,6 @@ export function useIssueActivityScroll({
         readRequestKey,
         visibilityRevision,
         onReadSequence,
-        linear,
-        compact,
         cardTestIdPrefix,
       }),
     [
@@ -50,8 +46,6 @@ export function useIssueActivityScroll({
       readRequestKey,
       visibilityRevision,
       onReadSequence,
-      linear,
-      compact,
       cardTestIdPrefix,
     ]
   )

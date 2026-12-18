@@ -202,7 +202,7 @@ export function IssueActivityFeed({
         <div
           ref={hideDiscussion ? undefined : listRef}
           data-testid={listTestId}
-          data-newest-first={!discussion && newestFirst}
+          data-newest-first={discussion ? undefined : newestFirst}
           className={cn(
             rail && "min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-0.5",
             linear && "task-detail-comments-list",

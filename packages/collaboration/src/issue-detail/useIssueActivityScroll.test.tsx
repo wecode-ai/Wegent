@@ -161,12 +161,13 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
     it('keeps the reading position after switching from newest to oldest first', async () => {
       const list = controls.listRef.current!
       list.dataset.newestFirst = 'true'
-      list.scrollIntoView = vi.fn()
+      list.style.overflowY = 'auto'
       await render(undefined, { issueId: 'issue', readSequence: 1 })
       act(() => frame?.(0))
       expect(list.scrollTop).toBe(0)
       act(() => controls.scrollToLatestActivity())
-      expect(list.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' })
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'auto' })
+      scrollTo.mockClear()
 
       list.dataset.newestFirst = 'false'
       list.scrollTop = 120
@@ -569,6 +570,29 @@ describe("visible Issue read state", () => {
     await flushFrames();
     expect(onReadSequence).not.toHaveBeenCalled();
   });
+
+  it('waits for earlier unread cards before acknowledging a visible newer one', async () => {
+    const onReadSequence = vi.fn()
+    const items = [12, 11].map(sequenceNumber => ({
+      ...message('root'),
+      messageId: String(sequenceNumber),
+      sequenceNumber,
+    }))
+    positions = new Map([[12, 50], [11, 600]])
+    await act(async () =>
+      root.render(
+        <Fixture items={items} readSequence={10} unreadRevision={3} onReadSequence={onReadSequence} />
+      )
+    )
+    const list = container.firstElementChild as HTMLElement
+    list.dataset.newestFirst = 'true'
+    await flushFrames()
+    expect(onReadSequence).not.toHaveBeenCalled()
+    positions = new Map([[12, -200], [11, 50]])
+    list.dispatchEvent(new Event('scroll'))
+    await flushFrames()
+    expect(onReadSequence.mock.calls).toEqual([[12]])
+  })
 
   it("reads visible activity and leaves offscreen replies unread until scrolling", async () => {
     const onReadSequence = vi.fn().mockResolvedValue(undefined);
