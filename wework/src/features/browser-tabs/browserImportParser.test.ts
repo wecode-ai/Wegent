@@ -200,6 +200,13 @@ test('tab index supports short and multi-character queries without full scans', 
   expect(mentionIndex.search('sibling eight')).toHaveLength(1)
   expect(mentionIndex.fullSyncCount).toBe(1)
 
+  // Reading an older snapshot after a newer one must not roll the index back.
+  mentionIndex.sync(snapV1, 'Browser')
+  expect(mentionIndex.search('stage one')).toEqual([])
+  expect(mentionIndex.search('stage two')).toHaveLength(1)
+  expect(mentionIndex.search('sibling eight')).toHaveLength(1)
+  expect(mentionIndex.fullSyncCount).toBe(1)
+
   // Long query on 200 tabs sharing a common URL prefix checks only rare candidate buckets,
   // and matches query params beyond 512 chars without truncation.
   const switchIndex = createBrowserSwitchTabIndex(

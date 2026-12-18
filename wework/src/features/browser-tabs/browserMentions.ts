@@ -551,9 +551,10 @@ class TimelineSyncedIndex {
     knownKeys: () => IterableIterator<string>
   ): void {
     const { timeline, version } = ensureTimeline(states)
-    if (!forceFull && timeline === this.timeline) {
-      if (version === this.lastVersion) return
-      if (version > this.lastVersion) {
+    if (timeline === this.timeline) {
+      if (version < this.lastVersion) return
+      if (!forceFull) {
+        if (version === this.lastVersion) return
         const dirty = [...this.pendingKeys.entries()]
         for (const [key, changedAt] of dirty) {
           if (changedAt <= version) this.pendingKeys.delete(key)
