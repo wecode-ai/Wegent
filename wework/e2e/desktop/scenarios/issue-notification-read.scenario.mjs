@@ -515,9 +515,14 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       )
 
       // The project owner can moderate another member's comment.
-      const moderated = await request(path, { body: 'Moderate this comment' })
+      const link = 'https://github.com/example/issue-discussion/pull/42'
+      const hasBadge = async () =>
+        (await request(`/api/v1/loop-items/${issue.id}`)).badges.some(badge => badge.url === link)
+      const moderated = await request(path, { body: `Moderate this comment ${link}` })
+      assert.equal(await hasBadge(), true, 'The link must be indexed before moderation')
       await api(`${path}/${moderated.id}`, { method: 'DELETE', token: memberToken })
       assert.ok(!(await request(path)).some(item => item.id === moderated.id))
+      assert.equal(await hasBadge(), false, 'Deleting the only link must remove its badge')
     },
   }
 }

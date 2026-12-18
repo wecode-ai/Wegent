@@ -543,10 +543,23 @@ export function createTaskActivityState(
     rejectTaskRun: (reason?: string) => changeTask('reject', reason),
     async deleteComment(id: string) {
       if (!client?.deleteComment) throw new Error('Comment deletion unavailable')
-      await client.deleteComment(projectId, issueId, id)
+      const { badges_changed } = await client.deleteComment(projectId, issueId, id)
       messageStore.remove(id)
       messageView = structureView = orderView = messageStore.snapshot()
       publish({})
+      if (api && active() && badges_changed) {
+        const epoch = generation
+        void api
+          .getLoopItem(issueId)
+          .then(updated => {
+            if (active() && generation === epoch && updated.version >= (input?.task.version ?? 0))
+              input?.onTaskUpdated?.(updated)
+          })
+          .catch(() => {
+            if (active() && generation === epoch)
+              publish({ refreshError: input?.t('workbench.project_chat_load_failed') })
+          })
+      }
     },
     receiveMessages,
     reportError,

@@ -96,7 +96,7 @@ export function createBackendWorkbenchServices(
   })
 
   projectChatClient.deleteComment = async (projectId, taskId, messageId) => {
-    await client.delete(
+    return client.delete<{ badges_changed: boolean }>(
       `/v1/cloud-projects/${encodeURIComponent(projectId)}/loop-items/${encodeURIComponent(taskId)}/activity-comments/${encodeURIComponent(messageId)}`
     )
   }

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    FastApiError, parse_project_id, read::authorize_and_check_maintainer,
-    read_repository::DELETED_AT_UNSET, repository::mysql_literal, write,
+    FastApiError, parse_project_id,
+    read::authorize_comments,
+    read_repository::DELETED_AT_UNSET,
+    repository::{lock_scope_task, mysql_literal, update_item},
+    write,
 };
 use crate::state::AppState;
 use brz_mysql::MysqlTransaction;
@@ -22,10 +25,13 @@ async fn delete_activity_comment(
 ) -> Result<Value, FastApiError> {
     let number = parse_project_id(project_id)?;
     write::persist!(&state.mysql, principal, async |tx, user| {
-        let admin = authorize_and_check_maintainer(
+        let access = authorize_comments(
             &mut &mut *tx, state, &http, number, project_id, item_id, user,
         ).await?;
-        let permission = if admin {
+        let source = format!("activity:{message_id}");
+        let has_badges = access.issue.and_then(|item| item.metadata)
+            .is_some_and(|meta| meta.0["badge_sources"].get(&source).is_some());
+        let permission = if access.maintainer {
             "sender_type = 'user' OR (sender_type = 'agent' AND \
              JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.execution_dispatch')) = 'comment_only')".to_owned()
         } else {
@@ -42,6 +48,17 @@ async fn delete_activity_comment(
         if tx.execute(sql, ()).await?.rows_affected == 0 {
             return Err(FastApiError::forbidden("Cannot delete this comment").into());
         }
-        Ok(json!({"deleted": true}))
+        if has_badges
+            && let Some(mut issue) = lock_scope_task(tx, item_id, project_id).await?
+            && let Some(mut metadata) = issue.metadata.take()
+        {
+            wegent_project_coordination::project_issues::update_change_request_source(
+                &mut metadata.0, &source, "",
+            );
+            if let Some(fields) = metadata.0.as_object() {
+                update_item(tx, &issue, item_id, fields, false, None, None).await?;
+            }
+        }
+        Ok(json!({"deleted": true, "badges_changed": has_badges}))
     }).await
 }

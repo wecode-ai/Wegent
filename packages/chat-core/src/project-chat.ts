@@ -162,7 +162,7 @@ export interface ProjectChatSubscribeOptions {
 }
 
 export interface ProjectChatClient {
-  deleteComment?(projectId: string, taskId: string, messageId: string): Promise<void>
+  deleteComment?(projectId: string, taskId: string, messageId: string): Promise<{ badges_changed: boolean }>
   publishAssistantMessage?: (input: {
     projectId: string
     taskId: string

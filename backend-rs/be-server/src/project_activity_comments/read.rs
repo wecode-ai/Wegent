@@ -171,7 +171,7 @@ async fn read_on(
     page: CommentPage<'_>,
 ) -> Result<Vec<Value>, FastApiError> {
     let project_number = project_id.parse().map_err(|_| cloud_project_not_found())?;
-    authorize_and_check_maintainer(
+    authorize_comments(
         query,
         state,
         http,
@@ -194,7 +194,12 @@ async fn read_on(
     Ok(views.iter().map(activity_comment_response).collect())
 }
 
-pub(super) async fn authorize_and_check_maintainer(
+pub(super) struct CommentAccess {
+    pub(super) maintainer: bool,
+    pub(super) issue: Option<super::read_repository::IssueScope>,
+}
+
+pub(super) async fn authorize_comments(
     query: &mut impl MysqlQuery,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
@@ -202,7 +207,7 @@ pub(super) async fn authorize_and_check_maintainer(
     project_id: &str,
     item_id: &str,
     user: &UserRow,
-) -> Result<bool, FastApiError> {
+) -> Result<CommentAccess, FastApiError> {
     let point = access_point_on(query, project_number, user.id)
         .await
         .map_err(internal_error)?;
@@ -218,7 +223,10 @@ pub(super) async fn authorize_and_check_maintainer(
             .await
             .map_err(internal_error)?
         {
-            Ok(false)
+            Ok(CommentAccess {
+                maintainer: false,
+                issue: Some(item),
+            })
         } else {
             Err(cloud_project_not_found())
         };
@@ -248,7 +256,10 @@ pub(super) async fn authorize_and_check_maintainer(
             Some(&user.user_name),
         )
         .await
-        .map(|_| members::has_permission(project_role, "Maintainer"));
+        .map(|_| CommentAccess {
+            maintainer: members::has_permission(project_role, "Maintainer"),
+            issue: None,
+        });
     }
 
     let item = issue_scope(query, item_id, Some(project_id))
@@ -266,7 +277,10 @@ pub(super) async fn authorize_and_check_maintainer(
             .await
             .map_err(internal_error)?
     {
-        return Ok(false);
+        return Ok(CommentAccess {
+            maintainer: false,
+            issue: Some(item),
+        });
     }
     let security = item
         .metadata
@@ -283,7 +297,10 @@ pub(super) async fn authorize_and_check_maintainer(
     {
         return Err(todo_not_found());
     }
-    Ok(members::has_permission(role, "Maintainer"))
+    Ok(CommentAccess {
+        maintainer: members::has_permission(role, "Maintainer"),
+        issue: Some(item),
+    })
 }
 
 pub(super) async fn visible_external(

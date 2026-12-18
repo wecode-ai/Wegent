@@ -3051,10 +3051,10 @@ async fn handle_task_runtime_request(
             let project = required_task_string(&params, "project_id")?;
             let task = required_task_string(&params, "task_id")?;
             let message = required_task_string(&params, "message_id")?;
-            runtime
+            let changed = runtime
                 .delete_comment(project, task, message)
                 .map_err(task_runtime_error)?;
-            Ok(Value::Null)
+            Ok(json!({"badges_changed": changed}))
         }
         "todos.comment.create" => {
             let create = task_input::<LocalCommentCreate>(&params, "comment")?;

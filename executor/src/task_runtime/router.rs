@@ -1026,7 +1026,7 @@ impl TaskRuntime {
         project: &str,
         task: &str,
         message: &str,
-    ) -> Result<(), TaskRuntimeError> {
+    ) -> Result<bool, TaskRuntimeError> {
         self.local_store.delete_comment(project, task, message)
     }
 
