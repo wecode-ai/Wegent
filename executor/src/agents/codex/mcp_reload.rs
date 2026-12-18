@@ -272,37 +272,50 @@ pub(super) fn thread_context_reload_required(
     let Some(previous) = previous else {
         return true;
     };
-    without_task_identity(previous) != without_task_identity(desired)
+    !non_task_identity_configuration_matches(previous, desired)
         || task_identity_reload_required(previous, desired, now)
 }
 
-fn without_task_identity(configuration: &Map<String, Value>) -> Map<String, Value> {
+fn non_task_identity_configuration_matches(
+    previous: &Map<String, Value>,
+    desired: &Map<String, Value>,
+) -> bool {
+    let previous_non_task = previous
+        .iter()
+        .filter(|(key, _)| !key.starts_with("taskShellIdentity."));
+    let desired_non_task = desired
+        .iter()
+        .filter(|(key, _)| !key.starts_with("taskShellIdentity."));
+    previous_non_task.clone().count() == desired_non_task.clone().count()
+        && previous_non_task
+            .clone()
+            .all(|(key, value)| desired.get(key) == Some(value))
+}
+
+pub(super) fn task_identity_configuration(
+    configuration: &Map<String, Value>,
+) -> Map<String, Value> {
     configuration
         .iter()
-        .filter(|(key, _)| !key.starts_with("taskShellIdentity."))
+        .filter(|(key, _)| key.starts_with("taskShellIdentity."))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }
 
 pub(super) fn thread_context_configuration_after_resume(
-    previous: Option<&Map<String, Value>>,
-    desired: Map<String, Value>,
+    previous_task_identity: Option<&Map<String, Value>>,
+    mut desired: Map<String, Value>,
     thread_reloaded: bool,
 ) -> Map<String, Value> {
     if thread_reloaded {
         return desired;
     }
-    let Some(previous) = previous else {
+    let Some(previous_task_identity) = previous_task_identity else {
         return desired;
     };
-    let mut configuration = without_task_identity(&desired);
-    configuration.extend(
-        previous
-            .iter()
-            .filter(|(key, _)| key.starts_with("taskShellIdentity."))
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
-    configuration
+    desired.retain(|key, _| !key.starts_with("taskShellIdentity."));
+    desired.extend(previous_task_identity.clone());
+    desired
 }
 
 fn task_identity_reload_required(
@@ -428,29 +441,31 @@ impl CodexAppServerClient {
                         notified.await;
                         continue;
                     }
-                    let loaded = self
-                        .state
-                        .lock()
-                        .await
-                        .thread_context_configurations
-                        .get(thread_id)
-                        .cloned();
-                    let reloaded =
-                        config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some();
-                    if reloaded {
-                        let diagnostics = std::env::var_os("VITE_WEWORK_E2E").is_some()
-                            || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some();
-                        if let (true, CodexThreadStart::Request { params, .. }) =
-                            (diagnostics, &plan.start)
+                    let (reloaded, diagnostics) = {
+                        let state = self.state.lock().await;
+                        let loaded = state.thread_context_configurations.get(thread_id);
+                        let reloaded =
+                            config_reload_resume_thread_id(plan, request, loaded).is_some();
+                        let diagnostics = if reloaded
+                            && (std::env::var_os("VITE_WEWORK_E2E").is_some()
+                                || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some())
                         {
-                            let desired = thread_context_configuration(params);
+                            if let CodexThreadStart::Request { params, .. } = &plan.start {
+                                let desired = thread_context_configuration(params);
+                                Some(thread_reload_decision_fields(thread_id, loaded, &desired))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (reloaded, diagnostics)
+                    };
+                    if reloaded {
+                        if let Some(diagnostics) = diagnostics {
                             log_executor_event(
                                 "codex thread admission requires unloading",
-                                &thread_reload_decision_fields(
-                                    thread_id,
-                                    loaded.as_ref(),
-                                    &desired,
-                                ),
+                                &diagnostics,
                             );
                         }
                         if let Err(error) = self
@@ -652,6 +667,7 @@ mod tests {
                 "mcp_servers.old": {"url": "old"},
             },
         }));
+        let previous_task_identity = task_identity_configuration(&previous);
         let mut preserved = previous.clone();
         for (index, expires_at) in [1_800_086_400, 1_800_172_800].into_iter().enumerate() {
             let desired = thread_context_configuration(&json!({
@@ -661,7 +677,11 @@ mod tests {
                     (format!("mcp_servers.turn-{index}")): {"url": "current"},
                 },
             }));
-            preserved = thread_context_configuration_after_resume(Some(&preserved), desired, false);
+            preserved = thread_context_configuration_after_resume(
+                Some(&previous_task_identity),
+                desired,
+                false,
+            );
             assert_eq!(
                 preserved.get("taskShellIdentity.sha256"),
                 previous.get("taskShellIdentity.sha256")
@@ -682,8 +702,11 @@ mod tests {
             "threadId": "thread-1",
             "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_259_200)},
         }));
-        let reloaded =
-            thread_context_configuration_after_resume(Some(&previous), desired.clone(), true);
+        let reloaded = thread_context_configuration_after_resume(
+            Some(&previous_task_identity),
+            desired.clone(),
+            true,
+        );
         assert_eq!(reloaded, desired);
     }
 

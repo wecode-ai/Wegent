@@ -68,13 +68,13 @@ impl CodexAppServerClient {
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let _admission = gate.lock().await;
         let configuration = mcp_reload::thread_context_configuration(&params);
-        let previous_configuration = self
-            .state
-            .lock()
-            .await
-            .thread_context_configurations
-            .get(thread_id)
-            .cloned();
+        let previous_task_identity = {
+            let state = self.state.lock().await;
+            state
+                .thread_context_configurations
+                .get(thread_id)
+                .map(mcp_reload::task_identity_configuration)
+        };
         let thread_reloaded = self
             .reload_model_action_context(thread_id, &configuration)
             .await?;
@@ -96,7 +96,7 @@ impl CodexAppServerClient {
             thread_id_from_response("thread/resume", &response, launch.model_provider.as_deref())?;
         bind_local_proxy_thread(&launch, &resumed)?;
         let next_configuration = mcp_reload::thread_context_configuration_after_resume(
-            previous_configuration.as_ref(),
+            previous_task_identity.as_ref(),
             configuration,
             thread_reloaded || process_restarted,
         );

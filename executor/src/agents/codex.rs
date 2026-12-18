@@ -3156,14 +3156,14 @@ async fn drive_codex_turn(
             }
             CodexThreadStart::Direct(_) => None,
         };
-        let previous_thread_configuration = match subscribed_thread_id.as_deref() {
-            Some(thread_id) => client
-                .state
-                .lock()
-                .await
-                .thread_context_configurations
-                .get(thread_id)
-                .cloned(),
+        let previous_task_identity = match subscribed_thread_id.as_deref() {
+            Some(thread_id) => {
+                let state = client.state.lock().await;
+                state
+                    .thread_context_configurations
+                    .get(thread_id)
+                    .map(mcp_reload::task_identity_configuration)
+            }
             None => None,
         };
         let process_generation = client.current_process_generation().await;
@@ -3251,7 +3251,7 @@ async fn drive_codex_turn(
         }
         if let Some(mcp_configuration) = requested_thread_configuration {
             let next_configuration = mcp_reload::thread_context_configuration_after_resume(
-                previous_thread_configuration.as_ref(),
+                previous_task_identity.as_ref(),
                 mcp_configuration,
                 requested_thread_reloaded || process_restarted,
             );
