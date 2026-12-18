@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 
-const ANNOTATION_TEXT = 'Selectable browser annotation text'
+const ANNOTATION_SELECTION = 'Selectable browser annotation'
+const ANNOTATION_TEXT = ANNOTATION_SELECTION + ' text'
 const ANNOTATION_NEXT_TEXT = 'Next annotation page'
 const TEXT_COMMENT = 'Check this selection'
 const DESIGN_COLOR = 'rgb(12, 34, 56)'
@@ -242,7 +243,7 @@ export async function verifyBrowserAnnotationWorkflow({
       await clickRect(await pageRect(selector))
     }
 
-    const focusShadowInput = async (testId, select = false) => {
+    const fillShadowInput = async (testId, text, select = false) => {
       await clickShadowNode(testId, true)
       await waitForValue(
         () =>
@@ -261,6 +262,7 @@ export async function verifyBrowserAnnotationWorkflow({
           callOnObject(objectId, 'function () { this.select() }')
         )
       }
+      await cdp('Input.insertText', { text })
     }
 
     const readShadowValue = testId =>
@@ -355,7 +357,7 @@ export async function verifyBrowserAnnotationWorkflow({
             '  const range = document.createRange()',
             '  const start = node.data.indexOf("Selectable")',
             '  range.setStart(node, start)',
-            '  range.setEnd(node, start + "Selectable browser annotation".length)',
+            '  range.setEnd(node, start + ' + ANNOTATION_SELECTION.length + ')',
             '  const rects = [...range.getClientRects()].filter(',
             '    rect => rect.width > 0 && rect.height > 0',
             '  )',
@@ -390,39 +392,47 @@ export async function verifyBrowserAnnotationWorkflow({
       buttons: 1,
       clickCount: 1,
     })
-    await cdp('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: drag.endX,
-      y: drag.endY,
-      button: 'left',
-      buttons: 1,
-    })
-    await cdp('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: drag.endX,
-      y: drag.endY,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-    })
+    let selectedText
+    try {
+      await cdp('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: drag.endX,
+        y: drag.endY,
+        button: 'left',
+        buttons: 1,
+      })
+      // Releasing opens the editor, whose textarea takes over the document selection.
+      selectedText = await waitForValue(
+        () => evalPage('window.getSelection()?.toString() ?? ""'),
+        value => value === ANNOTATION_SELECTION,
+        'Dragging must select the requested browser page text',
+        uiTimeoutMs
+      )
+    } finally {
+      await cdp('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: drag.endX,
+        y: drag.endY,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      })
+    }
 
     await waitForEditorSettled()
-    const selectedText = await waitForValue(
-      () => evalPage('window.getSelection()?.toString() ?? ""'),
-      value => value && value.trim(),
-      'Dragging must select browser page text',
-      uiTimeoutMs
-    )
-    const chipText = await withShadowNode('browser-annotation-selection-chip', objectId =>
-      callOnObject(objectId, 'function () { return this.textContent ?? "" }')
+    const chipLabels = await withShadowNode('browser-annotation-selection-chip', objectId =>
+      callOnObject(
+        objectId,
+        'function () { return Array.from(this.children, child => child.textContent) }'
+      )
     )
     assert.ok(
-      chipText.includes(selectedText.trim()),
+      chipLabels.includes(selectedText),
       'The text annotation chip did not expose the selection: ' +
-        JSON.stringify({ chipText, selectedText })
+        JSON.stringify({ chipLabels, selectedText })
     )
 
-    await focusShadowInput('browser-annotation-comment-input')
+    await fillShadowInput('browser-annotation-comment-input', TEXT_COMMENT)
     await waitForValue(
       () => readShadowValue('browser-annotation-comment-input'),
       value => value === TEXT_COMMENT,
@@ -454,7 +464,7 @@ export async function verifyBrowserAnnotationWorkflow({
     await waitForShadowNode('browser-annotation-design-button')
     await clickShadowNode('browser-annotation-design-button')
     await waitForShadowNode('browser-annotation-design-editor')
-    await focusShadowInput('browser-annotation-design-color', true)
+    await fillShadowInput('browser-annotation-design-color', DESIGN_COLOR, true)
     await waitForValue(
       () => readShadowValue('browser-annotation-design-color'),
       value => value === DESIGN_COLOR,
