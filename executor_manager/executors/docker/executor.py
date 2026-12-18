@@ -249,8 +249,14 @@ class DockerExecutor(Executor):
                     self._execute_in_existing_container(task_dict, execution_status)
             else:
                 # Generate new container name
-                execution_status["executor_name"] = generate_executor_name(
-                    task_id, subtask_id, user_name
+                recovery_name = (
+                    get_metadata_field(task_dict, "sandbox_recovery_name")
+                    if is_sandbox_task
+                    else None
+                )
+                execution_status["executor_name"] = (
+                    recovery_name
+                    or generate_executor_name(task_id, subtask_id, user_name)
                 )
                 attach_executor_info(
                     task_dict,

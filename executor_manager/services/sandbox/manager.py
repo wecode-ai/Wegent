@@ -548,6 +548,7 @@ class SandboxManager(metaclass=SingletonMeta):
             timeout=timeout,
             metadata=sandbox_metadata,
         )
+        retry_pending_docker = False
         if sandbox_metadata.get(WORKSPACE_RESTORE_PENDING):
             # A delayed restore for the previous runtime must never resolve this one.
             sandbox.container_name = generate_executor_name(
@@ -560,6 +561,7 @@ class SandboxManager(metaclass=SingletonMeta):
         ):
             # Another interrupted activation must not replace an archive target.
             sandbox.container_name = existing_sandbox.container_name
+            retry_pending_docker = True
 
         assert lease is not None
         owner = (lease.lock_name, lease.owner_token)
@@ -574,7 +576,10 @@ class SandboxManager(metaclass=SingletonMeta):
 
         try:
             error = await self._start_sandbox_container(
-                sandbox, lease=lease, reservation=reservation
+                sandbox,
+                lease=lease,
+                reservation=reservation,
+                **({"retry_pending_docker": True} if retry_pending_docker else {}),
             )
         except Exception as e:
             error = f"Failed to start container: {e}"
@@ -671,6 +676,7 @@ class SandboxManager(metaclass=SingletonMeta):
         *,
         lease: _TaskLifecycleLease | None = None,
         reservation: Sandbox | None = None,
+        retry_pending_docker: bool = False,
     ) -> Optional[str]:
         """Start the container for a sandbox.
 
@@ -702,6 +708,17 @@ class SandboxManager(metaclass=SingletonMeta):
                     lease.lock_name, lease.owner_token, SANDBOX_TASK_LOCK_TTL
                 ):
                     return None
+                if retry_pending_docker:
+                    try:
+                        binding = self._sandbox_cleanup_binding(int(sandbox.sandbox_id))
+                    except RedisError:
+                        return {
+                            "status": "failed",
+                            "retryable": True,
+                            "error_msg": "Docker Sandbox binding is unavailable",
+                        }
+                    if binding.get("executor_name"):
+                        task_data["sandbox_recovery_name"] = binding["executor_name"]
                 return executor.submit_executor(task_data, None)
 
             result = await asyncio.to_thread(submit_if_owned)

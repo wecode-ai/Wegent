@@ -1594,6 +1594,7 @@ class TestSandboxManager:
         assert stored.container_name != binding["executor_name"]
         ready.assert_not_awaited()
 
+        args["metadata"]["subtask_id"] = 999
         sandbox, error = await manager.create_sandbox(**args)
         if issue == "ownership":
             assert error and "Docker name is in use" in error
