@@ -343,7 +343,10 @@ export function SendAreaSection({
               onValueChange={handleTeamChange}
               disabled={teamsLoading}
             >
-              <SelectTrigger className="h-9 border-border/50">
+              <SelectTrigger
+                data-testid="subscription-team-select"
+                className="h-9 border-border/50"
+              >
                 <div className="flex items-center gap-2">
                   <Users className="h-4 w-4 text-text-muted" />
                   <SelectValue placeholder={t('select_team_placeholder')} />

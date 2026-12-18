@@ -259,6 +259,8 @@ async fn persisted_binding_projection_recovers_and_rejects_stale_acknowledgement
             stopped,
             claude_approvals: Default::default(),
             codex_turn: None,
+            native_turn_settled: false,
+            settled: watch::channel(()).0,
         },
     );
     handler.reconcile_bound_task_statuses().await;

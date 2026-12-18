@@ -740,6 +740,14 @@ struct ActiveLocalExecution {
     stopped: oneshot::Receiver<()>,
     claude_approvals: HashMap<String, claude_turns::PendingApproval>,
     codex_turn: Option<CountedCodexTurn>,
+    native_turn_settled: bool,
+    settled: watch::Sender<()>,
+}
+
+enum ActiveLocalExecutionSettlement {
+    Inactive,
+    Running,
+    Settling(watch::Receiver<()>),
 }
 
 #[derive(Debug, PartialEq, Eq)]

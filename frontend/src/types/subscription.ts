@@ -477,6 +477,7 @@ export interface FollowSubscriptionRequest {
 export interface UpdateFollowSettingsRequest {
   notification_level: NotificationLevel
   notification_channel_ids?: number[]
+  expected_notification_settings_revision?: number
 }
 
 // Notification channel info
@@ -493,6 +494,7 @@ export interface FollowSettingsResponse {
   notification_channel_ids: number[]
   notification_channels: NotificationChannelInfo[]
   available_channels: NotificationChannelInfo[]
+  notification_settings_revision: number
 }
 
 // Developer notification settings response
@@ -501,6 +503,7 @@ export interface DeveloperNotificationSettingsResponse {
   notification_channel_ids: number[]
   available_channels: NotificationChannelInfo[]
   channel_binding_configs: NotificationChannelBindingConfig[]
+  channel_binding_revision: number
 }
 
 // Update developer notification settings request
@@ -508,6 +511,7 @@ export interface DeveloperNotificationSettingsUpdateRequest {
   notification_level: NotificationLevel
   notification_channel_ids?: number[]
   channel_binding_configs?: NotificationChannelBindingConfig[]
+  expected_channel_binding_revision?: number
 }
 
 export interface NotificationChannelBindingConfig {
@@ -526,6 +530,8 @@ export interface DeveloperBindingSessionStartRequest {
 
 export interface DeveloperBindingSessionCancelRequest {
   channel_id: number
+  session_id?: string
+  clear_group_binding?: boolean
 }
 
 export interface DeveloperBindingSessionResponse {
@@ -534,6 +540,12 @@ export interface DeveloperBindingSessionResponse {
   channel_id: number
   bind_private?: boolean
   bind_group?: boolean
+  session_id?: string
+  applied?: boolean
+  notification_level?: NotificationLevel
+  notification_channel_ids?: number[]
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }
 
 /**
@@ -543,6 +555,12 @@ export interface SubscriptionGroupInfoPayload {
   channel_id: number
   group_name: string
   group_conversation_id: string
+  subscription_id?: number
+  session_id?: string
+  notification_level?: NotificationLevel
+  notification_channel_ids?: number[]
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }
 
 /**
@@ -556,4 +574,9 @@ export interface SubscriptionBindingUpdatePayload {
   completed: boolean
   status: 'partial' | 'success'
   subscription_id?: number
+  session_id?: string
+  notification_level?: NotificationLevel
+  notification_channel_ids?: number[]
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }

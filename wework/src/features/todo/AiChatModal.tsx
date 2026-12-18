@@ -397,6 +397,7 @@ export function AiChatModal({
           resolveDeviceId={run?.resolveDeviceId}
           panelProps={{
             modelControls: run?.modelControls,
+            allowConversationToolSelection: !run,
             composerHeader: run?.composerHeader,
             source: null,
             catalogWorkspace:
@@ -478,6 +479,7 @@ export function AiChatModal({
             initialAddress={conversationAddress}
             onAddressChange={rememberAddress}
             runtimeContext={runtimeContext}
+            allowConversationToolSelection
             sendEphemeral={false}
             emptyStateText={t('workbench.task_conversation_empty', '该任务还没有对话记录。')}
             placeholder={t('workbench.quick_reply_task', '快速回复这个任务')}
@@ -588,6 +590,7 @@ export function AiChatModal({
               initialAddress={conversationAddress}
               onAddressChange={rememberAddress}
               runtimeContext={runtimeContext}
+              allowConversationToolSelection
               sendEphemeral={false}
               emptyStateText={t('workbench.task_conversation_empty', '该任务还没有对话记录。')}
               placeholder={t('workbench.quick_reply_task', '快速回复这个任务')}
