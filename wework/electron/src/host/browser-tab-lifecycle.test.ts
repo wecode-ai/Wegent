@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import type { WebContents } from 'electron'
 import { expect, test, vi } from 'vitest'
 import { browserTrigger } from './browser-trigger-events.js'
-import { watchNativeDialog } from './browser-debugger-command.js'
+import { noteNativeDialogOpening, watchNativeDialog } from './browser-debugger-command.js'
 import { BrowserWebTools } from './browser-web-tools.js'
 import { accessibilityTree } from './browser-diagnostics.js'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
@@ -360,6 +360,40 @@ test('still cancels the native dialog when CDP settles after the trigger closed 
   expect(nativeDialogCancel).toHaveBeenCalledOnce()
   page.emit('-run-dialog', { dialogType: 'alert', messageText: 'Delayed native box' }, () => {})
   expect(nativeDialogCancel).toHaveBeenCalledTimes(2)
+  expect(page.listenerCount('-run-dialog')).toBe(0)
+})
+
+test('ignores native dialog events that arrive before the expected browser dialog', () => {
+  const page = new FakeWebContents()
+  const nativeDialogCancel = vi.fn()
+  page.on('-cancel-dialogs', nativeDialogCancel)
+  const watch = watchNativeDialog(page)
+  page.emit('-run-dialog', { dialogType: 'alert', messageText: 'Stale native box' }, () => {})
+  watch.expect('alert', 'Fresh browser dialog')
+  watch.handled()
+  expect(nativeDialogCancel).toHaveBeenCalledOnce()
+  page.emit('-run-dialog', { dialogType: 'alert', messageText: 'Fresh browser dialog' }, () => {})
+  expect(nativeDialogCancel).toHaveBeenCalledTimes(2)
+  expect(page.listenerCount('-run-dialog')).toBe(0)
+})
+
+test('does not let an expired native dialog watcher cancel a later dialog', () => {
+  const page = new FakeWebContents()
+  const nativeDialogCancel = vi.fn()
+  page.on('-cancel-dialogs', nativeDialogCancel)
+  const first = watchNativeDialog(page)
+  first.expect('alert', 'Same text')
+  first.handled()
+  expect(nativeDialogCancel).toHaveBeenCalledOnce()
+
+  noteNativeDialogOpening(page)
+  const second = watchNativeDialog(page)
+  second.expect('alert', 'Same text')
+  second.handled()
+  expect(nativeDialogCancel).toHaveBeenCalledTimes(2)
+
+  page.emit('-run-dialog', { dialogType: 'alert', messageText: 'Same text' }, () => {})
+  expect(nativeDialogCancel).toHaveBeenCalledTimes(3)
   expect(page.listenerCount('-run-dialog')).toBe(0)
 })
 

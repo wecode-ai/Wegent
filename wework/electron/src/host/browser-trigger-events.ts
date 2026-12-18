@@ -8,6 +8,7 @@ import { publicPageUrl, tabDocumentId } from './browser-tab-directory.js'
 import {
   browserCommand,
   cleanupBrowserCommand,
+  noteNativeDialogOpening,
   watchNativeDialog,
 } from './browser-debugger-command.js'
 import { withTimeout } from './browser-operation-timeout.js'
@@ -167,6 +168,9 @@ export async function browserTrigger(
         if (main) navigated()
       }
       const onMessage = (_: unknown, method: string, params: Record<string, unknown>) => {
+        if (dialog && method === 'Page.javascriptDialogOpening') {
+          noteNativeDialogOpening(page)
+        }
         if (handling || signal.aborted || !remaining()) return
         if (chooser && method === 'Page.fileChooserOpened') {
           handling = true

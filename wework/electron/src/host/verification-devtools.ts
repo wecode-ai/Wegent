@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron'
 import {
   cancelNativeDialog,
+  noteNativeDialogOpening,
   observeNativeDialogs,
   watchNativeDialog,
 } from './browser-debugger-command.js'
@@ -147,6 +148,7 @@ export class VerificationDevtools {
     }
     const bytes = Buffer.byteLength(JSON.stringify(event))
     if (method === 'Page.javascriptDialogOpening' && sessionId === undefined) {
+      noteNativeDialogOpening(connection.target)
       const params = (event.params ?? {}) as { type?: unknown; message?: unknown }
       connection.dialogOpening = {
         type: String(params.type ?? ''),

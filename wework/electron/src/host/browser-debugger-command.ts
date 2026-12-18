@@ -9,6 +9,16 @@ type PrivateEventTarget = {
 }
 type NativeDialogEvent = { dialogType?: unknown; messageText?: unknown }
 const NATIVE_DIALOG_GRACE_MS = 5_000
+const nativeDialogEpochs = new WeakMap<object, number>()
+
+function nativeDialogEpoch(target: NativeDialogTarget): number {
+  return nativeDialogEpochs.get(target) ?? 0
+}
+
+/** Mark a new protocol dialog opening so watchers bound to an older dialog expire. */
+export function noteNativeDialogOpening(target: NativeDialogTarget): void {
+  nativeDialogEpochs.set(target, nativeDialogEpoch(target) + 1)
+}
 
 /** Bound protocol setup and reads. The caller still owns the lease for any page mutation. */
 export async function browserCommand(
@@ -73,10 +83,15 @@ export function watchNativeDialog(target: NativeDialogTarget): NativeDialogWatch
   // `-run-dialog` is an Electron-internal event absent from WebContents typings.
   const events = target as unknown as PrivateEventTarget
   let expected: { type: string; message: string } | undefined
+  let expectedEpoch: number | undefined
   let runDialogSeen = false
   let handled = false
   let listening = false
   let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+  function isStale() {
+    return expectedEpoch !== undefined && expectedEpoch !== nativeDialogEpoch(target)
+  }
 
   function startListening() {
     if (listening) return
@@ -93,14 +108,17 @@ export function watchNativeDialog(target: NativeDialogTarget): NativeDialogWatch
     events.off('-run-dialog', onRunDialog)
   }
   function onRunDialog(event: unknown) {
-    if (expected) {
-      const candidate = (event ?? {}) as NativeDialogEvent
-      if (
-        candidate.dialogType !== expected.type ||
-        String(candidate.messageText ?? '') !== expected.message
-      )
-        return
+    if (!expected) return
+    if (isStale()) {
+      stop()
+      return
     }
+    const candidate = (event ?? {}) as NativeDialogEvent
+    if (
+      candidate.dialogType !== expected.type ||
+      String(candidate.messageText ?? '') !== expected.message
+    )
+      return
     runDialogSeen = true
     if (!handled) return
     cancelNativeDialog(target)
@@ -110,9 +128,14 @@ export function watchNativeDialog(target: NativeDialogTarget): NativeDialogWatch
   return {
     expect(type, message) {
       expected = { type, message }
+      expectedEpoch = nativeDialogEpoch(target)
     },
     handled() {
       if (handled) return
+      if (isStale()) {
+        stop()
+        return
+      }
       handled = true
       cancelNativeDialog(target)
       if (runDialogSeen) {
