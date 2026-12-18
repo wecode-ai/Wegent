@@ -5,7 +5,11 @@ import type { DownloadResult } from './browser-downloads.js'
 import { withDebuggerSession } from './debugger-session.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { publicPageUrl, tabDocumentId } from './browser-tab-directory.js'
-import { browserCommand, cleanupBrowserCommand } from './browser-debugger-command.js'
+import {
+  browserCommand,
+  cancelNativeDialog,
+  cleanupBrowserCommand,
+} from './browser-debugger-command.js'
 import { withTimeout } from './browser-operation-timeout.js'
 
 type Trigger = (budgetMs: number) => Promise<unknown>
@@ -214,7 +218,8 @@ export async function browserTrigger(
             signal,
             Math.max(1, remaining())
           ).then(
-            () =>
+            () => {
+              cancelNativeDialog(page)
               finish(
                 matches
                   ? {
@@ -228,9 +233,13 @@ export async function browserTrigger(
                       'dialog_changed',
                       'The dialog did not match the approved document or text.'
                     )
-              ),
-            () =>
+              )
+            },
+            () => {
+              // CDP did not answer the dialog, so the renderer may still be
+              // blocked. Leave the native box for the user to dismiss.
               finish(failure('dialog_unavailable', 'The browser dialog is no longer available.'))
+            }
           )
         }
       }

@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import { cancelNativeDialog } from './browser-debugger-command.js'
 import { acquireDebuggerSession, type DebuggerLease } from './debugger-session.js'
 
 const MAX_EVENT_BYTES = 32 * 1024 * 1024
@@ -74,14 +75,8 @@ export class VerificationDevtools {
       input.params,
       input.sessionId
     )
-    if (
-      input.method === 'Page.handleJavaScriptDialog' &&
-      input.sessionId === undefined &&
-      !connection.target.isDestroyed()
-    ) {
-      // CDP resolves the renderer's decision, but Electron's dialog manager
-      // leaves its separate native message box open until this event.
-      connection.target.emit('-cancel-dialogs', { resetState: false })
+    if (input.method === 'Page.handleJavaScriptDialog' && input.sessionId === undefined) {
+      cancelNativeDialog(connection.target)
     }
     return result
   }

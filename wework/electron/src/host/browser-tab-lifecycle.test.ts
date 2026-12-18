@@ -213,6 +213,8 @@ test('accepts a prompt dialog with the requested text', async () => {
   page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
   page.getURL.mockReturnValue('https://dialogs.test/')
   page.debugger.sendCommand.mockImplementation(async () => ({}))
+  const nativeDialogCancel = vi.fn()
+  page.on('-cancel-dialogs', nativeDialogCancel)
   const tab = { nativeLabel: 'dialogs', navigationRevision: 1 }
   const browser = {
     webContents: () => page,
@@ -250,6 +252,86 @@ test('accepts a prompt dialog with the requested text', async () => {
     accept: true,
     promptText: 'approved prompt value',
   })
+  expect(nativeDialogCancel).toHaveBeenCalledOnce()
+})
+
+test('cancels the native dialog when the dialog does not match the approved text', async () => {
+  const page = new FakeWebContents()
+  const debuggerEvents = new EventEmitter()
+  page.debugger.isAttached.mockReturnValue(true)
+  page.debugger.on.mockImplementation((event, listener) => debuggerEvents.on(event, listener))
+  page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
+  page.getURL.mockReturnValue('https://dialogs.test/')
+  page.debugger.sendCommand.mockResolvedValue({})
+  const nativeDialogCancel = vi.fn()
+  page.on('-cancel-dialogs', nativeDialogCancel)
+  const tab = { nativeLabel: 'dialogs', navigationRevision: 1 }
+  const browser = {
+    webContents: () => page,
+    tabs: { byGuest: () => ({ tab }) },
+  } as unknown as EmbeddedBrowserManager
+  const result = await browserTrigger(
+    browser,
+    'dialogs',
+    {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Approve browser confirm',
+      eventTimeoutMs: 1_000,
+    },
+    async () => {
+      debuggerEvents.emit('message', {}, 'Page.javascriptDialogOpening', {
+        url: 'https://dialogs.test/',
+        message: 'Unexpected confirm',
+        type: 'confirm',
+      })
+      return { ok: true }
+    },
+    new AbortController().signal,
+    () => {}
+  )
+  expect(result).toMatchObject({ ok: false, error: { code: 'dialog_changed' } })
+  expect(page.debugger.sendCommand).toHaveBeenCalledWith('Page.handleJavaScriptDialog', {
+    accept: false,
+  })
+  expect(nativeDialogCancel).toHaveBeenCalledOnce()
+})
+
+test('keeps the native dialog when the protocol dialog command fails', async () => {
+  const page = new FakeWebContents()
+  const debuggerEvents = new EventEmitter()
+  page.debugger.isAttached.mockReturnValue(true)
+  page.debugger.on.mockImplementation((event, listener) => debuggerEvents.on(event, listener))
+  page.debugger.off.mockImplementation((event, listener) => debuggerEvents.off(event, listener))
+  page.getURL.mockReturnValue('https://dialogs.test/')
+  page.debugger.sendCommand.mockImplementation(async (method: string) => {
+    if (method === 'Page.handleJavaScriptDialog') throw new Error('dialog closed')
+    return {}
+  })
+  const nativeDialogCancel = vi.fn()
+  page.on('-cancel-dialogs', nativeDialogCancel)
+  const tab = { nativeLabel: 'dialogs', navigationRevision: 1 }
+  const browser = {
+    webContents: () => page,
+    tabs: { byGuest: () => ({ tab }) },
+  } as unknown as EmbeddedBrowserManager
+  const result = await browserTrigger(
+    browser,
+    'dialogs',
+    { expect: 'dialog', dialogText: 'Approve browser alert', eventTimeoutMs: 1_000 },
+    async () => {
+      debuggerEvents.emit('message', {}, 'Page.javascriptDialogOpening', {
+        url: 'https://dialogs.test/',
+        message: 'Approve browser alert',
+        type: 'alert',
+      })
+      return { ok: true }
+    },
+    new AbortController().signal,
+    () => {}
+  )
+  expect(result).toMatchObject({ ok: false, error: { code: 'dialog_unavailable' } })
+  expect(nativeDialogCancel).not.toHaveBeenCalled()
 })
 
 test('cancels a stalled WebMCP registration without waiting for a late protocol reply', async () => {

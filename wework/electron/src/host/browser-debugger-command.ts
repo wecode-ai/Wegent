@@ -1,3 +1,4 @@
+import type { WebContents } from 'electron'
 import type { DebuggerSession } from './debugger-session.js'
 import { withTimeout } from './browser-operation-timeout.js'
 
@@ -31,4 +32,12 @@ export async function cleanupBrowserCommand(
   } catch {
     // Closing or detaching the target also removes its interception state.
   }
+}
+
+/** CDP resolves a dialog decision, but Electron's native message box stays open
+ * and keeps the owner window disabled until its private cancel event fires.
+ * Recheck this internal event when upgrading Electron. */
+export function cancelNativeDialog(target: Pick<WebContents, 'emit' | 'isDestroyed'>): void {
+  if (target.isDestroyed()) return
+  target.emit('-cancel-dialogs', { resetState: false })
 }
