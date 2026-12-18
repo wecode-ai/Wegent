@@ -4,10 +4,10 @@ import type { useConversationFind } from './useConversationFind'
 
 export function ConversationFindBar({ find }: { find: ReturnType<typeof useConversationFind> }) {
   const { t } = useTranslation('chat')
-  if (!find.open) return null
+  if (!find.barMounted) return null
   return (
     <ContentFindBar
-      hidden={!find.shortcutsActive}
+      hidden={!find.open}
       query={find.query}
       result={find.result}
       unavailable={false}

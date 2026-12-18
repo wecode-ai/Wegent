@@ -15,6 +15,7 @@ import {
   type WorkbenchComposerFocusDetail,
 } from '@/lib/workbenchComposerFocus'
 import { useTranslation } from '@/hooks/useTranslation'
+import { CONVERSATION_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
 import { cn } from '@/lib/utils'
 import type { DeviceInfo, RuntimeWorkListResponse, UnifiedModel } from '@/types/api'
 import {
@@ -683,6 +684,7 @@ function WorkbenchPaneView({
     capture: true,
     enabled: !focused,
   })
+  useDOMEvent(host, CONVERSATION_FIND_OPENED_EVENT, () => onFocus(pane.id), { enabled: !focused })
   const revealFocusedPane = useCallback((element: HTMLElement | null) => {
     if (!element) return
     const frame = requestAnimationFrame(() =>

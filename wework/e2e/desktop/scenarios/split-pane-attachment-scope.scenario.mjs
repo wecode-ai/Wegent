@@ -137,25 +137,26 @@ async function verifySplitFind(control, left, right, timeoutMs) {
   await control.command('fill', input, { value: right.reply })
   await waitForHistorySearchCount(control, '0 ', timeoutMs)
 
-  const returnToSide = async () => {
+  const focusSideFromLeft = async () => {
     await focusExistingTaskPane(control, left.pane, left.taskId, timeoutMs)
     await control.command('waitFor', input, { visible: false, timeoutMs })
-    // Synthetic pointer clicks do not focus contenteditable elements by default.
     await control.command('focus', side)
-    await control.command('pointerClick', side)
-    await waitForWorkbenchDebugState(
+  }
+  const waitForRight = () =>
+    waitForWorkbenchDebugState(
       control,
       snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === right.taskId,
-      'Expected a direct click in the side chat to activate its pane',
+      'Expected the side chat interaction to activate its pane',
       timeoutMs
     )
-    await control.command('waitFor', input, { visible: true, timeoutMs })
-    assert.equal(await control.command('getValue', input), right.reply)
-    // Require existing focus. nativePress would otherwise refocus the target.
-    await openFind(side + ':focus')
-  }
 
-  await returnToSide()
+  // Keyboard focus alone must not activate a pane. A direct find request must.
+  await focusSideFromLeft()
+  await control.command('waitFor', 'section[data-focused="true"]:has(' + left.pane + ')', {
+    timeoutMs,
+  })
+  await openFind(side + ':focus')
+  await waitForRight()
   assert.equal(await control.command('getValue', input), right.reply)
 
   // Leave find open while switching panes. A title is outside both conversation surfaces.
@@ -174,7 +175,12 @@ async function verifySplitFind(control, left, right, timeoutMs) {
     )
   }
   // A restored main search must not take focus back from the side composer.
-  await returnToSide()
+  await focusSideFromLeft()
+  await control.command('pointerClick', side)
+  await waitForRight()
+  await control.command('waitFor', input, { visible: true, timeoutMs })
+  assert.equal(await control.command('getValue', input), right.reply)
+  await openFind(side + ':focus')
   assert.equal(await control.command('getValue', input), '')
   await control.command('nativePress', input, { key: 'Escape' })
   await control.command('waitFor', input, { visible: false, timeoutMs })

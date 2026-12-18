@@ -140,8 +140,17 @@ export function useConversationFind(
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
   const ownerId = useId()
-  const liveSnapshot = useConversationSnapshot(open && active ? props.transcript : undefined)
-  const messages = liveSnapshot?.messages ?? props.messages
+  const visible = open && active && shortcutsActive
+  const liveSnapshot = useConversationSnapshot(visible ? props.transcript : undefined)
+  // Keep the last message set for the hidden search. The list subscribes independently
+  // until the pane regains focus, then search catches up with the current transcript.
+  const [pausedMessages, setPausedMessages] = useState<WorkbenchMessage[] | null>(null)
+  const paused = open && active && !shortcutsActive && conversationKey === props.conversationKey
+  const snapshot = paused
+    ? (pausedMessages ?? props.transcript?.getSnapshot().messages ?? props.messages)
+    : null
+  if (snapshot !== pausedMessages) setPausedMessages(snapshot)
+  const messages = snapshot ?? liveSnapshot?.messages ?? props.messages
   const input = useMemo(
     () => createConversationSearchInput(props.conversationKey),
     [props.conversationKey]
@@ -257,8 +266,10 @@ export function useConversationFind(
   const { matches, totalMatches, isCapped } = searchResult
   const index = selected.index < matches.length ? selected.index : 0
   if (selected.index !== index) setSelected({ index })
-  const match = matches[index]
-  const matchKey = match ? conversationMatchKey(match) : ''
+  const { match, matchKey } = useMemo(() => {
+    const match = matches[index]
+    return { match, matchKey: match ? conversationMatchKey(match) : '' }
+  }, [matches, index])
   const resolvedMatch = useMemo(
     () =>
       match
@@ -497,6 +508,16 @@ export function useConversationFind(
       const findBarTarget = target?.closest('[data-testid="conversation-find-bar"]')
       if (findBarTarget && !open) return
       const surface = findSurfaceRef?.current
+      // Keyboard navigation can enter another pane without a pointer event. Only
+      // a direct find request from its focused surface may activate that pane.
+      if (
+        !shortcutsActive &&
+        (!openShortcut ||
+          !surface ||
+          target !== document.activeElement ||
+          !surface.contains(target))
+      )
+        return
       if (surface && !findBarTarget) {
         const targetSurface = target?.closest<HTMLElement>('[data-conversation-find-surface]')
         const activeElement = document.activeElement
@@ -521,8 +542,12 @@ export function useConversationFind(
         if (selection && !/[\r\n]/.test(selection)) changeQuery(selection)
         setOpen(true)
         setFocusRequest(current => current + 1)
-        window.dispatchEvent(
-          new CustomEvent(CONVERSATION_FIND_OPENED_EVENT, { detail: { owner: ownerId } })
+        const owner = surface ?? window
+        owner.dispatchEvent(
+          new CustomEvent(CONVERSATION_FIND_OPENED_EVENT, {
+            bubbles: true,
+            detail: { owner: ownerId },
+          })
         )
       } else if (stepShortcut) {
         event.preventDefault()
@@ -534,10 +559,19 @@ export function useConversationFind(
         close()
       }
     },
-    [changeQuery, close, conversationKey, findSurfaceRef, open, ownerId, requireFindFocus, submit]
+    [
+      changeQuery,
+      close,
+      conversationKey,
+      findSurfaceRef,
+      open,
+      ownerId,
+      requireFindFocus,
+      shortcutsActive,
+      submit,
+    ]
   )
-  // Switching panes suspends shortcuts without restarting the transcript search.
-  useWindowEvent('keydown', handleKeyDown, { enabled: active && shortcutsActive })
+  useWindowEvent('keydown', handleKeyDown, { enabled: active })
 
   const searchFailed = !queryPending && remoteSearch.status === 'error'
   const failure =
@@ -567,8 +601,8 @@ export function useConversationFind(
   )
   const isLoading = enabled && (queryPending || historyLoading || Boolean(props.loading))
   return {
-    open: open && active,
-    shortcutsActive,
+    open: visible,
+    barMounted: open && active,
     liveSnapshot,
     query,
     queryPending,
@@ -578,7 +612,7 @@ export function useConversationFind(
     step,
     submit,
     navigationRequest: selected,
-    searchTarget,
+    searchTarget: visible ? searchTarget : null,
     reportNavigationFailure,
     result: { matches: totalMatches, active: matches.length ? index + 1 : 0, isCapped },
     isLoading,
