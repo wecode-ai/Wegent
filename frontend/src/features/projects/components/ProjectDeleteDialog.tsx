@@ -249,6 +249,7 @@ function ProjectDeleteConfirmation({
       ? t('delete.confirmLimited', { count: MAX_TASKS_PER_DELETION })
       : t('delete.confirmAll', { count: taskCount ?? 0 })
   const skippedCount = progress ? progress.total - progress.remaining - progress.deleted : 0
+  const unconfirmedCount = stopped || blocked ? (progress?.unconfirmed ?? 0) : 0
   const progressPercent = progress?.total
     ? ((progress.deleted + skippedCount) / progress.total) * 100
     : 0
@@ -294,7 +295,7 @@ function ProjectDeleteConfirmation({
                   <div>
                     <p>{t('delete.remainingLabel')}</p>
                     <p className="text-2xl font-semibold tabular-nums text-text-primary">
-                      {t('delete.progressCount', { count: progress.remaining })}
+                      {t('delete.progressCount', { count: progress.remaining - unconfirmedCount })}
                     </p>
                   </div>
                 </div>
@@ -312,8 +313,14 @@ function ProjectDeleteConfirmation({
                 <div className="rounded-md bg-surface p-3">
                   <p className="font-medium text-text-primary">
                     {status === 'stopping' && t('delete.stopping')}
-                    {stopped && t('delete.stopped')}
-                    {blocked && t('delete.requestRejected')}
+                    {stopped &&
+                      t(unconfirmedCount ? 'delete.stoppedUnconfirmed' : 'delete.stopped')}
+                    {blocked &&
+                      t(
+                        unconfirmedCount
+                          ? 'delete.requestRejectedUnconfirmed'
+                          : 'delete.requestRejected'
+                      )}
                     {status === 'finalizing' && t('delete.finalizing')}
                     {status === 'running' &&
                       (progress.batchSize
@@ -324,8 +331,8 @@ function ProjectDeleteConfirmation({
                   {status === 'running' && progress.retrying > 0 && (
                     <p>{t('delete.retryPending', { count: progress.retrying })}</p>
                   )}
-                  {(stopped || blocked) && progress.unconfirmed > 0 && (
-                    <p>{t('delete.unconfirmed', { count: progress.unconfirmed })}</p>
+                  {unconfirmedCount > 0 && (
+                    <p>{t('delete.unconfirmed', { count: unconfirmedCount })}</p>
                   )}
                   {skippedCount > 0 && <p>{t('delete.skipped', { count: skippedCount })}</p>}
                 </div>

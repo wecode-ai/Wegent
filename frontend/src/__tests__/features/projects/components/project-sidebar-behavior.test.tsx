@@ -102,7 +102,10 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: { count?: number }) =>
+      key === 'delete.progressCount' || key === 'delete.unconfirmed'
+        ? `${key}:${options?.count}`
+        : key,
   }),
 }))
 
@@ -903,6 +906,37 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test('reports the stopped batch separately when its deletion result is unknown', async () => {
+    const ids = Array.from({ length: 11 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+      task_ids: ids,
+      count: ids.length,
+    })
+    let failBatch!: (error: Error) => void
+    const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks').mockReturnValue(
+      new Promise((_resolve, reject) => {
+        failBatch = reject
+      })
+    )
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+      expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, ids.slice(0, 10))
+      fireEvent.click(screen.getByTestId('project-delete-stop'))
+      await act(async () => failBatch(new ApiError('Gateway timeout', 504)))
+
+      expect(screen.getByText('delete.stoppedUnconfirmed')).toBeInTheDocument()
+      expect(screen.getByText('delete.unconfirmed:10')).toBeInTheDocument()
+      expect(screen.getByText('delete.progressCount:1')).toBeInTheDocument()
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
   test.each([false, true])(
     'times out a stalled folder delete (requireEmpty=%s)',
     async requireEmpty => {
@@ -1023,7 +1057,12 @@ describe('project sidebar behavior', () => {
         expect(bulkDelete).toHaveBeenCalledTimes(2)
         await act(async () => jest.advanceTimersByTimeAsync(1))
         expect(bulkDelete).toHaveBeenNthCalledWith(3, pathlessProject.id, taskIds.slice(20, 30))
-        expect(screen.getByText('delete.requestRejected')).toBeInTheDocument()
+        if (failure === 'transport errors') {
+          expect(screen.getByText('delete.requestRejectedUnconfirmed')).toBeInTheDocument()
+          expect(screen.getByText('delete.unconfirmed:20')).toBeInTheDocument()
+        } else {
+          expect(screen.getByText('delete.requestRejected')).toBeInTheDocument()
+        }
         await act(async () => jest.advanceTimersByTimeAsync(30_000))
         expect(bulkDelete).toHaveBeenCalledTimes(3)
         expect(deleteProjectMock).not.toHaveBeenCalled()
