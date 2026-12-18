@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ApiError, apiClient } from '@/apis/client'
 import { projectApis } from '@/apis/projects'
+import { MAX_TASKS_PER_DELETION } from '@/apis/projectDeletionContract'
 import { taskApis } from '@/apis/tasks'
 import {
   AlertDialog,
@@ -29,13 +30,13 @@ import { useProjectContext } from '../contexts/projectContext'
 import { runProjectDeletionBatches, type ProjectDeletionProgress } from '../projectDeletionBatches'
 import { ProjectWithTasks } from '@/types/api'
 
-const MAX_TASKS_PER_DELETION = 10_000
 type DeletionStatus =
   | 'idle'
   | 'loading'
   | 'running'
   | 'stopping'
   | 'stopped'
+  | 'blocked'
   | 'finalizing'
   | 'limited'
 
@@ -90,37 +91,44 @@ function ProjectDeleteConfirmation({
   useEffect(() => {
     if (!deleteTasks) return
     const controller = new AbortController()
+    const isCurrent = () => !controller.signal.aborted && apiClient.getCacheScope() === requestScope
     void projectApis.getTaskDeletionCount(project.id, controller.signal).then(
       result => {
-        if (!controller.signal.aborted) {
+        if (isCurrent()) {
           setTaskCount(result.count)
           setHasPendingCleanup(result.has_pending_cleanup === true)
         }
       },
       () => {
-        if (!controller.signal.aborted) setPreviewError(true)
+        if (isCurrent()) setPreviewError(true)
       }
     )
     return () => controller.abort()
-  }, [deleteTasks, previewAttempt, project.id])
+  }, [deleteTasks, previewAttempt, project.id, requestScope])
 
   useEffect(() => {
-    if (status === 'running') stopButton.current?.focus()
-    if (status === 'stopped' || status === 'limited') closeButton.current?.focus()
+    if (status === 'loading' || status === 'running') stopButton.current?.focus()
+    if (status === 'stopped' || status === 'blocked' || status === 'limited') {
+      closeButton.current?.focus()
+    }
   }, [status])
 
   const exceedsLimit = (taskCount ?? 0) > MAX_TASKS_PER_DELETION
   const stopped = status === 'stopped'
+  const blocked = status === 'blocked'
   const limitedDeletionComplete = status === 'limited'
-  const isDeleting = status !== 'idle' && !stopped && !limitedDeletionComplete
-  const showStop = status === 'running' || status === 'stopping'
   const deletedCount = progress?.deleted ?? 0
   const canRetryFolderRemoval = progress !== null && progress.remaining === 0
+  const isDeleting = status !== 'idle' && !stopped && !blocked && !limitedDeletionComplete
+  const showStop =
+    status === 'running' ||
+    status === 'stopping' ||
+    (status === 'loading' && deleteTasks && !canRetryFolderRemoval)
 
   const stopDeletion = () => {
     if (!stopSignal.current) return
     stopSignal.current.abort()
-    setStatus('stopping')
+    setStatus(status === 'loading' ? 'stopped' : 'stopping')
   }
 
   const handleDelete = async () => {
@@ -130,6 +138,8 @@ function ProjectDeleteConfirmation({
       onOpenChange(false)
       return
     }
+    const stop = deleteTasks && !canRetryFolderRemoval ? new AbortController() : null
+    stopSignal.current = stop
     setStatus('loading')
     setDeletionError(false)
     setPreviewChanged(false)
@@ -149,12 +159,12 @@ function ProjectDeleteConfirmation({
         if ((await deleteProject(project.id)) && isCurrent()) onOpenChange(false)
         return
       }
-      if (canRetryFolderRemoval) {
+      if (!stop) {
         await removeEmptyFolder()
         return
       }
-      const scope = await projectApis.getTaskDeletionScope(project.id)
-      if (!isCurrent()) return
+      const scope = await projectApis.getTaskDeletionScope(project.id, stop.signal)
+      if (!isCurrent() || stop.signal.aborted) return
       const scopeExceedsLimit = scope.has_more_tasks === true
       if (taskCount !== null && (scope.count > taskCount || scopeExceedsLimit !== exceedsLimit)) {
         setTaskCount(scopeExceedsLimit ? MAX_TASKS_PER_DELETION + 1 : scope.count)
@@ -163,10 +173,8 @@ function ProjectDeleteConfirmation({
       }
 
       batchStarted = true
-      const stop = new AbortController()
-      stopSignal.current = stop
       setStatus('running')
-      await runProjectDeletionBatches({
+      const result = await runProjectDeletionBatches({
         taskIds: scope.task_ids,
         stop: stop.signal,
         isCurrent,
@@ -191,13 +199,17 @@ function ProjectDeleteConfirmation({
         setStatus('stopped')
         return
       }
+      if (result.requestRejected) {
+        setStatus('blocked')
+        return
+      }
       if (scopeExceedsLimit) {
         setStatus('limited')
         return
       }
       await removeEmptyFolder()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || stop?.signal.aborted) return
       if (error instanceof ApiError && error.status === 409) {
         if (deleteTasks) setHasNewTasks(true)
         else {
@@ -210,7 +222,9 @@ function ProjectDeleteConfirmation({
     } finally {
       stopSignal.current = null
       if (mounted.current) {
-        setStatus(current => (current === 'stopped' || current === 'limited' ? current : 'idle'))
+        setStatus(current =>
+          current === 'stopped' || current === 'blocked' || current === 'limited' ? current : 'idle'
+        )
         if (!isCurrent()) {
           onOpenChange(false)
         }
@@ -245,7 +259,7 @@ function ProjectDeleteConfirmation({
           <Checkbox
             data-testid="project-delete-include-tasks"
             checked={deleteTasks}
-            disabled={isDeleting || progress !== null}
+            disabled={isDeleting || stopped || progress !== null}
             onCheckedChange={checked => {
               setTaskCount(null)
               setPreviewError(false)
@@ -260,7 +274,8 @@ function ProjectDeleteConfirmation({
             {status === 'loading' && t('delete.preparing')}
             {!isDeleting && hasPendingCleanup && !progress && t('delete.pendingCleanup')}
             {!isDeleting && hasNewTasks && t('delete.newTasks', { count: deletedCount })}
-            {progress && (showStop || stopped || status === 'finalizing') && (
+            {stopped && !progress && t('delete.stopped')}
+            {progress && (showStop || stopped || blocked || status === 'finalizing') && (
               <div className="space-y-3">
                 <p>{t('delete.confirmedScope', { count: progress.total })}</p>
                 <div className="grid grid-cols-2 gap-4">
@@ -292,6 +307,7 @@ function ProjectDeleteConfirmation({
                   <p className="font-medium text-text-primary">
                     {status === 'stopping' && t('delete.stopping')}
                     {stopped && t('delete.stopped')}
+                    {blocked && t('delete.requestRejected')}
                     {status === 'finalizing' && t('delete.finalizing')}
                     {status === 'running' &&
                       (progress.batchSize
@@ -302,7 +318,7 @@ function ProjectDeleteConfirmation({
                   {status === 'running' && progress.retrying > 0 && (
                     <p>{t('delete.retryPending', { count: progress.retrying })}</p>
                   )}
-                  {stopped && progress.unconfirmed > 0 && (
+                  {(stopped || blocked) && progress.unconfirmed > 0 && (
                     <p>{t('delete.unconfirmed', { count: progress.unconfirmed })}</p>
                   )}
                   {skippedCount > 0 && <p>{t('delete.skipped', { count: skippedCount })}</p>}
@@ -347,19 +363,19 @@ function ProjectDeleteConfirmation({
           ) : (
             <AlertDialogCancel ref={closeButton} disabled={isDeleting}>
               {t(
-                hasNewTasks || limitedDeletionComplete || stopped
+                hasNewTasks || limitedDeletionComplete || stopped || blocked
                   ? 'common:actions.close'
                   : 'delete.cancel'
               )}
             </AlertDialogCancel>
           )}
-          {!hasNewTasks && !limitedDeletionComplete && !stopped && !showStop && (
+          {!hasNewTasks && !limitedDeletionComplete && !stopped && !blocked && !showStop && (
             <Button
               data-testid="project-delete-confirm"
               variant="destructive"
               className="min-h-11"
               onClick={handleDelete}
-              disabled={isDeleting || (deleteTasks && taskCount === null)}
+              disabled={isDeleting || (deleteTasks && (taskCount === null || previewError))}
             >
               {isDeleting || !deleteTasks
                 ? t(isDeleting ? 'common:actions.deleting' : 'delete.confirm')
