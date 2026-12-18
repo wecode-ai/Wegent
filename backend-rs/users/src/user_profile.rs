@@ -128,7 +128,7 @@ impl Serialize for ErasedFields {
 struct NoProfileFields {}
 
 /// A signed release. The client independently verifies both modules and metadata.
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 pub struct ManagedPlugin {
     #[serde(skip)]
     pub digest: String,

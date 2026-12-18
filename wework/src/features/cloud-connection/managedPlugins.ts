@@ -12,7 +12,7 @@ interface Bundle {
 // Bound decoded bytes before parsing or copying sources into the local RPC.
 async function readManifest(
   response: Response
-): Promise<{ user_id: number; plugins: Bundle[] | null }> {
+): Promise<{ user_id: number; revision?: string; plugins: Bundle[] | null }> {
   const reader = response.body?.getReader()
   if (!reader || !response.ok) throw Error('Module request failed')
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -63,9 +63,11 @@ export function startManagedPlugins(ctx: Context, session: CloudConnectionContex
   let timer: ReturnType<typeof setTimeout> | undefined
   const clients: Awaited<ReturnType<typeof loadClient>>[] = []
   let revision = ''
+  let loaded = ''
 
   async function reset() {
     revision = ''
+    loaded = ''
     await Promise.all(clients.splice(0).map(client => client.dispose()))
   }
 
@@ -104,15 +106,16 @@ export function startManagedPlugins(ctx: Context, session: CloudConnectionContex
       if (signal.aborted) return await release()
       if (!plugins.length) await reset()
       const next = hashes.join(',')
-      if (revision !== next) {
+      if (loaded !== next) {
         await reset()
         for (const plugin of plugins) {
           const client = await loadClient(ctx, plugin.client, signal)
           if (signal.aborted) return await client.dispose()
           clients.push(client)
         }
-        revision = next
+        loaded = next
       }
+      revision = body.revision ?? next
     } catch {
       await release()
       if (!signal.aborted) console.warn('[Managed plugins] Synchronization failed')

@@ -87,10 +87,14 @@ Git、输出内容等业务数据由独立宿主服务提供，不属于扩展�
 
 ## 按账号分发受信任的插件
 
-部署方可以通过 `UserViewExtension::current_user_ext` 为已授权的当前用户返回
-`has_managed_plugins: true`。该字段仅触发下载。服务端每次处理
-`GET /api/users/me/managed-plugins` 时通过 `UserViewExtension::managed_plugins`
-重新检查当前登录用户的权限。默认返回空列表。授权信息必须由服务端管理。
+管理员可在「系统管理 → 用户管理 → 桌面插件授权」按账号选择版本，选择历史版本可回滚，选择「不授权」可撤销。首次授权后重新连接以获取账号信息。已有会话在下次续期时获取变更。
+
+1. 将自包含的 `host.mjs`、`client.mjs` 和 `manifest.json` 放进同一源码目录。清单示例为 `{"id":"sample","version":"1.0.0"}`。
+2. 在隔离的发布环境中将 `WEWORK_MANAGED_SIGNING_KEY` 设为 Ed25519 私钥文件路径，在仓库根目录运行 `node wework/scripts/publish-managed-plugin.mjs <源码目录> <发布目录>`。每个版本只能发布一次，发布工具自动更新目录和公钥列表。
+3. 将发布目录以只读方式挂载到各后端实例，用 `WEGENT_MANAGED_PLUGIN_DIR` 指定路径。保护发布目录，禁止公开静态访问。构建桌面端时将 `WEWORK_MANAGED_PUBLIC_KEYS` 指向已审核的 `trust.json`。新增公钥需要重新构建桌面端。
+4. 一个账号的所有插件共享桌面端的响应大小限制。仅保留所需的历史版本，清理前确认没有账号依赖该版本。撤销访问请修改授权，删除文件不会撤销现有租约。
+
+授权按用户独立保存在 `kinds` 中。只有管理员可写入。未配置目录时仍使用 `UserViewExtension`。`has_managed_plugins` 仅触发下载，每次请求都会重新检查账号授权。
 
 每个插件包含两个独立的 ES 模块 `host` 和 `client`，由 Cordis 管理生命周期。
 构建时可用 `WEWORK_MANAGED_PUBLIC_KEYS` 指向 JSON 数组文件。每项包含插件
