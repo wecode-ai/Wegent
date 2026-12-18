@@ -256,6 +256,8 @@ impl RuntimeWorkRpcHandler {
             stopped,
             claude_approvals: HashMap::new(),
             codex_turn: None,
+            native_turn_settled: false,
+            settled: watch::channel(()).0,
         };
         let previous = {
             let mut active = self
@@ -822,6 +824,40 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn is_active_local_task(&self, local_task_id: &str) -> bool {
         self.active_local_execution_id(local_task_id).is_some()
+    }
+
+    pub(super) fn mark_active_local_execution_native_turn_settled(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+    ) {
+        let mut active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        if let Some(control) = active.get_mut(local_task_id) {
+            if control.execution_id == execution_id {
+                control.native_turn_settled = true;
+            }
+        }
+    }
+
+    pub(super) fn active_local_execution_settlement(
+        &self,
+        local_task_id: &str,
+    ) -> ActiveLocalExecutionSettlement {
+        let active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        let Some(control) = active.get(local_task_id) else {
+            return ActiveLocalExecutionSettlement::Inactive;
+        };
+        if control.native_turn_settled {
+            ActiveLocalExecutionSettlement::Settling(control.settled.subscribe())
+        } else {
+            ActiveLocalExecutionSettlement::Running
+        }
     }
 
     pub(super) fn clear_active_request_user_input(&self, local_task_id: &str, execution_id: u64) {
