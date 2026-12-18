@@ -474,6 +474,12 @@ impl RuntimeWorkRpcHandler {
         let scope = super::transcript_sync::require_sync_account_scope(&payload)?;
         let mut create = payload["createParams"].clone();
         validate_sync_personal_create(&create)?;
+        if self.store.uses_legacy_storage() {
+            return Err(AppIpcError::new(
+                "invalid_sync_admission",
+                "This task store does not support account synchronization",
+            ));
+        }
         normalize_user_message_presentation(&mut create)?;
         let task_id = id_field(&create, "taskId")
             .or_else(|| id_field(&create, "task_id"))
