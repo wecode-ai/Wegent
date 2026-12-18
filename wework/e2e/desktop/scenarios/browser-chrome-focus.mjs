@@ -165,17 +165,44 @@ async function verifySearchOverlay(
   )
   const pageBounds = await read(`document.querySelector(${JSON.stringify(address)})
       .closest('[data-active-workbench-pane]').querySelector('[data-testid="workspace-browser-electron-webview-placeholder"]').getBoundingClientRect().toJSON()`)
+  const center = {
+    x: Math.floor(pageBounds.x + pageBounds.width / 2),
+    y: Math.floor(pageBounds.y + pageBounds.height / 2),
+  }
   // Wait for the fixture's opaque paint; a transitional frame may already look magenta.
   const pagePixel = await waitForValue(
-    () =>
-      capturePixel(command, read, {
-        x: Math.floor(pageBounds.x + pageBounds.width / 2),
-        y: Math.floor(pageBounds.y + pageBounds.height / 2),
-      }),
+    () => capturePixel(command, read, center),
     isSearchFixturePixel,
     'The magenta fixture must be painted before opening search',
     5_000
-  )
+  ).catch(async error => {
+    const [host, guest] = await Promise.allSettled([
+      read(`(() => {
+        const panel = document.querySelector(${JSON.stringify(address)})?.closest('[data-embedded-browser-label]')
+        const view = [...document.querySelectorAll('[data-wework-browser-webview]')]
+          .find(element => element.dataset.weworkBrowserWebview === panel?.dataset.embeddedBrowserLabel)
+        const hit = document.elementFromPoint(${center.x}, ${center.y})
+        return {
+          placeholder: panel?.querySelector('[data-testid="workspace-browser-electron-webview-placeholder"]')?.getBoundingClientRect().toJSON(),
+          view: view?.getBoundingClientRect().toJSON(), opacity: view && getComputedStyle(view).opacity,
+          hit: hit?.dataset.testid || hit?.localName, guestHit: Boolean(view?.contains(hit)),
+          forcedColors: matchMedia('(forced-colors: active)').matches
+        }
+      })()`),
+      bridgeCall({
+        action: 'evaluate',
+        timeoutMs: 2000,
+        expression: `(() => {
+          const button = document.querySelector('#page')
+          return { visible: document.visibilityState, forcedColors: matchMedia('(forced-colors: active)').matches,
+            background: button && getComputedStyle(button).backgroundColor,
+            bounds: button?.getBoundingClientRect().toJSON() }
+        })()`,
+      }).then(result => (result.ok ? result.value : result.error?.code)),
+    ])
+    console.info('[search-overlay-paint]', JSON.stringify({ pageBounds, host, guest }))
+    throw error
+  })
   const trigger = await read(`(() => {
       const button = document.querySelector('[data-testid="runtime-search-button"]')
       const rect = button.getBoundingClientRect()
