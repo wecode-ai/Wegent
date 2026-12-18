@@ -1,4 +1,9 @@
 import { findRuntimeProvider, getRuntimeProvider } from '@/providers'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
+import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { useConversationToolSelection } from '@/features/workbench/useConversationToolSelection'
+import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
@@ -170,6 +175,7 @@ export function TemporaryChatPanel({
   markReadWhenActive = false,
   nativeConversation = false,
   allowExecutionToolSwitch = false,
+  allowConversationToolSelection = false,
   allowMessagesDuringApproval = false,
   modelControls,
   allowInitialGoal = false,
@@ -246,7 +252,6 @@ export function TemporaryChatPanel({
     options: ModelOptions
   } | null>(null)
   const draftSelectedModel = draftModel ? draftModel.model : projectChat.selectedModel
-  const catalogModel = modelControls ? modelControls.selectedModel : draftSelectedModel
   const catalogTranslate = useCallback((key: string) => String(t(key)), [t])
   const requestedCatalogDeviceId = address?.deviceId ?? catalogWorkspace?.deviceId
   const catalogDeviceId = useMemo(
@@ -256,33 +261,9 @@ export function TemporaryChatPanel({
       requestedCatalogDeviceId,
     [state.devices, requestedCatalogDeviceId]
   )
-  const runtimeComposerCatalog = useRuntimeComposerCatalog(
-    catalogDeviceId
-      ? address
-        ? { ...address, deviceId: catalogDeviceId }
-        : {
-            deviceId: catalogDeviceId,
-            scope: 'workspace',
-            workspacePath: catalogWorkspace?.workspacePath ?? null,
-            runtime:
-              source?.runtime ??
-              findRuntimeProvider(catalogModel?.runtime?.family)?.id ??
-              (catalogModel ? inferRuntimeName(catalogModel) : undefined),
-          }
-      : null,
-    services,
-    catalogTranslate
-  )
   const getExecutionMentionCatalog = useAssistantExecutionMentionCatalog(
     state.devices,
     state.runtimeWork?.projects
-  )
-  const composerCatalog = useMemo(
-    () =>
-      isAssistantView
-        ? { ...runtimeComposerCatalog, getExecutionMentionCatalog }
-        : runtimeComposerCatalog,
-    [getExecutionMentionCatalog, isAssistantView, runtimeComposerCatalog]
   )
   const contextUsageStore = useMemo(
     () => createRuntimeContextUsageStore(),
@@ -416,6 +397,96 @@ export function TemporaryChatPanel({
   const draftSelectedOptions = persistentModeEnabled
     ? draftOptions
     : withoutPersistentMode(draftOptions)
+  const selectDraftModel = useCallback(
+    (model: UnifiedModel | null) =>
+      setDraftModel({
+        model,
+        options:
+          model &&
+          draftSelectedModel &&
+          inferModelFamily(model) === inferModelFamily(draftSelectedModel)
+            ? normalizeModelOptions(model, draftSelectedOptions)
+            : getDefaultModelOptions(model),
+      }),
+    [draftSelectedModel, draftSelectedOptions, setDraftModel]
+  )
+  const cloudConnection = useOptionalCloudConnection()
+  const ownershipKey = resolveWorkbenchOwnership(cloudConnection, state.user).key
+  const boundProvider = findRuntimeProvider(boundRuntime)
+  const boundToolId = address
+    ? boundProvider?.modelPolicy.resolveToolIdForTask(address, taskLifecycle?.task)
+    : undefined
+  const toolSelectionSurfaceEnabled = Boolean(
+    allowConversationToolSelection && !modelControls && showModelSelector
+  )
+  const canSwitchConversationTools = Boolean(toolSelectionSurfaceEnabled && !address)
+  const filterByConversationTool = toolSelectionSurfaceEnabled
+  const toolSelection = useConversationToolSelection({
+    enabled: filterByConversationTool,
+    catalogEnabled: active,
+    canSwitchTools: canSwitchConversationTools,
+    scopeKey: `${instanceId}:${catalogDeviceId ?? ''}:${catalogWorkspace?.workspacePath ?? ''}`,
+    ownershipKey,
+    deviceId: catalogDeviceId,
+    readCatalog: services.standInApi?.catalog,
+    models: projectChat.models,
+    selectedModel:
+      address && taskModelSelection ? taskModelSelection.selectedModel : draftSelectedModel,
+    boundToolId,
+    fallbackSelectedModel:
+      address && taskModelSelection
+        ? (boundProvider?.modelPolicy.resolveFallbackSelectedModel(
+            taskModelSelection.activeModel
+          ) ?? null)
+        : null,
+    onSelectModel: selectDraftModel,
+  })
+  const effectiveDraftSelectedModel =
+    filterByConversationTool && !address ? toolSelection.selectedModel : draftSelectedModel
+  const {
+    selectedToolId: selectedConversationToolId,
+    models: conversationToolModels,
+    selectedModel: conversationToolSelectedModel,
+    catalogError: conversationToolCatalogError,
+    retryCatalog: retryConversationToolCatalog,
+  } = toolSelection
+  const catalogModel = modelControls ? modelControls.selectedModel : effectiveDraftSelectedModel
+  const requiresConversationToolSelection = toolSelection.requiresToolSelection
+  const runtimeComposerCatalog = useRuntimeComposerCatalog(
+    catalogDeviceId
+      ? address
+        ? { ...address, deviceId: catalogDeviceId }
+        : {
+            deviceId: catalogDeviceId,
+            scope: 'workspace',
+            workspacePath: catalogWorkspace?.workspacePath ?? null,
+            runtime:
+              source?.runtime ??
+              findRuntimeProvider(catalogModel?.runtime?.family)?.id ??
+              (catalogModel ? inferRuntimeName(catalogModel) : undefined),
+          }
+      : null,
+    services,
+    catalogTranslate
+  )
+  const composerCatalog = useMemo(
+    () =>
+      isAssistantView
+        ? { ...runtimeComposerCatalog, getExecutionMentionCatalog }
+        : runtimeComposerCatalog,
+    [getExecutionMentionCatalog, isAssistantView, runtimeComposerCatalog]
+  )
+  const conversationToolSelector = canSwitchConversationTools ? (
+    <WorkbenchHarnessSelector
+      conversationToolLabel={toolSelection.conversationToolLabel}
+      conversationTools={toolSelection.conversationTools}
+      selectedToolId={toolSelection.selectedToolId}
+      catalogError={toolSelection.catalogError}
+      onRetryCatalog={toolSelection.retryCatalog}
+      onConversationToolChange={toolSelection.chooseConversationTool}
+      onOpenChange={toolSelection.setToolMenuOpen}
+    />
+  ) : undefined
   const taskModelIdentityPending = modelControls
     ? modelControls.loading ||
       Boolean(modelControls.unavailable) ||
@@ -464,16 +535,7 @@ export function TemporaryChatPanel({
             activeModel: null,
             selectedModel: draftSelectedModel,
             selectedModelOptions: draftSelectedOptions,
-            setSelectedModel: (model: UnifiedModel | null) =>
-              setDraftModel({
-                model,
-                options:
-                  model &&
-                  draftSelectedModel &&
-                  inferModelFamily(model) === inferModelFamily(draftSelectedModel)
-                    ? normalizeModelOptions(model, draftSelectedOptions)
-                    : getDefaultModelOptions(model),
-              }),
+            setSelectedModel: selectDraftModel,
             setSelectedModelAndOptions: (model: UnifiedModel, options: ModelOptions) =>
               setDraftModel({ model, options }),
             setSelectedModelOption: (optionId: string, value: string) =>
@@ -484,6 +546,20 @@ export function TemporaryChatPanel({
             getSelectedModel: () => draftSelectedModel,
             getSelectedModelOptions: () => draftSelectedOptions,
           }),
+      ...(filterByConversationTool && selectedConversationToolId
+        ? {
+            models: conversationToolModels,
+            selectedModel: conversationToolSelectedModel,
+            getSelectedModel: () => conversationToolSelectedModel,
+            onModelSelectorOpenChange: (
+              open: boolean,
+              closeReason?: Parameters<NonNullable<typeof projectChat.onModelSelectorOpenChange>>[1]
+            ) => {
+              projectChat.onModelSelectorOpenChange?.(open, closeReason)
+              if (open && conversationToolCatalogError) retryConversationToolCatalog()
+            },
+          }
+        : {}),
       ...(modelControls
         ? {
             ...modelControls,
@@ -537,6 +613,14 @@ export function TemporaryChatPanel({
       projectChat,
       draftSelectedModel,
       draftSelectedOptions,
+      setDraftModel,
+      selectDraftModel,
+      filterByConversationTool,
+      selectedConversationToolId,
+      conversationToolModels,
+      conversationToolSelectedModel,
+      conversationToolCatalogError,
+      retryConversationToolCatalog,
       boundRuntime,
       taskPermissions,
       taskModelSelection,
@@ -740,8 +824,14 @@ export function TemporaryChatPanel({
       // (for example plan mode) still belong to this conversation.
       return selectedModelExecutionFields(null, taskModelSelection.selectedModelOptions)
     }
-    return selectedModelExecutionFields(draftSelectedModel, draftSelectedOptions)
-  }, [address, draftSelectedModel, draftSelectedOptions, taskModelSelection, modelControls])
+    return selectedModelExecutionFields(effectiveDraftSelectedModel, draftSelectedOptions)
+  }, [
+    address,
+    effectiveDraftSelectedModel,
+    draftSelectedOptions,
+    taskModelSelection,
+    modelControls,
+  ])
 
   const sessionStartFields =
     activeThreadId &&
@@ -776,6 +866,10 @@ export function TemporaryChatPanel({
   const canSendWithCurrentModel = () => {
     if (nativeConversation && taskLifecycle?.interactionStatus && !showComposerWhilePending) {
       setError(t('standIn.native_input_pending'))
+      return false
+    }
+    if (requiresConversationToolSelection) {
+      setError(t('workbench.conversation_tool_selection_required'))
       return false
     }
     if (!taskModelIdentityPending) return true
@@ -1247,6 +1341,21 @@ export function TemporaryChatPanel({
             {!readOnly && !pendingRequest && composerHeader}
             {!readOnly &&
               !pendingRequest &&
+              filterByConversationTool &&
+              !canSwitchConversationTools &&
+              toolSelection.catalogError && (
+                <Button
+                  variant="ghost"
+                  type="button"
+                  className="min-h-11 self-start md:min-h-8"
+                  data-testid="conversation-tool-catalog-retry"
+                  onClick={toolSelection.retryCatalog}
+                >
+                  {t('workbench.conversation_tools_load_failed_retry', '执行工具加载失败，重试')}
+                </Button>
+              )}
+            {!readOnly &&
+              !pendingRequest &&
               !showModelSelector &&
               activeProviderFailed &&
               !explicitNewSession && (
@@ -1367,7 +1476,7 @@ export function TemporaryChatPanel({
                       (!modelControls && taskModelIdentityPending) ||
                       (nativeConversation && sending)
                     }
-                    submitDisabled={taskModelIdentityPending}
+                    submitDisabled={taskModelIdentityPending || requiresConversationToolSelection}
                     showExecutionTools={showExecutionTools}
                     contextHeader={
                       renderStarter && (
@@ -1390,8 +1499,24 @@ export function TemporaryChatPanel({
                         </div>
                       )
                     }
-                    toolbarLeadingContext={renderComposerToolbarLeading?.(showStarter)}
+                    toolbarLeadingContext={
+                      renderComposerToolbarLeading?.(showStarter) ??
+                      (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
+                    }
                     showModelSelector={showModelSelector}
+                    modelSelectorOverride={
+                      toolSelection.showToolRequiredModelOverride ? (
+                        <ModelSelector
+                          models={[]}
+                          selectedModel={null}
+                          selectedModelOptions={{}}
+                          disabled
+                          emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
+                          onSelectModel={() => undefined}
+                          onSelectModelOption={() => undefined}
+                        />
+                      ) : undefined
+                    }
                     pluginPickerIconOnly
                     requireText={
                       goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments)
@@ -1409,7 +1534,10 @@ export function TemporaryChatPanel({
                     }
                     showProjectWorkBar={showProjectWorkBar}
                     projectWorkBarMiddleContext={projectWorkBarMiddleContext}
-                    projectWorkBarTrailingContext={projectWorkBarTrailingContext}
+                    projectWorkBarTrailingContext={
+                      projectWorkBarTrailingContext ??
+                      (showProjectWorkBar && projectWork ? conversationToolSelector : undefined)
+                    }
                     queuedMessages={visibleQueuedMessages}
                     onCancelQueuedMessage={cancelQueuedMessage}
                     onSendQueuedAsGuidance={guideQueuedMessage}

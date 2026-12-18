@@ -202,8 +202,11 @@ function DesktopWorkbenchConversationSurface({
     conversationTools,
     chooseConversationTool,
     nativeFallbackRuntimes,
+    conversationToolCatalogError,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
+    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     activeHarnessDisplayError,
     submitWorkbenchInput,
@@ -322,6 +325,8 @@ function DesktopWorkbenchConversationSurface({
       onError={paneSession.setError}
       selectedToolId={selectedToolId}
       nativeFallbackRuntimes={nativeFallbackRuntimes}
+      catalogError={conversationToolCatalogError}
+      onRetryCatalog={retryConversationToolCatalog}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
@@ -871,7 +876,7 @@ function DesktopWorkbenchConversationSurface({
                         presentation === 'popout' ? newChatToolSelector : undefined
                       }
                       modelSelectorOverride={
-                        requiresConversationToolSelection ? (
+                        showToolRequiredModelOverride ? (
                           <ModelSelector
                             models={[]}
                             selectedModel={null}

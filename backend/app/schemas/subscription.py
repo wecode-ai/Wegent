@@ -935,6 +935,9 @@ class SubscriptionFollowConfig(BaseModel):
     notification_channel_ids: Optional[List[int]] = Field(
         None, description="Messager channel IDs for notify level"
     )
+    notification_settings_revision: int = Field(
+        0, description="Revision of this follower's notification settings"
+    )
 
 
 class FollowSubscriptionRequest(BaseModel):
@@ -954,6 +957,10 @@ class UpdateFollowSettingsRequest(BaseModel):
     notification_level: NotificationLevel = Field(..., description="Notification level")
     notification_channel_ids: Optional[List[int]] = Field(
         None, description="Messager channel IDs for notify level"
+    )
+    expected_notification_settings_revision: Optional[int] = Field(
+        None,
+        description="Notification settings revision used to detect stale snapshots",
     )
 
 
@@ -998,6 +1005,9 @@ class FollowSettingsResponse(BaseModel):
     available_channels: List[NotificationChannelInfo] = Field(
         default_factory=list, description="All available Messager channels"
     )
+    notification_settings_revision: int = Field(
+        0, description="Current notification settings revision"
+    )
 
 
 class DeveloperNotificationSettingsResponse(BaseModel):
@@ -1017,6 +1027,10 @@ class DeveloperNotificationSettingsResponse(BaseModel):
         default_factory=list,
         description="Per-channel binding preferences for private/group delivery",
     )
+    channel_binding_revision: int = Field(
+        0,
+        description="Revision of the channel binding snapshot",
+    )
 
 
 class DeveloperNotificationSettingsUpdateRequest(BaseModel):
@@ -1029,6 +1043,10 @@ class DeveloperNotificationSettingsUpdateRequest(BaseModel):
     channel_binding_configs: Optional[List[NotificationChannelBindingConfig]] = Field(
         default=None,
         description="Per-channel binding preferences for private/group delivery",
+    )
+    expected_channel_binding_revision: Optional[int] = Field(
+        default=None,
+        description="Channel binding revision used to detect stale form snapshots",
     )
 
 
@@ -1048,6 +1066,13 @@ class DeveloperBindingSessionCancelRequest(BaseModel):
     """Request to cancel a developer notification binding session."""
 
     channel_id: int = Field(..., description="Messager channel ID")
+    session_id: Optional[str] = Field(
+        None, description="Binding attempt generation being cancelled"
+    )
+    clear_group_binding: bool = Field(
+        False,
+        description="Whether to disable and clear the persisted group binding",
+    )
 
 
 class DeveloperBindingSessionResponse(BaseModel):
@@ -1063,6 +1088,26 @@ class DeveloperBindingSessionResponse(BaseModel):
     )
     bind_group: Optional[bool] = Field(
         None, description="Whether group binding is required"
+    )
+    session_id: Optional[str] = Field(
+        None, description="Binding attempt generation for event correlation"
+    )
+    applied: Optional[bool] = Field(
+        None, description="Whether a cancellation controlled the current attempt"
+    )
+    channel_binding_revision: Optional[int] = Field(
+        None, description="Current channel binding revision after the operation"
+    )
+    channel_binding_configs: List[NotificationChannelBindingConfig] = Field(
+        default_factory=list,
+        description="Complete current per-channel binding snapshot",
+    )
+    notification_level: Optional[NotificationLevel] = Field(
+        None, description="Current developer notification level"
+    )
+    notification_channel_ids: List[int] = Field(
+        default_factory=list,
+        description="Complete current notification channel selection",
     )
 
 
