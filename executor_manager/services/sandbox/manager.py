@@ -13,6 +13,7 @@ This service handles:
 
 import asyncio
 import os
+import subprocess
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -573,6 +574,10 @@ class SandboxManager(metaclass=SingletonMeta):
 
         if lease.lost.is_set():
             return sandbox, unavailable
+        if isinstance(error, SandboxLifecycleUnavailable) and (
+            sandbox.status is SandboxStatus.PENDING
+        ):
+            return sandbox, error
         if error and sandbox.status is not SandboxStatus.RUNNING:
             sandbox.set_failed(error)
         else:
@@ -743,12 +748,18 @@ class SandboxManager(metaclass=SingletonMeta):
         recovered_id = result.get("recovered_container_id")
         if recovered_id:
             verify_runtime = getattr(executor, "verify_started_sandbox", None)
-            if verify_runtime is None or not await asyncio.to_thread(
-                verify_runtime,
-                int(sandbox.sandbox_id),
-                container_name,
-                recovered_id,
-            ):
+            try:
+                verified = verify_runtime is not None and await asyncio.to_thread(
+                    verify_runtime,
+                    int(sandbox.sandbox_id),
+                    container_name,
+                    recovered_id,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return SandboxLifecycleUnavailable(
+                    "Could not verify recovered Docker container before activation"
+                )
+            if not verified:
                 return SandboxLifecycleUnavailable(
                     "Recovered Docker container changed before Sandbox activation"
                 )

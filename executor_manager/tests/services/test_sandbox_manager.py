@@ -7,6 +7,7 @@
 import asyncio
 import copy
 import json
+import subprocess
 import time
 from threading import Event, Lock
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
+from redis.exceptions import RedisError
 
 from executor_manager.services.sandbox.manager import _SandboxArchiveOutcome
 
@@ -1453,9 +1455,11 @@ class TestSandboxManager:
         sync.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("replaced_during_readiness", [False, True])
+    @pytest.mark.parametrize(
+        "recovery_issue", [None, "replacement", "redis", "timeout", "docker"]
+    )
     async def test_docker_sandbox_recovers_after_identity_save_fails(
-        self, sandbox_manager_with_mock_redis, mocker, replaced_during_readiness
+        self, sandbox_manager_with_mock_redis, mocker, recovery_issue
     ):
         from executor_manager.executors.docker.executor import (
             CONTAINER_OWNER,
@@ -1463,6 +1467,9 @@ class TestSandboxManager:
             DockerExecutor,
         )
         from executor_manager.models.sandbox import SandboxStatus
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
 
         manager = sandbox_manager_with_mock_redis
         executor = object.__new__(DockerExecutor)
@@ -1470,7 +1477,8 @@ class TestSandboxManager:
         stored = None
         binding = {}
         fail_identity_save = True
-        recovered_container_exists = True
+        readiness_reached = False
+        issue = recovery_issue
 
         def load_session(*args, **kwargs):
             return copy.deepcopy(stored)
@@ -1492,12 +1500,22 @@ class TestSandboxManager:
 
         def inspect_container(command, **kwargs):
             assert command[-1] == container_id
-            if not recovered_container_exists:
-                return SimpleNamespace(returncode=1, stdout="")
+            if readiness_reached:
+                if issue == "replacement":
+                    return SimpleNamespace(returncode=1, stdout="")
+                if issue == "timeout":
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                if issue == "docker":
+                    raise OSError("Docker CLI unavailable")
             return SimpleNamespace(
                 returncode=0,
                 stdout=f'{container_id} /{binding["executor_name"]} true {CONTAINER_OWNER} 12345 sandbox',
             )
+
+        def load_binding(*args, **kwargs):
+            if issue == "redis":
+                raise RedisError("Redis unavailable")
+            return dict(binding)
 
         executor.subprocess = SimpleNamespace(run=inspect_container)
         mocker.patch.object(
@@ -1506,7 +1524,7 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._repository,
             "load_executor_binding_full",
-            side_effect=lambda *a, **kw: dict(binding),
+            side_effect=load_binding,
         )
         mocker.patch.object(
             manager._repository, "load_sandbox", side_effect=load_session
@@ -1521,8 +1539,8 @@ class TestSandboxManager:
         )
 
         async def wait_for_ready(executor, container_name):
-            nonlocal recovered_container_exists
-            recovered_container_exists = not replaced_during_readiness
+            nonlocal readiness_reached
+            readiness_reached = True
             return "http://sandbox:8080"
 
         ready = mocker.patch.object(
@@ -1548,15 +1566,25 @@ class TestSandboxManager:
         ready.assert_not_awaited()
 
         sandbox, error = await manager.create_sandbox(**args)
-        ready.assert_awaited_once()
-        if replaced_during_readiness:
-            assert "changed before Sandbox activation" in error
-            assert sandbox.status is SandboxStatus.FAILED
+        if issue:
+            assert isinstance(error, SandboxLifecycleUnavailable)
+            assert sandbox.status is SandboxStatus.PENDING
+            assert stored.status is SandboxStatus.PENDING
             bind.assert_not_awaited()
-            return
+            if issue == "redis":
+                ready.assert_not_awaited()
+            else:
+                ready.assert_awaited_once()
+            if issue == "replacement":
+                assert "changed before Sandbox activation" in error
+                return
+            issue = None
+            sandbox, error = await manager.create_sandbox(**args)
+
         assert error is None
         assert sandbox.status is SandboxStatus.RUNNING
         assert stored.container_name == binding["executor_name"]
+        bind.assert_awaited_once_with("http://sandbox:8080", sandbox.sandbox_id)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("lease_lost_at", ["submission", "readiness"])

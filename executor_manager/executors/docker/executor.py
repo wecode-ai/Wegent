@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 import requests
+from redis.exceptions import RedisError
 
 from executor_manager.clients.executor_binding import (
     BINDING_TOKEN,
@@ -261,9 +262,17 @@ class DockerExecutor(Executor):
                 except DockerContainerNameConflict:
                     if not is_sandbox_task:
                         raise
-                    recovered_id = self._recover_started_sandbox(
-                        int(task_id), execution_status["executor_name"]
-                    )
+                    try:
+                        recovered_id = self._recover_started_sandbox(
+                            int(task_id), execution_status["executor_name"]
+                        )
+                    except (RedisError, OSError, subprocess.TimeoutExpired):
+                        return {
+                            "status": "failed",
+                            "executor_name": execution_status["executor_name"],
+                            "retryable": True,
+                            "error_msg": "Could not verify Docker Sandbox for recovery",
+                        }
                     if recovered_id is None:
                         raise
                     execution_status["recovered_container_id"] = recovered_id
@@ -527,12 +536,14 @@ class DockerExecutor(Executor):
     def verify_started_sandbox(
         self, task_id: int, executor_name: str, container_id: str
     ) -> bool:
-        """Check an immutable Docker ID without reading the container environment."""
+        """Verify a Docker container by ID without returning environment values."""
         if not re.fullmatch(r"[0-9a-f]{64}", container_id):
             return False
         template = (
             '{{.Id}} {{.Name}} {{.State.Running}} {{index .Config.Labels "owner"}} '
-            '{{index .Config.Labels "task_id"}} {{index .Config.Labels "aigc.weibo.com/task-type"}}'
+            '{{index .Config.Labels "task_id"}} '
+            '{{range .Config.Env}}{{if eq . "EXECUTOR_CALLBACK_SCOPE=sandbox"}}'
+            "sandbox{{end}}{{end}}"
         )
         result = self.subprocess.run(
             ["docker", "container", "inspect", "--format", template, container_id],
