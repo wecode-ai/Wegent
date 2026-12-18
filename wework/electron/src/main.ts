@@ -2484,7 +2484,7 @@ function installIpc(): void {
           )
         )
         if (preferences instanceof DevelopmentPreferencesStore)
-          preferences.authorizationCommitted(ownerUserId)
+          preferences.authorizationCommitted(ownerUserId, requiredCloudCredentials())
         return { ok: true, value }
       } catch (error) {
         return cloudCredentialFailure(error)

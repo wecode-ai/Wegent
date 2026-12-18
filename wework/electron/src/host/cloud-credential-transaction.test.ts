@@ -320,7 +320,12 @@ test('restores only a committed development login and never republishes it on st
     socketPath: '/socket.io',
     connectedAt: new Date().toISOString(),
   }
-  first.authorizationCommitted(7)
+  const earlier = first.update({
+    cloudConnection: { ...profile, webUrl: 'https://old.example.com' },
+  })
+  first.authorizationCommitted(7, service)
+  await earlier
+  expect(await second.restoreLogin({})).toEqual({})
   await first.update({ locale: 'zh-CN', cloudConnection: { ...profile, token: 'discard' } })
   expect(await second.read()).toEqual({})
   expect(await second.restoreLogin({})).toEqual({ cloudConnection: profile })
@@ -337,5 +342,19 @@ test('restores only a committed development login and never republishes it on st
   await expect(reader.refreshAccessToken(backend, 7)).rejects.toMatchObject({
     code: 'credentials_unavailable',
   })
+  await Promise.all([first.close(), second.close()])
+})
+
+test('a delayed development save cannot publish an account replaced in another instance', async () => {
+  const { root, request, service, stage } = await fixture()
+  const first = new DevelopmentPreferencesStore(join(root, 'first'), root)
+  const second = new DevelopmentPreferencesStore(join(root, 'second'), root)
+  const profile = { apiBaseUrl: backend, user: { id: 8 }, credentialMode: 'desktop_refresh' }
+  first.authorizationCommitted(7, new CloudCredentialService(root, request, protection))
+  await service.commitAuthorization(await stage(), 8)
+  second.authorizationCommitted(8, service)
+  await second.update({ cloudConnection: profile })
+  await first.update({ cloudConnection: { ...profile, user: { id: 7 } } })
+  expect(await first.restoreLogin({})).toEqual({ cloudConnection: profile })
   await Promise.all([first.close(), second.close()])
 })

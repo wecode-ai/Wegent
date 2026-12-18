@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
 import {
@@ -332,7 +332,12 @@ describe('core DSH runtime', () => {
           'dsh-app-wework'
         )
         await expect(stat(join(installed, 'package.json'))).resolves.toBeDefined()
-        await expect(stat(join(installed, 'web'))).rejects.toMatchObject({ code: 'ENOENT' })
+        const installedWeb = join(installed, 'web')
+        expect(await readFile(join(installedWeb, 'index.html'), 'utf8')).toBe('bundled')
+        expect((await realpath(installedWeb)) === (await realpath(bundledWebRoot))).toBe(
+          process.platform !== 'win32'
+        )
+        await rm(installed, { recursive: true })
         expect(await readFile(join(bundledWebRoot, 'index.html'), 'utf8')).toBe('bundled')
       }
     } finally {

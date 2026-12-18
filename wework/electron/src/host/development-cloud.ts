@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { protectedCredentialDirectory } from './credential-storage-paths.js'
+import type { CloudCredentialService } from './cloud-credential-service.js'
 import { PreferencesStore } from './preferences-store.js'
 import { requireCloudCredentialOwner } from './cloud-connection-profile.js'
 
@@ -61,15 +62,15 @@ function refreshProfile(value: unknown, expectedOwner?: number) {
 // stay in CloudCredentialService's OS-protected store outside test artifacts.
 export class DevelopmentPreferencesStore extends PreferencesStore {
   private readonly login: PreferencesStore
-  private pendingOwner?: number
+  private pendingAuthorization?: { owner: number; credentials: CloudCredentialService }
 
   constructor(directory: string, cloudDirectory: string) {
     super(directory)
     this.login = new PreferencesStore(cloudDirectory)
   }
 
-  authorizationCommitted(owner: number) {
-    this.pendingOwner = owner
+  authorizationCommitted(owner: number, credentials: CloudCredentialService) {
+    this.pendingAuthorization = { owner, credentials }
   }
 
   async restoreLogin(local: Record<string, unknown>) {
@@ -84,17 +85,20 @@ export class DevelopmentPreferencesStore extends PreferencesStore {
   }
 
   override async update(patch: Record<string, unknown>, revision?: number) {
+    // Capture the authorization before queuing a local save. Older writes must
+    // never consume a later commit, even when two backends use the same user ID.
+    const pending = this.pendingAuthorization
     const result = await super.update(patch, revision)
     const { cloudConnection } = patch
-    // Only a committed authorization or explicit logout can change the shared login.
-    if (
-      cloudConnection === undefined ||
-      (cloudConnection !== null && this.pendingOwner === undefined)
-    )
-      return result
+    if (cloudConnection === undefined || (cloudConnection !== null && !pending)) return result
     try {
-      const profile = refreshProfile(cloudConnection, this.pendingOwner)
-      this.pendingOwner = undefined
+      const profile = refreshProfile(cloudConnection, pending?.owner)
+      if (profile && pending) {
+        // Another development instance may already have replaced the credential.
+        await pending.credentials.verifyCredentialOwner(profile.apiBaseUrl, pending.owner)
+      }
+      if (this.pendingAuthorization !== pending) return result
+      this.pendingAuthorization = undefined
       await this.login.update({ cloudConnection: profile ?? null })
     } catch {
       console.warn('[development] Could not persist cloud login')
