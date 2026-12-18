@@ -17,9 +17,12 @@ from sqlalchemy.orm import Session
 
 from app.api.endpoints import feedback as feedback_endpoint
 from app.core.config import settings
+from app.core.security import create_access_token
 from app.models.delivery import CloudProject, LoopItem
 from app.models.user import User
+from app.schemas.workspace import WorkspaceCreate
 from app.services.loop_items.external_provider import external_loop_item_provider
+from app.services.workspaces.service import workspace_service
 from tests.utils.collaboration import authorize_project
 
 
@@ -119,6 +122,87 @@ def test_submit_feedback_creates_board_item_for_feedback_project_owner(
     )
     assert "taskId" not in item.description
     assert list(feedback_storage.objects.values()) == [b"diagnostics"]
+
+
+@pytest.mark.parametrize("mode", ["authenticated", "selected", "group"])
+def test_feedback_does_not_grant_project_access(
+    mode: str,
+    test_token: str,
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    feedback_storage: FeedbackStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        settings, "WEWORK_FEEDBACK_PROJECT_ID", str(feedback_project.id)
+    )
+    reporter = User(user_name="reporter", password_hash="unused", is_active=True)
+    test_db.add(reporter)
+    test_db.commit()
+    token = create_access_token(data={"sub": reporter.user_name})
+    headers = {"Authorization": f"Bearer {token}"}
+    path = f"/api/v1/cloud-projects/{feedback_project.id}/loop-items"
+    assert test_client.get(path, headers=headers).status_code == 404
+    restricted = test_client.post(
+        "/api/v1/feedback",
+        headers=headers,
+        data=_feedback_form("WF-OUTSIDE", "Restricted"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+    assert restricted.status_code == 403
+    groups = []
+    if mode == "group":
+        workspace = workspace_service.create(
+            test_db, reporter.id, WorkspaceCreate(name="Reporters")
+        )
+        groups.append(str(workspace.id))
+    scope = {
+        "mode": "selected" if groups else mode,
+        "user_ids": [reporter.id] if mode == "selected" else [],
+        "workspace_ids": groups,
+    }
+    project_url = f"/api/v1/cloud-projects/{feedback_project.id}"
+    update = {"version": feedback_project.version, "feedback_reporters": scope}
+    assert (
+        test_client.patch(project_url, headers=headers, json=update).status_code == 404
+    )
+    admin = {"Authorization": f"Bearer {test_token}"}
+    saved = test_client.patch(project_url, headers=admin, json=update)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["feedback_reporters"] == scope
+
+    response = test_client.post(
+        "/api/v1/feedback",
+        headers=headers,
+        data=_feedback_form("WF-OUTSIDE", "Feedback from a non-member"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+
+    assert response.status_code == 201, response.text
+    item = test_db.get(LoopItem, response.json()["item_id"])
+    assert item.created_by_user_id == reporter.id
+    assert item.assignee_user_id is None
+    assert list(feedback_storage.objects.values()) == [b"diagnostics"]
+    assert test_client.get(path, headers=headers).status_code == 404
+    denied = test_client.post(path, headers=headers, json={"title": "Ordinary issue"})
+    assert denied.status_code == 404
+    revoked = test_client.patch(
+        project_url,
+        headers=admin,
+        json={
+            "version": saved.json()["version"],
+            "feedback_reporters": {"mode": "members"},
+        },
+    )
+    assert revoked.status_code == 200
+    retry = test_client.post(
+        "/api/v1/feedback",
+        headers=headers,
+        data=_feedback_form("WF-OUTSIDE", "Retry after revocation"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+    assert retry.status_code == 403
 
 
 def test_submit_feedback_keeps_large_diagnostic_context_out_of_description(

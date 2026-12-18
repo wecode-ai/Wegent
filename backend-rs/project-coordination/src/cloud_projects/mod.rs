@@ -70,6 +70,7 @@ pub struct CloudMetadataInput {
     pub legacy_device_revocations: Option<OpaqueJson>,
     pub visibility: Option<String>,
     pub task_provider: Option<String>,
+    pub feedback_reporters: Option<OpaqueJson>,
     pub default_issue_security: Option<String>,
     pub provider_config: Option<OpaqueJson>,
     pub card_display: Option<OpaqueJson>,

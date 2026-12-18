@@ -839,6 +839,61 @@ class LoopItemService:
             user_id,
             BaseRole.Developer,
         )
+        return self._create(
+            db,
+            cloud_project_id,
+            user_id,
+            values,
+            commit=commit,
+            automation_context=automation_context,
+            instruction=instruction,
+            assign_creator_if_unassigned=assign_creator_if_unassigned,
+            apply_project_workflow=apply_project_workflow,
+        )
+
+    def create_feedback(
+        self,
+        db: Session,
+        project: CloudProject,
+        user_id: int,
+        title: str,
+        description: str,
+        report_id: str,
+        *,
+        can_edit: bool,
+    ) -> LoopItem:
+        if str(project.id) != settings.WEWORK_FEEDBACK_PROJECT_ID.strip():
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid feedback project")
+        self._require_local_task_provider(project)
+        # A report grants no assignment, workflow or project privileges.
+        item = self._create(
+            db,
+            project.id,
+            user_id,
+            LoopItemCreate(
+                title=title, description=description, tags=["feedback", "wework"]
+            ),
+            commit=False,
+            assign_creator_if_unassigned=can_edit,
+            apply_project_workflow=can_edit,
+        )
+        item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
+        db.commit()
+        return item
+
+    def _create(
+        self,
+        db: Session,
+        cloud_project_id: int,
+        user_id: int,
+        values: LoopItemCreate,
+        *,
+        commit: bool = True,
+        automation_context: dict[str, Any] | None = None,
+        instruction: str | None = None,
+        assign_creator_if_unassigned: bool = True,
+        apply_project_workflow: bool = True,
+    ) -> LoopItem:
         parent = None
         if values.parent_id is not None:
             parent = self._require_parent(db, values.parent_id, cloud_project_id)

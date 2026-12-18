@@ -107,6 +107,7 @@ export interface CollaborationProject {
   current_user_name?: string;
   access_role?: CollaborationRole;
   public_access?: { role: "Viewer" } | null;
+  feedback_reporters?: import("./project-manage/types").FeedbackReporterScope | null;
   default_issue_security?: "open" | "related";
   visibility?: CollaborationProjectVisibility;
   status: string;

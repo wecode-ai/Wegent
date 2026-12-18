@@ -763,3 +763,9 @@ Current invitations or human assignment grant the same Issue management to outsi
 Discussion writes, execution observations and history repair lock Issue → Run → activity. Execution truth still precedes activity projection, while replies and Runtime updates cannot invert the shared lock order. CI's existing `runtime_activity_mysql.py` covers concurrent legacy and Run sessions, terminal transitions, Runtime acceptance and owner rejection on real MySQL. Native Issue revocation does not change external providers' existing subscription admission policy or add provider HTTP requests for each streaming chunk.
 
 Device manager credentials carry the claimed manager execution ID. Batch admission and final decisions compare this signed ID with the locked dispatch before accepting a device turn. Member and ordinary device credentials lack this grant. Platform manager turns continue to require the bound Task and Subtask.
+
+### Feedback submission scope
+
+Cloud project managers configure signed-in reporters under Project settings → Basic information → Project access → Who can submit feedback. Only the configured native feedback board receives submissions. Existing Issue creators remain eligible. Managers can additionally allow all signed-in users or selected people and current members of selected collaboration groups. The existing anonymous feedback channel remains available.
+
+The feedback endpoint checks access on each submission and retry, fixes the destination and tags, and records the authenticated reporter as creator. Feedback-only access grants no assignment, workflow execution, project membership, read access to other Issues or ordinary Issue creation. Only managers can see the selection. CP01–CP20 remain unchanged.
