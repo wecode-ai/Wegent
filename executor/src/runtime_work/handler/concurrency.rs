@@ -512,13 +512,22 @@ impl QueuedTurns {
         Some(turn)
     }
 
-    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&SpawnTurnRequest) -> bool) {
-        let to_remove: Vec<i64> = self
-            .iter_with_seq()
-            .filter_map(|(seq, turn)| (!predicate(turn)).then_some(seq))
-            .collect();
-        for seq in to_remove {
-            self.remove_by_seq(seq);
+    pub(super) fn retain_for_task(
+        &mut self,
+        local_task_id: &str,
+        mut predicate: impl FnMut(&SpawnTurnRequest) -> bool,
+    ) {
+        let Some(seqs) = self
+            .tasks
+            .get(local_task_id)
+            .map(|entry| entry.seqs.iter().copied().collect::<Vec<_>>())
+        else {
+            return;
+        };
+        for seq in seqs {
+            if self.turns.get(&seq).is_some_and(|turn| !predicate(turn)) {
+                self.remove_by_seq(seq);
+            }
         }
     }
 
@@ -992,8 +1001,12 @@ impl RuntimeTurnScheduler {
         self.queued_turns.remove(position)
     }
 
-    pub(super) fn retain_queued(&mut self, keep: impl FnMut(&SpawnTurnRequest) -> bool) {
-        self.queued_turns.retain(keep);
+    pub(super) fn retain_queued_for_task(
+        &mut self,
+        local_task_id: &str,
+        keep: impl FnMut(&SpawnTurnRequest) -> bool,
+    ) {
+        self.queued_turns.retain_for_task(local_task_id, keep);
     }
 
     pub(super) fn queued_position(&self, local_task_id: &str) -> Option<usize> {
@@ -1023,14 +1036,20 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn force_start(&mut self, local_task_id: &str) -> Option<SpawnTurnRequest> {
-        let position = self.queued_position(local_task_id)?;
-        if self.session_reserved(&self.queued_turns[position])
-            || self.automatic_waits(&self.queued_turns[position])
-            || self.waiting_for_control_account(&self.queued_turns[position])
+        let seq = *self
+            .queued_turns
+            .tasks
+            .get(local_task_id)?
+            .local_seqs
+            .first()?;
+        let turn = self.queued_turns.turns.get(&seq)?;
+        if self.session_reserved(turn)
+            || self.automatic_waits(turn)
+            || self.waiting_for_control_account(turn)
         {
             return None;
         }
-        let turn = self.remove_queued_at(position)?;
+        let turn = self.queued_turns.remove_by_seq(seq)?;
         Some(self.enqueue_forced(turn))
     }
 

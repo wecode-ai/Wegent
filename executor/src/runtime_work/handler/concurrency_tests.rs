@@ -58,9 +58,7 @@ fn queue_index_preserves_local_position_and_first_issue_visibility() {
     assert_eq!(scheduler.queued_position("issue"), Some(2));
     assert_eq!(scheduler.queued_turns.first_private("issue"), Some(true));
 
-    scheduler
-        .queued_turns
-        .retain(|turn| turn.local_task_id != "issue");
+    scheduler.queued_turns.retain_for_task("issue", |_| false);
     assert_eq!(scheduler.queued_position("issue"), None);
     assert_eq!(scheduler.queued_turns.first_private("issue"), None);
     assert_eq!(

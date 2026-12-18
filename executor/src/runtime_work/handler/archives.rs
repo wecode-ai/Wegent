@@ -62,7 +62,7 @@ fn archive_stop_timeout_response(link: &RuntimeTaskLink) -> Value {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn is_task_archiving_or_archived(&self, local_task_id: &str) -> bool {
+    pub(super) fn is_task_archiving_or_archived_loaded(&self, local_task_id: &str) -> bool {
         if self
             .archiving_tasks
             .lock()
@@ -71,10 +71,7 @@ impl RuntimeWorkRpcHandler {
         {
             return true;
         }
-        self.store
-            .read_task(local_task_id, |link| link.status == "archived")
-            .unwrap_or(false)
-            || self.store.is_deleted_archived_task_id(local_task_id)
+        self.store.is_loaded_task_archived_or_deleted(local_task_id)
     }
 
     pub(super) fn begin_archive_fence(&self, local_task_id: &str) -> ArchiveLaunchFence {

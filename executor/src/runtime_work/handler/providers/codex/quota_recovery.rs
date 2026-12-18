@@ -186,10 +186,8 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("turn scheduler poisoned");
                 let previous = scheduler.clone();
-                scheduler.retain_queued(|turn| {
-                    turn.local_task_id != task
-                        || !wait(turn)
-                            .is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
+                scheduler.retain_queued_for_task(&task, |turn| {
+                    !wait(turn).is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
                 });
                 (previous, scheduler.queued_turns.snapshot_with_seq())
             };

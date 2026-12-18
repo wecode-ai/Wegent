@@ -2096,6 +2096,16 @@ impl RuntimeWorkStore {
             .unwrap_or_else(|| task_id.to_owned())
     }
 
+    pub(super) fn is_loaded_task_archived_or_deleted(&self, local_task_id: &str) -> bool {
+        self.index.lock().ok().is_some_and(|index| {
+            index
+                .tasks
+                .get(local_task_id)
+                .is_some_and(|link| link.status == "archived")
+                || index.has_current_tombstone(local_task_id, current_time_ms())
+        })
+    }
+
     pub fn is_deleted_archived_task_id(&self, task_id: &str) -> bool {
         self.refresh_index_from_disk_if_changed();
         self.has_loaded_tombstone(task_id)
