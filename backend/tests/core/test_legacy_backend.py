@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pytest_httpx import HTTPXMock, IteratorStream
 
@@ -22,6 +23,8 @@ def client() -> TestClient:
 
     @app.get("/api/knowledge-bases/{item}")
     def knowledge(item: int) -> dict[str, int]:
+        if item == 405:
+            raise HTTPException(405, "local decision")
         if item == 0:
             raise HTTPException(404, "unknown knowledge base")
         return {"id": item}
@@ -38,13 +41,44 @@ def test_registered_routes_never_replay(
     }
     assert client.get("/api/knowledge-bases/bad").status_code == 422
     assert client.get("/api/knowledge-bases/1/").status_code == 307
-    assert client.post("/api/knowledge-bases/1").status_code == 405
+    rejected = client.get("/api/knowledge-bases/405")
+    assert rejected.status_code == 405
+    assert rejected.json() == {"detail": "local decision"}
     assert client.get("/api/mcp/knowledge").status_code == 404
     assert client.get("/other").status_code == 404
     assert (
         client.get("/api/unknown", headers={"x-wegent-legacy-hop": "1"}).status_code
         == 404
     )
+    assert not httpx_mock.get_requests()
+
+
+def test_only_the_missing_method_is_forwarded(
+    client: TestClient, httpx_mock: HTTPXMock
+) -> None:
+    path = "/api/knowledge-bases/1"
+    httpx_mock.add_response(method="POST", url=ORIGIN + path, json={"legacy": True})
+    assert client.get(path).json() == {"id": 1}
+    result = client.post(path, content=b"once")
+    assert result.json() == {"legacy": True}
+    assert [r.content for r in httpx_mock.get_requests()] == [b"once"]
+
+
+def test_later_full_match_beats_earlier_method_mismatch(httpx_mock: HTTPXMock) -> None:
+    app = FastAPI()
+
+    @app.get("/api/items/{item}")
+    def read(item: str) -> str:
+        return item
+
+    @app.post("/api/items/save")
+    def save() -> str:
+        return "saved"
+
+    install_legacy_backend(app, ORIGIN, "/api")
+    client = TestClient(app)
+    assert client.post("/api/items/save").json() == "saved"
+    assert app.url_path_for("read", item="one") == "/api/items/one"
     assert not httpx_mock.get_requests()
 
 
@@ -115,7 +149,7 @@ async def test_legacy_never_starts_primary_jobs(
     primary = MagicMock(side_effect=AssertionError("started primary jobs"))
     monkeypatch.setattr(main, "_application_lifespan", primary)
     app = main.create_app()
-    assert app.router.default == app.router.not_found
+    assert TestClient(app).post("/api/health").status_code == 405
     async with main.lifespan(app):
         primary.assert_not_called()
 
@@ -127,10 +161,26 @@ def test_active_backend_installs_forwarding_only_when_configured(
 
     monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", False)
     monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", "")
-    assert TestClient(main.create_app()).get("/api/retired").status_code == 404
+    default = main.create_app()
+    assert TestClient(default).get("/api/retired").status_code == 404
+    assert TestClient(default).post("/api/health").status_code == 405
 
     monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", ORIGIN)
-    client = TestClient(main.create_app())
+    active = main.create_app()
+    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", True)
+    legacy = main.create_app()
+
+    def operations(app: FastAPI) -> set[tuple[str, str]]:
+        return {
+            (method, route.path)
+            for route in app.routes
+            if isinstance(route, APIRoute)
+            for method in route.methods
+        }
+
+    assert operations(active) == operations(default) == operations(legacy)
+    assert ("GET", "/api/skill-market/available") in operations(active)
+    client = TestClient(active)
     httpx_mock.add_response(url=ORIGIN + "/api/retired", json={"legacy": True})
     assert client.get("/api/retired").json() == {"legacy": True}
     assert client.get("/health").json() == {"status": "healthy"}

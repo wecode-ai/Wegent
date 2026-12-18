@@ -2,12 +2,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Forward unmatched HTTP API paths to the frozen Python service."""
+"""Forward unmatched HTTP method and path pairs to the frozen Python service."""
 
 import httpx
 from fastapi import FastAPI
+from starlette.datastructures import URL, URLPath
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, RedirectResponse, StreamingResponse
+from starlette.routing import BaseRoute, Match, NoMatchFound, Router, get_route_path
 from starlette.types import Receive, Scope, Send
 
 from shared.telemetry.decorators import trace_async
@@ -39,7 +41,7 @@ def _headers(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
 
 
 def install_legacy_backend(app: FastAPI, origin: str, prefix: str) -> None:
-    """Keep FastAPI's own handlers, method errors and slash redirects authoritative."""
+    """Let every local method and path match take precedence over Legacy."""
     base = httpx.URL(origin)
     if (
         base.scheme not in {"http", "https"}
@@ -49,23 +51,48 @@ def install_legacy_backend(app: FastAPI, origin: str, prefix: str) -> None:
         or base.fragment
     ):
         raise ValueError("LEGACY_BACKEND_URL must be an HTTP(S) origin")
-    default = app.router.default
-    root = prefix.rstrip("/") + "/"
+    # Starlette checks every route for a FULL match before dispatching the
+    # first PARTIAL match (normally a method mismatch that would return 405).
+    app.router.routes.insert(0, _LegacyRoute(app.router, base, prefix))
 
-    async def unmatched(scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope["path"]
+
+class _LegacyRoute(BaseRoute):
+    def __init__(self, router: Router, origin: httpx.URL, prefix: str) -> None:
+        self.router = router
+        self.origin = origin
+        self.root = prefix.rstrip("/") + "/"
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] != "http":
+            return Match.NONE, {}
+        path = get_route_path(scope)
         if (
-            scope["type"] != "http"
-            or not path.startswith(root)
-            or path.startswith(root + "mcp/")
+            not path.startswith(self.root)
+            or path.startswith(self.root + "mcp/")
             or ".." in path.split("/")
-            or any(name.lower() == _FORWARDED for name, _ in scope["headers"])
+            or any(name.lower() == _FORWARDED for name, _ in scope.get("headers", ()))
         ):
-            await default(scope, receive, send)
-            return
-        await _forward(base, scope, receive, send)
+            return Match.NONE, {}
+        return Match.PARTIAL, {}
 
-    app.router.default = unmatched
+    def url_path_for(self, name: str, /, **path_params: object) -> URLPath:
+        raise NoMatchFound(name, path_params)
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Starlette normally checks slash redirects after partial matches.
+        # Preserve them only when the alternate path accepts this same method.
+        if self.router.redirect_slashes and get_route_path(scope) != "/":
+            path = scope["path"]
+            alternate = dict(
+                scope, path=path.rstrip("/") if path.endswith("/") else path + "/"
+            )
+            if any(
+                route.matches(alternate)[0] == Match.FULL
+                for route in self.router.routes
+            ):
+                await RedirectResponse(URL(scope=alternate))(scope, receive, send)
+                return
+        await _forward(self.origin, scope, receive, send)
 
 
 @trace_async("legacy_backend.forward", "backend")
