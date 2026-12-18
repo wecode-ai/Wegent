@@ -39,8 +39,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
-import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
-import { resolveProjectRuntimeWorkspaceTarget } from '@/lib/workspace-target'
+import { getActiveWorkbenchDeviceId, resolveRemoteModelDeviceId } from '@/lib/workbench-device'
+import { workspaceTargetDeviceId } from '@/lib/workspace-target'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
@@ -458,24 +458,24 @@ export function OwnedWorkbenchProvider({
   const requestTaskComposerCatalogs = useRequestTaskComposerCatalogs({
     setTaskComposerCatalogsRequested,
   })
-  const rawModelDeviceId = useMemo(
-    () =>
-      state.currentRuntimeTask?.deviceId ??
-      (state.currentProject
-        ? resolveProjectRuntimeWorkspaceTarget({
-            currentProject: state.currentProject,
-            runtimeWork: state.runtimeWork,
-            selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
-          })?.deviceId
-        : state.standaloneDeviceId),
-    [
-      state.currentProject,
-      state.currentRuntimeTask?.deviceId,
-      state.runtimeWork,
-      state.selectedDeviceWorkspaceId,
-      state.standaloneDeviceId,
-    ]
-  )
+  const rawModelDeviceId = useMemo(() => {
+    if (state.currentRuntimeTask?.deviceId) return state.currentRuntimeTask.deviceId
+    if (state.currentProject) {
+      if (selectedProjectPreferenceWorkspace?.available) {
+        return workspaceTargetDeviceId(selectedProjectPreferenceWorkspace)
+      }
+      return getActiveWorkbenchDeviceId({
+        currentProject: state.currentProject,
+        standaloneDeviceId: state.standaloneDeviceId,
+      })
+    }
+    return state.standaloneDeviceId
+  }, [
+    selectedProjectPreferenceWorkspace,
+    state.currentProject,
+    state.currentRuntimeTask?.deviceId,
+    state.standaloneDeviceId,
+  ])
   const activeModelDeviceId = useMemo(
     () => resolveRemoteModelDeviceId(state.devices, rawModelDeviceId),
     [state.devices, rawModelDeviceId]

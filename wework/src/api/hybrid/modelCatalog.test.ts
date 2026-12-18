@@ -1,6 +1,9 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { createHybridWorkbenchServices } from './hybridServices'
-import { createRemoteDeviceCatalogRegistry } from './remoteDeviceCatalog'
+import {
+  createRemoteDeviceCatalogRegistry,
+  type RemoteRunnerCatalogPayload,
+} from './remoteDeviceCatalog'
 
 const { localModel } = vi.hoisted(() => ({
   localModel: { name: 'local-model', type: 'runtime' },
@@ -177,4 +180,53 @@ test('remote device catalog isolates devices, converts Antigravity models, and c
 
   resubB()
   unsubCloud()
+})
+
+test('reuses an in-flight remote catalog request when switching away and back before completion', async () => {
+  let resolveCatalog: ((payload: RemoteRunnerCatalogPayload) => void) | null = null
+  const readCatalog = vi.fn(
+    () =>
+      new Promise<RemoteRunnerCatalogPayload>(resolve => {
+        resolveCatalog = resolve
+      })
+  )
+  const registry = createRemoteDeviceCatalogRegistry(readCatalog)
+  const entry = registry.getOrCreate('machine-b')
+
+  const unsub1 = entry.subscribe(() => {})
+  const firstLoad = entry.loadIfNeeded()
+  await Promise.resolve()
+  expect(readCatalog).toHaveBeenCalledTimes(1)
+
+  // Switch away to another device while the first request is still in flight.
+  unsub1()
+  await Promise.resolve()
+
+  // Switch back before the request settles: must reuse the in-flight request without re-fetching.
+  const notifications = vi.fn()
+  const unsub2 = entry.subscribe(notifications)
+  const secondLoad = entry.loadIfNeeded()
+  await Promise.resolve()
+  expect(secondLoad).toBe(firstLoad)
+  expect(readCatalog).toHaveBeenCalledTimes(1)
+
+  resolveCatalog!({
+    models: [
+      {
+        runtime: 'acp',
+        provider: 'antigravity',
+        provider_instance_id: 'antigravity',
+        model_id: 'gemini-4-carbon',
+        label: 'Gemini 4 Carbon',
+        account_label: 'Antigravity',
+        is_default: true,
+      },
+    ],
+  })
+  await Promise.all([firstLoad, secondLoad])
+
+  expect(readCatalog).toHaveBeenCalledTimes(1)
+  expect(notifications).toHaveBeenCalled()
+  expect(entry.getState().models).toHaveLength(1)
+  unsub2()
 })

@@ -137,28 +137,102 @@ export async function resolveWorkspaceTarget({
   return null
 }
 
+export interface RuntimeWorkProjectPositionIndex {
+  projectIndex: number
+  availableWorkspaceIndexes: number[]
+  workspaceIndexById: Map<number, number>
+  availableWorkspaceIndexById: Map<number, number>
+}
+
+const runtimeWorkProjectPositionIndexes = new WeakMap<
+  RuntimeWorkListResponse,
+  Map<number, RuntimeWorkProjectPositionIndex>
+>()
+
+export function getRuntimeWorkProjectPositionIndex(
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  projectId: number | null | undefined
+): RuntimeWorkProjectPositionIndex | null {
+  if (!runtimeWork || !projectId) return null
+  let index = runtimeWorkProjectPositionIndexes.get(runtimeWork)
+  if (!index) {
+    index = new Map()
+    for (let projectIndex = 0; projectIndex < runtimeWork.projects.length; projectIndex += 1) {
+      const item = runtimeWork.projects[projectIndex]
+      const projectKey = runtimeProjectUiId(item.project)
+      if (index.has(projectKey)) continue
+      const availableWorkspaceIndexes: number[] = []
+      const workspaceIndexById = new Map<number, number>()
+      const availableWorkspaceIndexById = new Map<number, number>()
+      for (
+        let workspaceIndex = 0;
+        workspaceIndex < item.deviceWorkspaces.length;
+        workspaceIndex += 1
+      ) {
+        const workspace = item.deviceWorkspaces[workspaceIndex]
+        if (typeof workspace.id === 'number' && !workspaceIndexById.has(workspace.id)) {
+          workspaceIndexById.set(workspace.id, workspaceIndex)
+        }
+        if (!workspace.available) continue
+        availableWorkspaceIndexes.push(workspaceIndex)
+        if (typeof workspace.id === 'number' && !availableWorkspaceIndexById.has(workspace.id)) {
+          availableWorkspaceIndexById.set(workspace.id, workspaceIndex)
+        }
+      }
+      index.set(projectKey, {
+        projectIndex,
+        availableWorkspaceIndexes,
+        workspaceIndexById,
+        availableWorkspaceIndexById,
+      })
+    }
+    runtimeWorkProjectPositionIndexes.set(runtimeWork, index)
+  }
+  return index.get(projectId) ?? null
+}
+
+export function reuseRuntimeWorkProjectIndex(
+  previous: RuntimeWorkListResponse,
+  next: RuntimeWorkListResponse
+): void {
+  const index = runtimeWorkProjectPositionIndexes.get(previous)
+  if (index) {
+    runtimeWorkProjectPositionIndexes.set(next, index)
+  }
+}
+
 function projectDeviceWorkspaces(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   projectId: number | null | undefined
 ): RuntimeDeviceWorkspace[] {
-  if (!projectId) return []
-  const projectWork = runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectId
-  )
-  return projectWork?.deviceWorkspaces.filter(workspace => workspace.available) ?? []
+  if (!runtimeWork) return []
+  const indexed = getRuntimeWorkProjectPositionIndex(runtimeWork, projectId)
+  if (!indexed) return []
+  const workspaces = runtimeWork.projects[indexed.projectIndex]?.deviceWorkspaces
+  if (!workspaces) return []
+  return indexed.availableWorkspaceIndexes.map(workspaceIndex => workspaces[workspaceIndex])
 }
 
 function selectProjectDeviceWorkspace(
-  workspaces: RuntimeDeviceWorkspace[],
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  projectId: number | null | undefined,
   selectedDeviceWorkspaceId?: number | null
 ): RuntimeDeviceWorkspace | null {
+  if (!runtimeWork) return null
+  const indexed = getRuntimeWorkProjectPositionIndex(runtimeWork, projectId)
+  if (!indexed) return null
+  const workspaces = runtimeWork.projects[indexed.projectIndex]?.deviceWorkspaces
+  if (!workspaces) return null
   if (selectedDeviceWorkspaceId != null) {
-    return workspaces.find(workspace => workspace.id === selectedDeviceWorkspaceId) ?? null
+    const workspaceIndex = indexed.availableWorkspaceIndexById.get(selectedDeviceWorkspaceId)
+    return workspaceIndex === undefined ? null : (workspaces[workspaceIndex] ?? null)
   }
-  return workspaces.length === 1 ? workspaces[0] : null
+  return indexed.availableWorkspaceIndexes.length === 1
+    ? (workspaces[indexed.availableWorkspaceIndexes[0]] ?? null)
+    : null
 }
 
-function workspaceTargetDeviceId(workspace: RuntimeDeviceWorkspace): string {
+export function workspaceTargetDeviceId(workspace: RuntimeDeviceWorkspace): string {
   const remoteHostId = workspace.remoteHostId?.trim()
   return workspace.workspaceSource === 'remote' && remoteHostId ? remoteHostId : workspace.deviceId
 }
@@ -169,7 +243,8 @@ export function resolveProjectRuntimeWorkspaceTarget({
   selectedDeviceWorkspaceId,
 }: ResolveProjectRuntimeWorkspaceTargetOptions): WorkspaceTarget | null {
   const workspace = selectProjectDeviceWorkspace(
-    projectDeviceWorkspaces(runtimeWork, currentProject?.id),
+    runtimeWork,
+    currentProject?.id,
     selectedDeviceWorkspaceId
   )
   const workspacePath = workspace?.workspacePath.trim()

@@ -847,7 +847,11 @@ mod tests {
         .map(|key| crate::test_env::ScalarEnv::set(key, root.path().to_str().unwrap()))
         .collect();
         let mut handler = RuntimeWorkRpcHandler::new("cloud-device", "unused");
-        fs::write(root.path().join("auth.json"), r#"{"auth_mode":"chatgpt"}"#).unwrap();
+        fs::write(
+            root.path().join("auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"test-token"}}"#,
+        )
+        .unwrap();
         let native = root.path().join("native");
         super::super::tests::native_history_test_support::install_native_model_discovery(
             &mut handler,
@@ -997,6 +1001,21 @@ mod tests {
         );
 
         fs::write(root.path().join("auth.json"), r#"{"auth_mode":"chatgpt"}"#).unwrap();
+        let mode_only = handler.runner_catalog().await.unwrap();
+        assert!(
+            !mode_only["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["runtime"] == "codex" && model["provider"] == "openai"),
+            "auth.json with only auth_mode and no credentials must not expose official OpenAI models"
+        );
+
+        fs::write(
+            root.path().join("auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"test-token"}}"#,
+        )
+        .unwrap();
         let authenticated = handler.runner_catalog().await.unwrap();
         assert!(
             authenticated["models"]

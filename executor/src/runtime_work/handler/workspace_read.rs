@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use super::*;
 use crate::local::{
-    command::{CommandHandler, CommandRequest, CommandResult},
-    git_commands::branch_diff,
+    command::{CommandHandler, CommandRequest, CommandResult, GIT_BRANCH_LIST_ARGV},
+    git_commands::{branch_diff, branch_diff_shortstat},
     native_git::run_git_capture,
     turn_file_changes_commands::turn_file_changes,
     workspace_files::execute_workspace_file_command,
@@ -47,18 +47,22 @@ impl RuntimeWorkRpcHandler {
             _ => return Err(AppIpcError::new("bad_request", "args must be an array")),
         };
         let path = path.to_string_lossy().into_owned();
-        if command_key.starts_with("git_") && !git_repository_is_within(&root, &path).await {
-            let result = if command_key == "git_is_worktree" {
-                CommandResult::ok("false".to_owned())
-            } else {
-                CommandResult::error(
+        if command_key.starts_with("git_") {
+            let within = git_repository_is_within(&root, &path).await;
+            if command_key == "git_is_worktree" {
+                return serde_json::to_value(CommandResult::ok(
+                    if within { "true" } else { "false" }.to_owned(),
+                ))
+                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+            }
+            if !within {
+                return serde_json::to_value(CommandResult::error(
                     "Git repository is outside the selected workspace".to_owned(),
                     0.0,
                     false,
-                )
-            };
-            return serde_json::to_value(result)
+                ))
                 .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+            }
         }
         let result = match command_key.as_str() {
             "workspace_tree" | "workspace_read_text_file" | "workspace_read_file_chunk" => {
@@ -67,8 +71,13 @@ impl RuntimeWorkRpcHandler {
             "git_branch_diff" => {
                 branch_diff(Some(path), &HashMap::new(), 30.0, MAX_DIFF_BYTES).await
             }
+            "git_branch_diff_shortstat" => {
+                branch_diff_shortstat(Some(path), &HashMap::new(), 30.0, MAX_DIFF_BYTES).await
+            }
             "git_branch"
-            | "git_is_worktree"
+            | "git_branch_list"
+            | "git_status_porcelain"
+            | "git_remote_url"
             | "git_diff_unstaged"
             | "git_diff_staged"
             | "git_diff_last_commit" => read_git(&command_key, path).await,
@@ -146,7 +155,9 @@ fn required_path(payload: &Value, field: &str) -> Result<std::path::PathBuf, App
 async fn read_git(command_key: &str, path: String) -> CommandResult {
     let argv: &[&str] = match command_key {
         "git_branch" => &["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-        "git_is_worktree" => &["git", "rev-parse", "--is-inside-work-tree"],
+        "git_branch_list" => GIT_BRANCH_LIST_ARGV,
+        "git_status_porcelain" => &["git", "status", "--porcelain"],
+        "git_remote_url" => &["git", "remote", "get-url", "origin"],
         "git_diff_unstaged" => &["git", "diff", "--binary", "--"],
         "git_diff_staged" => &["git", "diff", "--binary", "--cached", "--"],
         "git_diff_last_commit" => &["git", "diff", "--binary", "HEAD~1..HEAD", "--"],
@@ -302,6 +313,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(branch["stdout"].as_str().unwrap().trim(), "mobile");
+        fs::write(worktree.join("source-only.txt"), "source\nupdated\n").unwrap();
+        let shortstat = handler
+            .read_workspace(json!({
+                "root": worktree,
+                "path": worktree,
+                "taskId": "task-1",
+                "commandKey": "git_branch_diff_shortstat",
+            }))
+            .await
+            .unwrap();
+        assert_eq!(shortstat["success"], true);
+        assert!(shortstat["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("2 insertions(+)"));
+        let branches = handler
+            .read_workspace(json!({
+                "root": worktree,
+                "path": worktree,
+                "taskId": "task-1",
+                "commandKey": "git_branch_list",
+            }))
+            .await
+            .unwrap();
+        assert_eq!(branches["success"], true);
+        assert!(branches["stdout"].as_str().unwrap().contains("mobile"));
+        let status = handler
+            .read_workspace(json!({
+                "root": worktree,
+                "path": worktree,
+                "taskId": "task-1",
+                "commandKey": "git_status_porcelain",
+            }))
+            .await
+            .unwrap();
+        assert_eq!(status["success"], true);
+        assert!(status["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("source-only.txt"));
         let source_read = handler
             .read_workspace(json!({
                 "root": source,

@@ -135,7 +135,7 @@ export function createRemoteDeviceCatalogEntry(
         }
       })
     requestPromise = run
-    if (changed) notify()
+    if (forceRefresh && changed) notify()
     return run
   }
 
@@ -164,14 +164,7 @@ export function createRemoteDeviceCatalogEntry(
     subscribe(listener: () => void): () => void {
       listeners.add(listener)
       return () => {
-        if (!listeners.delete(listener) || listeners.size > 0) return
-        queueMicrotask(() => {
-          if (listeners.size || !requestPromise) return
-          requestRevision += 1
-          requestPromise = null
-          loadStarted = false
-          state = { ...state, loading: false, settled: false }
-        })
+        listeners.delete(listener)
       }
     },
   }

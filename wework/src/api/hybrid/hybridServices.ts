@@ -63,6 +63,23 @@ import {
   registeredCloudDeviceId,
   registeredCloudDeviceIdentity,
 } from './canonicalCloudTaskPort'
+
+const PEER_APP_WORKSPACE_READ_COMMAND_KEYS = new Set([
+  'workspace_tree',
+  'workspace_read_text_file',
+  'workspace_read_file_chunk',
+  'git_branch',
+  'git_branch_list',
+  'git_is_worktree',
+  'git_branch_diff',
+  'git_branch_diff_shortstat',
+  'git_diff_unstaged',
+  'git_diff_staged',
+  'git_diff_last_commit',
+  'git_status_porcelain',
+  'git_remote_url',
+  'turn_file_changes_review',
+])
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   notifyWorkbenchArchivesChanged,
@@ -1103,11 +1120,49 @@ export function createHybridWorkbenchServices(
       if (isLocalDeviceId(deviceId)) {
         return localServices.deviceApi.executeCommand(deviceId, data)
       }
-      if (shouldUseCloudDeviceCommand(data.command_key)) {
-        return cloudServices.deviceApi.executeCommand(deviceId, data)
+      const resolvedDevice = getKnownDeviceResolver().resolve(deviceId)
+      const isPeerApp =
+        (resolvedDevice?.device_type === 'app' && !isLocalDeviceId(resolvedDevice.device_id)) ||
+        (!resolvedDevice && deviceId.startsWith('app-record-'))
+      const workspacePath = data.path ?? data.cwd
+      if (
+        isPeerApp &&
+        PEER_APP_WORKSPACE_READ_COMMAND_KEYS.has(data.command_key) &&
+        workspacePath
+      ) {
+        const peerRouteId =
+          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || deviceId
+        return cloudRuntimeIpc
+          .request<DeviceCommandResponse>(
+            'runtime.workspace.read',
+            {
+              root: workspacePath,
+              path: workspacePath,
+              ...(data.task_id ? { taskId: data.task_id } : {}),
+              commandKey: data.command_key,
+              ...(data.args?.length ? { args: data.args } : {}),
+            },
+            peerRouteId
+          )
+          .catch((error: unknown) => {
+            if (
+              error &&
+              typeof error === 'object' &&
+              'code' in error &&
+              error.code === 'device_offline'
+            ) {
+              throw new Error(`executor-offline:${deviceId}`, { cause: error })
+            }
+            throw error
+          })
+      }
+      const commandData: typeof data = { ...data }
+      delete commandData.task_id
+      if (shouldUseCloudDeviceCommand(commandData.command_key)) {
+        return cloudServices.deviceApi.executeCommand(deviceId, commandData)
       }
       return cloudRuntimeIpc
-        .request<DeviceCommandResponse>('device.execute_command', { ...data }, deviceId)
+        .request<DeviceCommandResponse>('device.execute_command', { ...commandData }, deviceId)
         .catch((error: unknown) => {
           if (
             error &&
