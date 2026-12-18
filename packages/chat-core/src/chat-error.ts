@@ -165,11 +165,11 @@ const ERROR_METADATA: Record<
 
 export const CHAT_ERROR_TYPES = Object.freeze(Object.keys(ERROR_METADATA) as ChatErrorType[]);
 
-const MISSING_AUTHENTICATION =
-  /\bmissing (?:authentication (?:credentials?|information|token)|bearer or basic authentication in header)\b|缺少认证信息/i
+const CREDENTIAL_ERROR =
+  /\b(?:could not validate credentials|missing (?:authentication (?:credentials?|information|token)|bearer or basic authentication in header))\b|缺少认证信息/i
 
-export function isMissingAuthenticationError(message: string): boolean {
-  return MISSING_AUTHENTICATION.test(message)
+export function isCredentialError(message: string): boolean {
+  return CREDENTIAL_ERROR.test(message)
 }
 
 const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
@@ -262,8 +262,7 @@ const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
       "authentication_expired",
       "authentication expired",
       "credentials expired",
-      "could not validate credentials",
-      MISSING_AUTHENTICATION,
+      CREDENTIAL_ERROR,
       "not logged in",
     ],
   ],
