@@ -8,7 +8,7 @@ import {
   DesktopCloudCredentialError,
   prepareDesktopCloudAuthorization,
 } from '@/desktop/cloudCredentials'
-import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
+import { getCloudLoginPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import { subscribeSystemResume } from '@/desktop/systemResume'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { User } from '@/types/api'
@@ -414,7 +414,7 @@ export function createCloudConnectionSession(
     const restoreGeneration = ownerGeneration
     const restoreAuthorizationGeneration = candidateGeneration
     void Promise.resolve()
-      .then(() => getAppPreferences())
+      .then(() => getCloudLoginPreferences())
       .then(preferences => {
         if (
           restoreLifetime !== lifetime ||

@@ -611,7 +611,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   const job = JSON.parse(parsed.stdout);
   assert.equal(job["runs-on"], "macos-15");
   const indexing = job.steps.find((step) => step.run?.includes("mdutil"));
-  assert.equal(indexing.run, "sudo -n /usr/bin/mdutil -i off /");
+  assert.equal(indexing.run, "sudo -n /usr/bin/mdutil -d / /System/Volumes/Data");
   assert.equal(
     indexing.if,
     "runner.environment == 'github-hosted' && needs.changes.outputs.wework_desktop_renderer_profile == 'true'",

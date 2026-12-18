@@ -48,6 +48,12 @@ impl Drop for AbortRoleDispatch {
 }
 
 enum MessageDispatch {
+    Schedule {
+        turn: Box<SpawnTurnRequest>,
+        admission: TurnAdmission,
+        permission_source: StandInPermissionSource,
+        settled_through: Option<u64>,
+    },
     Completed(Value),
     RecoverFailedSession {
         link: Option<Box<RuntimeTaskLink>>,
@@ -1903,10 +1909,38 @@ impl RuntimeWorkRpcHandler {
             self.dispatch_message_with_activity_checks(payload, context)
         })
         .await?;
-        // Retry startup after the send future has returned. Keeping both large
+        // Schedule or recover only after message preparation returns. Keeping both large
         // poll frames on the worker stack can overflow in debug builds.
         let result = match dispatch {
             MessageDispatch::Completed(receipt) => receipt,
+            MessageDispatch::Schedule {
+                turn,
+                admission,
+                permission_source,
+                settled_through,
+            } => {
+                let local_task_id = turn.local_task_id.clone();
+                let runtime = turn.runtime.clone();
+                super::dispatch::boxed_rpc(|| {
+                    self.schedule_turn(*turn, admission, permission_source)
+                })
+                .await?;
+                if let Some(seq) = settled_through {
+                    self.settle_pending_async_questions_through(&local_task_id, seq);
+                }
+                let queue_position = self
+                    .queued_local_task_position(&local_task_id)
+                    .map(|position| position + 1);
+                json!({
+                    "success": true,
+                    "accepted": true,
+                    "deviceId": self.device_id,
+                    "taskId": local_task_id,
+                    "runtime": runtime,
+                    "status": if queue_position.is_some() { "queued" } else { "running" },
+                    "queuePosition": queue_position,
+                })
+            }
             MessageDispatch::RecoverFailedSession {
                 link,
                 payload,
@@ -2527,23 +2561,12 @@ impl RuntimeWorkRpcHandler {
             } else {
                 StandInPermissionSource::SourcePolicy
             };
-            self.schedule_turn(turn, admission, permission_source)
-                .await?;
-            if let Some(settled_through) = settled_through {
-                self.settle_pending_async_questions_through(&local_task_id, settled_through);
-            }
-            let queue_position = self
-                .queued_local_task_position(&local_task_id)
-                .map(|position| position + 1);
-            return Ok(MessageDispatch::Completed(json!({
-                "success": true,
-                "accepted": true,
-                "deviceId": self.device_id,
-                "taskId": local_task_id,
-                "runtime": runtime,
-                "status": if queue_position.is_some() { "queued" } else { "running" },
-                "queuePosition": queue_position,
-            })));
+            return Ok(MessageDispatch::Schedule {
+                turn: Box::new(turn),
+                admission,
+                permission_source,
+                settled_through,
+            });
         }
         let retrying_preparation = request
             .extra
@@ -2688,28 +2711,16 @@ impl RuntimeWorkRpcHandler {
         let settled_through =
             settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         let permission_source = permission_admission.permission_source(&turn);
-        if was_busy && !completed_native_turn {
-            self.submit_continuation(turn, permission_source).await?;
-        } else {
-            self.schedule_turn(turn, TurnAdmission::Normal, permission_source)
-                .await?;
-        }
-        if let Some(settled_through) = settled_through {
-            self.settle_pending_async_questions_through(&local_task_id, settled_through);
-        }
-        let queue_position = self
-            .queued_local_task_position(&local_task_id)
-            .map(|position| position + 1);
-
-        Ok(MessageDispatch::Completed(json!({
-            "success": true,
-            "accepted": true,
-            "deviceId": self.device_id,
-            "taskId": local_task_id,
-            "runtime": "codex",
-            "status": if queue_position.is_some() { "queued" } else { "running" },
-            "queuePosition": queue_position,
-        })))
+        Ok(MessageDispatch::Schedule {
+            turn: Box::new(turn),
+            admission: if was_busy && !completed_native_turn {
+                TurnAdmission::Continuation
+            } else {
+                TurnAdmission::Normal
+            },
+            permission_source,
+            settled_through,
+        })
     }
 
     fn ensure_continuation_turn_identity(
