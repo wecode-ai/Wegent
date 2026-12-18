@@ -502,6 +502,7 @@ raise SystemExit(code)
             self.assertEqual(
                 self.observed_credentials(first), (self.fingerprint(expired), 200)
             )
+            unloads_before = self.unload_count(executor.log.read_text())
             wait_for(
                 "old task token rejection",
                 lambda: self.backend_status(expired, TASK_TOKEN_ENDPOINT) == 401,
@@ -517,6 +518,11 @@ raise SystemExit(code)
                 self.observed_credentials(second), (self.fingerprint(fresh), 200)
             )
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
+            log = executor.log.read_text()
+            self.assertEqual(self.unload_count(log), unloads_before + 1)
+            recorded = self.recorded_credentials(log, original_thread)
+            self.assertTrue(recorded, "Expiry recovery did not record a credential")
+            self.assertEqual(recorded[-1], self.fingerprint(fresh))
 
     def test_authorization_downgrade_reloads_before_next_turn(self) -> None:
         first = "permission-first-" + self.marker
@@ -596,7 +602,7 @@ raise SystemExit(code)
             used, status = self.observed_credentials(second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
 
-        self.assertEqual(used, self.fingerprint(final))
+        self.assertEqual(used, self.fingerprint(current))
         self.assertEqual(status, 200)
 
 
