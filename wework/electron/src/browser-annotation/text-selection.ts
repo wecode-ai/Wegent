@@ -125,13 +125,36 @@ function findRange(element: Element, selected: string) {
   return null
 }
 
+function validEndpoint(scope: Element, node: Node, offset: number) {
+  return (
+    scope.contains(node) &&
+    offset <= (node instanceof CharacterData ? node.length : node.childNodes.length)
+  )
+}
+
 export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
-  if (!cached?.scope?.isConnected || revisions.get(cached.scope) !== cached.revision) {
+  if (
+    !cached?.scope?.isConnected ||
+    range?.collapsed ||
+    revisions.get(cached.scope) !== cached.revision
+  ) {
     const raw = cached?.raw ?? anchor.selectedText
     let scope = cached?.scope
+    // A move collapses the live range. Detached edits may have escaped observation,
+    // so check both endpoints before restoring and verify the text below.
+    if (scope?.isConnected && range?.collapsed && cached?.endpoints) {
+      const { startContainer, startOffset, endContainer, endOffset } = cached.endpoints
+      if (
+        validEndpoint(scope, startContainer, startOffset) &&
+        validEndpoint(scope, endContainer, endOffset)
+      ) {
+        range.setStart(startContainer, startOffset)
+        range.setEnd(endContainer, endOffset)
+      }
+    }
     const rangeDisconnected = Boolean(
       range && (!range.startContainer.isConnected || !range.endContainer.isConnected)
     )
@@ -143,12 +166,6 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
         : null
     }
     remember(anchor.textId, scope, range, range?.toString() ?? raw)
-  } else if (range?.collapsed && cached.endpoints) {
-    // Moving an unchanged container collapses the live range in its former parent.
-    // Restore the exact occurrence without searching the text or a stale selector.
-    const { startContainer, startOffset, endContainer, endOffset } = cached.endpoints
-    range.setStart(startContainer, startOffset)
-    range.setEnd(endContainer, endOffset)
   }
   if (!range) return null
   if (!measure) return anchor

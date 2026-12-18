@@ -43,19 +43,11 @@ function collectNodesWithAttribute(node, name, result = []) {
   return result
 }
 
-function countNodesWithAttribute(node, name) {
-  if (!node) return 0
-  let count = 0
+function markerId(node) {
   const attributes = node.attributes ?? []
-  for (let index = 0; index < attributes.length; index += 2) {
-    if (attributes[index] === name) count += 1
-  }
-  for (const child of node.children ?? []) count += countNodesWithAttribute(child, name)
-  for (const shadowRoot of node.shadowRoots ?? []) {
-    count += countNodesWithAttribute(shadowRoot, name)
-  }
-  if (node.contentDocument) count += countNodesWithAttribute(node.contentDocument, name)
-  return count
+  const index = attributes.indexOf('data-annotation-id')
+  assert.ok(index >= 0 && attributes[index + 1], 'Annotation marker must expose its comment ID')
+  return attributes[index + 1]
 }
 
 export async function verifyBrowserAnnotationWorkflow({
@@ -288,9 +280,9 @@ export async function verifyBrowserAnnotationWorkflow({
       waitForValue(
         async () => {
           const { root } = await cdp('DOM.getDocument', { depth: -1, pierce: true })
-          return countNodesWithAttribute(root, 'data-wework-browser-annotation-marker')
+          return collectNodesWithAttribute(root, 'data-wework-browser-annotation-marker')
         },
-        value => value === expected,
+        markers => markers.length === expected,
         'Expected ' + expected + ' browser annotation markers',
         uiTimeoutMs
       )
@@ -304,7 +296,9 @@ export async function verifyBrowserAnnotationWorkflow({
           const style = styleIndex >= 0 ? attributes[styleIndex + 1] : ''
           const left = Number(/left:\s*(-?[\d.]+)px/.exec(style)?.[1])
           const top = Number(/top:\s*(-?[\d.]+)px/.exec(style)?.[1])
-          return Number.isFinite(left) && Number.isFinite(top) ? { left, top } : null
+          return Number.isFinite(left) && Number.isFinite(top)
+            ? { id: markerId(node), left, top }
+            : null
         })
         .filter(Boolean)
     }
@@ -451,7 +445,8 @@ export async function verifyBrowserAnnotationWorkflow({
     await clickShadowNode('browser-annotation-submit-button')
     await waitForShadowNode('browser-annotation-editor-surface', false)
     await control.command('waitFor', count, { text: '1', timeoutMs: uiTimeoutMs })
-    await waitForMarkerCount(1)
+    const [textMarker] = await waitForMarkerCount(1)
+    const textMarkerId = markerId(textMarker)
 
     const originalColor = await waitForValue(
       readButtonStyle,
@@ -507,6 +502,8 @@ export async function verifyBrowserAnnotationWorkflow({
 
     const markersBeforeMove = await readMarkerPositions()
     assert.equal(markersBeforeMove.length, 2, 'Expected two annotation markers before moving text')
+    const before = markersBeforeMove.find(marker => marker.id === textMarkerId)
+    assert.ok(before, 'The saved text marker must still be present')
     await evalPage(
       [
         '(() => {',
@@ -522,9 +519,8 @@ export async function verifyBrowserAnnotationWorkflow({
         positions.length === 2 &&
         positions.some(
           position =>
-            !markersBeforeMove.some(
-              before => before.left === position.left && before.top === position.top
-            )
+            position.id === textMarkerId &&
+            (before.left !== position.left || before.top !== position.top)
         ),
       'Moving the annotated text did not update its marker',
       uiTimeoutMs

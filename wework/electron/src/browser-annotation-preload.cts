@@ -58,7 +58,7 @@ let selecting = false
 let pointerPosition: { x: number; y: number } | null = null
 let pendingPageClick: { x: number; y: number } | null = null
 let markerLayer: HTMLElement | undefined
-let submittedDraftIdentity: string | null = null
+let submittedDraft: { identity: string; textId?: string } | null = null
 const design = new AnnotationPreview()
 let invalidTargets = new Set<string>()
 let geometryFrame: number | undefined
@@ -348,7 +348,10 @@ const {
   renderImmediately,
   closeDraftLocally,
   id => {
-    submittedDraftIdentity = id
+    submittedDraft = {
+      identity: id,
+      textId: draftAnchor?.kind === 'text' ? draftAnchor.textId : undefined,
+    }
   },
   () => {
     if (previewFrame === undefined)
@@ -518,6 +521,9 @@ function refreshMarkers(notify: boolean) {
     releaseUnusedRanges(activeRanges)
     return
   }
+  // The editor closes before the host publishes the saved comment. Keep the
+  // exact selection until that sync, even if its text occurs more than once.
+  if (submittedDraft?.textId) activeRanges.add(submittedDraft.textId)
   if (draftAnchor?.kind === 'text') {
     activeRanges.add(draftAnchor.textId)
     const resolved = resolveTextAnchor(draftAnchor)
@@ -825,10 +831,10 @@ if (window.top === window) {
         const incomingDraftIdentity = command.state.draft
           ? editorIdentity(command.state.draft)
           : null
-        if (submittedDraftIdentity && incomingDraftIdentity === submittedDraftIdentity) {
+        if (submittedDraft && incomingDraftIdentity === submittedDraft.identity) {
           state = { ...command.state, draft: null }
         } else {
-          submittedDraftIdentity = null
+          submittedDraft = null
           state = command.state
         }
         draftAnchor = state.draft?.anchor ?? null
@@ -865,7 +871,7 @@ if (window.top === window) {
 function observePage() {
   const needsObservation =
     state.mode !== 'off'
-      ? Boolean(state.comments.length || state.draft)
+      ? Boolean(state.comments.length || state.draft || submittedDraft?.textId)
       : Boolean(state.draft || hasLivePreviews())
   if (!needsObservation) {
     observer?.disconnect()
