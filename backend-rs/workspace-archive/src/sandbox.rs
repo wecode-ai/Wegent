@@ -6,7 +6,7 @@
 //!
 //! Mirrors `ArchiveService.archive_workspace` for the sandbox endpoints
 //! (`app/api/endpoints/internal/workspace_archives.py:100`): presign an object
-//! URL under `workspace-archives/{task_id}/archive.tar.gz`, ask the executor
+//! URL under the task and archive generation, ask the executor
 //! manager to archive the sandbox workspace, recover an upload that completed
 //! even though its response failed, and build the `ArchiveInfo` the endpoint
 //! persists on the task. The source's broad `except Exception` collapses every
@@ -69,7 +69,7 @@ pub(crate) async fn archive_workspace(
     task_id: i64,
     executor_name: &str,
     executor_namespace: &str,
-    runtime_type: &str,
+    generation: &str,
 ) -> SandboxArchiveOutcome {
     match archive(
         http,
@@ -78,7 +78,7 @@ pub(crate) async fn archive_workspace(
         task_id,
         executor_name,
         executor_namespace,
-        runtime_type,
+        generation,
     )
     .await
     {
@@ -97,14 +97,16 @@ async fn archive(
     task_id: i64,
     executor_name: &str,
     executor_namespace: &str,
-    runtime_type: &str,
+    generation: &str,
 ) -> anyhow::Result<SandboxArchiveOutcome> {
     if !archive_enabled() {
         tracing::info!("workspace archiving is disabled");
         return Ok(SandboxArchiveOutcome::Failed);
     }
     let storage = ArchiveStorage::from_env()?;
-    let (upload_url, storage_key) = storage.generate_upload_url(http, task_id).await?;
+    let (upload_url, storage_key) = storage
+        .generate_upload_url(http, task_id, Some(generation))
+        .await?;
     let max_size = number("WORKSPACE_ARCHIVE_MAX_SIZE_MB", 2048)?;
     let result = match executor_manager
         .archive_workspace_with_http(
@@ -114,7 +116,7 @@ async fn archive(
             executor_name,
             executor_namespace,
             max_size,
-            runtime_type,
+            crate::service::RUNTIME_TYPE_SANDBOX,
         )
         .await
     {

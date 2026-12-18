@@ -13,6 +13,7 @@ This service handles:
 
 import asyncio
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -105,6 +106,7 @@ class _TaskLifecycleLease:
 class _SandboxArchiveOutcome(Enum):
     ARCHIVED = auto()
     EMPTY = auto()
+    DISABLED = auto()
     FAILED = auto()
 
 
@@ -561,6 +563,7 @@ class SandboxManager(metaclass=SingletonMeta):
         ):
             # Another interrupted activation must not replace an archive target.
             sandbox.container_name = existing_sandbox.container_name
+            sandbox.last_activity_at = existing_sandbox.last_activity_at
             retry_pending_docker = True
 
         assert lease is not None
@@ -801,6 +804,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 return SANDBOX_LIFECYCLE_LOCK_LOST
 
         if base_url is None:
+            if recovered_id:
+                return SandboxLifecycleUnavailable(
+                    "Recovered Docker container is still waiting for readiness"
+                )
             return f"Container {container_name} failed to become ready"
 
         try:
@@ -1460,7 +1467,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 if not sandbox.cleanup_container_removed or sandbox.cleanup_archive
                 else None
             )
-            if archive is _SandboxArchiveOutcome.FAILED:
+            if archive in (
+                _SandboxArchiveOutcome.FAILED,
+                _SandboxArchiveOutcome.DISABLED,
+            ):
                 result["failed"].append(
                     {"sandbox_id": sandbox.sandbox_id, "reason": "archive_failed"}
                 )
@@ -1613,7 +1623,11 @@ class SandboxManager(metaclass=SingletonMeta):
                     archive = await self._archive_sandbox_before_cleanup(current)
                     result["archived"] = archive is _SandboxArchiveOutcome.ARCHIVED
                     if (
-                        archive is _SandboxArchiveOutcome.FAILED
+                        archive
+                        in (
+                            _SandboxArchiveOutcome.FAILED,
+                            _SandboxArchiveOutcome.DISABLED,
+                        )
                         and not delete_on_archive_failure
                     ):
                         return {**result, "skipped": True, "reason": "archive_failed"}
@@ -1843,6 +1857,8 @@ class SandboxManager(metaclass=SingletonMeta):
             action="archive",
             sandbox=sandbox,
         )
+        if data is not None and data.get("archive_disabled") is True:
+            return _SandboxArchiveOutcome.DISABLED
         if data is None or data.get("success") is not True:
             return _SandboxArchiveOutcome.FAILED
         archive = data.get("archive")
@@ -1959,6 +1975,12 @@ class SandboxManager(metaclass=SingletonMeta):
                     json=payload,
                     headers={"Content-Type": "application/json"},
                 )
+                if (
+                    action == "archive"
+                    and response.status_code == httpx.codes.CONFLICT
+                    and response.json() == {"detail": "workspace_archive_disabled"}
+                ):
+                    return {"archive_disabled": True}
                 response.raise_for_status()
                 data = response.json()
                 success = bool(data.get("success", True))
@@ -2834,21 +2856,26 @@ class SandboxManager(metaclass=SingletonMeta):
             if activity is None or activity > idle_before:
                 return
             binding = self._sandbox_cleanup_binding(int(task_id))
-            if EXECUTOR_DISPATCHER_MODE == "docker" and binding.get("container_id"):
-                logger.warning(
-                    "[SandboxManager] Retaining Docker runtime without an archive "
-                    "record: task_id=%s",
-                    task_id,
-                )
-                return
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
             if not self._renew_deletion_lease(lease):
                 return
-            result = executor.delete_executor_by_task_id(
-                task_id,
-                sandbox_only=True,
-                can_delete=lambda: self._renew_deletion_lease(lease),
-            )
+            container_id = binding.get("container_id")
+            if EXECUTOR_DISPATCHER_MODE == "docker" and container_id:
+                if (
+                    not re.fullmatch(r"[0-9a-f]{64}", container_id)
+                    or executor.get_container_status(container_id, timeout=10).get(
+                        "status"
+                    )
+                    != "not_found"
+                ):
+                    return
+                result = {"status": "not_found", "container_id": container_id}
+            else:
+                result = executor.delete_executor_by_task_id(
+                    task_id,
+                    sandbox_only=True,
+                    can_delete=lambda: self._renew_deletion_lease(lease),
+                )
         except Exception as exc:
             logger.warning(
                 "[SandboxManager] Failed to delete orphaned executor " "task_id=%s: %s",
@@ -2926,7 +2953,10 @@ class SandboxManager(metaclass=SingletonMeta):
             return True
         if idle_seconds >= grace_seconds:
             retain = False
-            if EXECUTOR_DISPATCHER_MODE == "docker":
+            if (
+                EXECUTOR_DISPATCHER_MODE == "docker"
+                and archive is not _SandboxArchiveOutcome.DISABLED
+            ):
                 try:
                     binding = await asyncio.to_thread(
                         self._sandbox_cleanup_binding, int(sandbox.sandbox_id)

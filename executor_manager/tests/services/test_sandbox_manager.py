@@ -11,13 +11,20 @@ import subprocess
 import time
 from threading import Event, Lock
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
+from pytest_mock import MockerFixture
 from redis.exceptions import RedisError
 
-from executor_manager.services.sandbox.manager import _SandboxArchiveOutcome
+from executor_manager.models.sandbox import Sandbox
+from executor_manager.services.sandbox.manager import (
+    SandboxManager,
+    _SandboxArchiveOutcome,
+    _TaskLifecycleLease,
+)
 
 
 class TestSandboxManager:
@@ -639,7 +646,12 @@ class TestSandboxManager:
         mock_redis_client.hget.return_value = None
         call_order = []
 
-        async def start_container(sandbox, *, lease=None, reservation=None):
+        async def start_container(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             sandbox.set_running("http://sandbox.example:8080")
             return skill_error
 
@@ -683,7 +695,12 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
 
-        async def start_container(sandbox, *, lease=None, reservation=None):
+        async def start_container(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             sandbox.set_running("http://sandbox.example:8080")
 
         mocker.patch.object(
@@ -727,7 +744,12 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
 
-        async def start_container(sandbox, *, lease=None, reservation=None):
+        async def start_container(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             sandbox.set_running("http://sandbox.example:8080")
             return skill_error
 
@@ -787,7 +809,12 @@ class TestSandboxManager:
         container_running = False
         runtime_names = []
 
-        async def start_container(sandbox, *, lease=None, reservation=None):
+        async def start_container(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             nonlocal container_running
             assert not container_running
             container_running = True
@@ -909,7 +936,12 @@ class TestSandboxManager:
             saved.append(copy.deepcopy(sandbox))
             return True
 
-        async def start(sandbox, *, lease=None, reservation=None):
+        async def start(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             nonlocal lifecycle
             lifecycle = lease
             sandbox.container_name = "actual-runtime-name"
@@ -1121,7 +1153,12 @@ class TestSandboxManager:
         def load_sandbox(sandbox_id, *, require_definitive_result=False):
             return saved_sandboxes.get(str(sandbox_id))
 
-        def save_sandbox(sandbox, *, lease_owner=None, **kwargs):
+        def save_sandbox(
+            sandbox: Sandbox,
+            *,
+            lease_owner: tuple[str, str] | None = None,
+            **kwargs: Any,
+        ) -> bool:
             if lease_owner is not None:
                 assert lease_owner[0] == "task-lifecycle:12345"
             saved_sandboxes[sandbox.sandbox_id] = sandbox
@@ -1131,7 +1168,12 @@ class TestSandboxManager:
         start_entered = asyncio.Event()
         release_start = asyncio.Event()
 
-        async def start_sandbox(sandbox, *, lease=None, reservation=None):
+        async def start_sandbox(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             nonlocal start_count
             start_count += 1
             start_entered.set()
@@ -1226,7 +1268,12 @@ class TestSandboxManager:
         started = asyncio.Event()
         finish = asyncio.Event()
 
-        async def start_container(sandbox, *, lease=None, reservation=None):
+        async def start_container(
+            sandbox: Sandbox,
+            *,
+            lease: _TaskLifecycleLease | None = None,
+            reservation: Sandbox | None = None,
+        ) -> str | None:
             started.set()
             await finish.wait()
             return "Container unavailable"
@@ -1465,25 +1512,33 @@ class TestSandboxManager:
             "docker",
             "stopped",
             "stopped_during_readiness",
+            "unready",
             "inspect_recovery",
             "inspect_activation",
             "ownership",
         ],
     )
     async def test_docker_sandbox_recovers_after_identity_save_fails(
-        self, sandbox_manager_with_mock_redis, mocker, recovery_issue
-    ):
+        self,
+        sandbox_manager_with_mock_redis: SandboxManager,
+        mocker: MockerFixture,
+        recovery_issue: str | None,
+    ) -> None:
         from executor_manager.executors.docker.executor import (
             CONTAINER_OWNER,
             DockerContainerNameConflict,
             DockerExecutor,
         )
-        from executor_manager.models.sandbox import SandboxStatus
+        from executor_manager.models.sandbox import Sandbox, SandboxStatus
         from executor_manager.services.sandbox.manager import (
             SandboxLifecycleUnavailable,
         )
 
         manager = sandbox_manager_with_mock_redis
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
+            "docker",
+        )
         executor = object.__new__(DockerExecutor)
         container_id = "a" * 64
         stored = None
@@ -1492,10 +1547,12 @@ class TestSandboxManager:
         readiness_reached = False
         issue = recovery_issue
 
-        def load_session(*args, **kwargs):
+        def load_session(*args: Any, **kwargs: Any) -> Sandbox | None:
             return copy.deepcopy(stored)
 
-        def save_session(sandbox, *, reserve=False, **kwargs):
+        def save_session(
+            sandbox: Sandbox, *, reserve: bool = False, **kwargs: Any
+        ) -> bool:
             nonlocal stored, fail_identity_save
             if not reserve and fail_identity_save:
                 fail_identity_save = False
@@ -1503,14 +1560,16 @@ class TestSandboxManager:
             stored = copy.deepcopy(sandbox)
             return True
 
-        def submit_container(task, task_info, status):
+        def submit_container(
+            task: dict[str, Any], task_info: dict[str, Any], status: dict[str, Any]
+        ) -> None:
             name = status["executor_name"]
             if binding:
                 assert name == binding["executor_name"]
                 raise DockerContainerNameConflict("Docker name is in use")
             binding.update(executor_name=name, container_id=container_id)
 
-        def inspect_container(command, **kwargs):
+        def inspect_container(command: list[str], **kwargs: Any) -> SimpleNamespace:
             assert command[:3] == ["docker", "container", "inspect"]
             assert command[-1] == container_id
             if issue == "inspect_recovery" or (
@@ -1539,7 +1598,7 @@ class TestSandboxManager:
                 stdout=f"{container_id} /{name} {running} {owner} 12345 sandbox",
             )
 
-        def load_binding(*args, **kwargs):
+        def load_binding(*args: Any, **kwargs: Any) -> dict[str, str]:
             if issue == "redis":
                 raise RedisError("Redis unavailable")
             return dict(binding)
@@ -1565,10 +1624,12 @@ class TestSandboxManager:
             return_value=executor,
         )
 
-        async def wait_for_ready(executor, container_name):
+        async def wait_for_ready(
+            executor: DockerExecutor, container_name: str
+        ) -> str | None:
             nonlocal readiness_reached
             readiness_reached = True
-            if issue == "stopped_during_readiness":
+            if issue in {"stopped_during_readiness", "unready"}:
                 return None
             return "http://sandbox:8080"
 
@@ -1592,6 +1653,8 @@ class TestSandboxManager:
         assert error
         assert stored.status is SandboxStatus.PENDING
         assert stored.container_name != binding["executor_name"]
+        stored.last_activity_at -= 100
+        prior_activity = stored.last_activity_at
         ready.assert_not_awaited()
 
         args["metadata"]["subtask_id"] = 999
@@ -1607,6 +1670,7 @@ class TestSandboxManager:
             assert isinstance(error, SandboxLifecycleUnavailable)
             assert sandbox.status is SandboxStatus.PENDING
             assert stored.status is SandboxStatus.PENDING
+            assert stored.last_activity_at == prior_activity
             bind.assert_not_awaited()
             if issue in {"redis", "stopped", "inspect_recovery"}:
                 ready.assert_not_awaited()
@@ -1618,6 +1682,7 @@ class TestSandboxManager:
             if issue == "stopped":
                 assert "preserved for workspace recovery" in error
                 assert stored.container_name == binding["executor_name"]
+                assert stored.last_activity_at == prior_activity
                 issue = "redis"
                 _, error = await manager.create_sandbox(**args)
                 assert isinstance(error, SandboxLifecycleUnavailable)
@@ -1627,6 +1692,7 @@ class TestSandboxManager:
 
         assert error is None
         assert sandbox.status is SandboxStatus.RUNNING
+        assert stored.last_activity_at > prior_activity
         assert stored.container_name == binding["executor_name"]
         bind.assert_awaited_once_with("http://sandbox:8080", sandbox.sandbox_id)
 
@@ -4249,8 +4315,8 @@ class TestSandboxManager:
         dispatcher.assert_not_called()
 
     async def test_sandbox_gc_stops_before_next_task_after_losing_its_lease(
-        self, sandbox_manager_with_mock_redis, mocker
-    ):
+        self, sandbox_manager_with_mock_redis: SandboxManager, mocker: MockerFixture
+    ) -> None:
         manager = sandbox_manager_with_mock_redis
         lock = mocker.Mock()
         mocker.patch.object(manager, "_lifecycle_lock", lock)
@@ -4264,17 +4330,17 @@ class TestSandboxManager:
         started = asyncio.Event()
         holder = {}
 
-        async def wait_while_archiving(interval):
+        async def wait_while_archiving(interval: float) -> None:
             assert interval == 100
             await started.wait()
 
-        async def terminate_first(task_id):
+        async def terminate_first(task_id: str) -> None:
             started.set()
             await holder["lease"].lost.wait()
 
         renewal = manager._renew_task_lifecycle_lease
 
-        async def observe_lease(lease, ttl_seconds):
+        async def observe_lease(lease: _TaskLifecycleLease, ttl_seconds: int) -> None:
             holder["lease"] = lease
             await renewal(lease, ttl_seconds)
 
@@ -4392,14 +4458,14 @@ class TestSandboxManager:
         pipe.execute.assert_called_once()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("docker", [False, True])
+    @pytest.mark.parametrize("docker_status", [None, "running", "error", "not_found"])
     async def test_orphan_cleanup_uses_the_binding_observed_before_removal(
-        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker, docker
+        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker, docker_status
     ):
         manager = sandbox_manager_with_mock_redis
         mocker.patch(
             "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
-            "docker" if docker else "k8s",
+            "docker" if docker_status else "local",
         )
         mock_redis_client.zrangebyscore.return_value = ["12345"]
         mock_redis_client.zscore.return_value = 1.0
@@ -4420,14 +4486,17 @@ class TestSandboxManager:
             return {"status": "success"}
 
         executor.delete_executor_by_task_id.side_effect = delete_and_replace
+        executor.get_container_status.return_value = {"status": docker_status}
         revoke = mocker.patch.object(
             manager._repository, "revoke_executor_binding", return_value=False
         )
 
         await manager._collect_expired_sandboxes()
 
-        if docker:
+        if docker_status:
+            executor.get_container_status.assert_called_once_with("a" * 64, timeout=10)
             executor.delete_executor_by_task_id.assert_not_called()
+        if docker_status in {"running", "error"}:
             revoke.assert_not_called()
             mock_redis_client.zrem.assert_not_called()
             return
@@ -4586,7 +4655,10 @@ class TestSandboxManager:
         mock_terminate.assert_not_called()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("pending_docker", [None, False, True])
+    @pytest.mark.parametrize(
+        "pending_docker, disabled",
+        [(None, False), (False, False), (True, False), (True, True)],
+    )
     async def test_collect_expired_sandboxes_deletes_after_archive_grace(
         self,
         sandbox_manager_with_mock_redis,
@@ -4594,6 +4666,7 @@ class TestSandboxManager:
         sample_sandbox,
         mocker,
         pending_docker,
+        disabled,
     ):
         """A broken archive must not pin the Pod forever."""
         manager = sandbox_manager_with_mock_redis
@@ -4619,7 +4692,11 @@ class TestSandboxManager:
             manager,
             "_archive_sandbox_before_cleanup",
             new_callable=AsyncMock,
-            return_value=_SandboxArchiveOutcome.FAILED,
+            return_value=(
+                _SandboxArchiveOutcome.DISABLED
+                if disabled
+                else _SandboxArchiveOutcome.FAILED
+            ),
         )
         mock_terminate = mocker.patch.object(
             manager,
@@ -4630,7 +4707,7 @@ class TestSandboxManager:
 
         await manager._collect_expired_sandboxes()
 
-        if pending_docker:
+        if pending_docker and not disabled:
             mock_terminate.assert_not_awaited()
         else:
             mock_terminate.assert_awaited_once_with(
@@ -4638,8 +4715,11 @@ class TestSandboxManager:
             )
 
     async def test_gc_handoff_does_not_start_another_archive(
-        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
-    ):
+        self,
+        sandbox_manager_with_mock_redis: SandboxManager,
+        sample_sandbox: Sandbox,
+        mocker: MockerFixture,
+    ) -> None:
         manager = sandbox_manager_with_mock_redis
         sample_sandbox.last_activity_at = time.time() - 100 * 3600
         acquire = mocker.patch.object(
@@ -4651,7 +4731,7 @@ class TestSandboxManager:
         started = asyncio.Event()
         finish = asyncio.Event()
 
-        async def archive(_sandbox):
+        async def archive(_sandbox: Sandbox) -> bool:
             started.set()
             await finish.wait()
             return False
