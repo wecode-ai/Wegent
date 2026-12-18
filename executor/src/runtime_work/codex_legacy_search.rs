@@ -15,13 +15,13 @@ use serde_json::{json, Value};
 use super::{
     transcript_search_projection::search_ranges,
     transcript_search_text::{
-        codex_turn_search_regions, AsyncReplySearchProjection, SearchUserPresentations,
+        codex_turn_search_regions_with_mode, AsyncReplySearchProjection, SearchUserPresentations,
     },
     util::{item_type, string_field},
 };
 
 #[cfg(test)]
-use super::transcript_search_text::codex_turn_search_sources;
+use super::transcript_search_text::{codex_turn_search_regions, codex_turn_search_sources};
 
 const CURSOR_PREFIX: &str = "wework-codex-legacy-search:";
 const MAX_MATCHES: usize = 250;
@@ -65,34 +65,48 @@ pub(super) fn parse_legacy_search_cursor(
         .transpose()
 }
 
-pub(super) async fn search_legacy_transcript(
+pub(super) async fn search_legacy_transcript_with_mode(
     path: String,
     query: String,
     limit: usize,
     excluded_turn_ids: HashSet<String>,
     presentations: SearchUserPresentations,
+    outcome_only: bool,
 ) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let file = File::open(path)
             .map_err(|error| format!("Cannot read legacy Codex history: {error}"))?;
-        search_reader(
+        search_reader_with_mode(
             BufReader::new(file),
             &query,
             limit,
             &excluded_turn_ids,
             &presentations,
+            outcome_only,
         )
     })
     .await
     .map_err(|error| format!("Legacy transcript search worker failed: {error}"))?
 }
 
+#[cfg(test)]
 fn search_reader(
+    reader: impl BufRead + Seek,
+    query: &str,
+    limit: usize,
+    excluded: &HashSet<String>,
+    presentations: &SearchUserPresentations,
+) -> Result<Value, String> {
+    search_reader_with_mode(reader, query, limit, excluded, presentations, false)
+}
+
+fn search_reader_with_mode(
     mut reader: impl BufRead + Seek,
     query: &str,
     limit: usize,
     excluded: &HashSet<String>,
     presentations: &SearchUserPresentations,
+    outcome_only: bool,
 ) -> Result<Value, String> {
     let needle = query.trim();
     let limit = limit.clamp(1, MAX_MATCHES);
@@ -112,6 +126,7 @@ fn search_reader(
             needle,
             limit,
             presentations,
+            outcome_only,
         };
         let mut append = |index: usize, items: &[ProjectedText]| {
             append_turn_matches(
@@ -173,6 +188,7 @@ struct LegacySearchQuery<'a> {
     needle: &'a str,
     limit: usize,
     presentations: &'a SearchUserPresentations,
+    outcome_only: bool,
 }
 
 fn append_turn_matches(
@@ -185,7 +201,13 @@ fn append_turn_matches(
 ) -> Result<(), String> {
     let native = turn.native_turn(items.iter().map(|item| item.native.clone()).collect());
     let by_id: HashMap<_, _> = items.iter().map(|item| (item.id.as_str(), item)).collect();
-    for region in codex_turn_search_regions(&native, query.presentations, None, projection) {
+    for region in codex_turn_search_regions_with_mode(
+        &native,
+        query.presentations,
+        None,
+        projection,
+        query.outcome_only,
+    ) {
         let Some(item) = by_id.get(region.id.as_str()) else {
             continue;
         };

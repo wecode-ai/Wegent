@@ -11,6 +11,7 @@
 - `wework.task.status`
 - `wework.composer.prediction` — 工作台按贡献顺序选择一个回复预测模块。窗口实例负责后台任务，编辑器实例发布当前建议；停用后两类实例都释放订阅。
 - `wework.conversation.summary`
+- `wework.browser.page` — 仅在活动标签页加载完成且 HTTPS 来源和路径精确匹配 `pages` 时渲染 `component`，仅传入 `reload()`。
 - `wework.home`
 - `wework.board.card.status`
 - `wework.workspace.menu.section`
@@ -83,3 +84,25 @@ Git、输出内容等业务数据由独立宿主服务提供，不属于扩展�
 “Wework 插件开发”Skill 携带的可安装示例位于
 [`../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo`](../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo)，
 覆盖以上全部扩展点。
+
+## 按账号分发受信任的插件
+
+管理员可在「系统管理 → 用户管理 → 桌面插件授权」按账号选择版本，选择历史版本可回滚，选择「不授权」可撤销。首次授权后重新连接以获取账号信息。已有会话在下次续期时获取变更。
+
+1. 将自包含的 `host.mjs`、`client.mjs` 和 `manifest.json` 放进同一源码目录。清单示例为 `{"id":"sample","version":"1.0.0"}`。
+2. 在隔离的发布环境中将 `WEWORK_MANAGED_SIGNING_KEY` 设为 Ed25519 私钥文件路径，在仓库根目录运行 `node wework/scripts/publish-managed-plugin.mjs <源码目录> <发布目录>`。每个版本只能发布一次，发布工具自动更新目录和公钥列表。
+3. 将发布目录以只读方式挂载到各后端实例，用 `WEGENT_MANAGED_PLUGIN_DIR` 指定路径。保护发布目录，禁止公开静态访问。构建桌面端时将 `WEWORK_MANAGED_PUBLIC_KEYS` 指向已审核的 `trust.json`。新增公钥需要重新构建桌面端。
+4. 一个账号的所有插件共享桌面端的响应大小限制。仅保留所需的历史版本，清理前确认没有账号依赖该版本。撤销访问请修改授权，删除文件不会撤销现有租约。
+
+授权按用户独立保存在 `kinds` 中。只有管理员可写入。未配置目录时仍使用 `UserViewExtension`。`has_managed_plugins` 仅触发下载，每次请求都会重新检查账号授权。
+
+每个插件包含两个独立的 ES 模块 `host` 和 `client`，由 Cordis 管理生命周期。
+构建时可用 `WEWORK_MANAGED_PUBLIC_KEYS` 指向 JSON 数组文件。每项包含插件
+`id` 和 PEM 格式的 Ed25519 公钥 `publicKey`。未配置公钥时默认禁用。
+发布系统用对应的私钥签署 `JSON.stringify([id, version, host, client])` 的 UTF-8 字节。
+服务端返回这四个字段以及标准 Base64 编码的 `signature`。版本使用三段数字。
+宿主校验签名后才加载代码。SHA-256 摘要仅用于检测版本变化。
+同一公钥下的版本热更新无需重打客户端。私钥、插件源码和部署配置均不入库。
+
+模块仅在内存中加载。客户端每四分钟携带摘要复核权限，内容未变时仅续租。
+空列表、断开连接或校验失败会卸载插件。客户端失联时，宿主租约五分钟后到期。

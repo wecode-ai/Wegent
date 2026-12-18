@@ -921,6 +921,14 @@ export function StandInOverviewPage({
   const chatAvailable = Boolean(
     conversationAvailable && activeConversationDevice && !stoppedConversation
   )
+  const guideVisible = Boolean(
+    guideOpen &&
+    !(
+      saved?.executionDeviceId === deviceId &&
+      saved?.userId === props.userId &&
+      saved.lifecycle?.status
+    )
+  )
   const transferredDraft =
     pendingStarter && !roleId && !team && !shared && conversationDevice === pendingStarter.deviceId
       ? pendingStarter
@@ -1208,6 +1216,16 @@ export function StandInOverviewPage({
                 }}
                 // The retained chat subscribes before the overview handles a new sidebar entry.
                 active={active && view.entryRequestKey === entryRequestKey}
+                searchActive={
+                  active &&
+                  view.entryRequestKey === entryRequestKey &&
+                  profile === null &&
+                  review === null &&
+                  !viewedProposalId &&
+                  !guideVisible &&
+                  !detailsAnchor &&
+                  !delegationAnchor
+                }
                 key={JSON.stringify([
                   activeConversationDevice,
                   standInConversationTaskId(

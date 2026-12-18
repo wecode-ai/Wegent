@@ -76,6 +76,7 @@ fn invalid_search_request_is_a_validation_failure() {
         json!({"deviceId": "d", "taskId": "t", "query": ""}),
         json!({"deviceId": "d", "taskId": "t", "query": "n", "limit": 0}),
         json!({"deviceId": "d", "taskId": "t", "query": "n", "limit": 251}),
+        json!({"deviceId": "d", "taskId": "t", "query": "n", "outcomeOnly": "true"}),
         json!({"deviceId": "d", "taskId": "t", "query": "n", "projectSession": {"projectId": "p"}}),
     ] {
         assert_eq!(
@@ -83,6 +84,37 @@ fn invalid_search_request_is_a_validation_failure() {
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
+}
+
+#[test]
+fn outcome_only_search_flag_is_forwarded_only_when_true() {
+    let mut enabled = request();
+    enabled["outcomeOnly"] = json!(true);
+    assert_eq!(
+        SearchRequest::validated(&enabled)
+            .unwrap()
+            .payload("bound-task", false)["outcomeOnly"],
+        json!(true)
+    );
+
+    let mut snake_case = request();
+    snake_case["outcome_only"] = json!(true);
+    assert_eq!(
+        SearchRequest::validated(&snake_case)
+            .unwrap()
+            .payload("bound-task", true)["outcomeOnly"],
+        json!(true)
+    );
+
+    let mut disabled = request();
+    disabled["outcomeOnly"] = json!(false);
+    assert!(
+        SearchRequest::validated(&disabled)
+            .unwrap()
+            .payload("bound-task", false)
+            .get("outcomeOnly")
+            .is_none()
+    );
 }
 
 #[test]

@@ -1,4 +1,17 @@
 {
+  "managed_plugins": {
+    "previous": "Previous",
+    "next": "Next",
+    "title": "Desktop plugin access",
+    "description": "Choose versions for {{name}}. Select an earlier version to roll back or No access to revoke a grant.",
+    "off": "No access",
+    "loading": "Loading plugins…",
+    "empty": "No plugins have been published.",
+    "load_error": "Could not load plugin access.",
+    "save_error": "Could not save access. Reload to check for version or grant changes.",
+    "reload": "Reload",
+    "missing": "Unavailable"
+  },
   "title": "System Administration",
   "description": "Manage users, roles, and public models",
   "tabs": {

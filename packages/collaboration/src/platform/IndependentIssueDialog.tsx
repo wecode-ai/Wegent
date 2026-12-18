@@ -36,7 +36,7 @@ import type { TodoEditorProps } from '../issue-detail/issueEditorSupport'
 import type { SharedIssueDetailExtensions } from '../SharedIssueDetailEditor'
 import { useCollaborationPortalTheme } from '../theme'
 import { SharedIssueDetailEditor } from '../SharedIssueDetailEditor'
-import { findTaskCommentScrollContainer } from '../issue-detail/useIssueActivityScroll'
+import { scrollActivityToLatest } from '../issue-detail/issueActivityScrollController'
 import { IssueActivityFeed } from '../issue-detail/IssueActivityFeed'
 import { IssueActivityTimelineRows } from '../issue-detail/IssueActivityTimelineRows'
 import { IssueConversationDrawers } from '../issue-detail/IssueConversationDrawers'
@@ -213,9 +213,7 @@ function IndependentIssueDialogContent({
   const followLocalActivity = (list: HTMLDivElement | null) => {
     if (!list) return
     requestAnimationFrame(() => {
-      if (activityList.current !== list) return
-      const viewport = findTaskCommentScrollContainer(list)
-      if (viewport) viewport.scrollTop = viewport.scrollHeight
+      if (activityList.current === list) scrollActivityToLatest(list)
     })
   }
   const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)

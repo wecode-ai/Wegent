@@ -59,6 +59,12 @@ path = "/api/v1/git-connections/hooks/:id"
 [[routes]]
 methods = ["GET"]
 path = "/api/users/me"
+[[routes]]
+methods = ["GET"]
+path = "/api/users/me/managed-plugins"
+[[routes]]
+methods = ["GET", "PUT"]
+path = "/api/admin/managed-plugins"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/users/features"

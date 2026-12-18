@@ -479,7 +479,15 @@ async fn stream_process_engine_ignores_root_text_while_async_agent_is_running() 
 
 #[tokio::test]
 async fn subscription_completion_preserves_the_agent_report_after_a_monitor_notice() {
-    assert_subscription_report_delivery().await;
+    assert_subscription_report_delivery("Playback normal.\n【静默】").await;
+}
+
+#[tokio::test]
+async fn subscription_completion_sends_the_last_parent_report_with_mentions() {
+    assert_subscription_report_delivery(
+        "Four playback failures.\nThe manifest requests returned empty responses.\n【@列表：900101,900102】",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -667,8 +675,9 @@ printf '%s\n' "$initial""#,
     assert_eq!(completed.data["response"]["final_report"], accepted_report);
 }
 
-async fn assert_subscription_report_delivery() {
-    let report = "Playback normal.\n【静默】";
+async fn assert_subscription_report_delivery(report: &str) {
+    let progress = "Playback checks are still running.";
+    let intermediate = "One playback check has returned.";
     let follow_up = "The monitor expired.";
     let assistant = |text: &str| {
         json!({"type":"assistant", "message":{"role":"assistant",
@@ -694,6 +703,7 @@ async fn assert_subscription_report_delivery() {
         )
         .arg("claude");
     let mut frames = vec![
+        result("", json!(null), json!({"final_report":progress})),
         json!({"type":"system","subtype":"task_started","task_type":"local_agent",
             "task_id":"agent-1","tool_use_id":"Agent_0"}),
         result(
@@ -704,6 +714,11 @@ async fn assert_subscription_report_delivery() {
         json!({"type":"system","subtype":"task_notification","status":"completed",
             "task_id":"agent-1","tool_use_id":"Agent_0"}),
         child_result,
+        result(
+            "",
+            notification.clone(),
+            json!({"final_report":intermediate}),
+        ),
         json!({"type":"system","subtype":"task_notification","status":"completed",
             "task_id":"monitor-1","tool_use_id":"Monitor_0"}),
     ];
