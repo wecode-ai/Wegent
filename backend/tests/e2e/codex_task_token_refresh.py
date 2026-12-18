@@ -158,7 +158,12 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         if mcp_enabled:
             request["backend_url"] = self.base + "/api"
         else:
-            request["origin"] = {"type": "connection_work"}
+            request["origin"] = {
+                "type": "project_coordinator",
+                "userId": self.owner,
+                "cloudProjectId": self.marker,
+                "projectStore": "local",
+            }
         return request
 
     def configure_turn(
