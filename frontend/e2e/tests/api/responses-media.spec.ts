@@ -121,6 +121,11 @@ test('lists model IDs that can override an agent model in the Responses API', as
   try {
     const agent = await createMediaAgent(request, 'image', headers, cleanup, undefined, true)
     const modelId = agent.slice('default#'.length)
+    await createMediaModel(request, headers, cleanup, `${modelId}-outside-allowlist`, {
+      modelType: 'image',
+      isCustomConfig: true,
+      modelConfig: { bind_model: modelId },
+    })
     const unauthenticated = await request.get(path, { params: { agent }, timeout: 3_000 })
     expect(unauthenticated.status(), 'model listing requires authentication').toBe(401)
 
@@ -205,6 +210,8 @@ test('filters out broken model bindings from the Responses model catalog', async
     const cycle = `${prefix}-cyclic-alias`
     const inaccessible = `${prefix}-private-alias`
     const privateTarget = `${prefix}-private-target`
+    const emptyConfig = `${prefix}-empty-config`
+    const emptyConfigAlias = `${prefix}-empty-config-alias`
     const binding = (target: string) => ({
       modelType: 'image',
       isCustomConfig: true,
@@ -221,6 +228,12 @@ test('filters out broken model bindings from the Responses model catalog', async
     await createMediaModel(request, headers, cleanup, missing, binding(`${prefix}-absent`))
     await createMediaModel(request, headers, cleanup, cycle, binding(cycle))
     await createMediaModel(request, headers, cleanup, inaccessible, binding(privateTarget))
+    await createMediaModel(request, headers, cleanup, emptyConfig, {
+      modelType: 'image',
+      isCustomConfig: true,
+      modelConfig: {},
+    })
+    await createMediaModel(request, headers, cleanup, emptyConfigAlias, binding(emptyConfig))
 
     const listing = await request.get('/api/v1/agent-models', {
       headers,

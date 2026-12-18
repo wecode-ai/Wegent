@@ -97,15 +97,17 @@ pub async fn execution_bot_rows_with_ordinal<M: Mysql>(
     if refs.is_empty() {
         return Ok(Vec::new());
     }
-    let (statement, name) =
-        execution_member_statement(ExecutionMemberKind::Bot, &format!("r.ord, {KIND_COLUMNS}"));
+    let (statement, name) = execution_member_statement(
+        ExecutionMemberKind::Bot,
+        &format!("CAST(r.ord AS SIGNED) AS ord, {KIND_COLUMNS}"),
+    );
     let rows: Vec<MysqlRow> = mysql
         .fetch_all(statement, (Json(refs), name, owner, owner))
         .await?;
     rows.into_iter()
         .map(|row| {
             Ok((
-                row.get_at::<u64>(0)? as usize,
+                row.get_at::<i64>(0)? as usize,
                 KindRow::from_mysql_row(row)?,
             ))
         })

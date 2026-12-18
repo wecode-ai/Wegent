@@ -26,8 +26,10 @@ pub async fn executable_model_names<R: Redis>(
     let mut executable = Vec::new();
     for name in names {
         match follow_model_bindings(&name, |name| std::future::ready(Ok(models.get(&name)))).await {
-            Ok(Some(_)) => executable.push(name),
-            Ok(None) | Err(ModelResolutionError::Invalid(_)) => {}
+            Ok(Some(model)) if model.json.0["hasExecutionEnv"].as_i64() == Some(1) => {
+                executable.push(name);
+            }
+            Ok(_) | Err(ModelResolutionError::Invalid(_)) => {}
             Err(ModelResolutionError::Mysql(error)) => return Err(error),
         }
     }
@@ -169,7 +171,12 @@ impl Projection {
 }
 
 // Carry only the truthiness of env rather than provider configuration or credentials.
-const BINDING_JSON: &str = "JSON_OBJECT('spec', JSON_OBJECT(
+const BINDING_JSON: &str = "JSON_OBJECT(
+    'hasExecutionEnv', COALESCE(
+        JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.modelConfig.env')) = 'OBJECT'
+        AND JSON_LENGTH(kinds.json, '$.spec.modelConfig.env') > 0, 0
+    ),
+    'spec', JSON_OBJECT(
     'allowedUsersEnabled', JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled'),
     'allowedUsers', JSON_EXTRACT(kinds.json, '$.spec.allowedUsers'),
     'modelConfig', JSON_OBJECT(
