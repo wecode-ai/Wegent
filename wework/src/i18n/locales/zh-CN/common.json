@@ -7613,5 +7613,15 @@
     "unavailable": "项目迁移服务当前不可用，请恢复设备连接后重试。",
     "sourceChanged": "迁移期间源项目发生变化，原项目已保留。请确认项目内容后重试。",
     "failed": "项目迁移失败，原项目已保留。"
+  },
+  "developerCommands": {
+    "windowActivationLogs": {
+      "toggle": "切换窗口激活日志",
+      "enable": "开启窗口激活日志",
+      "disable": "关闭窗口激活日志",
+      "descriptionUnknown": "读取并切换主进程窗口激活归因日志（wework-main.log 中的 [window-activation]）。",
+      "descriptionEnabled": "主进程窗口激活归因日志当前已开启。",
+      "descriptionDisabled": "主进程窗口激活归因日志当前已关闭。"
+    }
   }
 }
