@@ -2,12 +2,12 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
-    async fn issue_follow_role(
+    async fn issue_follow_context(
         &self,
         store: &LocalTaskStore,
         identity: &StandInMcpIdentity,
         caller_command: Option<&str>,
-    ) -> Result<Value, AppIpcError> {
+    ) -> Result<(Value, Option<Value>), AppIpcError> {
         let role_id = identity.role.as_deref().unwrap_or("@primary");
         if identity.device != self.device_id
             || identity.coordinator_batch.is_some()
@@ -36,6 +36,30 @@ impl RuntimeWorkRpcHandler {
         let settings = store
             .personal_stand_in(identity.user, &self.device_id)
             .map_err(settings_error)?;
+        let origin = &link.runtime_handle["origin"];
+        let issue_work =
+            crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
+        if issue_work
+            && !identity.project.as_ref().is_some_and(|project| {
+                project["kind"] == "issue_work"
+                    && project["store"] == origin["projectStore"]
+                    && project["id"] == origin["cloudProjectId"]
+                    && project["itemId"] == origin["loopItemId"]
+            })
+        {
+            return Err(denied("Issue conversation binding changed"));
+        }
+        if issue_work
+            && origin["feedbackScope"].is_null()
+            && origin["projectStore"] != "independent"
+        {
+            // A project follow belongs to the bound conversation, not its intake assignment.
+            let role = self.validate_issue_delegation_source(&link, &settings, identity.user)?;
+            let issue = self
+                .read_stand_in_issue(store, identity.user, origin)
+                .await?;
+            return Ok((role, Some(issue)));
+        }
         if !settings["lifecycle"]["status"].is_null() {
             return Err(denied("The assistant is stopped"));
         }
@@ -47,15 +71,11 @@ impl RuntimeWorkRpcHandler {
                     && self.stand_in_role_runs_here(role)
             })
             .ok_or_else(|| denied("The calling assistant is disabled or moved"))?;
-        if identity.work.is_some()
-            || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
-                &link.runtime_handle["origin"],
-            )
-        {
+        if identity.work.is_some() || issue_work {
             self.validate_followup_role(store, identity.user, &role, &link)
                 .await?;
         }
-        Ok(role)
+        Ok((role, None))
     }
 
     pub(in crate::runtime_work::handler) async fn issue_follow_operation(
@@ -66,8 +86,8 @@ impl RuntimeWorkRpcHandler {
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let role = self
-            .issue_follow_role(&store, identity, caller_command)
+        let (role, bound_issue) = self
+            .issue_follow_context(&store, identity, caller_command)
             .await?;
         let role_id = role["id"]
             .as_str()
@@ -206,7 +226,7 @@ impl RuntimeWorkRpcHandler {
                     record["cursor"] = json!(baseline);
                 }
             }
-            self.issue_follow_role(&store, identity, caller_command)
+            self.issue_follow_context(&store, identity, caller_command)
                 .await?;
             let resumed = store
                 .rebind_issue_comment_subscription(&record, &identity.task_id)
@@ -219,22 +239,18 @@ impl RuntimeWorkRpcHandler {
         let source = source_from_args(args)?;
         // A connection-triggered worker can only establish follows within its
         // configured collaboration scope, as opposed to the owner's direct task.
-        let bound_issue = identity.project.as_ref().is_some_and(|project| {
-            project["kind"] == "issue_work"
-                && project["id"] == source["projectId"]
-                && project["store"] == source["store"]
-                && project["itemId"] == source["id"]
-        });
-        if !bound_issue
-            && self.local_task_link(&identity.task_id).is_some_and(|link| {
-                crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
-                    &link.runtime_handle["origin"],
-                )
-            })
+        if let Some(project) = identity
+            .project
+            .as_ref()
+            .filter(|project| project["kind"] == "issue_work")
         {
-            return Err(denied("Issue work can follow only its own Issue"));
-        }
-        if scoped && !bound_issue {
+            if project["id"] != source["projectId"]
+                || project["store"] != source["store"]
+                || project["itemId"] != source["id"]
+            {
+                return Err(denied("Issue work can follow only its own Issue"));
+            }
+        } else if scoped {
             let project = source["projectId"].as_str().unwrap_or_default();
             let kind = source["store"].as_str().unwrap_or_default();
             let connected = if kind == "independent" {
@@ -261,9 +277,13 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         }
-        let issue = self
-            .read_feedback_issue(&store, identity.user, &source)
-            .await?;
+        let issue = match bound_issue {
+            Some(issue) => issue,
+            None => {
+                self.read_feedback_issue(&store, identity.user, &source)
+                    .await?
+            }
+        };
         if issue_is_terminal(&issue["status"]) {
             return Err(invalid("The Issue is completed or cancelled"));
         }
@@ -301,8 +321,12 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| {
                 AppIpcError::new("source_removed", "The Issue comment source is unavailable")
             })?;
-        self.issue_follow_role(&store, identity, caller_command)
+        let (_, current) = self
+            .issue_follow_context(&store, identity, caller_command)
             .await?;
+        if current.is_some_and(|issue| issue_is_terminal(&issue["status"])) {
+            return Err(invalid("The Issue is completed or cancelled"));
+        }
         spec["cursor"] = json!(baseline);
         let follow = store
             .register_issue_comment_subscription(&spec)
