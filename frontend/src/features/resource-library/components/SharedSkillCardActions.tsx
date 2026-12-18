@@ -59,7 +59,7 @@ interface SharedSkillCardActionsProps {
   gitUpdating: boolean
   onUpdateFromGit: (skillId: number) => Promise<boolean>
   onConfigure?: () => Promise<void>
-  onChanged: () => void
+  onChanged: (skillId?: number) => void
   children: ReactNode
 }
 
@@ -130,7 +130,7 @@ export function SharedSkillCardActions({
       try {
         await deleteSkill(id)
         toast.success(t('skills.delete_success'))
-        onChanged()
+        onChanged(id)
         setDialog(null)
       } catch (error) {
         const conflict = parseSkillReferenceError(error instanceof Error ? error.message : '')
@@ -250,7 +250,7 @@ export function SharedSkillCardActions({
           namespace={dialog.skill.metadata.namespace}
           onClose={saved => {
             setDialog(null)
-            if (saved) onChanged()
+            if (saved) onChanged(id)
           }}
         />
       )}
@@ -262,7 +262,7 @@ export function SharedSkillCardActions({
           onOpenChange={open => {
             if (!open) setDialog(null)
           }}
-          onSaved={onChanged}
+          onSaved={() => onChanged()}
         />
       )}
       {dialog?.type === 'delete' && (
@@ -312,7 +312,7 @@ export function SharedSkillCardActions({
           onRemoveSingleReference={async ghostId => {
             await removeSingleSkillReference(id, ghostId)
           }}
-          onAfterUpdate={onChanged}
+          onAfterUpdate={() => onChanged(id)}
         />
       )}
     </>

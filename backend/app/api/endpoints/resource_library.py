@@ -287,6 +287,7 @@ def list_group_resource_library_installs_batch(
     ),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
+    keyword: str | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
 ):
@@ -306,6 +307,7 @@ def list_group_resource_library_installs_batch(
         resource_type=resource_type,
         page=page,
         limit=limit,
+        keyword=keyword,
     )
 
 

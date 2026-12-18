@@ -1322,8 +1322,13 @@ def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
         test_db, user_id=test_user.id, name=visible.name, namespace=group
     )
     hidden_bound = _create_skill(test_db, user_id=test_user.id, name="hidden-bound")
+    visible.json["spec"]["author"] = "Review_Lead"
+    visible.json["spec"]["tags"] = ["capacity", "review"]
+    flag_modified(visible, "json")
     for skill in (hidden_direct, hidden_bound):
         skill.json["spec"]["visible"] = False
+        skill.json["spec"]["author"] = "ReviewXLead"
+        skill.json["spec"]["tags"] = ["capacity review"]
         flag_modified(skill, "json")
     test_db.commit()
     for skill in (visible, hidden_bound):
@@ -1358,6 +1363,24 @@ def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
         visible.id,
         hidden_direct.id,
     }
+    for keyword, total in (
+        ("  REVIEW_LEAD  ", 1),
+        ("capacity review", 2),
+        ("review_lead capacity", 1),
+    ):
+        matching_page = resource_library_service.list_group_installs_batch(
+            test_db,
+            group_namespaces=[group],
+            current_user=test_user,
+            resource_type="skill",
+            page=1,
+            limit=1,
+            keyword=keyword,
+        )
+        assert matching_page.total == total
+        assert len(matching_page.items) == 1
+        if total == 1:
+            assert matching_page.items[0].listing_id == visible.id
 
 
 def test_group_install_list_includes_group_owned_skill(test_db, test_user):

@@ -15,7 +15,20 @@ from time import perf_counter
 from typing import Any, Iterable
 
 from fastapi import HTTPException
-from sqlalchemy import Float, Integer, LargeBinary, and_, case, cast, func, literal, or_
+from sqlalchemy import (
+    Float,
+    Integer,
+    LargeBinary,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+)
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.selectable import Subquery
@@ -91,6 +104,38 @@ def _system_marketplace_recommendation_score_expression(db: Session):
 
 def _escape_sql_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _group_skill_search_text(db: Session):
+    spec = Kind.json["spec"]
+    display_name = func.coalesce(
+        case(
+            (
+                Kind.user_id != 0,
+                func.nullif(spec["capability"]["displayName"].as_string(), ""),
+            ),
+        ),
+        func.nullif(spec["displayName"].as_string(), ""),
+        func.nullif(Kind.json["metadata"]["displayName"].as_string(), ""),
+        Kind.name,
+    )
+    if db.get_bind().dialect.name == "mysql":
+        tags = literal_column(
+            "(SELECT GROUP_CONCAT(tag.value ORDER BY tag.position SEPARATOR ' ') "
+            "FROM JSON_TABLE(kinds.json, '$.spec.tags[*]' COLUMNS ("
+            "position FOR ORDINALITY, value LONGTEXT PATH '$')) AS tag)"
+        )
+    else:
+        tag = func.json_each(Kind.json, "$.spec.tags").table_valued("key", "value")
+        tags = (
+            select(func.group_concat(tag.c.value, " "))
+            .correlate(Kind)
+            .scalar_subquery()
+        )
+    text = Kind.name + literal(" ") + cast(display_name, String)
+    for field in (spec["description"].as_string(), spec["author"].as_string(), tags):
+        text = text + func.coalesce(literal(" ") + cast(field, String), "")
+    return text
 
 
 def _marketplace_config(source: Kind) -> dict[str, Any]:
@@ -953,6 +998,7 @@ class ResourceLibraryService:
         resource_type: str | None,
         page: int,
         limit: int,
+        keyword: str | None = None,
     ) -> ResourceLibraryInstallList:
         installs: list[ResourceLibraryInstall] = []
         unique_namespaces = list(dict.fromkeys(group_namespaces))
@@ -969,7 +1015,7 @@ class ResourceLibraryService:
                 and has_permission(effective_roles[name], GroupRole.Reporter)
             ]
             return self._list_group_skill_installs_batch(
-                db, readable_namespaces, current_user, page, limit
+                db, readable_namespaces, current_user, page, limit, keyword
             )
         for group_namespace in unique_namespaces:
             role = effective_roles.get(group_namespace)
@@ -1015,6 +1061,7 @@ class ResourceLibraryService:
         current_user: User,
         page: int,
         limit: int,
+        keyword: str | None,
     ) -> ResourceLibraryInstallList:
         if not namespaces:
             return ResourceLibraryInstallList(items=[], total=0, page=page, limit=limit)
@@ -1030,6 +1077,7 @@ class ResourceLibraryService:
                 if name in binding_roles
                 and has_permission(binding_roles[name], GroupRole.Reporter)
             ],
+            keyword,
         )
         query = db.query(candidates)
         total = query.count()
@@ -1082,7 +1130,11 @@ class ResourceLibraryService:
         )
 
     def _group_skill_install_candidates(
-        self, db: Session, namespaces: list[str], binding_namespaces: list[str]
+        self,
+        db: Session,
+        namespaces: list[str],
+        binding_namespaces: list[str],
+        keyword: str | None = None,
     ) -> Subquery:
         visibility_path = "$.spec.visible"
         is_mysql = db.get_bind().dialect.name == "mysql"
@@ -1095,6 +1147,13 @@ class ResourceLibraryService:
         else:
             visible = func.json_type(Kind.json, visibility_path).is_distinct_from(
                 "false"
+            )
+
+        normalized_keyword = (keyword or "").strip().lower()
+        if normalized_keyword:
+            pattern = f"%{_escape_sql_like(normalized_keyword)}%"
+            visible = visible & func.lower(_group_skill_search_text(db)).like(
+                pattern, escape="\\"
             )
 
         owned = db.query(

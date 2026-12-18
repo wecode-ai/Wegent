@@ -4,7 +4,15 @@
 
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import { useRouter } from 'next/navigation'
 import { Eye, MoreHorizontal, Plug, RefreshCw, Settings2, Unlink } from 'lucide-react'
 
@@ -36,6 +44,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Pagination } from '@/components/ui/pagination'
 import { Switch } from '@/components/ui/switch'
 import {
   buildTeamTargetHref,
@@ -47,7 +56,6 @@ import { useUser } from '@/features/common/UserContext'
 import type { Team } from '@/types/api'
 import type { Group } from '@/types/group'
 import type { ResourceLibraryInstall, ResourceLibraryListing } from '../types'
-import { matchesResourceSearch } from '../resourceSearch'
 import { ResourceDetailDrawer } from './ResourceDetailDrawer'
 import { ResourceListingCard } from './ResourceListingCard'
 import { SharedSkillCardActions } from './SharedSkillCardActions'
@@ -161,8 +169,7 @@ function buildConfigurableSkill(install: InstalledResource, binding?: SkillBindi
 }
 
 async function loadAllInstallPages(
-  loadPage: (page: number) => Promise<{ items: ResourceLibraryInstall[]; total: number }>,
-  onPartialPage?: (items: ResourceLibraryInstall[], page: number) => boolean
+  loadPage: (page: number) => Promise<{ items: ResourceLibraryInstall[]; total: number }>
 ): Promise<ResourceLibraryInstall[]> {
   const installs: ResourceLibraryInstall[] = []
   let page = 1
@@ -173,7 +180,6 @@ async function loadAllInstallPages(
 
     installs.push(...response.items)
     if (installs.length >= response.total) break
-    if (onPartialPage && !onPartialPage(installs, page)) break
 
     page += 1
   }
@@ -186,28 +192,66 @@ export function InstalledResources(props: InstalledResourcesProps) {
   const [updatingGitSkillIds, setUpdatingGitSkillIds] = useState<ReadonlySet<number>>(
     () => new Set()
   )
-  const [gitUpdateRevision, setGitUpdateRevision] = useState(0)
+  const activeSkillRefresh = useRef<((skillId?: number) => void) | null>(null)
+  const activeDefaultChange = useRef<((skillId: number, enabled: boolean) => void) | null>(null)
+  const pendingDefaultUpdate = useRef(false)
+  const [updatingDefault, setUpdatingDefault] = useState(false)
 
-  const updateSharedSkillFromGit = useCallback(async (skillId: number) => {
-    const updating = pendingGitSkillIds.current
-    if (updating.has(skillId)) return false
-    updating.add(skillId)
-    setUpdatingGitSkillIds(new Set(updating))
+  const refreshSharedSkills = useCallback((skillId?: number) => {
+    activeSkillRefresh.current?.(skillId)
+  }, [])
+
+  const updateSharedSkillDefault = useCallback(async (skillId: number, enabled: boolean) => {
+    if (pendingDefaultUpdate.current) return false
+    pendingDefaultUpdate.current = true
+    setUpdatingDefault(true)
     try {
-      await updateSkillFromGit(skillId)
-      setGitUpdateRevision(revision => revision + 1)
+      if (enabled) {
+        await addSkillToMyDefault(skillId)
+      } else {
+        await removeSkillFromMyDefault(skillId)
+      }
+      activeDefaultChange.current?.(skillId, enabled)
       return true
     } finally {
-      updating.delete(skillId)
-      setUpdatingGitSkillIds(new Set(updating))
+      pendingDefaultUpdate.current = false
+      setUpdatingDefault(false)
     }
   }, [])
 
+  const updateSharedSkillFromGit = useCallback(
+    async (skillId: number) => {
+      const updating = pendingGitSkillIds.current
+      if (updating.has(skillId)) return false
+      updating.add(skillId)
+      setUpdatingGitSkillIds(new Set(updating))
+      try {
+        await updateSkillFromGit(skillId)
+        refreshSharedSkills(skillId)
+        return true
+      } finally {
+        updating.delete(skillId)
+        setUpdatingGitSkillIds(new Set(updating))
+      }
+    },
+    [refreshSharedSkills]
+  )
+
   return (
     <InstalledResourceList
-      key={JSON.stringify([props.resourceType, props.groupNamespaces ?? null])}
+      key={JSON.stringify([
+        props.resourceType,
+        props.groupNamespaces ?? null,
+        props.groupNamespaces && props.resourceType === 'skill'
+          ? props.keyword?.trim().toLowerCase()
+          : null,
+      ])}
       {...props}
-      gitUpdateRevision={gitUpdateRevision}
+      activeSkillRefresh={activeSkillRefresh}
+      refreshSharedSkills={refreshSharedSkills}
+      activeDefaultChange={activeDefaultChange}
+      updatingDefault={updatingDefault}
+      updateSharedSkillDefault={updateSharedSkillDefault}
       updatingGitSkillIds={updatingGitSkillIds}
       updateSharedSkillFromGit={updateSharedSkillFromGit}
     />
@@ -215,7 +259,11 @@ export function InstalledResources(props: InstalledResourcesProps) {
 }
 
 interface InstalledResourceListProps extends InstalledResourcesProps {
-  gitUpdateRevision: number
+  activeSkillRefresh: RefObject<((skillId?: number) => void) | null>
+  refreshSharedSkills: (skillId?: number) => void
+  activeDefaultChange: RefObject<((skillId: number, enabled: boolean) => void) | null>
+  updatingDefault: boolean
+  updateSharedSkillDefault: (skillId: number, enabled: boolean) => Promise<boolean>
   updatingGitSkillIds: ReadonlySet<number>
   updateSharedSkillFromGit: (skillId: number) => Promise<boolean>
 }
@@ -225,7 +273,11 @@ function InstalledResourceList({
   keyword,
   groupNamespaces,
   groups = [],
-  gitUpdateRevision,
+  activeSkillRefresh,
+  refreshSharedSkills,
+  activeDefaultChange,
+  updatingDefault,
+  updateSharedSkillDefault,
   updatingGitSkillIds,
   updateSharedSkillFromGit,
 }: InstalledResourceListProps) {
@@ -235,9 +287,10 @@ function InstalledResourceList({
   const { toast } = useToast()
   const { user } = useUser()
   const [loadedInstalls, setLoadedInstalls] = useState({ scope: '', items: EMPTY_INSTALLS })
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
   const [skillBindings, setSkillBindings] = useState<SkillBinding[]>([])
   const [configuringSkill, setConfiguringSkill] = useState<UnifiedSkill | null>(null)
-  const [updatingDefaultSkillId, setUpdatingDefaultSkillId] = useState<number | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [hasError, setHasError] = useState(false)
   const [selectedListing, setSelectedListing] = useState<ResourceLibraryListing | null>(null)
@@ -246,15 +299,20 @@ function InstalledResourceList({
   const [pendingRemoval, setPendingRemoval] = useState<InstalledResource | null>(null)
   const [removingInstallId, setRemovingInstallId] = useState<number | null>(null)
   const requestGenerationRef = useRef(0)
-  const appliedGitUpdateRevision = useRef(gitUpdateRevision)
   const configureRequestRef = useRef<symbol | null>(null)
   const pendingDefaultChanges = useRef<{ scope: string; skills: Map<number, boolean> } | null>(null)
   const isGroupMode = groupNamespaces !== undefined
+  const paginatesSkills = isGroupMode && resourceType === 'skill'
+  const groupKeyword = paginatesSkills ? keyword?.trim().toLowerCase() : undefined
   const groupNamespacesKey = Array.from(
     new Set((groupNamespaces || []).map(namespace => namespace.trim()).filter(Boolean))
   ).join('\u0000')
   const scope = JSON.stringify([user?.id, resourceType, isGroupMode, groupNamespacesKey])
   const installs = loadedInstalls.scope === scope ? loadedInstalls.items : EMPTY_INSTALLS
+  const installedSkillIds = useMemo(
+    () => new Set(installs.map(install => install.installed_reference.skill_id)),
+    [installs]
+  )
 
   const loadInstalls = useCallback(async () => {
     const requestGeneration = ++requestGenerationRef.current
@@ -268,28 +326,23 @@ function InstalledResourceList({
 
     try {
       const selectedGroupNamespaces = groupNamespacesKey ? groupNamespacesKey.split('\u0000') : []
-      const [items, bindings] = await Promise.all([
+      const [results, bindings] = await Promise.all([
         isGroupMode
           ? selectedGroupNamespaces.length > 0
-            ? loadAllInstallPages(
-                page =>
+            ? paginatesSkills
+              ? resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
+                  resourceType,
+                  page,
+                  limit: INSTALLS_PAGE_LIMIT,
+                  ...(groupKeyword ? { keyword: groupKeyword } : {}),
+                })
+              : loadAllInstallPages(page =>
                   resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
                     resourceType,
                     page,
                     limit: INSTALLS_PAGE_LIMIT,
-                  }),
-                (items, page) => {
-                  if (requestGeneration !== requestGenerationRef.current) return false
-                  if (page === 1) {
-                    setLoadedInstalls(current =>
-                      current.scope === scope && current.items.length > 0
-                        ? current
-                        : { scope, items: normalizeInstalls(items, requestDefaultChanges.skills) }
-                    )
-                  }
-                  return true
-                }
-              )
+                  })
+                )
             : []
           : loadAllInstallPages(page =>
               resourceLibraryApi.listMyInstalls({
@@ -304,6 +357,15 @@ function InstalledResourceList({
       ])
 
       if (requestGeneration === requestGenerationRef.current) {
+        const items = Array.isArray(results) ? results : results.items
+        if (!Array.isArray(results)) {
+          setTotal(results.total)
+          const lastPage = Math.max(1, Math.ceil(results.total / INSTALLS_PAGE_LIMIT))
+          if (page > lastPage) {
+            setPage(lastPage)
+            return
+          }
+        }
         setLoadedInstalls({ scope, items: normalizeInstalls(items, requestDefaultChanges.skills) })
         if (!isGroupMode) setSkillBindings(bindings)
       }
@@ -317,7 +379,7 @@ function InstalledResourceList({
         setIsLoading(false)
       }
     }
-  }, [groupNamespacesKey, isGroupMode, resourceType, scope])
+  }, [groupKeyword, groupNamespacesKey, isGroupMode, page, paginatesSkills, resourceType, scope])
 
   useEffect(() => {
     void loadInstalls()
@@ -328,11 +390,35 @@ function InstalledResourceList({
     }
   }, [loadInstalls])
 
-  useEffect(() => {
-    if (appliedGitUpdateRevision.current === gitUpdateRevision) return
-    appliedGitUpdateRevision.current = gitUpdateRevision
-    void loadInstalls()
-  }, [gitUpdateRevision, loadInstalls])
+  useLayoutEffect(() => {
+    activeSkillRefresh.current = skillId => {
+      if (
+        isGroupMode &&
+        resourceType === 'skill' &&
+        (skillId === undefined ||
+          isLoading ||
+          hasError ||
+          groupKeyword ||
+          total > INSTALLS_PAGE_LIMIT ||
+          installedSkillIds.has(skillId))
+      ) {
+        void loadInstalls()
+      }
+    }
+    return () => {
+      activeSkillRefresh.current = null
+    }
+  }, [
+    activeSkillRefresh,
+    groupKeyword,
+    hasError,
+    installedSkillIds,
+    isGroupMode,
+    isLoading,
+    loadInstalls,
+    resourceType,
+    total,
+  ])
 
   const bindingsBySkillId = useMemo(
     () => new Map(skillBindings.map(binding => [binding.skill_ref.skill_id, binding])),
@@ -340,20 +426,34 @@ function InstalledResourceList({
   )
 
   const filteredInstalls = useMemo(() => {
+    if (paginatesSkills) return installs
     const normalizedKeyword = keyword?.trim().toLowerCase() || ''
-    return installs.filter(({ listing, skill_author }) =>
-      isGroupMode && resourceType === 'skill'
-        ? matchesResourceSearch(
-            normalizedKeyword,
-            listing.name,
-            listing.display_name,
-            listing.description,
-            skill_author,
-            listing.feature_tags?.join(' ')
-          )
-        : matchesKeyword(listing, normalizedKeyword)
-    )
-  }, [installs, isGroupMode, keyword, resourceType])
+    return installs.filter(({ listing }) => matchesKeyword(listing, normalizedKeyword))
+  }, [installs, keyword, paginatesSkills])
+
+  useLayoutEffect(() => {
+    if (!paginatesSkills) return
+    activeDefaultChange.current = (skillId, enabled) => {
+      if (pendingDefaultChanges.current?.scope === scope) {
+        pendingDefaultChanges.current.skills.set(skillId, enabled)
+      }
+      setLoadedInstalls(current =>
+        current.scope === scope
+          ? {
+              scope,
+              items: current.items.map(item =>
+                item.installed_reference.skill_id === skillId
+                  ? { ...item, inMyDefault: enabled }
+                  : item
+              ),
+            }
+          : current
+      )
+    }
+    return () => {
+      activeDefaultChange.current = null
+    }
+  }, [activeDefaultChange, paginatesSkills, scope])
 
   const handleUse = (listing: ResourceLibraryListing) => {
     if (listing.resource_type !== 'agent') return
@@ -434,28 +534,8 @@ function InstalledResourceList({
   }
 
   const toggleSharedSkillDefault = async (skillId: number, enabled: boolean) => {
-    setUpdatingDefaultSkillId(skillId)
     try {
-      if (enabled) {
-        await addSkillToMyDefault(skillId)
-      } else {
-        await removeSkillFromMyDefault(skillId)
-      }
-      if (pendingDefaultChanges.current?.scope === scope) {
-        pendingDefaultChanges.current.skills.set(skillId, enabled)
-      }
-      setLoadedInstalls(current =>
-        current.scope === scope
-          ? {
-              scope,
-              items: current.items.map(item =>
-                item.installed_reference.skill_id === skillId
-                  ? { ...item, inMyDefault: enabled }
-                  : item
-              ),
-            }
-          : current
-      )
+      if (!(await updateSharedSkillDefault(skillId, enabled))) return
       toast({
         title: tSettings(
           enabled ? 'skills.availability.addSuccess' : 'skills.availability.removeExternalSuccess'
@@ -467,8 +547,6 @@ function InstalledResourceList({
         description: error instanceof Error ? error.message : undefined,
         variant: 'destructive',
       })
-    } finally {
-      setUpdatingDefaultSkillId(null)
     }
   }
 
@@ -598,7 +676,7 @@ function InstalledResourceList({
                     onCheckedChange={enabled =>
                       void toggleSharedSkillDefault(groupSkillId, enabled)
                     }
-                    disabled={updatingDefaultSkillId !== null}
+                    disabled={updatingDefault}
                     aria-label={tSettings(
                       install.inMyDefault
                         ? 'skills.availability.removeFromMyDefault'
@@ -623,7 +701,7 @@ function InstalledResourceList({
                       onConfigure={
                         install.inMyDefault ? () => handleConfigureSharedSkill(install) : undefined
                       }
-                      onChanged={loadInstalls}
+                      onChanged={refreshSharedSkills}
                     >
                       <Button
                         type="button"
@@ -672,6 +750,17 @@ function InstalledResourceList({
         })}
       </div>
       {retry}
+      {paginatesSkills && (
+        <Pagination
+          page={page}
+          totalPages={Math.ceil(total / INSTALLS_PAGE_LIMIT)}
+          totalCount={total}
+          pageSize={INSTALLS_PAGE_LIMIT}
+          showPageSizeSelector={false}
+          disabled={isLoading}
+          onGoToPage={setPage}
+        />
+      )}
 
       <ResourceDetailDrawer
         open={isDetailOpen}

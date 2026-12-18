@@ -939,6 +939,11 @@ test.describe('Agent skill management scope', () => {
         await card.getByTestId(`skill-card-more-button-${imported.id}`).click()
         const gitUpdate = page.getByTestId(`update-skill-from-git-button-${imported.id}`)
         await expect(gitUpdate).toBeEnabled({ timeout: 3_000 })
+        // The importing Developer owns the skill but cannot change its sharing scope.
+        await expect(page.getByTestId(`edit-skill-share-scope-button-${imported.id}`)).toHaveCount(
+          0,
+          { timeout: 3_000 }
+        )
         const menuItems = page.getByRole('menu').getByRole('menuitem')
         const actionIds = await menuItems.evaluateAll(items =>
           items
@@ -946,7 +951,6 @@ test.describe('Agent skill management scope', () => {
             .filter(id => !id?.startsWith('configure-personal-skill-'))
         )
         expect(actionIds).toEqual([
-          `edit-skill-share-scope-button-${imported.id}`,
           `update-skill-from-git-button-${imported.id}`,
           `download-skill-button-${imported.id}`,
           `view-skill-references-button-${imported.id}`,
