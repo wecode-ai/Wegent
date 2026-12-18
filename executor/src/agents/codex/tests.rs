@@ -5972,6 +5972,7 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
         append_thread_launch_params(&mut params, &launch);
         let configuration =
             mcp_reload::thread_context_configuration(&Value::Object(params.clone()));
+        let server = params["config"]["mcp_servers"]["wework_stand_in"].clone();
         let plan = CodexThreadPlan {
             start: CodexThreadStart::Request {
                 operation: "thread/resume",
@@ -5984,7 +5985,6 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
             config_reload_resume_thread_id(&plan, &request, previous.as_ref()),
             Some("worker-thread")
         );
-        let server = &configuration["mcp_servers"]["wework_stand_in"];
         let url = server["url"].as_str().unwrap().to_owned();
         let context = server["http_headers"]["X-Wework-Mcp-Context"]
             .as_str()

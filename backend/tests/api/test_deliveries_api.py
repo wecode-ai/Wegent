@@ -278,6 +278,42 @@ def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_task_collaborators_require_matching_project(
+    test_client: TestClient,
+    test_task_token: str,
+    test_token: str,
+    test_api_key,
+    test_admin_user: User,
+    delivery_project: CloudProject,
+) -> None:
+    project_id = delivery_project.id
+    item = test_client.post(
+        f"/api/v1/cloud-projects/{project_id}/loop-items",
+        headers=_auth(test_token),
+        json={"title": "Project invitation"},
+    ).json()
+    url = f"/api/v1/loop-items/{item['id']}/collaborators"
+    headers = _auth(test_task_token)
+    body = {"user_id": test_admin_user.id}
+    assert test_client.post(url, headers=headers, json=body).status_code == 401
+    wrong = test_client.post(
+        url, headers=headers, params={"project_id": int(project_id) + 1}, json=body
+    )
+    assert wrong.status_code == 404
+    params = {"project_id": project_id}
+    added = test_client.post(url, headers=headers, params=params, json=body)
+    assert added.status_code == 201, added.text
+    listed = test_client.get(url, headers=headers, params=params)
+    assert listed.status_code == 200
+    assert test_admin_user.id in [row["user_id"] for row in listed.json()]
+    for credential in (test_token, test_api_key[0]):
+        response = test_client.get(
+            url, headers={"Authorization": f"bearer {credential}"}
+        )
+        assert response.status_code == 200
+        assert response.json() == listed.json()
+
+
 def test_completed_todo_subtree_can_be_archived_listed_and_restored(
     test_client: TestClient,
     test_token: str,

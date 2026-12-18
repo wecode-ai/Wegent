@@ -19,6 +19,7 @@ mod connection_dependencies;
 pub(crate) mod connection_host;
 mod connection_managed_mcp;
 mod connection_managed_plugins;
+pub(crate) use connection_managed_plugins::dingtalk_installation;
 mod connection_mcp;
 mod connection_mcp_servers;
 mod connection_reader;

@@ -25,6 +25,7 @@ export interface NotificationFeedRowProps {
   replyPreview?: string
   timestamp: number
   unread: boolean
+  badgeUnread?: boolean
   unreadLabel: string
   busy: boolean
   onClick: () => void
@@ -39,6 +40,7 @@ export function NotificationFeedRow({
   replyPreview,
   timestamp,
   unread,
+  badgeUnread,
   unreadLabel,
   busy,
   onClick,
@@ -80,7 +82,7 @@ export function NotificationFeedRow({
           variant="unstyled"
           type="button"
           data-testid={testId}
-          data-unread={unread ? 'true' : undefined}
+          data-unread={unread || badgeUnread ? 'true' : undefined}
           disabled={busy}
           className="block min-h-11 w-full text-left after:absolute after:inset-0 after:z-0 after:rounded-lg after:content-[''] focus-visible:outline-none keyboard:focus-visible:after:ring-2 keyboard:focus-visible:after:ring-inset keyboard:focus-visible:after:ring-focus disabled:opacity-50 md:min-h-6"
           onClick={onClick}

@@ -784,6 +784,34 @@ test('checks new conversation targets according to their submission entry point'
   }
 })
 
+test('infers acp runtime for project task creation when an Antigravity model is absent from the local catalog', async () => {
+  const { messaging, prepare } = messagingFixture()
+  await messaging.createProjectRuntimeTask('Use Antigravity on target device', {
+    project: null,
+    taskRequest: {
+      schemaVersion: 2,
+      message: 'Use Antigravity on target device',
+      deviceId: 'remote-device',
+      workspacePath: '/work/project',
+    },
+    executionModel: {
+      modelId: 'acp:["antigravity","gemini-4-hydrogen-thinking-high"]',
+      modelType: 'runtime',
+      modelOptions: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-hydrogen-thinking-high',
+      },
+    },
+  })
+  expect(prepare).toHaveBeenCalledWith(
+    expect.objectContaining({
+      deviceId: 'remote-device',
+      runtime: 'acp',
+      modelId: 'acp:["antigravity","gemini-4-hydrogen-thinking-high"]',
+    })
+  )
+})
+
 function cacheAsyncQuestion(
   address: RuntimeTaskAddress,
   payload: { interactionStatus?: 'cancelled'; expiresAtUnixMs?: number } = {}

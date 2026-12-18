@@ -298,7 +298,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
   } = collections
@@ -904,7 +903,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
     editingDelivery,

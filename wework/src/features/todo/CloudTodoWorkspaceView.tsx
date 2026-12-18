@@ -649,7 +649,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: createTodoApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               project={createTodoProject}
               deviceNamesById={deviceNamesById}
               onAddAssigneeMember={

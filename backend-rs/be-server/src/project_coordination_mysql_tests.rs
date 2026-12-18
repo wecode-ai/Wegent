@@ -501,6 +501,10 @@ async fn exact_project_agent_reads_retain_team_grants_and_legacy_identity_priori
     with_schema(1, |mysql| async move {
         seed(&mysql).await;
         mysql.execute(
+            "CREATE TABLE namespace (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, is_active BOOL)",
+            (),
+        ).await.unwrap();
+        mysql.execute(
             "ALTER TABLE kinds ADD namespace VARCHAR(64) NOT NULL DEFAULT '',
                 ADD created_at DATETIME(6), ADD updated_at DATETIME(6)",
             (),

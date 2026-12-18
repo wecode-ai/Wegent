@@ -170,6 +170,58 @@ test.describe('Collaboration agent execution', () => {
     if (resources) await deleteProviderNativeResources(request, resources)
   })
 
+  test('excludes unsupported Teams from discovery and project binding', async ({ request }) => {
+    const headers = authHeaders(resources.token)
+    for (const shell of ['Dify', 'Agno']) {
+      const name = `${TEST_PREFIX}-${shell.toLowerCase()}`
+      const bot = await apiRequest<{ id: number }>(request, '/api/bots', {
+        method: 'POST',
+        data: {
+          name,
+          namespace: 'default',
+          shell_name: shell,
+          system_prompt: 'Unsupported collaboration runtime',
+          agent_config: { bind_model: resources.modelName, bind_model_type: 'user' },
+        },
+      })
+      try {
+        const team = await apiRequest<{ id: number }>(request, '/api/teams', {
+          method: 'POST',
+          data: {
+            name,
+            namespace: 'default',
+            bots: [{ bot_id: bot.id, role: 'worker' }],
+            bind_mode: ['chat'],
+          },
+        })
+        const catalog = await apiRequest<{ agents: Array<{ team_id: number }> }>(
+          request,
+          '/api/v1/resources?catalog=agents'
+        )
+        const ids = catalog.agents.map(agent => String(agent.team_id))
+        expect(ids).toContain(String(resources.teamId))
+        expect(ids).not.toContain(String(team.id))
+        const response = await request.post(
+          `${PROVIDER_NATIVE_API_URL}/api/v1/cloud-projects/${project!.id}/chat-agents`,
+          {
+            headers,
+            data: { name, runtime: 'wegent', wegent_team_id: team.id, share_with_workspace: true },
+          }
+        )
+        expect(response.status()).toBe(422)
+      } finally {
+        for (const kind of ['teams', 'bots']) {
+          await request.delete(
+            `${PROVIDER_NATIVE_API_URL}/api/v1/namespaces/default/${kind}/${name}`,
+            {
+              headers,
+            }
+          )
+        }
+      }
+    }
+  })
+
   test('creates and runs a Wegent agent with Skill, plugin, and MCP evidence', async ({
     page,
     request,

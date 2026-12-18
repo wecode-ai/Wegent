@@ -122,6 +122,7 @@ export const activityMessages: Record<
     "activity.task_activity_empty_without_ai":
       "评论会记录在这里。指派给机器人后任务会自动进入队列执行，无需评论。",
     "activity.task_activity_chronological": "从旧到新",
+    "activity.task_activity_newest_first": "从新到旧",
     "activity.project_chat_completed": "已完成",
     "activity.project_chat_processing": "正在处理",
     "activity.project_chat_processing_ellipsis": "正在处理…",
@@ -310,6 +311,7 @@ export const activityMessages: Record<
     "activity.task_activity_empty_without_ai":
       "Comments are recorded here. Assigning a robot queues the task automatically; no comment is needed.",
     "activity.task_activity_chronological": "Oldest first",
+    "activity.task_activity_newest_first": "Newest first",
     "activity.project_chat_completed": "Completed",
     "activity.project_chat_processing": "Working",
     "activity.project_chat_processing_ellipsis": "Working…",

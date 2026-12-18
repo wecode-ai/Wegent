@@ -18,6 +18,7 @@ import {
   catalogModelPath,
 } from '../modules/antigravity-model-fixture.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -90,7 +91,7 @@ async function readAntigravityProfileLogs(profileDir) {
   return contents.join('\n')
 }
 
-async function selectModel(control, scope, model, capture) {
+async function selectModel(control, scope, model, capture, { assertOnlyProvider = !scope } = {}) {
   const trigger = scope ? `${scope} ${MODEL_PICKER}` : MODEL_PICKER
   await control.command('clickWhenEnabled', trigger)
   const optionId = 'acp:' + JSON.stringify([PROVIDER, model.model_id])
@@ -106,7 +107,7 @@ async function selectModel(control, scope, model, capture) {
   await control.command('scrollIntoView', option)
   await control.command('waitFor', option, { visible: true })
   const otherProviders = `${MODEL_MENU} [data-testid^="model-option-"]:not([data-model-provider-id="${PROVIDER}"])`
-  if (!scope) {
+  if (assertOnlyProvider) {
     assert.equal(Number(await control.command('getElementCount', otherProviders)), 0)
   }
   await capture?.('antigravity-00-model-list.png')
@@ -120,6 +121,7 @@ async function selectModel(control, scope, model, capture) {
   }
   if (Number(await control.command('getElementCount', MODEL_MENU, { visible: true })) > 0) {
     await control.command('press', trigger, { key: 'Escape' })
+    await control.command('waitFor', MODEL_MENU, { visible: false })
   }
   assert.equal(
     await control.command('getAttribute', trigger, { value: 'data-model-provider-id' }),
@@ -899,7 +901,7 @@ export function createDesktopScenario({
       await capture('antigravity-04-assistant.png')
 
       const issueReply = `ANTIGRAVITY_ISSUE_${nonce}`
-      await verifyAcpCollaboration(control, {
+      const { issueId, taskId: agentIssueTaskId } = await verifyAcpCollaboration(control, {
         providerId: PROVIDER,
         model: model.model_id,
         timeoutMs: modelResponseTimeoutMs,
@@ -909,7 +911,137 @@ export function createDesktopScenario({
         issueDescription: replyPrompt(issueReply),
         capture: filename => capture(filename.replace('acp-conversation', 'antigravity')),
       })
-      for (const marker of [reply, firstReply, secondReply, assistantReply, issueReply]) {
+
+      // Create a task directly from the Issue using the execution tool selector, verify
+      // Antigravity filtering and execution, then reopen the bound task directly to confirm
+      // bound conversations load tool inventory and keep managed Antigravity models available.
+      const boardContent = '[data-workspace-tab-content][aria-hidden="false"]'
+      const inBoard = selector => `${boardContent} ${selector}`
+      await openIssueLinkedTasks(control, inBoard)
+      await control.command('clickWhenEnabled', inBoard(testId('cloud-todo-create-task')))
+      const issueTaskPanel = inBoard(testId('work-item-new-task-chat-panel'))
+      await control.command('waitFor', issueTaskPanel, { visible: true, timeoutMs: uiTimeoutMs })
+      const issueTool = `${issueTaskPanel} ${tool}`
+      await control.command('clickWhenEnabled', issueTool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', issueTool, { text: 'Antigravity', timeoutMs: uiTimeoutMs })
+      await selectModel(control, issueTaskPanel, model, undefined, { assertOnlyProvider: true })
+      const issueTaskReply = `ANTIGRAVITY_ISSUE_TASK_${nonce}`
+      await send(
+        control,
+        `${issueTaskPanel} ${testId('chat-message-input')}[contenteditable="true"]`,
+        `${issueTaskPanel} ${testId('send-message-button')}`,
+        replyPrompt(issueTaskReply)
+      )
+      const issueModal = inBoard(testId('ai-chat-modal'))
+      await control.command('waitFor', `${issueModal} ${ASSISTANT}`, {
+        text: issueTaskReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', `${issueModal} ${STOP}`, { visible: false })
+      assert.equal(
+        Number(await control.command('getElementCount', issueTool)),
+        0,
+        'Execution tool selector must hide once the Issue task is created'
+      )
+      const issueTaskBinding = await until(
+        async () =>
+          (await rpc('todos.bindings', { task_id: issueId })).find(
+            binding => binding.task_id !== agentIssueTaskId
+          ),
+        Boolean,
+        'Creating an Antigravity task from an Issue must persist a task binding',
+        uiTimeoutMs
+      )
+      const { task: issueRuntimeTask } = await rpc('runtime.tasks.get', {
+        taskId: issueTaskBinding.task_id,
+      })
+      assert.equal(issueRuntimeTask?.runtime, 'acp')
+      const issueTaskHandle = await until(
+        () => readHandle(issueTaskBinding.task_id),
+        row => Boolean(row?.executorSession?.sessionId),
+        'The Issue Antigravity task must persist its native ACP session',
+        uiTimeoutMs
+      )
+      assert.equal(issueTaskHandle.providerInstanceId, PROVIDER)
+      assert.equal(issueTaskHandle.executorSession.modelId, model.model_id)
+      await capture('antigravity-04b-issue-task.png')
+
+      await control.command('clickWhenEnabled', inBoard(testId('ai-chat-modal-close')))
+      await control.command('waitFor', issueModal, { visible: false, timeoutMs: uiTimeoutMs })
+      await openIssueLinkedTasks(control, inBoard)
+      const boundTaskButton = inBoard(
+        testId(`cloud-todo-open-task-conversation-${issueTaskBinding.id}`)
+      )
+      await control.command('waitFor', boundTaskButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('scrollIntoView', boundTaskButton)
+      await control.command('clickWhenEnabled', boundTaskButton)
+      const boundIssueTaskPanel = inBoard(testId('work-item-task-chat-panel'))
+      await control.command('waitFor', `${boundIssueTaskPanel}[aria-busy="false"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        Number(await control.command('getElementCount', `${boundIssueTaskPanel} ${tool}`)),
+        0,
+        'Bound Issue tasks must not re-enable execution tool switching'
+      )
+      const boundModelTrigger = `${boundIssueTaskPanel} ${MODEL_PICKER}`
+      await control.command(
+        'waitFor',
+        `${boundModelTrigger}[data-model-provider-id="${PROVIDER}"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('clickWhenEnabled', boundModelTrigger)
+      await control.command('waitFor', MODEL_MENU, { visible: true, timeoutMs: uiTimeoutMs })
+      const advancedToggle = testId('model-advanced-toggle')
+      if (Number(await control.command('getElementCount', advancedToggle, { visible: true })) > 0) {
+        await control.command('clickWhenEnabled', advancedToggle)
+      }
+      await until(
+        async () => {
+          const { testIds } = JSON.parse(await control.command('snapshot', MODEL_MENU))
+          for (const id of testIds.filter(id => id.startsWith('model-option-acp:'))) {
+            const selector = `${MODEL_MENU} [data-testid=${JSON.stringify(id)}]`
+            if ((await control.command('getText', selector)).includes(CATALOG_MODELS.local.label)) {
+              return true
+            }
+          }
+          return false
+        },
+        Boolean,
+        'Reopening a bound Antigravity Issue task must load tool inventory and list managed Antigravity models',
+        uiTimeoutMs
+      )
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            `${MODEL_MENU} [data-testid^="model-option-"]:not([data-model-provider-id="${PROVIDER}"])`
+          )
+        ),
+        0,
+        'Bound Antigravity Issue task must filter models to Antigravity'
+      )
+      await control.command('press', boundModelTrigger, { key: 'Escape' })
+      await control.command('waitFor', MODEL_MENU, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', inBoard(testId('ai-chat-modal-close')))
+      await control.command('waitFor', issueModal, { visible: false, timeoutMs: uiTimeoutMs })
+
+      for (const marker of [
+        reply,
+        firstReply,
+        secondReply,
+        assistantReply,
+        issueReply,
+        issueTaskReply,
+      ]) {
         assert.ok(
           modelFixture.receivedModel(marker, model.model_id),
           'The selected Antigravity model did not reach the upstream for ' + marker

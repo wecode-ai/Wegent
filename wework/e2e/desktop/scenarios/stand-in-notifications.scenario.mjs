@@ -274,6 +274,21 @@ export function createDesktopScenario({
       )
 
       await reloadMainWindow(control, 'The stand-in notifications renderer did not reconnect')
+
+      // The restored local result belongs to Stand-in alerts and remains actionable in Issue history.
+      await control.command('clickWhenEnabled', selector('wework-notifications-button'))
+      await control.command('clickWhenEnabled', selector('wework-notifications-category-stand_in'))
+      await control.command(
+        'waitFor',
+        `${selector('wework-notifications-stand_in-list')} ${notificationRow}[data-unread="true"]`,
+        {
+          text: ISSUE_TITLE,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('clickWhenEnabled', selector('wework-notifications-button'))
+      await control.command('waitFor', selector('wework-notifications-popover'), { visible: false })
+
       await openCollaborationNotifications(control)
       await control.command('waitFor', selector(`notification-stand-in-status-${id}`), {
         text: '处理完毕',
