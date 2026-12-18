@@ -781,6 +781,16 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
         }
       )
       await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      assert.equal(
+        await control.command(
+          'nativePress',
+          shell + ' [data-testid="workspace-browser-annotation-close-button"]',
+          { key: findKey }
+        ),
+        'workspace-browser-annotation-close-button',
+        'The annotation toolbar must keep focus instead of opening conversation find'
+      )
+      assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 0)
       await focusGuest()
       await control.command('pressWindowKey', 'body', { key: findKey, value: label })
       await waitForValue(

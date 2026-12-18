@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { createElement } from 'react'
+import { useConversationFind } from '@/components/chat/useConversationFind'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { WorkspaceBrowserTabPanel } from '@/components/layout/workspace-panels/WorkspaceBrowserPanel'
 import * as browser from './embedded-browser'
@@ -162,8 +163,11 @@ test('browser find releases shortcuts on internal pages and discards late replie
       transferredNativeLabel: label,
     })
   )
-  const find = () =>
-    fireEvent.keyDown(window, {
+  const conversation = renderHook(() =>
+    useConversationFind({ conversationKey: 'chat', messages: [], loading: false }, true)
+  )
+  const find = (target: HTMLElement | Window = window) =>
+    fireEvent.keyDown(target, {
       key: 'f',
       ...(getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }),
     })
@@ -205,7 +209,17 @@ test('browser find releases shortcuts on internal pages and discards late replie
       await navigate(internal)
       expect(view.queryByTestId('workspace-browser-find-bar')).toBeNull()
       expect(syncFind).toHaveBeenLastCalledWith(false, label, false)
-      expect(find()).toBe(true)
+      const address = view.getByTestId('workspace-browser-url-input')
+      address.focus()
+      expect(find(address)).toBe(true)
+      expect(conversation.result.current.open).toBe(false)
+      outside.focus()
+      expect(find(outside)).toBe(false)
+      expect(conversation.result.current.open).toBe(true)
+      address.focus()
+      expect(fireEvent.keyDown(address, next)).toBe(true)
+      expect(fireEvent.keyDown(address, { key: 'Escape' })).toBe(true)
+      expect(conversation.result.current.open).toBe(true)
       await navigate(page)
       expect(syncFind).toHaveBeenLastCalledWith(false, label, true)
       expect(view.queryByTestId('workspace-browser-find-bar')).toBeNull()
@@ -220,6 +234,7 @@ test('browser find releases shortcuts on internal pages and discards late replie
     fireEvent.change(current, { target: { value: 'new' } })
     expect(view.getByTestId('workspace-browser-find-next-button')).toBeDisabled()
   } finally {
+    conversation.unmount()
     outside.remove()
     selection.resolve('')
     step.resolve(null)

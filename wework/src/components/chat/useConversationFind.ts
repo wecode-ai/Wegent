@@ -483,10 +483,11 @@ export function useConversationFind(
             event.key === 'F3'))
       const closeShortcut = open && event.key === 'Escape'
       if (!openShortcut && !stepShortcut && !closeShortcut) return
-      const target = event.target instanceof HTMLElement ? event.target : null
+      // Browser chrome owns its shortcuts even when page find is unavailable.
+      const target = event.target instanceof Element ? event.target : document.activeElement
       if (
         target?.closest(
-          '.cm-editor, .xterm, [data-editor-search-surface], [data-pierre-editor-surface], dialog[open], [role="dialog"], [data-testid="workspace-browser-find-bar"]'
+          '.cm-editor, .xterm, [data-editor-search-surface], [data-pierre-editor-surface], dialog[open], [role="dialog"], [data-testid="workspace-browser-panel"], [data-testid="collaboration-embedded-browser-panel"], [data-testid="workspace-browser-find-bar"]'
         )
       )
         return
