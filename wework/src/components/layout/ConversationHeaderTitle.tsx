@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import type { RuntimeProjectWork, RuntimeTaskAddress } from '@/types/api'
 import { ConversationProjectEditor } from './ConversationProjectEditor'
 import { getRuntimeSidebarTaskItems, shortenSidebarHomePath } from './runtimeTaskSidebarHelpers'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function ConversationHeaderTitle({
   title,
@@ -178,9 +179,11 @@ export function ConversationHeaderTitle({
                       className="group/root flex min-h-6 w-full items-center gap-2 rounded-lg px-1 text-left enabled:hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-default"
                     >
                       <Folder className="h-4 w-4 shrink-0 text-text-muted" />
-                      <span className="min-w-0 flex-1 break-all" title={path}>
-                        {shortenSidebarHomePath(path)}
-                      </span>
+                      <Tooltip label={path ?? ''} onlyWhenTruncated="not-full">
+                        <span className="min-w-0 flex-1 break-all">
+                          {shortenSidebarHomePath(path)}
+                        </span>
+                      </Tooltip>
                       {canOpenRoot(path) && (
                         <ArrowUpRight
                           aria-hidden="true"

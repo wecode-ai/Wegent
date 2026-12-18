@@ -137,14 +137,79 @@ if (args[0] === 'acp') {
       return
     }
     if (req.method === 'session/new') {
+      const mode = process.env.WEWORK_E2E_QUOTA_MODE || 'account-a'
+      const enterprise = mode !== 'account-a'
+      const modelOptions = [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ...(enterprise ? [{ value: 'gemini-4-argon', name: 'Gemini 4 Argon' }] : []),
+        { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+        { value: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+        { value: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        { value: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' }
+      ]
+      const availableModels = [
+        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+        { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+        { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+        { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+        { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+        { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+        { modelId: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)' },
+        { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+        { modelId: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)' },
+        { modelId: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
+        { modelId: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+        ...(enterprise
+          ? [
+              { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+              { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+              { modelId: 'gemini-4-argon-low', name: 'Gemini 4 Argon (Low)' }
+            ]
+          : []),
+        { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+        { modelId: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+        { modelId: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
+        { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+        { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
+        { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+        { modelId: 'claude-sonnet-5-5-low', name: 'Claude Sonnet 5.5 (Low)' },
+        { modelId: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)' },
+        { modelId: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)' }
+      ]
       process.stdout.write(JSON.stringify({
         jsonrpc: '2.0',
         id: req.id,
         result: {
           sessionId: 'antigravity-quota-e2e-session',
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'gemini-4-neon',
+              options: modelOptions
+            },
+            {
+              id: 'thought_level',
+              name: 'Thinking Level',
+              category: 'thought_level',
+              type: 'select',
+              currentValue: 'high',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+                { value: 'xhigh', name: 'Extra' }
+              ]
+            }
+          ],
           models: {
-            currentModelId: 'gemini-4-carbon',
-            availableModels: [{ modelId: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }]
+            currentModelId: 'gemini-4-neon-high',
+            availableModels
           }
         }
       }) + '\\n')
@@ -176,9 +241,136 @@ async function waitForQuotaAvailabilitySettled(control, timeoutMs) {
   )
 }
 
+const ANTIGRAVITY_PROVIDER = 'antigravity'
+const ANTIGRAVITY_OPTION_PREFIX = 'model-option-acp:["antigravity",'
+const CONSUMER_VISIBLE_MODELS = [
+  'Claude Opus 5.5',
+  'Claude Sonnet 5.5',
+  'Gemini 4 Carbon',
+  'Gemini 4 Hydrogen',
+  'Gemini 4 Neon',
+  'Orchestrator (Carbon)',
+  'Orchestrator (Neon)',
+]
+const ENTERPRISE_VISIBLE_MODELS = [
+  ...CONSUMER_VISIBLE_MODELS,
+  'Gemini 4 Argon',
+  'Orchestrator (Argon)',
+].sort()
+
+async function openAntigravityModelMenu(control, projectRow, uiTimeoutMs) {
+  if (projectRow) {
+    // Remount the workbench pane so useConversationToolCatalog refreshes provider availability
+    // after saving Antigravity via executor RPC (matching the real Settings -> Back flow).
+    await control.command('navigate', 'body', { value: '/settings/harnesses' })
+    await control.command('waitFor', testId('settings-back-button'), {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', testId('settings-back-button'))
+    await control.command('waitFor', projectRow, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('hover', projectRow)
+    await control.command(
+      'clickWhenEnabled',
+      `${projectRow} ${testId('project-new-conversation-button')}`
+    )
+    const tool = testId('workbench-harness-selector')
+    await control.command('waitFor', tool, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+    const antigravityTool = testId(`workbench-conversation-tool-acp:${ANTIGRAVITY_PROVIDER}`)
+    await control.command('clickWhenEnabled', tool)
+    await control.command('waitFor', antigravityTool, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('clickWhenEnabled', antigravityTool)
+    await control.command('waitFor', tool, { text: 'Antigravity', timeoutMs: uiTimeoutMs })
+  }
+  const trigger = testId('model-selector-button')
+  const menu = testId('model-selector-menu')
+  const toggle = testId('model-advanced-toggle')
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', menu, { visible: true, timeoutMs: uiTimeoutMs })
+  if (Number(await control.command('getElementCount', toggle, { visible: true })) === 1) {
+    await control.command('clickWhenEnabled', toggle)
+  }
+  return { trigger, menu }
+}
+
+function isNativeAntigravityOptionId(testIdValue) {
+  if (!testIdValue.startsWith(ANTIGRAVITY_OPTION_PREFIX)) return false
+  try {
+    const [, nativeModelId] = JSON.parse(testIdValue.slice('model-option-acp:'.length))
+    // Managed local/cloud catalog models delegated to Antigravity encode a JSON tuple
+    // key starting with `[` (see antigravityCatalogModels.ts).
+    return typeof nativeModelId === 'string' && !nativeModelId.startsWith('[')
+  } catch {
+    return false
+  }
+}
+
+async function readVisibleAntigravityModelOptions(control, menu, expectedCount) {
+  const { testIds } = JSON.parse(await control.command('snapshot', menu))
+  const optionIds = testIds.filter(isNativeAntigravityOptionId)
+  if (optionIds.length !== expectedCount) {
+    return { optionIds, labels: [] }
+  }
+  const labels = []
+  for (const id of optionIds) {
+    const text = await control.command('getText', `${menu} [data-testid=${JSON.stringify(id)}]`)
+    labels.push(text.trim())
+  }
+  return { optionIds, labels }
+}
+
+async function verifyAntigravityModelSelectionList({
+  control,
+  projectRow,
+  expectedModels,
+  forbiddenModels,
+  uiTimeoutMs,
+  captureName,
+  capture,
+}) {
+  const { trigger, menu } = await openAntigravityModelMenu(control, projectRow, uiTimeoutMs)
+  try {
+    const observed = await until(
+      () => readVisibleAntigravityModelOptions(control, menu, expectedModels.length),
+      ({ labels }) =>
+        labels.length === expectedModels.length &&
+        expectedModels.every(label => labels.some(text => text.includes(label))) &&
+        forbiddenModels.every(label => labels.every(text => !text.includes(label))),
+      `Antigravity model selector did not render expected list: ${expectedModels.join(', ')}`,
+      uiTimeoutMs
+    )
+    assert.equal(
+      observed.optionIds.length,
+      expectedModels.length,
+      'Antigravity model selector must list only available model families and orchestrators'
+    )
+    for (const forbidden of forbiddenModels) {
+      assert.ok(
+        observed.labels.every(text => !text.includes(forbidden)),
+        `Antigravity model selector must hide unavailable model ${forbidden}`
+      )
+    }
+    const argonOption = `${menu} [data-testid=${JSON.stringify('model-option-acp:["antigravity","gemini-pro-orchestrator-argon"]')}]`
+    assert.equal(
+      Number(await control.command('getElementCount', argonOption)),
+      forbiddenModels.includes('Orchestrator (Argon)') ? 0 : 1
+    )
+    if (captureName) {
+      await capture?.(captureName)
+    }
+  } finally {
+    if (Number(await control.command('getElementCount', menu, { visible: true })) > 0) {
+      await control.command('setExpanded', trigger, { value: 'false', visible: true })
+      await control.command('waitFor', menu, { visible: false, timeoutMs: uiTimeoutMs })
+    }
+  }
+}
+
 export async function verifyAntigravityAccountMenuQuota({
   control,
   executorHome,
+  projectRow,
   resultDir,
   probeTimeoutMs,
   uiTimeoutMs,
@@ -236,7 +428,32 @@ export async function verifyAntigravityAccountMenuQuota({
     )
     assert.equal(saved.available, true)
     assert.equal(saved.quota_available, true)
+    const consumerCatalog = (
+      await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
+    ).models.filter(model => model.provider_instance_id === ANTIGRAVITY_PROVIDER)
+    assert.ok(
+      consumerCatalog.every(
+        model =>
+          model.model_id !== 'gemini-pro-orchestrator-argon' &&
+          !(model.provider_model_aliases ?? []).includes('gemini-pro-orchestrator-argon')
+      ),
+      'Consumer Antigravity catalog must drop stale Orchestrator (Argon) and its alias'
+    )
+    assert.ok(
+      consumerCatalog.some(model => model.model_id === 'gemini-pro-orchestrator-neon') &&
+        consumerCatalog.some(model => model.model_id === 'gemini-pro-orchestrator'),
+      'Consumer Antigravity catalog must keep Orchestrator entries backed by available models'
+    )
     await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+    await verifyAntigravityModelSelectionList({
+      control,
+      projectRow,
+      expectedModels: CONSUMER_VISIBLE_MODELS,
+      forbiddenModels: ['Orchestrator (Argon)', 'Gemini 4 Argon'],
+      uiTimeoutMs,
+      captureName: 'acp-conversation-11-antigravity-model-list.png',
+      capture,
+    })
 
     await control.command('clickWhenEnabled', settingsButton)
     await control.command('waitFor', quotaButton, { visible: true })
@@ -302,6 +519,22 @@ export async function verifyAntigravityAccountMenuQuota({
       uiTimeoutMs
     )
     await closeSettingsMenu(control)
+    const enterpriseCatalog = (
+      await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
+    ).models.filter(model => model.provider_instance_id === ANTIGRAVITY_PROVIDER)
+    assert.ok(
+      enterpriseCatalog.some(model => model.model_id === 'gemini-4-argon-high') &&
+        enterpriseCatalog.some(model => model.model_id === 'gemini-pro-orchestrator-argon'),
+      'Enterprise Antigravity catalog must keep Orchestrator (Argon) when Gemini 4 Argon is available'
+    )
+    await verifyAntigravityModelSelectionList({
+      control,
+      projectRow: null,
+      expectedModels: ENTERPRISE_VISIBLE_MODELS,
+      forbiddenModels: [],
+      uiTimeoutMs,
+      capture,
+    })
   } finally {
     await requestExecutor(
       control,

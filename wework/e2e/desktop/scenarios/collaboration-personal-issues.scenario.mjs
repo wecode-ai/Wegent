@@ -174,6 +174,8 @@ export function createDesktopScenario({
         captureScreenshot,
         workbenchReadyTimeoutMs
       )
+      // Establish a fifth cloud Agent before opening discovery, independent of default provisioning.
+      const deviceAgent = await actors.createDeviceAgent(sharingDevice)
       await click(control, 'workspace-tab-select-fixed-board')
       const steps = sharingSteps(control, { click, wait, captureScreenshot })
       await verifyCatalogDelegation(control, {
@@ -186,6 +188,7 @@ export function createDesktopScenario({
         sharing: {
           ...actors.offers,
           ...steps,
+          deviceOnlyAgent: deviceAgent.id,
           modelOnlyAgent: actors.recipientStory.supplied,
           device: String(sharingDevice.id),
           uiTimeoutMs,
@@ -196,6 +199,7 @@ export function createDesktopScenario({
         },
       })
       await verifyRecipientStory(control, {
+        project,
         story: actors.recipientStory,
         deviceEnvironment,
         request,
@@ -304,7 +308,7 @@ export function createDesktopScenario({
       const parentLink = `${activeHome} [data-testid="issue-parent-link"]`
       await wait(control, parentLink, { text: homeIssue.id, visible: true })
       assert.equal(
-        await control.command('getAttribute', parentLink, { value: 'title' }),
+        await control.command('getAttribute', parentLink, { value: 'data-tooltip-label' }),
         homeIssue.title
       )
       await captureScreenshot(control, 'independent-issue-child-opened.png')
@@ -800,6 +804,8 @@ export function createDesktopScenario({
         selectedProjectIssues.items.some(item => item.title === `Project selection ${process.pid}`)
       )
       await verifyAgentLedIssue(control, agent, project, appDevice, {
+        owner: owner.id,
+        capture: steps.capture,
         request,
         navigate,
         click,

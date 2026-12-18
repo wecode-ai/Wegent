@@ -209,6 +209,8 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --color-reasoning-ultra-start: 37 99 235;
   --color-reasoning-ultra-end: 168 85 247;
   --color-reasoning-ultra-text: 147 51 234;
+  --color-reasoning-persistent-fill: 83 45 141;
+  --color-reasoning-persistent: var(--color-reasoning-persistent-fill);
   --color-reasoning-contrast: 255 255 255;
   --plugin-source-official-bg: 226 230 235;
   --plugin-source-official-fg: 47 52 59;
@@ -691,6 +693,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --color-reasoning-ultra-start: 59 130 246;
   --color-reasoning-ultra-end: 192 132 252;
   --color-reasoning-ultra-text: 192 132 252;
+  --color-reasoning-persistent: 190 149 250;
   --color-reasoning-contrast: 255 255 255;
   --plugin-source-official-bg: 247 247 248;
   --plugin-source-official-fg: 24 24 24;
@@ -1526,34 +1529,6 @@ button.plugin-installed-strip-item:hover:not(:disabled),
 button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   background-color: rgb(var(--color-bg-surface));
   transform: translateY(-1px);
-}
-
-button.plugin-installed-strip-item::after {
-  position: absolute;
-  top: calc(100% + 6px);
-  bottom: auto;
-  left: 50%;
-  z-index: 20;
-  min-width: max-content;
-  border-radius: 6px;
-  background: rgb(var(--color-popover));
-  padding: 4px 7px;
-  font-size: var(--text-2xs);
-  line-height: 1.2;
-  color: rgb(var(--color-text-primary));
-  content: attr(data-tooltip);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(-50%) translateY(-2px);
-  transition:
-    opacity 0.12s,
-    transform 0.12s;
-}
-
-button.plugin-installed-strip-item:hover::after,
-button.plugin-installed-strip-item:focus-visible::after {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
 }
 
 .plugin-market-card-logo,

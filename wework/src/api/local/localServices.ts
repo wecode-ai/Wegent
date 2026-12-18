@@ -18,6 +18,7 @@ import {
 import type { McpAppRequest } from '@/api/mcpApps'
 import { createAssignmentRouting } from './assignmentRouting'
 import {
+  groupAgentModels,
   requiresCloudModelCatalog,
   resolveRunnerSelection,
   runnerModelKey,
@@ -2051,6 +2052,8 @@ function adaptRuntimeWorkListResponse(
       stringValue(workspace.workspaceSource) ?? stringValue(workspace.workspace_source)
     const remoteHostId =
       stringValue(workspace.remoteHostId) ?? stringValue(workspace.remote_host_id)
+    const remoteAccountScope =
+      stringValue(workspace.remoteAccountScope) ?? stringValue(workspace.remote_account_scope)
     const workspaceDeviceId =
       workspaceSource === 'remote' && remoteHostId ? remoteHostId : localDeviceId
     const workspaceId = stableLocalId(`${workspaceDeviceId}\0${workspacePath}`)
@@ -2067,6 +2070,7 @@ function adaptRuntimeWorkListResponse(
       label,
       workspaceSource,
       remoteHostId,
+      ...(remoteAccountScope ? { remoteAccountScope } : {}),
       mapped: true,
       tasks,
     }
@@ -2183,7 +2187,10 @@ export function createRuntimeWorkApiFromIpc(
 
   const requestLocalSidebarMutation = async (
     method: string,
-    data: RuntimeRemoteProjectsSyncRequest | RuntimeProjectActivateRequest,
+    data:
+      | RuntimeRemoteProjectsSyncRequest
+      | RuntimeProjectActivateRequest
+      | RuntimeProjectPinRequest,
     sidebarOptions?: LocalRuntimeSidebarOptions
   ): Promise<RuntimeSidebarMutationResponse> => {
     const identity = sidebarOptions?.localSidebarIdentity
@@ -2927,9 +2934,10 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.sidebar.projects.reorder', data)
     },
     setRuntimeProjectPinned(
-      data: RuntimeProjectPinRequest
+      data: RuntimeProjectPinRequest,
+      sidebarOptions?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
-      return requestWithLocalDevice('runtime.sidebar.projects.pin', data)
+      return requestLocalSidebarMutation('runtime.sidebar.projects.pin', data, sidebarOptions)
     },
     setRuntimeProjectAppearance(
       data: RuntimeProjectAppearanceRequest
@@ -4204,24 +4212,34 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         () => localRunnerEnvironments(project),
         deps.listCloudModels
       )
-      const references = [group.leader, ...group.members].filter(member => member.kind === 'agent')
       const memberRuntimeProfiles = await Promise.all(
-        Array.from(new Set(references.map(member => member.id))).map(async memberId => {
+        Array.from(groupAgentModels(group), async ([memberId, model]) => {
           const agent = agents.get(memberId)
           if (!agent || agent.status !== 'active') {
             throw new Error(`Collaboration member '${memberId}' is unavailable`)
           }
-          const routedPayload = agent.executionPolicy
+          const member: LocalProjectChatAgent = model
+            ? {
+                ...agent,
+                executionPolicy: agent.executionPolicy ?? {
+                  mode: 'fixed',
+                  environment_id:
+                    agent.executionDeviceId || (await assignment.environments())[0].id,
+                },
+                modelPolicy: { mode: 'fixed', model },
+              }
+            : agent
+          const routedPayload = member.executionPolicy
             ? await assignmentRuntimePayload(
                 projectId,
                 itemId,
-                agent,
+                member,
                 'member',
                 project,
                 task,
                 group,
                 undefined,
-                runnerSelection,
+                model && runnerSelection ? { ...runnerSelection, model } : runnerSelection,
                 assignment
               )
             : null

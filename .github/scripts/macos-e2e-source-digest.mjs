@@ -34,6 +34,8 @@ const groups = [
         "shared/assets/calendars",
         "shared/assets/codex-models",
         "shared/data/builtin-connector-apps.json",
+        "shared/data/collaboration-team.sql",
+        "packages/smart-app-sdk/wegent.js",
         "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
       ]),
   ".github/ci/rust-toolchain",

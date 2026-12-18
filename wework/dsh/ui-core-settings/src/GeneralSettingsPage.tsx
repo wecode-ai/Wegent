@@ -603,6 +603,12 @@ export function GeneralSettingsPage() {
             description: t('workbench.general_settings_show_main_window_on_launch_description'),
           })}
           {renderSwitchRow({
+            preferenceKey: 'runtimeTokenMetricsEnabled',
+            testId: 'general-runtime-token-metrics-toggle',
+            label: t('workbench.general_settings_runtime_token_metrics'),
+            description: t('workbench.general_settings_runtime_token_metrics_description'),
+          })}
+          {renderSwitchRow({
             preferenceKey: 'experimentalFeaturesEnabled',
             testId: 'general-experimental-features-toggle',
             label: t('workbench.general_settings_experimental_features'),
@@ -690,7 +696,7 @@ export function GeneralSettingsPage() {
                       data-testid={option.testId}
                       type="button"
                       aria-pressed={selected}
-                      title={option.description}
+                      tooltip={option.description}
                       disabled={loading || saving}
                       onClick={() => void handlePreferenceChange(option.preferenceKey, !selected)}
                       className={`group flex h-11 items-center justify-between gap-2 rounded-md border px-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 md:h-9 ${
@@ -730,6 +736,12 @@ export function GeneralSettingsPage() {
           {t('workbench.general_settings_ai_title')}
         </div>
         <SettingsGroup className="rounded-xl !bg-background">
+          {renderSwitchRow({
+            preferenceKey: 'persistentModeEnabled',
+            testId: 'general-persistent-mode-toggle',
+            label: t('workbench.general_settings_persistent_mode'),
+            description: t('workbench.general_settings_persistent_mode_description'),
+          })}
           <SettingsRow
             label={t('workbench.friendly_task_titles_title', '使用友好标题')}
             description={t(
@@ -886,7 +898,6 @@ export function GeneralSettingsPage() {
                   disabled={loading || saving || !preferences.popoutWindowShortcut}
                   onClick={() => void savePopoutShortcut(null)}
                   aria-label={t('workbench.keyboard_shortcuts_clear')}
-                  title={t('workbench.keyboard_shortcuts_clear')}
                 />
               </div>
             }

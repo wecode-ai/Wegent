@@ -14,6 +14,7 @@ import * as activity from './blocks/ProcessingActivity'
 import * as labels from './blocks/toolBlockLabels'
 import * as details from './blocks/ToolBlockDetails'
 import * as duration from './blocks/processingDuration'
+import * as summary from './blocks/useProcessingSummaryDuration'
 import type { ToolBlock } from './blocks/types'
 
 let container: HTMLDivElement
@@ -69,6 +70,7 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
 
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
+    const summaryTiming = vi.spyOn(summary, 'useProcessingSummaryDuration')
     const countTools = vi.spyOn(activity, 'countProcessingToolCalls')
     const project = vi.spyOn(presentation, 'getAssistantRenderProjection')
     const showThinking = vi.spyOn(presentation, 'shouldShowAssistantThinkingIndicator')
@@ -100,11 +102,14 @@ describe('processing clock render isolation', () => {
     }
     update(thinking.content)
     expect(countTools).toHaveBeenCalled()
+    expect(summaryTiming).toHaveBeenCalled()
+    summaryTiming.mockClear()
     countTools.mockClear()
     project.mockClear()
     showThinking.mockClear()
 
     update('Checking the workspace and tests')
+    expect(summaryTiming).not.toHaveBeenCalled()
     expect(countTools).not.toHaveBeenCalled()
     expect(project).not.toHaveBeenCalled()
     expect(showThinking).not.toHaveBeenCalled()
@@ -112,6 +117,7 @@ describe('processing clock render isolation', () => {
     expect(container.textContent).not.toContain('Searched code')
 
     update('Checking the workspace and tests', { ...command, toolInput: { command: 'ls' } })
+    expect(summaryTiming).toHaveBeenCalled()
     expect(project).toHaveBeenCalledTimes(1)
     expect(showThinking).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('Searched code')

@@ -397,3 +397,34 @@ fn acp_private_primary_acceptance_requires_trusted_owner_and_keeps_restrictions(
     });
     assert!(validate_acp_execution_policy(&request, true, false).is_err());
 }
+
+#[test]
+fn acp_approval_mode_routes_full_access_command_approval_choices() {
+    use wegent_acp_harness::ApprovalMode;
+
+    let mut request = ExecutionRequest::default();
+    assert_eq!(acp_approval_mode(false, &request), ApprovalMode::Default);
+    // Default full-access command approval is AI review.
+    assert_eq!(acp_approval_mode(true, &request), ApprovalMode::AutoReview);
+
+    request
+        .extra
+        .insert("runtime_command_approval".into(), json!("manual"));
+    assert_eq!(
+        acp_approval_mode(true, &request),
+        ApprovalMode::WorkspaceEdits
+    );
+
+    request
+        .extra
+        .insert("runtime_command_approval".into(), json!("automatic"));
+    assert_eq!(
+        acp_approval_mode(true, &request),
+        ApprovalMode::WorkspaceEdits
+    );
+
+    request
+        .extra
+        .insert("runtime_command_approval".into(), json!("ai"));
+    assert_eq!(acp_approval_mode(true, &request), ApprovalMode::AutoReview);
+}

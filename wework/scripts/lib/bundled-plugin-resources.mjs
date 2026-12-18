@@ -18,6 +18,13 @@ export async function copyBundledPluginResources(weworkRoot, destination) {
 
   const marketplaceRoot = join(destination, 'wework-personal')
   const pluginNames = await marketplacePluginNames(marketplaceRoot)
+  if (pluginNames.has('smart-app-builder')) {
+    const sdk = join(weworkRoot, '..', 'packages', 'smart-app-sdk')
+    const tools = join(marketplaceRoot, 'plugins/smart-app-builder/scripts/project-sdk')
+    for (const file of ['README.md', 'build.mjs', 'scaffold.mjs', 'wegent.js', 'wegent.d.ts']) {
+      await cp(join(sdk, file), join(tools, file))
+    }
+  }
   if (pluginNames.has('wework-docs')) {
     const manualRoot = join(marketplaceRoot, 'plugins/wework-docs/skills/wework-docs/references')
     for (const language of ['zh', 'en']) {

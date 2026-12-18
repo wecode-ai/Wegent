@@ -264,6 +264,14 @@ owner can switch among submissions to inspect each revision's checks, evidence,
 events, and GitLab state; a newer request never hides the link to an earlier
 published enterprise edition.
 
+<a id="project-releases"></a>
+
+## Publish a project workbench
+
+With experimental features enabled and the cloud connected, open **Applications → Smart apps → Marketplace** or **My creations** and choose **Project releases**. Authors do not need project administrator rights. Choose an existing app you own or match by name to create an app if none exists. Import a folder or ZIP containing `project-app.json` and `dist/`, check the app name and version, then choose **Publish**. Existing DSH packages and personal sharing permissions are preserved.
+
+Choose **Project access** next to a Web release and enter the project invitation from its administrator. Grants cover all versions of the app. The administrator still selects and enables the installation. Revocation affects that project. Withdrawing a version stops installations of that version across all projects.
+
 ## Install a Smart app
 
 Smart apps are currently experimental. First enable **Settings → General → Experimental features**. The top-tab **+ → Smart apps** entry and the **Smart apps** tab beside **Sites** and **Mini Programs** in **Applications** then become available. Disabling the toggle hides those entries, closes Smart app tabs, and stops running Smart apps.
@@ -323,7 +331,7 @@ Local mode must be connected to Wegent cloud first. Click a plugin badge in the 
 
 ## Use plugins in local harnesses
 
-The experimental OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
+The OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
 for the task. Wework prefers the [Agent Plugins](https://agent-plugins.org/) `plugin.json`,
 `skills/`, and `mcp.json` standard while remaining compatible with existing Codex and Claude
 plugin manifests. At session launch, Wework creates an isolated adapter for the selected harness

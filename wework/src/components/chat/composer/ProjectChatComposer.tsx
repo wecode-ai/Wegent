@@ -5,6 +5,7 @@ import type {
   LocalDeviceSkill,
   ModelOptions,
   RuntimeContextUsage,
+  RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
@@ -21,7 +22,7 @@ import {
 } from './ComposerTextarea'
 import { ProjectWorkBar } from './ProjectWorkBar'
 import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import type { CloudProject } from '@/api/deliveries'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
 import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
@@ -87,6 +88,7 @@ interface ProjectChatComposerProps {
   attachmentErrors: Map<string, string>
   onDismissAttachmentError?: (filename: string) => void
   contextUsage?: RuntimeContextUsage
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   onSelectModel: (model: UnifiedModel | null) => boolean | void
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
@@ -107,6 +109,7 @@ interface ProjectChatComposerProps {
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
   onSetGoal?: () => void
+  onSelectPersistentModel?: (model: UnifiedModel) => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
   supervisorPending?: boolean
@@ -119,7 +122,7 @@ interface ProjectChatComposerProps {
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   projectWork?: ProjectWorkControls
   projectPhrases?: QuickPhrase[]
-  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  sequenceMenu?: MessageSequenceMenu
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -137,8 +140,6 @@ interface ProjectChatComposerProps {
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
-  conversationToolSelector?: ReactNode
-  messageSequenceAction?: ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -187,6 +188,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       attachmentErrors,
       onDismissAttachmentError,
       contextUsage,
+      runtimeTokenMetricsAddress,
       onSelectModel,
       onSelectModelAndOptions,
       onSelectModelOption,
@@ -207,6 +209,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onSetPlanMode,
       onClearPlanMode,
       onSetGoal,
+      onSelectPersistentModel,
       onConfigureSupervisor,
       supervisorEnabled = false,
       supervisorPending = false,
@@ -219,7 +222,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onListLocalApps,
       projectWork,
       projectPhrases,
-      onSelectQuickPhraseGroup,
+      sequenceMenu,
       showProjectWorkBar = true,
       showExecutionTools = true,
       showModelSelector,
@@ -235,8 +238,6 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       toolbarLeadingContext,
-      conversationToolSelector,
-      messageSequenceAction,
       projectWorkBarMiddleContext,
       projectWorkBar,
       projectWorkBarTrailingContext,
@@ -443,6 +444,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               planModeActive={planModeActive}
               onSetPlanMode={onSetPlanMode}
               onSetGoal={onSetGoal}
+              onSelectPersistentModel={onSelectPersistentModel}
               onSelectModel={onSelectModel}
               onBlockedModelSelect={onBlockedModelSelect}
               isModelSelectionReady={isModelSelectionReady}
@@ -470,6 +472,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               pluginPickerIconOnly={pluginPickerIconOnly}
               showExecutionTools={showExecutionTools}
               permissionControls={permissionControls}
+              showPermissionSummary={!projectWork?.currentRuntimeTask}
               showModelSelector={showModelSelector}
               models={models}
               selectedModel={selectedModel}
@@ -485,6 +488,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onBlockedModelSelect={onBlockedModelSelect}
               modelSelectorOverride={modelSelectorOverride}
               contextUsage={contextUsage}
+              runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
               onFileSelect={onFileSelect}
               planModeActive={!hideDraftEditor && planModeActive}
               onSetPlanMode={hideDraftEditor ? undefined : onSetPlanMode}
@@ -512,16 +516,14 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
                   : undefined
               }
               onQuickPhraseSelect={handleQuickPhraseSelect}
-              onSelectQuickPhraseGroup={onSelectQuickPhraseGroup}
+              sequenceMenu={sequenceMenu}
               projectPhrases={projectPhrases}
               onSubmit={toolbarProps.onSubmit}
               sendKey={sendKey}
               followUpBehavior={followUpBehavior}
               leadingContext={
                 <>
-                  {conversationToolSelector}
                   {toolbarLeadingContext}
-                  {messageSequenceAction}
                   <div ref={setPredictionStatusTarget} className="empty:hidden" />
                 </>
               }

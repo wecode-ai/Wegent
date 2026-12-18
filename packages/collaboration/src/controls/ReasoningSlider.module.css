@@ -32,6 +32,186 @@
   animation: reasoning-ultra-track-enter 520ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
+/* Close the extra inset between the SDK thumb and the separate 28px button. */
+.pullSlider {
+  margin-inline-end: -5px;
+}
+
+/* Override only the SDK's snapped inline styles during a pointer drag. */
+.pullSlider[data-unlocking] [data-slot="slider-thumb"],
+.pullSlider [data-moving] [data-slot="slider-thumb"] {
+  inset-inline: calc(var(--drag-x) - 50%) calc(50% - var(--drag-x)) !important;
+}
+
+.pullSlider[data-unlocking] [data-slot="slider-indicator"],
+.pullSlider [data-moving] [data-slot="slider-indicator"] {
+  width: var(--drag-x) !important;
+  visibility: visible;
+  padding-inline-end: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Follow the pointer without easing. Ease only the return to an ordinary stop. */
+  [data-pull="idle"]
+    .pullSlider:not([data-unlocking])
+    [data-slot="slider-track"]:not([data-moving])
+    [data-slot="slider-thumb"] {
+    transition:
+      inset-inline-start 180ms cubic-bezier(0.2, 0, 0, 1),
+      inset-inline-end 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  [data-pull="idle"]
+    .pullSlider:not([data-unlocking])
+    [data-slot="slider-track"]:not([data-moving])
+    [data-slot="slider-indicator"] {
+    transition: width 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+[data-pull]:not([data-pull="idle"]) .pullSlider [data-slot="slider-thumb"] {
+  opacity: 0;
+}
+
+.persistentTrack {
+  --violet: rgb(var(--color-reasoning-persistent-fill));
+  --edge: color-mix(in srgb, var(--violet) 75%, black);
+  --speed: 1;
+  position: relative;
+  height: 1.5rem;
+  margin-inline: 0.75rem -0.875rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(
+    90deg,
+    rgb(var(--color-reasoning-ultra-start)),
+    rgb(var(--color-reasoning-ultra-end))
+  );
+}
+
+.persistentTrack::before {
+  position: absolute;
+  content: "";
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    var(--edge) 0% 20%,
+    color-mix(in srgb, var(--violet) 82%, white) 43%,
+    var(--edge) 65% 84%,
+    var(--violet)
+  );
+}
+
+[data-pull="idle"] .persistentTrack {
+  display: none;
+}
+
+[data-pull="pulling"] .persistentTrack {
+  opacity: var(--pull-contact);
+}
+
+[data-pull="pulling"] .persistentTrack,
+[data-pull="holding"] .persistentTrack {
+  clip-path: inset(0 var(--pull-gap) 0 0);
+}
+
+[data-pull="ready"] .persistentTrack,
+[data-pull="active"] .persistentTrack {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 165ms cubic-bezier(0.22, 0, 0.1, 1);
+}
+
+[data-pull="ready"] .persistentTrack::before,
+[data-pull="active"] .persistentTrack::before {
+  transition: opacity 140ms linear;
+}
+
+[data-pull="pulling"] .persistentTrack::before,
+[data-pull="holding"] .persistentTrack::before {
+  opacity: 0;
+}
+
+[data-pull="pulling"] .orbit,
+[data-pull="holding"] .orbit {
+  opacity: calc(0.42 * var(--pull-contact));
+  transition: opacity 90ms ease-out;
+}
+
+[data-pull="holding"] .orbit {
+  animation-name: orbit-appear;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: both;
+}
+
+@keyframes orbit-appear {
+  to {
+    opacity: 1;
+  }
+}
+
+.persistentTrack:dir(rtl) {
+  scale: -1 1;
+}
+
+.persistentTrack[data-fast="true"] {
+  --speed: 1.8;
+}
+
+.particle {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* A quarter-cycle offset between the axes describes an ellipse. */
+  .particle {
+    --cycle: calc(var(--period) / var(--speed));
+    position: absolute;
+    display: block;
+    top: 50%;
+    left: 50%;
+    animation-name: orbit-x, orbit-y;
+    animation-duration: calc(var(--cycle) / 2);
+    animation-delay:
+      calc(var(--cycle) * var(--phase)),
+      calc(var(--cycle) * (var(--phase) - 0.25));
+    animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
+    animation-iteration-count: infinite;
+    animation-direction: alternate;
+  }
+
+  :global([inert]) .particle {
+    animation-play-state: paused;
+  }
+
+  .particle::before {
+    content: "";
+    display: block;
+    width: var(--size);
+    height: var(--size);
+    border-radius: 50%;
+    background: rgb(var(--color-reasoning-contrast));
+    transform: translate(-50%, -50%);
+  }
+}
+
+@keyframes orbit-x {
+  from {
+    translate: 100%;
+  }
+  to {
+    translate: -100%;
+  }
+}
+
+@keyframes orbit-y {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: translateY(100%);
+  }
+}
+
 .ultraBurst {
   position: absolute;
   inset: 0;
@@ -120,6 +300,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  [data-pull="active"] .persistentTrack,
+  [data-pull="active"] .persistentTrack::before,
+  [data-pull="ready"] .persistentTrack,
+  [data-pull="ready"] .persistentTrack::before,
   .progress,
   .thumb {
     transition: none;
@@ -161,13 +345,15 @@
   transform: translateX(50%);
 }
 
-.step:first-of-type .stepLabel {
+.step:first-of-type:not(:last-of-type) .stepLabel {
   inset-inline-start: 0;
+  text-align: start;
   transform: none;
 }
 
-.step:last-of-type .stepLabel {
+.step:last-of-type:not(:first-of-type) .stepLabel {
   inset-inline-start: auto;
   inset-inline-end: 0;
+  text-align: end;
   transform: none;
 }

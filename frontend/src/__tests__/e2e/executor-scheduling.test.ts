@@ -30,10 +30,10 @@ const expectedCounts: Record<string, number> = {
   'tasks/claude-background-lifecycle.spec.ts': 6,
   'tasks/provider-native-claudecode.spec.ts': 4,
   'tasks/shell-reference-cancel.spec.ts': 1,
-  'collaboration/collaboration-agent-execution.spec.ts': 2,
+  'collaboration/collaboration-agent-execution.spec.ts': 3,
   'collaboration/legacy-team-execution.spec.ts': 2,
   'collaboration/dual-turn-delivery.spec.ts': 1,
-  'collaboration/issue-dispatch-executor.spec.ts': 6,
+  'collaboration/issue-dispatch-executor.spec.ts': 7,
 }
 
 type ListedSuite = {

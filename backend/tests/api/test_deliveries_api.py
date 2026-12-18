@@ -278,6 +278,42 @@ def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_task_collaborators_require_matching_project(
+    test_client: TestClient,
+    test_task_token: str,
+    test_token: str,
+    test_api_key,
+    test_admin_user: User,
+    delivery_project: CloudProject,
+) -> None:
+    project_id = delivery_project.id
+    item = test_client.post(
+        f"/api/v1/cloud-projects/{project_id}/loop-items",
+        headers=_auth(test_token),
+        json={"title": "Project invitation"},
+    ).json()
+    url = f"/api/v1/loop-items/{item['id']}/collaborators"
+    headers = _auth(test_task_token)
+    body = {"user_id": test_admin_user.id}
+    assert test_client.post(url, headers=headers, json=body).status_code == 401
+    wrong = test_client.post(
+        url, headers=headers, params={"project_id": int(project_id) + 1}, json=body
+    )
+    assert wrong.status_code == 404
+    params = {"project_id": project_id}
+    added = test_client.post(url, headers=headers, params=params, json=body)
+    assert added.status_code == 201, added.text
+    listed = test_client.get(url, headers=headers, params=params)
+    assert listed.status_code == 200
+    assert test_admin_user.id in [row["user_id"] for row in listed.json()]
+    for credential in (test_token, test_api_key[0]):
+        response = test_client.get(
+            url, headers={"Authorization": f"bearer {credential}"}
+        )
+        assert response.status_code == 200
+        assert response.json() == listed.json()
+
+
 def test_completed_todo_subtree_can_be_archived_listed_and_restored(
     test_client: TestClient,
     test_token: str,
@@ -519,7 +555,7 @@ def test_external_loop_item_update_allows_unchanged_null_schedule_fields(
     update_issue.assert_called_once_with(project, 7, {"title": "New title"})
 
 
-def test_external_loop_item_comments_reject_unauthorized_private_project_access(
+def test_external_loop_item_comments_and_read_reject_unauthorized_access(
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -562,10 +598,14 @@ def test_external_loop_item_comments_reject_unauthorized_private_project_access(
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Cloud project not found"
+    read = test_client.post(
+        "/api/v1/loop-items/PRIVATECOMMENTS-7/read", headers=_auth(token)
+    )
+    assert read.status_code == 404
     issue_loader.assert_not_called()
 
 
-def test_external_loop_item_comments_return_empty_list_for_authorized_user(
+def test_external_loop_item_empty_comments_and_read_acknowledgement(
     test_client: TestClient,
     test_token: str,
     test_db: Session,
@@ -595,12 +635,12 @@ def test_external_loop_item_comments_return_empty_list_for_authorized_user(
     monkeypatch.setattr(
         external_loop_item_provider,
         "_get_issue",
-        MagicMock(return_value={"number": 7}),
-    )
-    monkeypatch.setattr(
-        external_loop_item_provider,
-        "_response",
-        MagicMock(return_value={"can_view_detail": True}),
+        MagicMock(
+            return_value={
+                "number": 7,
+                "labels": [f"wegent:assignee:user:{test_user.id}"],
+            }
+        ),
     )
     comment_loader = MagicMock(return_value=[])
     monkeypatch.setattr(
@@ -617,6 +657,17 @@ def test_external_loop_item_comments_return_empty_list_for_authorized_user(
     assert response.status_code == 200
     assert response.json() == []
     comment_loader.assert_called_once_with(project, 7)
+
+    read = test_client.post(
+        "/api/v1/loop-items/EMPTYCOMMENTS-7/read",
+        headers=_auth(test_token),
+        json={"activity_sequence": 3},
+    )
+    assert read.status_code == 200, read.text
+    assert read.json()["id"] == "EMPTYCOMMENTS-7"
+    assert read.json()["assignee_user_id"] == test_user.id
+    assert read.json()["is_unread"] is False
+    assert read.json()["notifications_marked_read"] == 0
 
 
 def test_loop_items_support_unbounded_hierarchy_and_reject_cycles(

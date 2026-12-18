@@ -41,6 +41,7 @@ import {
 import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
 import { prependHistory } from './runtime-history-pages'
 import {
+  haveConflictingUserMessageIds,
   indexRuntimeHistorySnapshot,
   independentHistoryTail,
   retainHistoryForPrepend,
@@ -357,14 +358,18 @@ export function mergeRuntimeConversationTurns(
 
   localTurns.forEach((turn, index) => {
     if (emittedLocalIndexes.has(index)) return;
-    const aliasSnapshotIndexes = new Set(
-      runtimeConversationTurnAssistantItemIds(turn)
-        .map((id) => snapshotIndexByAssistantItemId.get(id))
-        .filter(
-          (snapshotIndex): snapshotIndex is number =>
-            snapshotIndex !== undefined,
-        ),
-    );
+    const aliasSnapshotIndexes = new Set<number>();
+    for (const id of runtimeConversationTurnAssistantItemIds(turn)) {
+      const snapshotIndex = snapshotIndexByAssistantItemId.get(id);
+      if (
+        snapshotIndex !== undefined &&
+        !aliasSnapshotIndexes.has(snapshotIndex) &&
+        !haveConflictingUserMessageIds(turn, merged[snapshotIndex])
+      ) {
+        aliasSnapshotIndexes.add(snapshotIndex);
+        if (aliasSnapshotIndexes.size > 1) break;
+      }
+    }
     if (aliasSnapshotIndexes.size === 1) {
       const snapshotIndex = aliasSnapshotIndexes.values().next().value;
       if (snapshotIndex !== undefined) {
@@ -664,7 +669,7 @@ export function reduceRuntimeConversationTurns(
         for (let index = blockIndex; index >= 0 && index < items.length; index++) {
           const item = items[index];
           if (item.type !== "block" || item.id !== action.blockId) continue;
-          items[index] = mergeRuntimeConversationItem(
+          const nextItem = mergeRuntimeConversationItem(
             item,
             {
               ...item,
@@ -672,6 +677,8 @@ export function reduceRuntimeConversationTurns(
             },
             false,
           );
+          items[index] = nextItem;
+          edits.record(item, nextItem);
         }
         const next: RuntimeConversationTurn = {
           ...turn,
@@ -725,49 +732,69 @@ export function reduceRuntimeConversationTurns(
   }
 }
 
+function matchesGuidanceMessage(item: RuntimeConversationItem, messageId: string): boolean {
+  return (
+    item.type === 'user_message' &&
+    (item.id === messageId || item.message.id === messageId)
+  )
+}
+
+function removeGuidanceFromOtherTurns(
+  turns: RuntimeConversationTurn[],
+  turnId: string,
+  messageId: string
+): RuntimeConversationTurn[] {
+  const matches = (item: RuntimeConversationItem) => matchesGuidanceMessage(item, messageId)
+  return turns
+    .filter(turn =>
+      turn.id !== null || turn.clientUserMessageId !== messageId || !turn.items.every(matches)
+    )
+    .map(turn => {
+      if (turn.id === turnId || !turn.items.some(matches)) return turn
+      return { ...turn, items: turn.items.filter(item => !matches(item)) }
+    })
+}
+
 export function appendRuntimeConversationGuidance(
   turns: RuntimeConversationTurn[],
   turnId: string | undefined,
-  guidance: WorkbenchMessage & { role: "user"; runtimeGuidance: true },
+  guidance: WorkbenchMessage & { role: 'user'; runtimeGuidance: true },
+  source: 'steer' | 'reconcile' = 'reconcile'
 ): RuntimeConversationTurn[] {
-  if (!turnId) return turns;
-  const withoutOptimisticDuplicate = turns
-    .filter(
-      (turn) =>
-        !(
-          turn.id === null &&
-          turn.clientUserMessageId === guidance.id &&
-          turn.items.every(
-            (item) => item.type === "user_message" && item.id === guidance.id,
-          )
-        ),
-    )
-    .map((turn) =>
-      turn.id !== turnId
-        ? {
-            ...turn,
-            items: turn.items.filter(
-              (item) => item.type !== "user_message" || item.id !== guidance.id,
-            ),
-          }
-        : turn,
-    );
-  return updateTurn(withoutOptimisticDuplicate, turnId, (turn, edits) => {
-    const existingIndex = turn.items.findIndex(
-      (item) => item.type === "user_message" && item.id === guidance.id,
-    );
-    const userItem: RuntimeConversationItem = {
-      id: guidance.id,
-      type: "user_message",
-      message: { ...guidance, subtaskId: turnId, turnId },
-    };
-    edits.record(turn.items[existingIndex], userItem)
+  if (!turnId) return turns
+  // A delayed receipt must not reopen a pending item on a previous turn.
+  // The native applied event remains authoritative even after a turn changes.
+  if (source === 'steer' && turns.at(-1)?.id !== turnId) return turns
+  // Both desktop and temporary chats project the receipt into the target turn.
+  // A matching applied event can settle that item without scanning older turns.
+  let sameTurn = source === 'steer'
+  const updated = updateTurn(turns, turnId, (turn, edits) => {
+    const index = turn.items.findIndex(item => matchesGuidanceMessage(item, guidance.id))
+    const existing = turn.items[index]
+    if (existing?.type === 'user_message') {
+      // Native delivery can precede the steer receipt.
+      if (source === 'steer' && guidance.status === 'pending') return turn
+      sameTurn =
+        existing.message.runtimeGuidance === true &&
+        existing.message.status === 'pending' &&
+        guidance.status === 'done'
+    }
+    const item: RuntimeConversationItem = {
+      id: existing?.type === 'user_message' ? existing.id : guidance.id,
+      ...(existing?.position !== undefined ? { position: existing.position } : {}),
+      type: 'user_message',
+      message: {
+        ...(existing?.type === 'user_message' ? existing.message : undefined),
+        ...guidance,
+        subtaskId: turnId,
+        turnId,
+      },
+    }
+    edits.record(existing, item)
     return {
       ...turn,
-      items:
-        existingIndex < 0
-          ? [...turn.items, userItem]
-          : replaceAt(turn.items, existingIndex, userItem),
-    };
-  });
+      items: index < 0 ? [...turn.items, item] : replaceAt(turn.items, index, item),
+    }
+  })
+  return sameTurn ? updated : removeGuidanceFromOtherTurns(updated, turnId, guidance.id)
 }

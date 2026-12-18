@@ -72,6 +72,9 @@ path = "/api/users/me/git-accounts/sync-summary"
 #methods = ["GET"]
 #path = "/api/users/me/runtime-configs/:runtime"
 [[routes]]
+methods = ["POST"]
+path = "/api/users/me/runtime-configs/codex/force-sync"
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/wework-notifications"
 [[routes]]
@@ -1402,6 +1405,12 @@ methods = ["GET", "POST"]
 path = "/api/v1/personal-issues/:issue_id/agents/:team_id/runs"
 [[routes]]
 methods = ["GET"]
+path = "/api/v1/personal-issues/:issue_id/agents/:team_id/binding"
+[[routes]]
+methods = ["PATCH"]
+path = "/api/v1/personal-issues/:issue_id/agent-bindings"
+[[routes]]
+methods = ["GET"]
 path = "/api/v1/personal-issues/:issue_id/agents/:team_id/runs/:run_id"
 
 [[routes]]
@@ -1491,3 +1500,59 @@ path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/task-attachments"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/cloud-projects/:project_id/workbenches"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/workbenches/:installation_id/sessions"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/cloud-projects/:project_id/workbenches/:installation_id/actions"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/workbench-sessions/:session_id/operations"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-assets/:ticket/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-assets/:ticket/:folder/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-assets/:ticket/:folder/:subfolder/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-assets/:ticket/:folder/:subfolder/:nested/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-preview-assets/:ticket/:folder/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-preview-assets/:ticket/:folder/:subfolder/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/workbench-preview-assets/:ticket/:folder/:subfolder/:nested/:filename"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/workbench-links/:issue_id"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/smart-apps/project-releases"
+
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/agent-project-agreements"

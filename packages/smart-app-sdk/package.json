@@ -1,0 +1,12 @@
+{
+  "name": "@wegent/smart-app-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./wegent.d.ts", "import": "./wegent.js" }
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  }
+}

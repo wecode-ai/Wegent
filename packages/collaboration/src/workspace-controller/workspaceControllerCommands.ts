@@ -571,8 +571,10 @@ export function createCollaborationWorkspaceControllerCommands(
           throw new Error(messages.loadFailed)
         }
         dispatch({ type: 'issue-detail-loaded', issue })
-      } catch {
-        if (isCurrent()) dispatch({ type: 'issue-load-failed', issueId })
+      } catch (error) {
+        if (!isCurrent()) return null
+        const status = error && typeof error === 'object' && 'status' in error ? error.status : null
+        dispatch({ type: 'issue-load-failed', issueId, unavailable: status === 403 || status === 404 })
         return null
       }
 

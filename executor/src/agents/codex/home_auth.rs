@@ -29,22 +29,29 @@ pub(crate) fn prepare_provider_migration(
     home: &Path,
     wait_for_writers: bool,
 ) -> Result<(), String> {
+    let _leases = exclusive_home(home, wait_for_writers)?.ok_or_else(|| busy_error(None))?;
+    super::super::provider_migration::migrate_stopped(home, wait_for_writers)
+}
+
+pub(in crate::agents::codex) fn exclusive_home(
+    home: &Path,
+    wait: bool,
+) -> Result<Option<(FileLease, FileLease)>, String> {
     fs::create_dir_all(home).map_err(|error| format!("create Codex Home: {error}"))?;
     let gate = FileLease(open_lock(&home.join(".wework-auth-start.lock"))?);
-    (if wait_for_writers {
-        FileExt::lock_exclusive(&gate.0)
-    } else {
-        gate.0.try_lock_exclusive()
-    })
-    .map_err(|error| lock_error(error, None))?;
     let users = FileLease(open_lock(&home.join(".wework-auth-processes.lock"))?);
-    (if wait_for_writers {
-        FileExt::lock_exclusive(&users.0)
-    } else {
-        users.0.try_lock_exclusive()
-    })
-    .map_err(|error| lock_error(error, None))?;
-    super::super::provider_migration::migrate_stopped(home, wait_for_writers)
+    for lease in [&gate, &users] {
+        match if wait {
+            FileExt::lock_exclusive(&lease.0)
+        } else {
+            lease.0.try_lock_exclusive()
+        } {
+            Ok(()) => {}
+            Err(error) if is_contended(&error) => return Ok(None),
+            Err(error) => return Err(lock_error(error, None)),
+        }
+    }
+    Ok(Some((gate, users)))
 }
 
 /// The startup gate keeps mode selection atomic while lifetime readers protect

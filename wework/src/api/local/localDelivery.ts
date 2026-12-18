@@ -1203,19 +1203,6 @@ export function createLocalDeliveryApi(
       invalidateProjectRecords()
       return localProject(record)
     },
-    async importLocalCodeProject(data: {
-      runtimeProjectKey: string
-      name: string
-      roots: string[]
-    }) {
-      const record = await request<LocalLoopItemRecord>('projects.import_code_project', {
-        project_key: data.runtimeProjectKey,
-        name: data.name,
-        roots: data.roots,
-      })
-      invalidateProjectRecords()
-      return localProject(record)
-    },
     async updateCloudProject(
       projectId: CloudProjectId,
       data: {

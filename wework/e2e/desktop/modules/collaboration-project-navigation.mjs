@@ -68,6 +68,7 @@ export async function openProjectTeamRoles(control, content, timeoutMs = DEFAULT
     content + ' [data-testid="collaboration-primary-agents"]',
     { timeoutMs }
   )
+  await click('collaboration-agents-scope-mine')
   await click('agent-market-project')
   await click('agent-market-project-' + id)
   await control.command(
@@ -114,10 +115,14 @@ export async function waitForIssueIdentity(
   issueId,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  await control.command('waitFor', `${detail} header span[title=${JSON.stringify(issueId)}]`, {
-    visible: true,
-    timeoutMs,
-  })
+  await control.command(
+    'waitFor',
+    `${detail} header span[data-tooltip-label=${JSON.stringify(issueId)}]`,
+    {
+      visible: true,
+      timeoutMs,
+    }
+  )
 }
 
 export async function waitForProjectIdentity(

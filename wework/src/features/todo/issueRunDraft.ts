@@ -30,12 +30,20 @@ export function resolveIssueRunTarget(
   draft: WorkspaceStandInSettings | undefined,
   // Undefined means standalone, null means the project still needs a workspace.
   projectDevice: string | null | undefined,
-  fallback: string
+  fallback: string,
+  agentDefaults?: { model?: WorkspaceStandInSettings['model'] }
 ) {
   const fixed = environment ? getRegisteredWorkbenchDevice(devices, environment) : undefined
-  if (environment && (!fixed || fixed.status === 'offline')) {
-    return { problem: 'unavailable', fixed } as const
+  const available = fixed?.status === 'offline' ? undefined : fixed
+  // A personal delegation can replace either default. A device change starts a new model choice.
+  if (agentDefaults) {
+    return {
+      deviceId: draft?.executionDeviceId || available?.device_id || fallback,
+      draft,
+      defaultModel: !draft && (!environment || available) ? agentDefaults.model : undefined,
+    } as const
   }
+  if (environment && !available) return { problem: 'unavailable', fixed } as const
   if (projectDevice === null) return { problem: 'workspace', fixed } as const
   const chosen = projectDevice || draft?.executionDeviceId
   if (fixed && chosen && !sameDevice(devices, chosen, fixed.device_id)) {
@@ -60,14 +68,27 @@ export function selectedIssueRun(
 }
 
 /** Coalesce in-flight reads, but always recheck the Agent when starting a conversation. */
-export function createIssueRunSession(services: WorkbenchServices) {
+export function createIssueRunSession(
+  services: WorkbenchServices,
+  issues?: Pick<import('@/api/personalIssues').PersonalIssuesApi, 'getAgentBinding'>
+) {
   const api = services.agentResourceApi
-  async function readRouting(team: number, kind: IssueResourceParticipant['kind']) {
+  async function readRouting(team: number, kind: IssueResourceParticipant['kind'], issue?: string) {
     if (!api) throw new Error('Agent configuration unavailable')
+    if (issue && kind === 'agent' && issues) {
+      const { binding, offered_model, offered_device } = await issues.getAgentBinding(issue, team)
+      return {
+        binding: binding ? { enabled: true, version: 0, prompt: '', ...binding } : undefined,
+        offers: offered_model || offered_device ? { offered_model, offered_device } : undefined,
+        environment: undefined,
+        model: undefined,
+      }
+    }
     const routing =
       kind === 'agent' ? await api.getIssueAgentRouting(team) : await api.getAgent(team)
     const { executionPolicy, modelPolicy } = routing
     return {
+      binding: undefined,
       offers: 'offers' in routing ? routing.offers : undefined,
       environment: executionPolicy?.mode === 'fixed' ? executionPolicy.environment_id : undefined,
       model: modelPolicy?.mode === 'fixed' ? modelPolicy.model : undefined,
@@ -79,12 +100,12 @@ export function createIssueRunSession(services: WorkbenchServices) {
       'issue-local-device',
       async () => (await services.getLocalRuntimeSidebarIdentity?.())?.deviceId ?? ''
     ),
-    routing(team: number, kind: IssueResourceParticipant['kind']) {
+    routing(team: number, kind: IssueResourceParticipant['kind'], issue?: string) {
       // A group leader and an independently delegated Agent can share a Team id.
-      const key = `${kind}:${team}`
+      const key = `${kind}:${team}:${issue ?? ''}`
       const current = pending.get(key)
       if (current) return current
-      const request = readRouting(team, kind).finally(() => pending.delete(key))
+      const request = readRouting(team, kind, issue).finally(() => pending.delete(key))
       pending.set(key, request)
       return request
     },
@@ -92,23 +113,3 @@ export function createIssueRunSession(services: WorkbenchServices) {
 }
 
 export type IssueRunSession = ReturnType<typeof createIssueRunSession>
-
-// Never substitute a device address or a model reference for a scoped grant.
-export function offeredRunInput(
-  message: string,
-  offers: import('@/api/agentResources').IssueAgentOffers,
-  device: DeviceInfo | null,
-  model: WorkspaceStandInSettings['model']
-): import('@/api/agentResources').AgentRunInput | undefined {
-  const { offered_device: runner, offered_model: provider } = offers
-  if (!runner && !provider) return
-  if (!runner && device?.status !== 'online') return
-  if (!provider && (model?.source !== 'cloud' || !model.cloud_model)) return
-  return {
-    message,
-    ...(runner ? { device_grant_id: runner.grant_id } : { device_id: device?.device_id }),
-    ...(provider
-      ? { model_grant_id: provider.grant_id }
-      : { model: model?.cloud_model ?? undefined }),
-  }
-}

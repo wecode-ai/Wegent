@@ -80,7 +80,7 @@ export function useIssueAssigneeController({
     setOperation(createAssignmentScope(collections.getOwner))
   }
   const gate = operation.gate
-  const { projectMembers, projectAgents, projectGroups, wegentTeams } = collections
+  const { projectMembers, projectAgents, projectGroups } = collections
   const outside = useIssueOutsideAssignee(props, item, projectMembers)
   const workspaceAgents = useIssueAssigneeResources(
     editorPort,
@@ -91,7 +91,6 @@ export function useIssueAssigneeController({
   const assignee = projectMembers.find(member => assigneeTarget === `user:${member.user_id}`)
   const assigneeAgent = projectAgents.find(agent => assigneeTarget === `agent:${agent.id}`)
   const assigneeResource = workspaceAgents.find(agent => assigneeTarget === `resource:${agent.id}`)
-  const assigneeTeam = wegentTeams.find(team => assigneeTarget === `team:${team.id}`)
   const choices = useMemo(
     () => issueAgentChoices(projectAgents, projectGroups, projectMembers),
     [projectAgents, projectGroups, projectMembers]
@@ -99,8 +98,6 @@ export function useIssueAssigneeController({
   const assigneeGroup = choices.leaders.find(({ group }) => assigneeTarget === `group:${group.id}`)
   const assigneeName =
     assigneeGroup?.name ||
-    assigneeTeam?.displayName ||
-    assigneeTeam?.name ||
     assigneeAgent?.name ||
     assigneeResource?.name ||
     assignee?.user_name ||
@@ -108,7 +105,7 @@ export function useIssueAssigneeController({
       ? assigneeTarget.startsWith('group:')
         ? item.assignee_group_name
         : assigneeTarget.startsWith('team:')
-          ? item.assignee_team_name
+          ? item.assignee_team_name || choices.byTeam.get(assigneeTarget.slice(5))?.name
           : assigneeTarget.startsWith('agent:')
             ? item.assignee_agent_name
             : item.assignee_name
@@ -133,6 +130,13 @@ export function useIssueAssigneeController({
   }
 
   async function resolveAssigneeTarget(target: IssueAssigneeTarget): Promise<IssueAssigneeTarget> {
+    if (target.startsWith('team:')) {
+      const id = target.slice(5)
+      const agent = choices.byTeam.get(id)
+      if (!agent || choices.leaderIds.has(id))
+        throw new IssueAssigneeSaveError(t('todo.redeliver_assignee_changed', '负责人已变化，请重新选择。'))
+      return `agent:${agent.id}`
+    }
     if (!target.startsWith('resource:')) return target
     if (!project || !editorPort.agentResources) throw new Error('Workspace Agent is not available')
     if (!collections.isActive()) throw new Error('Issue editor scope changed')

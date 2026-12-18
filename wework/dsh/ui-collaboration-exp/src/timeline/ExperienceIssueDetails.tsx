@@ -133,7 +133,6 @@ export function ExperienceIssueDetails({ api, data, active, revision, onClose, o
           localProjects={state.projects}
           projectChatClient={active ? chatClient : undefined}
           projectChatAgentApi={detailServices?.projectChatAgentApi}
-          teamApi={detailServices?.teamApi ?? services.teamApi}
           selfManagedExecution={owner.store === 'local'}
           getRuntimeTranscript={services.runtimeWorkApi?.getRuntimeTranscript}
           taskRefreshKey={revision}

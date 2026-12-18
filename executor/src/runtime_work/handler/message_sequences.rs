@@ -892,6 +892,7 @@ impl RuntimeWorkRpcHandler {
                 resolved_model_in_this_turn = true;
             }
             let mut options = json!({
+                "runtime": link.runtime,
                 "modelSelection": override_selection,
                 "modelOptions": override_selection["options"],
             });

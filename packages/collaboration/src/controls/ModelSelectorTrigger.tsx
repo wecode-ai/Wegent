@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useCallback } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button as ControlButton } from '../markdown/Button'
 import { Tooltip } from './Tooltip'
+import styles from './ModelSelector.module.css'
 
 interface ModelSelectorTriggerProps {
   buttonRef: RefObject<HTMLButtonElement | null>
@@ -13,7 +14,7 @@ interface ModelSelectorTriggerProps {
   isMobile: boolean
   label: string
   leadingIcon?: ReactNode
-  highlightedLabel?: string
+  highlightedLabel?: { text: string; persistent: boolean }
   shortcut?: string | null
   ariaLabel: string
   tooltipLabel: string
@@ -25,15 +26,21 @@ interface ModelSelectorTriggerProps {
   onToggle: () => void
 }
 
-function TriggerLabel({ label, highlightedLabel }: { label: string; highlightedLabel?: string }) {
+function TriggerLabel({
+  label,
+  highlightedLabel,
+}: Pick<ModelSelectorTriggerProps, 'label' | 'highlightedLabel'>) {
   if (!highlightedLabel) return label
-  const highlightIndex = label.lastIndexOf(highlightedLabel)
+  const { text, persistent } = highlightedLabel
+  const highlightIndex = label.lastIndexOf(text)
   if (highlightIndex < 0) return label
   return (
     <>
       {label.slice(0, highlightIndex)}
-      <span className="text-reasoning-ultra-text">{highlightedLabel}</span>
-      {label.slice(highlightIndex + highlightedLabel.length)}
+      <span className={persistent ? styles.persistentLabel : 'text-reasoning-ultra-text'}>
+        {text}
+      </span>
+      {label.slice(highlightIndex + text.length)}
     </>
   )
 }

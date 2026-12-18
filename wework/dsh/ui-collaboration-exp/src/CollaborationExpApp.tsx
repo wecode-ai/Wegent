@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { CloudProjectCreateDialog } from '@/features/todo/CloudProjectCreateDialog'
 import { parseDingTalkAITableLink } from '@/features/todo/projectProviderConfig'
 import { useCollaborationMarkdownServices } from '@/features/todo/useCollaborationMarkdownServices'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -11,7 +12,6 @@ import {
   BrowserAttachmentPreview,
   createCollaborationTranslator,
   IssueMarkdownProvider,
-  ProjectCreateDialog,
   projectCreateLabels,
 } from '@wegent/collaboration'
 import { MarkdownServicesProvider } from '@wegent/collaboration/markdown'
@@ -98,15 +98,7 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
   const [detailRevision, setDetailRevision] = useState(0)
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [createIssueOpen, setCreateIssueOpen] = useState(false)
-  const projectCreateTargets = useMemo(
-    () =>
-      sources.map(source => ({
-        location: source.store === 'local' ? ('local' as const) : ('cloud' as const),
-        create: (input: Parameters<typeof source.api.projects.create>[0]) =>
-          source.api.projects.create(input),
-      })),
-    [sources]
-  )
+  const cloudSource = sources.find(candidate => candidate.store === 'backend')
   const detail = useExperienceIssue(
     source,
     projectId,
@@ -398,7 +390,6 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
             variant="unstyled"
             type="button"
             className="experience-header-tool"
-            title={t('timeline.attachments')}
             aria-label={t('timeline.attachments')}
             data-testid="collaboration-exp-header-attachments"
             onClick={() =>
@@ -416,7 +407,6 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
             variant="unstyled"
             type="button"
             className="experience-header-tool"
-            title={t('timeline.openProject', { name: detail.data.project.name })}
             aria-label={t('timeline.openProject', { name: detail.data.project.name })}
             data-testid="collaboration-exp-header-project"
             onClick={() => openProject(projectScopeOf(detail.data!.project))}
@@ -427,7 +417,6 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
             variant="unstyled"
             type="button"
             className="experience-header-tool"
-            title={t('timeline.details')}
             aria-label={t('timeline.details')}
             data-testid="collaboration-exp-header-details"
             onClick={() => navigate({ inspector: 'summary', discussion: null, nodeId: null })}
@@ -620,20 +609,19 @@ function ExperienceContent({ active, search }: { active: boolean; search: string
           />
         ) : null}
         {createProjectOpen ? (
-          <ProjectCreateDialog
-            targets={projectCreateTargets}
-            defaultLocation={services.projectSpaceApis?.defaultLocation ?? 'cloud'}
+          <CloudProjectCreateDialog
+            create={cloudSource?.api.projects.create}
             allowDingTalkAITable
             labels={projectCreateLabels[locale]}
             host={{ parseDingTalkAITableLink }}
             onClose={() => setCreateProjectOpen(false)}
-            onCreated={(project, location) => {
+            onCreated={project => {
               setCreateProjectOpen(false)
               refresh()
               openProject(
                 projectScopeOf({
                   ...project,
-                  project_store: location === 'local' ? 'local' : 'backend',
+                  project_store: 'backend',
                 })
               )
             }}

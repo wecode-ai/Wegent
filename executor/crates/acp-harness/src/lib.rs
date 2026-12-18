@@ -5,10 +5,15 @@
 //! ACP v1 client for Executor-owned Harness processes.
 
 mod models;
+mod modes;
 mod prompt;
 
 mod providers;
-pub use providers::AntigravityLogin;
+pub use providers::{
+    antigravity_model_matches_planner, antigravity_orchestrator_planner_key,
+    is_antigravity_orchestrator_model_id, retain_available_antigravity_models, AntigravityLogin,
+    ApprovalMetadata, ApprovalMode,
+};
 mod transport;
 
 use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
@@ -20,6 +25,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use models::{config_options, Models};
 pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
+use modes::SessionModes;
 use providers::SessionProfile;
 use transport::Transport;
 
@@ -254,6 +260,7 @@ pub enum Event {
         request_id: u64,
         tool_call: Value,
         options: Vec<PermissionOption>,
+        approval_metadata: Option<ApprovalMetadata>,
     },
     PermissionSettled {
         request_id: u64,
@@ -278,6 +285,7 @@ pub struct AcpSession {
     initialization: Value,
     metadata: Value,
     models: Models,
+    modes: SessionModes,
     profile: SessionProfile,
     session_id: String,
     live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
@@ -354,6 +362,7 @@ impl AcpSession {
             .to_owned();
         apply_setup_updates(&mut metadata, updates, &session_id);
         let models = launch.profile.models(&metadata);
+        let modes = SessionModes::from_metadata(&metadata);
         Ok(Self {
             live_mcp: resume_method(capabilities)
                 .is_none()
@@ -362,6 +371,7 @@ impl AcpSession {
             initialization,
             metadata,
             models,
+            modes,
             profile: launch.profile,
             session_id,
             next_permission_id: 0,
@@ -401,6 +411,47 @@ impl AcpSession {
 
     pub fn session_metadata(&self) -> &Value {
         &self.metadata
+    }
+
+    pub fn supports_auto_review(&self) -> bool {
+        self.profile
+            .supports_auto_review(self.agent_capabilities(), &self.modes)
+    }
+
+    /// Translate a Wework approval mode into the provider's native ACP session mode.
+    pub async fn configure_approval_mode(&mut self, mode: ApprovalMode) -> Result<(), AcpError> {
+        if !self.ready {
+            return Err(AcpError::Closed);
+        }
+        let Some(target) =
+            self.profile
+                .approval_mode_id(mode, self.agent_capabilities(), &self.modes)
+        else {
+            return Ok(());
+        };
+        if self.modes.current_mode_id() == Some(target) {
+            return Ok(());
+        }
+        let (method, mut params) = self.modes.select_request(target);
+        params["sessionId"] = json!(self.session_id);
+        let response = match complete_request(&mut self.transport, method, params, |_| {}).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.close();
+                return Err(error);
+            }
+        };
+        if method == "session/set_config_option" {
+            if let Some(options) = config_options(&response) {
+                self.refresh_config_options_for_mode_change(options.clone(), target);
+            } else {
+                self.modes.set_config_current_mode(target);
+            }
+        } else {
+            self.metadata["modes"]["currentModeId"] = json!(target);
+            self.modes.set_current_mode(target);
+        }
+        Ok(())
     }
 
     pub async fn select_model(&mut self, model_id: &str) -> Result<(), AcpError> {
@@ -463,6 +514,22 @@ impl AcpSession {
         }
         self.metadata["configOptions"] = options;
         self.models = self.profile.models(&self.metadata);
+        self.modes.refresh_config(&self.metadata);
+    }
+
+    fn refresh_config_options_for_mode_change(&mut self, options: Value, target_mode: &str) {
+        if let Some(metadata) = self.metadata.as_object_mut() {
+            metadata.remove("config_options");
+        }
+        self.metadata["configOptions"] = options;
+        self.models = self.profile.models(&self.metadata);
+        self.modes
+            .refresh_config_for_mode_change(&self.metadata, target_mode);
+    }
+
+    fn set_current_mode(&mut self, mode_id: &str) {
+        self.metadata["modes"]["currentModeId"] = json!(mode_id);
+        self.modes.set_current_mode(mode_id);
     }
 }
 
@@ -568,6 +635,12 @@ fn remember_setup_update(updates: &mut Value, mut params: Value) {
             updates["sessionId"] = json!(session_id);
             updates["availableCommands"] = params["update"]["availableCommands"].take();
         }
+        Some("current_mode_update") => {
+            if let Some(mode_id) = params["update"]["currentModeId"].as_str() {
+                updates["sessionId"] = json!(session_id);
+                updates["currentModeId"] = json!(mode_id);
+            }
+        }
         _ => {}
     }
 }
@@ -585,6 +658,11 @@ fn apply_setup_updates(metadata: &mut Value, mut updates: Value, session_id: &st
         };
         if !updates[key].is_null() && missing {
             metadata[key] = updates[key].take();
+        }
+    }
+    if let Some(mode_id) = updates["currentModeId"].as_str() {
+        if metadata["modes"]["currentModeId"].is_null() {
+            metadata["modes"]["currentModeId"] = json!(mode_id);
         }
     }
 }

@@ -31,7 +31,6 @@ export function ReviewPatchActionButton({
       type="button"
       data-testid={`file-changes-review-${action}-${scope}-button`}
       disabled={disabled}
-      title={label}
       aria-label={label}
       onClick={onClick}
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/35 disabled:opacity-45"

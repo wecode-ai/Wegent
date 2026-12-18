@@ -1,11 +1,7 @@
-import {
-  requiresCloudModelCatalog,
-  resolveRunnerSelection,
-  runnerModelKey,
-} from '@wegent/collaboration'
+import { groupAgentModels, resolveRunnerSelection, runnerModelKey } from '@wegent/collaboration'
 import { createAssignmentCatalogLoader } from '@/api/local/assignmentRouting'
 import { isKnownRuntimeProviderId } from '@/providers'
-import { requestRunnerSelection } from '@/lib/runner-selection'
+import { requestRunnerSelection } from '@wegent/collaboration/runner-selection'
 import {
   mapAutomationExecutionCatalog,
   type CollaborationExecutionEnvironmentConfig,
@@ -430,26 +426,12 @@ export function createLocalWorkspaceApi(
       if (!rule.enabled || rule.targetKind === 'human') continue
       const group =
         rule.targetKind === 'collaboration_group' ? groups.get(rule.targetId) : undefined
-      const ids = group
-        ? [group.leader, ...group.members]
-            .filter(item => item.kind === 'agent')
-            .map(item => item.id)
-        : [rule.targetId]
-      const members = [...new Set(ids)].map(id => {
+      const ids = group ? groupAgentModels(group) : new Map([[rule.targetId, undefined]])
+      const members = Array.from(ids, ([id, model]) => {
         const agent = agents.get(id)
         if (!agent) throw new Error(`Automation agent '${id}' is unavailable`)
-        return agent
+        return model ? { ...agent, modelPolicy: { mode: 'fixed' as const, model } } : agent
       })
-      if (
-        !catalog &&
-        members.some(
-          agent =>
-            agent.executionPolicy &&
-            requiresCloudModelCatalog(agent.modelPolicy, rule.runnerSelection)
-        )
-      ) {
-        catalog = await loadCatalog()
-      }
       for (const agent of members) {
         if (!agent.executionPolicy || !agent.modelPolicy) continue
         const selection = () => ({
@@ -460,6 +442,8 @@ export function createLocalWorkspaceApi(
             ? { model: rule.runnerSelection?.model }
             : {}),
         })
+        const model = agent.modelPolicy.model ?? rule.runnerSelection?.model
+        if (model?.source === 'cloud') catalog ??= await loadCatalog()
         const input = {
           environments,
           cloudModels: catalog?.byKey,
@@ -486,7 +470,7 @@ export function createLocalWorkspaceApi(
           )
             throw error
           const cloudModels =
-            staleModel && !catalog
+            agent.modelPolicy.mode === 'user_select' && !catalog
               ? async () => {
                   catalog ??= await loadCatalog()
                   return catalog.models

@@ -121,6 +121,7 @@ export function runtimeTranscriptTurnsToConversationTurns(
       {
         id: turn.id,
         orderOnly: turn.orderOnly,
+        sessionOffset: turn.sessionOffset,
         source: turn.source,
         position:
           turn.position ??

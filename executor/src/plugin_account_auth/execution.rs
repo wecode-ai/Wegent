@@ -43,7 +43,10 @@ pub(super) async fn execute_checked<T: super::PluginAuthTransport>(
     validate_request(&request)?;
     let output_limit = if request.args[0] == DINGTALK_SOURCE_IMAGE_COMMAND {
         if expected_checksum.is_none()
-            || request.connector_slug != "dingtalk"
+            || !matches!(
+                request.connector_slug.as_str(),
+                "dingtalk" | "dingtalk-access"
+            )
             || request.account_id.is_none()
             || request.working_directory.is_some()
         {

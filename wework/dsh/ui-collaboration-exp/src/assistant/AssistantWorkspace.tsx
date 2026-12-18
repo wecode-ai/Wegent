@@ -37,7 +37,7 @@ interface AssistantWorkspaceProps {
   devices: DeviceInfo[]
   onSelectDevice(deviceId: string): Promise<void>
   onOpenWelcome?(): void
-  stoppedRoleIds?: readonly string[]
+  stoppedRoles?: ReadonlyMap<string, React.ReactNode>
   headerActions?: ReactNode
   rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
@@ -117,7 +117,7 @@ function AssistantWorkspaceContent({
   conversation,
   onSelectDevice,
   onOpenWelcome,
-  stoppedRoleIds,
+  stoppedRoles,
   services: assistantServices,
   headerActions,
   rightWorkspaceAction,
@@ -204,7 +204,7 @@ function AssistantWorkspaceContent({
       content: (
         <AssistantHome
           active={active}
-          stoppedRoleIds={stoppedRoleIds}
+          stoppedRoles={stoppedRoles}
           panel={panel}
           composerOverride={stoppedConversation ? null : stoppedContent}
           onPanelChange={setPanel}
@@ -241,7 +241,7 @@ function AssistantWorkspaceContent({
         <AssistantConversationPane
           active={active}
           address={conversation}
-          stoppedRoleIds={stoppedRoleIds}
+          stoppedRoles={stoppedRoles}
           stoppedContent={stoppedConversation ? stoppedContent : undefined}
         />
       ),

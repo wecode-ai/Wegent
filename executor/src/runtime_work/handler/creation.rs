@@ -279,10 +279,11 @@ pub(super) fn apply_creation_options(
         .get("reasoningEffort")
         .or_else(|| options.get("reasoning"));
     if let Some(effort) = effort {
-        if !matches!(
-            effort.as_str(),
-            Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
-        ) {
+        if !effort
+            .as_str()
+            .is_some_and(crate::agents::is_codex_reasoning_effort)
+            || (effort == "persistent" && payload["runtime"] != "codex")
+        {
             return Err(creation_error("Unsupported reasoning effort"));
         }
         request.model_config["reasoning"]["effort"] = effort.clone();

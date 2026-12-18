@@ -209,7 +209,19 @@ def test_runner_choices_are_scoped_to_the_actor_and_target_project(
     authorize_resource(test_db, unrelated, device("unrelated", other.id))
 
     with pytest.raises(HTTPException) as error:
-        resolve(test_db, user, issue, "user_select", automatic=automatic)
+        resolve_routing(
+            test_db,
+            config={
+                "runtime": "claude_code",
+                "execution_policy": {"mode": "user_select"},
+                "model_policy": {"mode": "user_select"},
+            },
+            project_id=issue.cloud_project_id,
+            issue_id=issue.id,
+            user_id=user.id,
+            selection=None,
+            automatic=automatic,
+        )
     choices = error.value.detail["runner_selection_request"]["environments"]
     expected = {str(row.id): True for row in devices}
     if not automatic:
@@ -217,10 +229,12 @@ def test_runner_choices_are_scoped_to_the_actor_and_target_project(
     assert {row["id"]: row["project_authorized"] for row in choices} == expected
 
 
-def test_user_default_is_only_used_for_user_selection(test_db, routing_setup):
+def test_personal_default_does_not_pin_project_assignments(test_db, routing_setup):
     user, devices, issue = routing_setup
     user.preferences = json.dumps({"default_execution_target": devices[0].name})
-    assert resolve(test_db, user, issue, "user_select").candidates == [devices[0]]
+    route = resolve(test_db, user, issue, "user_select")
+    assert route.source == "project_pool"
+    assert {row.id for row in route.candidates} == {row.id for row in devices}
     assert len(resolve(test_db, user, issue).candidates) == 2
 
 
@@ -639,6 +653,28 @@ def test_group_routes_require_one_runner_for_every_member(test_db, routing_setup
     )
     assert not eligible_runner(test_db, run, devices[0])
     assert eligible_runner(test_db, run, devices[1])
+    original = agents[1].metadata_json
+    agents[1].metadata_json = {
+        **original,
+        "runtime": "claude_code",
+        "model_policy": {"mode": "user_select"},
+    }
+    test_db.flush()
+    with pytest.raises(HTTPException) as mismatch:
+        resolve_group_routing(
+            test_db,
+            group=group,
+            project_id="1000000000001",
+            issue_id=issue.id,
+            user_id=user.id,
+            selection={"model": MODEL},
+        )
+    detail = mismatch.value.detail
+    assert detail["error_code"] == "RUNNER_RUNTIME_MISMATCH"
+    assert detail["routing_context"]["agent_id"] == agents[1].id
+    assert "codex" in detail["message"] and "claude_code" in detail["message"]
+    agents[1].metadata_json = original
+    test_db.flush()
     issue.metadata_json = {"runner_binding": {"environment_id": str(devices[0].id)}}
     with pytest.raises(HTTPException) as error:
         resolve_group_routing(
@@ -1313,7 +1349,7 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
         "model_policy": {"mode": "user_select"},
     }
 
-    def run():
+    def run(*, automatic=False, selection=None):
         return resolve_routing(
             test_db,
             config=config,
@@ -1321,12 +1357,26 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
             agent_id=agent.id,
             user_id=user.id,
             issue_id=issue.id,
-            selection={},
+            selection=selection or {},
+            automatic=automatic,
         )
 
-    with pytest.raises(HTTPException) as error:
-        run()
-    assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    def assert_project_choices() -> None:
+        with pytest.raises(HTTPException) as error:
+            run()
+        assert error.value.detail["error_code"] == "RUNNER_MODEL_REQUIRED"
+        picker = error.value.detail["runner_selection_request"]
+        assert picker["execution_policy"] == {"mode": "user_select"}
+        assert not picker["cloud_only"]
+        assert {
+            row["id"] for row in picker["environments"] if row["project_authorized"]
+        } == {str(row.id) for row in devices}
+        route = run(selection={"model": MODEL})
+        assert route.source == "project_pool"
+        assert {row.id for row in route.candidates} == {row.id for row in devices}
+        assert route.model.model_id == MODEL["model_id"]
+
+    assert_project_choices()
     parent.entity_type = "project"
     parent.entity_id = project.id
     test_db.flush()
@@ -1334,9 +1384,7 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
     agent.metadata_json = {**agent.metadata_json, "authorization_version": 3}
     test_db.flush()
     # A v2 space share cannot substitute for the exact v3 installation.
-    with pytest.raises(HTTPException) as error:
-        run()
-    assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    assert_project_choices()
     definition = ResourceMember.create(
         resource_type="Team",
         resource_id=team.id,
@@ -1351,9 +1399,7 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
     assert run().candidates == [device]
     definition.status = "rejected"
     test_db.flush()
-    with pytest.raises(HTTPException) as error:
-        run()
-    assert error.value.detail["error_code"] == "RUNNER_SELECTION_REQUIRED"
+    assert_project_choices()
     agent.metadata_json = {**agent.metadata_json, "authorization_version": 2}
     test_db.flush()
     route = run()
@@ -1476,8 +1522,12 @@ def test_project_offers_follow_only_live_agent_grants(test_db, routing_setup, gr
     model_grant.status = "approved"
     device_grant.status = "rejected"
     test_db.flush()
+    route = run()
+    assert route.source == "project_pool"
+    assert {row.id for row in route.candidates} == {row.id for row in devices}
+    assert route.model.model_id == model.name
     with pytest.raises(HTTPException) as error:
-        run()
+        run(automatic=True)
     picker = error.value.detail["runner_selection_request"]
     assert picker["model_policy"]["model"]["model_id"] == model.name
     assert [item["name"] for item in picker["cloud_models"]] == [model.name]

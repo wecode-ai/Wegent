@@ -9,7 +9,8 @@ import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsC
 import { COLLABORATION_EXP_PATH, isCollaborationExpPath } from '../dsh/ui-collaboration-exp/routing'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
-import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
+import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
+import { RunnerUiContext, RunnerSelectionHost } from '@wegent/collaboration'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
@@ -54,15 +55,18 @@ function browserWorkspaceTabStorageScope(): string {
   return `browser:${window.name}`
 }
 
+const diagnostics = { createModelLoadingTrace, logModelLoading }
 export function AppShell() {
+  const { t } = useTranslation('common')
+  const runnerUi = useMemo(() => ({ t, diagnostics }), [t])
   const { user } = useAuth()
   const connection = useCloudConnection()
   const { key } = resolveWorkbenchOwnership(connection, user)
   return (
-    <>
+    <RunnerUiContext.Provider value={runnerUi}>
       {user && <RunnerSelectionHost key={key} />}
       <AppShellContent />
-    </>
+    </RunnerUiContext.Provider>
   )
 }
 
@@ -130,7 +134,7 @@ function AppShellContent() {
     () => ({
       task: t('workbench.workspace_tab_task', '任务'),
       board: t('workbench.workspace_tab_board', '协作'),
-      agent: t('workbench.workspace_tab_agent', '智能体'),
+      agent: t('workbench.workspace_tab_agent', 'Wegent'),
       auxiliary: t('workbench.workspace_tab_auxiliary', '工作区'),
       auxiliaryRoutes: {
         ...Object.fromEntries(

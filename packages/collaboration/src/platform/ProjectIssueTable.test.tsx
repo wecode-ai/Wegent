@@ -153,9 +153,11 @@ describe('ProjectIssueTable', () => {
 
   it('opens an issue through a native keyboard-accessible button', () => {
     const onOpen = render({ [issue.id]: [assignment] })
-    const trigger = container.querySelector('tbody tr button[title]') as HTMLButtonElement
+    const trigger = container.querySelector(
+      'tbody tr button[data-tooltip-label]'
+    ) as HTMLButtonElement
     expect(trigger.tagName).toBe('BUTTON')
-    expect(trigger.title).toBe(issue.title)
+    expect(trigger.getAttribute('data-tooltip-label')).toBe(issue.title)
     trigger.focus()
     expect(document.activeElement).toBe(trigger)
 
@@ -335,7 +337,7 @@ describe('ProjectIssueTable', () => {
       `[data-testid="collaboration-issue-table-execution-${failedIssue.id}"]`
     ) as HTMLTableCellElement
     expect(cell.textContent).toBe('failed')
-    expect(cell.title).toBe(failedIssue.execution_error)
+    expect(cell.getAttribute('data-tooltip-label')).toBe(failedIssue.execution_error)
   })
 
   it('selects visible issues and applies a batch status update', async () => {
@@ -541,11 +543,13 @@ describe('ProjectIssueTable', () => {
     ) as HTMLButtonElement
     expect(archive.textContent).toBe('')
     expect(archive.querySelector('svg')).not.toBeNull()
-    expect(archive.title).toBe('Archive issue')
+    expect(archive.getAttribute('data-tooltip-label')).toBe('Archive issue')
     act(() => archive.click())
     expect(onDelete).toHaveBeenCalledWith(issue)
     expect(
-      container.querySelector(`[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`)
+      container.querySelector(
+        `[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`
+      )
     ).toBeNull()
 
     const selectAll = container.querySelector(

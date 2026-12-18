@@ -46,7 +46,7 @@ digest = steps.find { |candidate| candidate["id"] == "runtime" }
   .fetch("env").fetch("SOURCE_DIGEST")
 
 recipe = ".github/runtime-images/backend-rs-e2e.Dockerfile"
-%W[backend-rs/*/Cargo.toml backend-rs/*/src/** backend-rs/src/task_export_docx/templates/thumbnail.jpeg shared/rust/** shared/assets/codex-models/** shared/assets/calendars/** wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json backend-rs/be-server/examples/** backend-rs/migrations/** #{recipe} .github/runtime-images/backend-rs-builder.Dockerfile].each do |input|
+%W[backend-rs/*/Cargo.toml backend-rs/*/src/** backend-rs/src/task_export_docx/templates/thumbnail.jpeg shared/rust/** shared/assets/codex-models/** shared/assets/calendars/** shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json backend-rs/be-server/examples/** backend-rs/migrations/** #{recipe} .github/runtime-images/backend-rs-builder.Dockerfile].each do |input|
   raise "Backend Rust runtime digest omits #{input}" unless digest.include?("'#{input}'")
 end
 
@@ -66,9 +66,11 @@ end
   unless content.include?(calendar_copy) && content.index(calendar_copy) < content.index("cargo build")
     raise "#{path} must copy the offline calendar before compiling shared crates"
   end
-  catalog_copy = "COPY shared/data/builtin-connector-apps.json #{workspace}/shared/data/builtin-connector-apps.json"
-  unless content.include?(catalog_copy) && content.index(catalog_copy) < content.index("cargo build")
-    raise "#{path} must copy the builtin connector catalog before compiling shared crates"
+  %w[shared/data/builtin-connector-apps.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js].each do |asset|
+    copy = "COPY #{asset} #{workspace}/#{asset}"
+    unless content.include?(copy) && content.index(copy) < content.index("cargo build")
+      raise "#{path} must copy #{asset} before compiling shared crates"
+    end
   end
 end
 source_copy = builder.lines
@@ -106,6 +108,7 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
   %w[.github/runtime-images/backend-rs-builder.Dockerfile .github/ci/rust-toolchain
     .github/scripts/ci-prebuilt-images.mjs .github/scripts/resolve-ci-image.mjs backend-rs/Cargo.toml backend-rs/Cargo.lock
     .github/scripts/resolve-backend-rs-e2e-dependencies.sh .github/scripts/runtime-artifact.mjs
+    shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js
     wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
     backend-rs/be-server/Cargo.toml backend-rs/src/task_export_docx/templates/thumbnail.jpeg].each do |input|
     FileUtils.mkdir_p(File.dirname(File.join(directory, input)))

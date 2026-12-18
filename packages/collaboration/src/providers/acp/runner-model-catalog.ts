@@ -92,6 +92,7 @@ export function providerRunnerModelFields(nativeModel: RunnerModel) {
       providerModelAliases: nativeModel.provider_model_aliases,
       modelPickerDefault: nativeModel.is_default,
       supportedPermissionModes: nativeModel.supported_permission_modes,
+      supportedCommandApprovals: nativeModel.supported_command_approvals,
       ui: {
         family: `harness-provider:${instanceId}`,
         familyLabel: nativeModel.account_label

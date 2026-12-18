@@ -8,35 +8,33 @@ pub(super) struct Samples {
 
 const KINDS: &[&str] = &["correction", "positive", "demonstration"];
 
-fn eligible_incidents(mut cases: Vec<Value>) -> (Vec<Value>, Vec<usize>) {
+fn eligible_incidents(mut cases: Vec<Value>) -> Vec<(usize, Value)> {
     cases.retain(|case| {
         KINDS.contains(&case["kind"].as_str().unwrap_or_default())
             && ["group", "scene", "expected"]
                 .iter()
                 .all(|key| case[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
     });
-    let ids = incident_ids(&cases);
-    (cases, ids)
+    group_incidents(cases)
+}
+
+fn incident_count(pool: &[(usize, Value)]) -> usize {
+    pool.iter().map(|(id, _)| id).collect::<HashSet<_>>().len()
 }
 
 pub(in super::super) fn independent_case_count(cases: Vec<Value>) -> usize {
-    eligible_incidents(cases)
-        .1
-        .into_iter()
-        .collect::<HashSet<_>>()
-        .len()
+    incident_count(&eligible_incidents(cases))
 }
 
 impl Samples {
     pub(super) fn select(cases: Vec<Value>) -> Option<Self> {
-        let (cases, ids) = eligible_incidents(cases);
-        let count = ids.iter().collect::<HashSet<_>>().len();
+        let mut pool = eligible_incidents(cases);
+        let count = incident_count(&pool);
         if count < 3 {
             return None;
         }
         let training_count = (count / 2).min(6);
         let holdout_count = (count - training_count).min(6);
-        let mut pool: Vec<_> = ids.into_iter().zip(cases).collect();
         // A new message in a historical incident is still the same incident.
         let historical: HashSet<_> = pool
             .iter()
@@ -84,7 +82,7 @@ impl Samples {
 
 // A repeated scene can connect two native groups even when neither representative
 // has the repeated wording. Resolve all such links before assigning either split.
-fn incident_ids(cases: &[Value]) -> Vec<usize> {
+fn group_incidents(cases: Vec<Value>) -> Vec<(usize, Value)> {
     fn root(parents: &mut [usize], mut index: usize) -> usize {
         while parents[index] != index {
             parents[index] = parents[parents[index]];
@@ -94,7 +92,11 @@ fn incident_ids(cases: &[Value]) -> Vec<usize> {
     }
     let mut parents: Vec<_> = (0..cases.len()).collect();
     let mut seen = HashMap::new();
+    let mut quarantined = Vec::new();
     for (index, case) in cases.iter().enumerate() {
+        if case["quarantined"] == true {
+            quarantined.push(index);
+        }
         for key in ["group", "scene"] {
             let value = case[key].as_str().expect("validated case key").trim();
             if let Some(previous) = seen.insert((key, value), index) {
@@ -103,7 +105,19 @@ fn incident_ids(cases: &[Value]) -> Vec<usize> {
             }
         }
     }
-    (0..cases.len()).map(|i| root(&mut parents, i)).collect()
+    // Quarantine the entire connected incident after resolving transitive links.
+    let excluded: HashSet<_> = quarantined
+        .into_iter()
+        .map(|i| root(&mut parents, i))
+        .collect();
+    cases
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, case)| {
+            let id = root(&mut parents, i);
+            (!excluded.contains(&id)).then_some((id, case))
+        })
+        .collect()
 }
 
 fn incidents_of_kind(pool: &[(usize, Value)], kind: &str) -> HashSet<usize> {

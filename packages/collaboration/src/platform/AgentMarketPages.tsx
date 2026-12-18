@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementPageVisible } from './AgreementCenter'
 import type { ReactNode } from 'react'
 import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
 import type { CollaborationLocale } from '../i18n'
@@ -67,27 +68,31 @@ export function AgentMarketPages({
   return (
     <>
       <div className="h-full min-h-0" hidden={Boolean(rootAgentForm || invitedAgent)}>
-        {children}
+        <AgreementPageVisible.Provider value={!rootAgentForm && !invitedAgent}>
+          {children}
+        </AgreementPageVisible.Provider>
       </div>
       {rootAgentForm && (
         <div className="h-full min-h-0" hidden={Boolean(invitedAgent)}>
-          <PlatformAgentForm
-            form={rootAgentForm}
-            api={api}
-            locale={locale}
-            workspaces={state.workspaces}
-            host={host}
-            onEdit={agent => setRootAgentForm(editRootAgent(agent, host))}
-            onRefresh={commands.reload}
-            onInvite={setInvitedAgent}
-            isCurrent={creation.isAccountCurrent}
-            onClose={() => setRootAgentForm(null)}
-            onSaved={async () => {
-              if (!creation.isAccountCurrent()) return
-              setRootAgentForm(null)
-              await creation.resourceSaved(rootAgentForm.mode === 'create')
-            }}
-          />
+          <AgreementPageVisible.Provider value={!invitedAgent}>
+            <PlatformAgentForm
+              form={rootAgentForm}
+              api={api}
+              locale={locale}
+              workspaces={state.workspaces}
+              host={host}
+              onEdit={agent => setRootAgentForm(editRootAgent(agent, host))}
+              onRefresh={commands.reload}
+              onInvite={setInvitedAgent}
+              isCurrent={creation.isAccountCurrent}
+              onClose={() => setRootAgentForm(null)}
+              onSaved={async () => {
+                if (!creation.isAccountCurrent()) return
+                setRootAgentForm(null)
+                await creation.resourceSaved(rootAgentForm.mode === 'create')
+              }}
+            />
+          </AgreementPageVisible.Provider>
         </div>
       )}
       {invitedAgent && (
@@ -115,7 +120,7 @@ export function AgentMarketPages({
           onInvited={project => {
             if (!creation.isAccountCurrent()) return
             setInvitedAgent(null)
-            openProject(project)
+            if (!rootAgentForm) openProject(project)
           }}
         />
       )}

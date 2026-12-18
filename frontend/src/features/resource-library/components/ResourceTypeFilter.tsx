@@ -33,6 +33,10 @@ export function ResourceTypeFilter({
 }: ResourceTypeFilterProps) {
   const { t } = useTranslation('resource-library')
 
+  const tabs = marketLabels
+    ? Array.from(new Set<ResourceNavigationType>([...filters, 'template', 'workbench']))
+    : filters
+
   return (
     <Tabs
       value={value}
@@ -44,10 +48,7 @@ export function ResourceTypeFilter({
         aria-label={t('fields.type')}
         data-testid="resource-type-navigation"
       >
-        {(marketLabels && !filters.includes('template')
-          ? [...filters, 'template' as const]
-          : filters
-        ).map(filter => {
+        {tabs.map(filter => {
           const isActive = value === filter
           const labelKey =
             marketLabels && (filter === 'agent' || filter === 'skill' || filter === 'mcp')

@@ -80,7 +80,9 @@ for (const component of Object.keys(incompleteDigests)) {
             }
           : {
               "shared/assets/codex-models/openai.json": "Embedded models",
+              "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",
+              "shared/data/collaboration-team.sql": "SELECT 1",
               "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json":
                 '{"plugins":[]}\n',
             }),

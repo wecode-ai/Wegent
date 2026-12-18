@@ -88,7 +88,6 @@ export const NavigationAndLongNotice: Story = {
               icon={Bot}
               label="我的助理"
               testId="catalog-layout-assistant"
-              badge={<span className="rounded border border-border px-1 text-xs">Beta</span>}
               onClick={() => setOpened('assistant')}
             />
             <DesktopSidebarNavItem

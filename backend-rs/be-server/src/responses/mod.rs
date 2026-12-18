@@ -15,6 +15,8 @@ pub mod dispatch;
 pub(crate) mod models;
 
 #[cfg(test)]
+mod test_log;
+#[cfg(test)]
 mod test_mysql;
 #[cfg(test)]
 mod test_redis;

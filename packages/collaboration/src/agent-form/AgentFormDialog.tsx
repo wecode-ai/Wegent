@@ -82,7 +82,6 @@ export function AgentFormDialog({
   loading,
   loadingLabel,
   mcp,
-  model,
   modelControl,
   executionControl,
   name,
@@ -118,7 +117,6 @@ export function AgentFormDialog({
   loading?: boolean
   loadingLabel?: string
   mcp?: AgentFormField<AgentMcpDraft>
-  model?: AgentFormSelectField
   modelControl?: ReactNode
   executionControl?: ReactNode
   name?: AgentFormField
@@ -145,12 +143,11 @@ export function AgentFormDialog({
   const titleId = `${testIds.dialog}-title`
   const identityField = displayName ?? name
   const hasCapabilities = Boolean(capabilityMode || capabilities || mcp)
-  const modelField = modelControl ?? (model ? <SelectInput busy={busy} field={model} /> : null)
   const runtimeControls = (
     <>
       {runtime ? <SelectInput busy={busy} field={runtime} /> : null}
       {executionControl}
-      {modelField}
+      {modelControl}
     </>
   )
 
@@ -327,7 +324,7 @@ export function AgentFormDialog({
           </>
         }
         controls={
-          runtimeSettings || hasCapabilities || modelField || runtime || executionControl
+          runtimeSettings || hasCapabilities || modelControl || runtime || executionControl
             ? controls
             : null
         }
@@ -378,7 +375,6 @@ export function AgentFormDialog({
           <ControlButton
             variant="unstyled"
             aria-label={labels.close}
-            title={labels.close}
             showTooltip={false}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted disabled:opacity-40 md:h-8 md:w-8"
             data-testid={testIds.close}
@@ -548,7 +544,10 @@ const OwnerSelect = memo(function OwnerSelect({
   options,
   busy,
   ...field
-}: AgentFormField & { options: readonly ProjectAgentOwnerOption[]; busy: boolean }) {
+}: AgentFormField & {
+  options: readonly ProjectAgentOwnerOption[]
+  busy: boolean
+}) {
   const choices = useMemo(
     () => options.map(({ label, namespace }) => ({ label, value: namespace })),
     [options]

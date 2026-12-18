@@ -4,7 +4,6 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { WorkspaceStandInSettings } from '@wegent/collaboration'
 import { ApiError } from '@/api/http'
 import type { AgentRun, IssueAgentOffers } from '@/api/agentResources'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
@@ -16,15 +15,20 @@ import type { DeviceInfo } from '@/types/api'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInModelPicker } from './StandInComposer'
 import { useStandInModels } from './useStandInModels'
-import { offeredRunInput } from './issueRunDraft'
+import {
+  offeredRunInput,
+  selectedIssueOffers,
+  type IssueRunSettingsDraft,
+} from '@wegent/collaboration/platform'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface Props {
   offers: IssueAgentOffers
-  settings: WorkspaceStandInSettings
+  settings: IssueRunSettingsDraft
   devices: DeviceInfo[]
   local: string
   busy: boolean
-  onChange(value: WorkspaceStandInSettings): void
+  onChange(value: IssueRunSettingsDraft): void
   composer?: { issueId: string; team: number; initialInput: string }
 }
 
@@ -88,11 +92,20 @@ function observeRun(
 
 export function OfferedIssueRun(props: Props) {
   const { offers, local, devices, composer } = props
-  const { offered_device: runner, offered_model: provider } = offers
   const { t } = useTranslation('common')
   const { services } = useWorkbench()
-  const [choice, setChoice] = useState<WorkspaceStandInSettings>()
-  const settings = choice ?? props.settings
+  const [choice, setChoice] = useState<IssueRunSettingsDraft>()
+  const settings = useMemo(
+    () =>
+      choice ?? {
+        personalDevice: !offers.offered_device,
+        personalModel: !offers.offered_model,
+        ...props.settings,
+      },
+    [choice, offers.offered_device, offers.offered_model, props.settings]
+  )
+  const selected = selectedIssueOffers(offers, settings)
+  const { offered_device: runner, offered_model: provider } = selected
   const [message, setMessage] = useState(composer?.initialInput ?? '')
   const api = services.agentResourceApi
   const issue = composer?.issueId
@@ -124,7 +137,7 @@ export function OfferedIssueRun(props: Props) {
     [devices, selectedDeviceId]
   )
   const model = settings.model ?? models.defaultIdentity
-  const input = offeredRunInput(message, offers, device, model)
+  const input = offeredRunInput(message, selected, device, model)
   const blocked =
     Boolean(receipt && (!state.settled || state.status === 'error')) ||
     !input ||
@@ -139,7 +152,9 @@ export function OfferedIssueRun(props: Props) {
           value={settings.executionDeviceId}
           disabled={busy}
           testId="issue-run-device"
-          onChange={id => change({ ...settings, executionDeviceId: id })}
+          onChange={id => {
+            if (id !== settings.executionDeviceId) change({ ...settings, executionDeviceId: id })
+          }}
         />
       ),
     [runner, local, devices, settings, busy, change]
@@ -153,8 +168,9 @@ export function OfferedIssueRun(props: Props) {
     try {
       // Confirm the displayed resources before repeating a run. The server
       // independently checks both grants again when accepting the request.
-      if (current || failure) {
-        const { offers: latest } = await api.getIssueAgentRouting(composer.team)
+      if ((runner || provider) && (current || failure)) {
+        const routing = await api.getIssueAgentRouting(composer.team)
+        const latest = routing.offers && selectedIssueOffers(routing.offers, settings)
         if (
           !latest ||
           latest.offered_device?.grant_id !== runner?.grant_id ||
@@ -184,6 +200,25 @@ export function OfferedIssueRun(props: Props) {
       setSending(false)
     }
   }
+  function resourceSource(kind: 'Device' | 'Model', personal: boolean) {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        data-testid={kind === 'Device' ? 'issue-run-device-source' : 'issue-run-model-source'}
+        onClick={() =>
+          change({
+            ...settings,
+            [kind === 'Device' ? 'personalDevice' : 'personalModel']: !personal,
+          })
+        }
+      >
+        {t('independentIssues.' + (personal ? 'useShared' : 'usePersonal') + kind)}
+      </Button>
+    )
+  }
   const fields = (
     <>
       <div className="flex min-w-0 max-w-full items-center gap-1">
@@ -195,6 +230,7 @@ export function OfferedIssueRun(props: Props) {
         ) : (
           deviceSelect
         )}
+        {offers.offered_device && resourceSource('Device', !runner)}
       </div>
       <div className="flex min-w-0 max-w-full items-center gap-1">
         <span className="shrink-0 text-text-secondary">
@@ -216,6 +252,7 @@ export function OfferedIssueRun(props: Props) {
             onChange={update => change(update(settings))}
           />
         )}
+        {offers.offered_model && resourceSource('Model', !provider)}
       </div>
       {!runner && device?.status !== 'online' && (
         <span role="alert" className="text-sm text-destructive">
@@ -259,7 +296,9 @@ export function OfferedIssueRun(props: Props) {
           <span role="status" className="text-sm text-text-secondary">
             {terminal(current) && t('independentIssues.lastAgentRun') + ' · '}
             {t(labels[current.status])}
-            <span title={current.run_id}> · #{current.run_id.slice(-8)}</span>
+            <Tooltip label={current.run_id ?? ''} onlyWhenTruncated="not-full">
+              <span> · #{current.run_id.slice(-8)}</span>
+            </Tooltip>
           </span>
           {current.output && (
             <p className="mt-3 whitespace-pre-wrap break-words">{current.output}</p>

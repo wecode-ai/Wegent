@@ -241,7 +241,7 @@ async function verifyPastedZipAttachment({ composerSelector, control, prepareCon
   assert.equal(
     await control.command(
       'getText',
-      `[data-testid="attachment-badge-list"] > [data-testid="attachment-badge"]:first-child [title=${JSON.stringify(PASTED_ZIP_FILENAME)}]`
+      `[data-testid="attachment-badge-list"] > [data-testid="attachment-badge"]:first-child [data-tooltip-label=${JSON.stringify(PASTED_ZIP_FILENAME)}]`
     ),
     PASTED_ZIP_FILENAME,
     'A file added after pasted text must appear before the pasted-text card'
@@ -384,7 +384,7 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', dialog, { visible: false })
   control.setScenario('checkpoint_task')
   await control.command('fill', composerSelector, { value: CHECKPOINT_TASK_PROMPT })
-  const modelRequest = control.awaitNextScenarioRequest('checkpoint_task')
+  const modelRequest = control.awaitNextScenarioRequest('checkpoint_task', MODEL_REQUEST_TIMEOUT_MS)
   await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
   readSingleModelImage((await modelRequest).body, 'Sent drawing')
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -462,7 +462,7 @@ async function verifyImageEditSubmissions(control, composerSelector) {
   assert.equal(await control.command('getValue', composerSelector), draft)
   await control.command('waitFor', thumbnail, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   control.setScenario('image_erase')
-  const eraseRequest = control.awaitNextScenarioRequest('image_erase')
+  const eraseRequest = control.awaitNextScenarioRequest('image_erase', MODEL_REQUEST_TIMEOUT_MS)
   await control.command('click', thumbnail)
   await control.command('click', '[data-testid="attachment-image-tool-erase"]')
   await control.command('waitFor', '[data-testid="attachment-image-edit-surface"]', {
@@ -538,7 +538,10 @@ async function verifyImageEditSubmissions(control, composerSelector) {
     draft,
     'Saving an image comment must leave the conversation draft untouched'
   )
-  const commentRequest = control.awaitNextScenarioRequest('image_preview_comment')
+  const commentRequest = control.awaitNextScenarioRequest(
+    'image_preview_comment',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
   await control.command('click', `${panel} [data-testid="attachment-image-edit-send"]`)
   await commentRequest
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -702,7 +705,10 @@ async function verifyMarkupInstructionsSubmission(control, sideChatSelector) {
   await control.command('fill', '[data-testid="attachment-image-markup-instructions"]', {
     value: MARKUP_INSTRUCTIONS,
   })
-  const request = control.awaitNextScenarioRequest('image_preview_markup_instructions')
+  const request = control.awaitNextScenarioRequest(
+    'image_preview_markup_instructions',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
   await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-send"]', {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1687,7 +1693,7 @@ async function verifySideChatAttachmentIsolation(options) {
   await control.command('click', '[data-testid="attachment-image-tool-resize"]')
   control.setScenario('side_chat_image_preview_resize')
   await Promise.all([
-    control.awaitNextScenarioRequest('side_chat_image_preview_resize'),
+    control.awaitNextScenarioRequest('side_chat_image_preview_resize', MODEL_REQUEST_TIMEOUT_MS),
     control.command('click', '[data-testid="attachment-image-resize-16:9"]'),
   ])
   await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
@@ -1739,7 +1745,10 @@ async function verifySideChatAttachmentIsolation(options) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   control.setScenario('image_preview_comment')
-  const commentRequest = control.awaitNextScenarioRequest('image_preview_comment')
+  const commentRequest = control.awaitNextScenarioRequest(
+    'image_preview_comment',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
   await control.command('click', '[data-testid="attachment-image-edit-send"]')
   await commentRequest
   await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {

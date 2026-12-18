@@ -38,7 +38,7 @@ async fn create(
             state,
             &http,
             project_id,
-            crate::cloud_projects::issue_creation::Creator::User(user),
+            crate::cloud_projects::issue_creation::Creator::User(Arc::new(user)),
             Value::Object(body.issue),
         )
         .await;

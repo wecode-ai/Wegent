@@ -192,6 +192,8 @@ RUN cd /app/executor && APP_VERSION="${APP_VERSION}" cargo build --release --loc
 
 COPY backend-rs /app/backend-rs
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
+COPY shared/data/collaboration-team.sql /app/shared/data/collaboration-team.sql
+COPY packages/smart-app-sdk/wegent.js /app/packages/smart-app-sdk/wegent.js
 COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /app/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN cd /app/backend-rs && cargo build --release --locked --bin wegent-backend-rs
 

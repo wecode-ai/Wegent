@@ -17,6 +17,7 @@ import { ArrowDown, ArrowUp, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { LocalWorkspaceOpenerIcon } from '../layout/workspace-panels/LocalWorkspaceOpenerMenu'
 import { SettingsPage, SettingsPageHeader, SettingsSwitch } from './settings-ui'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function WorkspaceOpenersSettingsPage() {
   const { t } = useTranslation('common')
@@ -118,9 +119,9 @@ export function WorkspaceOpenersSettingsPage() {
           }
           description={
             shortcutError ? (
-              <span className="text-xs text-destructive" title={shortcutError}>
-                {shortcutError}
-              </span>
+              <Tooltip label={shortcutError ?? ''} onlyWhenTruncated="not-full">
+                <span className="text-xs text-destructive">{shortcutError}</span>
+              </Tooltip>
             ) : undefined
           }
         >
@@ -173,7 +174,6 @@ export function WorkspaceOpenersSettingsPage() {
                 aria-label={t('workbench.workspace_openers_move_up', {
                   name: label,
                 })}
-                title={t('workbench.workspace_openers_move_up', { name: label })}
                 data-testid={`workspace-opener-move-up-${opener.id}`}
                 disabled={index === 0}
                 onClick={() => move(opener.id, -1)}
@@ -187,7 +187,6 @@ export function WorkspaceOpenersSettingsPage() {
                 aria-label={t('workbench.workspace_openers_move_down', {
                   name: label,
                 })}
-                title={t('workbench.workspace_openers_move_down', { name: label })}
                 data-testid={`workspace-opener-move-down-${opener.id}`}
                 disabled={index === shown.length - 1}
                 onClick={() => move(opener.id, 1)}

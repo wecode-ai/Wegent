@@ -6,19 +6,19 @@
 //! chat-shell consumer (`sse_sync::collect`).
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Weak;
 use std::time::Duration;
 
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tracing::instrument::WithSubscriber;
 
 use super::*;
 use crate::executor_manager::ExecutorManager;
 use crate::internal_callback::completion::Tables;
 use crate::responses::create::dispatch::ExecutionRequest;
 
+use crate::responses::test_log::LogCapture;
 use crate::responses::test_mysql::{RecordingMysql, SUBTASK_ID, TASK_ID, TASK_OWNER_ID};
 use crate::responses::test_redis::RecordingRedis;
 
@@ -27,74 +27,6 @@ fn tables() -> Tables {
         tasks: "tasks_0424",
         subtasks: "subtasks_0424",
     }
-}
-
-/// Captures warning/error messages so a failed consumer is provably observable.
-#[derive(Clone, Default)]
-struct LogCapture {
-    messages: Arc<Mutex<Vec<String>>>,
-}
-
-impl LogCapture {
-    async fn capture<F: Future>(&self, future: F) -> F::Output {
-        // With one registered dispatcher, another test can cache a callsite's
-        // interest using its unscoped default. Keep a second dispatcher alive
-        // so registration consults both dispatchers.
-        let _inactive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        future.with_subscriber(self.clone()).await
-    }
-
-    fn messages(&self) -> Vec<String> {
-        self.messages.lock().unwrap().clone()
-    }
-}
-
-struct CaptureVisit<'a>(&'a mut String);
-
-impl tracing::field::Visit for CaptureVisit<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0.push_str(&format!("{value:?}"));
-        }
-    }
-
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0.push_str(value);
-        }
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        if matches!(field.name(), "task_id" | "subtask_id") {
-            self.0.push_str(&format!(" {}={value}", field.name()));
-        }
-    }
-}
-
-impl tracing::Subscriber for LogCapture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() <= tracing::Level::WARN {
-            let mut message = String::new();
-            event.record(&mut CaptureVisit(&mut message));
-            self.messages.lock().unwrap().push(message);
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 /// One local chat-shell HTTP server. It answers `200 text/event-stream` with

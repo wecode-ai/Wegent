@@ -14,9 +14,11 @@ import type { ProjectCreateCollaborationGroupDraft } from '../project-create/typ
 import type { CollaborationTemplate } from './types'
 import { createTemplateBindingsDraft } from './templateBindingsDraft'
 import { templateAgentId, templateModelTargets, templateRoutingResolver } from './agents'
-import { TemplateModelSelection, type TemplateModelConfiguration } from './TemplateModelSelection'
-import { createTemplateModelSources } from './templateModelCatalog'
-import type { RunnerModelIdentity } from '../agent-form/runnerRouting'
+import {
+  createTemplateModelScope,
+  TemplateModelFields,
+  type TemplateModelConfiguration,
+} from './TemplateModelSelection'
 import type { TemplateRoutingResolver } from './types'
 import { templateFailureMessage, templateMessages } from './messages'
 import { TemplateDialog } from './TemplateDialog'
@@ -73,7 +75,6 @@ export function TemplateBindings({
       data-testid={`template-remove-role-${groupKey}-${roleKey}`}
       disabled={disabled || leader}
       aria-label={leader ? m.keepLeader : m.removeRole.replace('{name}', name)}
-      title={leader ? m.keepLeader : m.removeRole.replace('{name}', name)}
       onClick={() => source.removeRole(groupKey, roleKey)}
     >
       <X size={16} aria-hidden="true" />
@@ -309,51 +310,31 @@ export function TemplateBindingsDialog({
   const { host, location, projectId, environmentId } = modelConfiguration ?? {}
   const modelScope = useMemo(() => {
     if (!host || !location) return null
-    const configuration = { host, location, projectId, environmentId }
-    const sources = new Map(
-      (['codex', 'claude_code', 'acp'] as const).map(
-        runtime => [runtime, createTemplateModelSources(runtime, configuration)] as const
-      )
-    )
-    return {
-      configuration,
-      sources,
-      models: new Map<string, RunnerModelIdentity>(),
-    }
+    return createTemplateModelScope({
+      host,
+      location,
+      projectId,
+      environmentId,
+    })
   }, [host, location, projectId, environmentId])
-  let lastAcpTarget: string | undefined
   const targets = selection
-    ? Array.from(templateModelTargets(selection.document, selection.drafts), target => {
-        if (target[1].runtime === 'acp') lastAcpTarget = target[0]
-        return target
-      })
+    ? Array.from(templateModelTargets(selection.document, selection.drafts))
     : []
-  const requiresDeviceModels = Boolean(lastAcpTarget)
+  const requiresDeviceModels = targets.some(([, agent]) => agent.runtime === 'acp')
   const configurationPanel = (requiresDeviceModels || configurationMounted) && (
     <>
       {renderConfiguration?.(busy || failed)}
-      {host?.listTemplateAgentModels &&
-        modelScope &&
-        targets.map(([key, agent]) => (
-          <TemplateModelSelection
-            key={JSON.stringify([key, location, projectId, environmentId])}
-            runtime={agent.runtime}
-            selectionKey={key}
-            agentName={agent.runtime === 'acp' ? agent.name : undefined}
-            showRuntime={targets.length > 1}
-            showRefresh={agent.runtime !== 'acp' || key === lastAcpTarget}
-            configuration={modelScope.configuration}
-            sources={modelScope.sources.get(agent.runtime)}
-            locale={locale}
-            disabled={busy || failed}
-            onChange={model => {
-              if (model) {
-                modelScope.models.set(key, model)
-                setError(current => (current === m.acpModelSelectionRequired ? null : current))
-              } else modelScope.models.delete(key)
-            }}
-          />
-        ))}
+      {host?.listTemplateAgentModels && modelScope && (
+        <TemplateModelFields
+          scope={modelScope}
+          targets={targets}
+          locale={locale}
+          disabled={busy || failed}
+          onSelected={() =>
+            setError(current => (current === m.acpModelSelectionRequired ? null : current))
+          }
+        />
+      )}
     </>
   )
   return (

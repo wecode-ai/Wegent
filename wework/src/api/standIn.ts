@@ -297,7 +297,10 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
+type LearningBlocker = 'baseline_better' | 'insufficient' | 'duplicate'
+
 export interface StandInLearningResult {
+  blockedBy?: LearningBlocker | null
   status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
   evaluatedAt: string
   baselineScore: number | null
@@ -305,11 +308,14 @@ export interface StandInLearningResult {
 }
 
 export interface StandInLearningReport {
+  lastAcceptedScore?: number | null
   history?: Array<StandInLearningResult & { id: string; iteration: number }>
   independentCases?: number
   iterations: number
   latest:
     | (StandInLearningResult & {
+        blockReason?: string | null
+        checked?: number
         currentScore: number | null
         sampleCount: number | null
         dimensions?: StandInLearningDimension[] | null
@@ -817,7 +823,11 @@ export interface StandInExecutorApi {
   readTask(
     deviceId: string,
     taskId: string,
-    options?: { resolveActiveProvider?: boolean; resolveIdentityConversation?: boolean }
+    options?: {
+      resolveActiveProvider?: boolean
+      resolveIdentityConversation?: boolean
+      includeTaskPermissions?: boolean
+    }
   ): Promise<{
     success: boolean
     deviceId?: string

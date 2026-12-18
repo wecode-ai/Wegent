@@ -68,6 +68,7 @@ import {
 import { QuickPhrasesEditor } from '@/components/settings/QuickPhrasesEditor'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
 import { ProjectPluginSettingsPanel } from './ProjectPluginSettingsPanel'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const EMPTY_PLUGIN_ITEMS: PluginMarketplaceItem[] = []
 
@@ -551,9 +552,9 @@ function LocalProjectEditDialogContent({
                   className="flex min-h-12 items-center gap-3 border-b border-border px-3 last:border-b-0"
                 >
                   <Folder className="h-4 w-4 shrink-0 text-text-secondary" />
-                  <span className="min-w-0 flex-1 truncate text-base" title={root}>
-                    {folderName(root)}
-                  </span>
+                  <Tooltip label={root ?? ''} onlyWhenTruncated="not-full">
+                    <span className="min-w-0 flex-1 truncate text-base">{folderName(root)}</span>
+                  </Tooltip>
                   {index === 0 ? (
                     <span className="rounded-lg border border-border px-2 py-1 text-sm text-text-secondary">
                       {t('workbench.primary_folder', '主目录')}

@@ -2,15 +2,17 @@
 
 use std::collections::HashSet;
 
-use brz_http_server::{Response, StatusCode};
+use brz_http_server::{Query, Response, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use serde_json::json;
+use wegent_identity::auth::session_auth_error;
+use wegent_identity::flexible_auth::{TransactionFlexibleUser, flexible_user_in_transaction};
 use wegent_project_coordination::loop_tasks::issue_invitation::TEAM_INVITATION_SOURCE;
 use wegent_project_coordination::project_store::DATABASE_NOW_SQL;
 
 use super::{
-    AppState, FastApiError, Issue, Metadata, SessionUser, assignment_count, assistant, internal,
-    locked, locked_issue_node,
+    AppState, FastApiError, Issue, Metadata, assignment_count, assistant, internal, locked,
+    locked_issue_node,
 };
 
 #[derive(FromMysqlRow)]
@@ -19,16 +21,40 @@ struct IssueScope {
     security_level: Option<String>,
 }
 
+#[derive(Default, serde::Deserialize)]
+pub(super) struct InvitationQuery {
+    pub(super) project_id: Option<String>,
+}
+
 #[brz_http_server::delete("/api/v1/loop-items/:item_id/collaborators/:collaborator_user_id")]
 pub(super) async fn remove_collaborator(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] principal: TransactionFlexibleUser,
     item_id: &str,
     collaborator_user_id: i32,
+    query: Query<InvitationQuery>,
 ) -> Result<Response, FastApiError> {
+    if !matches!(principal, TransactionFlexibleUser::Session(_))
+        && query.0.project_id.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(FastApiError::unauthorized("User session required"));
+    }
     let outcome = state
         .mysql
-        .with_transaction(async |tx| remove_on(tx, item_id, collaborator_user_id, user.0.id).await)
+        .with_transaction(async move |tx| {
+            let user = match flexible_user_in_transaction(tx, principal).await {
+                Ok(user) => user,
+                Err(error) => return Ok(Err(session_auth_error(error))),
+            };
+            remove_on(
+                tx,
+                item_id,
+                collaborator_user_id,
+                user.id,
+                query.0.project_id.as_deref(),
+            )
+            .await
+        })
         .await
         .map_err(internal)?;
     if let Some(assignee) = outcome? {
@@ -42,8 +68,9 @@ async fn remove_on(
     issue_id: &str,
     recipient: i32,
     actor: i32,
+    project_id: Option<&str>,
 ) -> MysqlResult<Result<Option<i32>, FastApiError>> {
-    let personal = match authorize_removal(tx, issue_id, actor).await? {
+    let personal = match authorize_removal(tx, issue_id, actor, project_id).await? {
         Ok(personal) => personal,
         Err(error) => return Ok(Err(error)),
     };
@@ -85,6 +112,7 @@ async fn authorize_removal(
     tx: &mut impl MysqlTransaction,
     issue_id: &str,
     actor: i32,
+    project_id: Option<&str>,
 ) -> MysqlResult<Result<Option<Issue>, FastApiError>> {
     let scope: Option<IssueScope> = tx.fetch_optional(
         "SELECT NULLIF(cloud_project_id,'') AS project_id,
@@ -94,7 +122,9 @@ async fn authorize_removal(
          AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE",
         (issue_id,),
     ).await?;
-    let Some(scope) = scope else {
+    let Some(scope) =
+        scope.filter(|row| project_id.is_none() || row.project_id.as_deref() == project_id)
+    else {
         return Ok(Err(missing("TODO not found")));
     };
     if let Some(project_id) = scope.project_id {

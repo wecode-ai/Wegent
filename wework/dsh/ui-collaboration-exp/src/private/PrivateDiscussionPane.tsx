@@ -29,6 +29,7 @@ import { useExperienceDraftInput } from '../useExperienceDraftInput'
 import { createPrivateDiscussionView } from './privateDiscussionView'
 import './PrivateExperience.css'
 import { useConclusionPublication } from './useConclusionPublication'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export interface PrivateDiscussionPaneProps {
   api: SharedWorkspaceApi
@@ -221,7 +222,9 @@ function PrivateDiscussionContent(props: PrivateDiscussionPaneProps & { accountK
         </header>
       )}
       <div className="experience-private-context">
-        <span title={issue.title}>{issue.title}</span>
+        <Tooltip label={issue.title ?? ''} onlyWhenTruncated="not-full">
+          <span>{issue.title}</span>
+        </Tooltip>
         <small>
           {props.embedded && onClose ? (
             <ControlButton

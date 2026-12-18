@@ -42,7 +42,7 @@ use crate::{
 };
 
 use crate::ChildEnvironment;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use wegent_subprocess::{decode_output, run_prepared_command, GroupedChild};
 pub use wegent_subprocess::{hide_windows_console, spawn_program_parts};
 
@@ -94,6 +94,8 @@ struct ClaudeOutputTextState {
     segment_count: usize,
 }
 
+type SharedOutputText = Arc<Mutex<ClaudeOutputTextState>>;
+
 impl ClaudeOutputTextState {
     fn item_id(&mut self, task_id: &str, subtask_id: &str) -> String {
         if let Some(item_id) = self.item_id.as_ref() {
@@ -130,6 +132,7 @@ where
         task_id: String,
         subtask_id: String,
         session: stream_session::SessionRecorder,
+        output_text: Option<SharedOutputText>,
     },
 }
 
@@ -137,6 +140,59 @@ impl<S> FollowUpCommandRunner<S>
 where
     S: EventSink,
 {
+    async fn finish(&self, summary: crate::stream::ClaudeStreamSummary) -> ExecutionOutcome {
+        let mut outcome = summary.outcome;
+        let (
+            Self::Streaming {
+                sink,
+                builder,
+                task_id,
+                subtask_id,
+                output_text: Some(output_text),
+                ..
+            },
+            ExecutionOutcome::Completed { content },
+            Some(report),
+        ) = (self, &mut outcome, summary.final_report)
+        else {
+            return outcome;
+        };
+        let mut state = std::mem::take(&mut *output_text.lock().unwrap());
+        state.finish_segment();
+        let dispatcher = StreamingEventDispatcher::new(sink.clone());
+        emit_claude_output_text(
+            &dispatcher,
+            builder,
+            &report,
+            &mut state,
+            task_id,
+            subtask_id,
+        );
+        dispatcher
+            .compact_pending_and_flush(task_id, subtask_id)
+            .await;
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(&report);
+        builder.record_final_report(report);
+        outcome
+    }
+
+    fn summarize(
+        &self,
+        stdout: &str,
+        request: &ExecutionRequest,
+        follow_up_session: Option<&str>,
+    ) -> crate::stream::ClaudeStreamSummary {
+        claude_launch_summary_with_report(
+            request,
+            stdout,
+            follow_up_session,
+            matches!(self, Self::Streaming { .. }) && uses_subscription_report(request),
+        )
+    }
+
     async fn run(&self, spec: CommandSpec, timeout_seconds: u64) -> CommandOutcome {
         match self {
             FollowUpCommandRunner::Silent { environment } => {
@@ -149,6 +205,7 @@ where
                 task_id,
                 subtask_id,
                 session,
+                output_text,
             } => {
                 run_streaming_command_output(
                     spec,
@@ -156,7 +213,7 @@ where
                     sink.clone(),
                     builder.as_ref().clone(),
                     (task_id.clone(), subtask_id.clone()),
-                    session.for_reader(),
+                    (session.for_reader(), output_text.clone()),
                     environment.as_ref(),
                 )
                 .await
@@ -173,6 +230,27 @@ mod events;
 use events::*;
 mod diagnostics;
 use diagnostics::*;
+
+fn uses_subscription_report(request: &ExecutionRequest) -> bool {
+    request.is_subscription() && wegent_execution_contracts::is_coordinate_team(request)
+}
+
+const SUBSCRIPTION_REPORT_SCHEMA: &str = r#"{"type":"object","properties":{"final_report":{"type":"string"}},"additionalProperties":false}"#;
+
+fn subscription_report_spec(mut spec: CommandSpec) -> CommandSpec {
+    const INSTRUCTION: &str = "For this subscription, submit the complete business report only in the structured final_report field after all required work is done. Preserve the report's final notification directive, if any. The executor displays the report in chat. Keep ordinary assistant text for progress and follow-up messages, without repeating the report. Leave final_report out of drafts, progress, and later tool or monitor notifications.";
+    if let Some(index) = spec
+        .args()
+        .windows(2)
+        .position(|args| args[0] == "--append-system-prompt")
+    {
+        let prompt = format!("{}\n\n{INSTRUCTION}", spec.args()[index + 1]);
+        spec.replace_arg(index + 1, prompt);
+    } else {
+        spec = spec.arg("--append-system-prompt").arg(INSTRUCTION);
+    }
+    spec.arg("--json-schema").arg(SUBSCRIPTION_REPORT_SCHEMA)
+}
 
 #[derive(Debug, Clone)]
 pub struct ProcessEngine {
@@ -361,6 +439,8 @@ impl AgentEngine for StreamProcessEngine {
             if manager.is_some() && request.claude_edit.is_some() {
                 return invalid_claude_edit();
             }
+            let capture_report = manager.is_none() && uses_subscription_report(&request);
+            let output_text = capture_report.then(|| Arc::new(Mutex::new(Default::default())));
             let runner = FollowUpCommandRunner::Streaming {
                 environment: Arc::clone(&environment),
                 sink: sink.clone(),
@@ -368,6 +448,7 @@ impl AgentEngine for StreamProcessEngine {
                 task_id: request.task_id.clone(),
                 subtask_id: request.subtask_id.clone(),
                 session: stream_session::SessionRecorder::new(&request),
+                output_text: output_text.clone(),
             };
             if let Some(manager) = manager {
                 return manager::run(
@@ -380,6 +461,11 @@ impl AgentEngine for StreamProcessEngine {
                 )
                 .await;
             }
+            let spec = if capture_report {
+                subscription_report_spec(spec)
+            } else {
+                spec
+            };
             let journal = journal::TurnJournal::before_launch(&spec, &request).await;
             let (spec, outcome) = if request.claude_edit.is_some() {
                 let Some(launch) = claude_resume::edit_launch_spec(&spec, &request).await else {
@@ -392,7 +478,13 @@ impl AgentEngine for StreamProcessEngine {
             };
             match outcome {
                 CommandOutcome::Success { stdout } => {
-                    let summary = claude_launch_summary(&request, &stdout, None);
+                    let summary = runner.summarize(
+                        &stdout,
+                        &request,
+                        capture_report
+                            .then(|| claude_resume::explicit_launch_session(&spec))
+                            .flatten(),
+                    );
                     if let Some(session_id) = summary
                         .session_id
                         .as_ref()
@@ -409,6 +501,7 @@ impl AgentEngine for StreamProcessEngine {
                         task_id: request.task_id.clone(),
                         subtask_id: request.subtask_id.clone(),
                         session: stream_session::SessionRecorder::new(&request),
+                        output_text,
                     };
                     let summary = handle_retryable_api_errors(
                         spec.clone(),
@@ -429,7 +522,7 @@ impl AgentEngine for StreamProcessEngine {
                         )
                         .await
                     } else {
-                        summary.outcome
+                        follow_up_runner.finish(summary).await
                     }
                 }
                 CommandOutcome::Failure { stderr, stdout, .. } => {
@@ -448,10 +541,11 @@ impl AgentEngine for StreamProcessEngine {
                             task_id: request.task_id.clone(),
                             subtask_id: request.subtask_id.clone(),
                             session: stream_session::SessionRecorder::new(&request),
+                            output_text,
                         };
                         match runner.run(retry_spec, timeout_seconds).await {
                             CommandOutcome::Success { stdout } => {
-                                let summary = claude_launch_summary(&request, &stdout, None);
+                                let summary = runner.summarize(&stdout, &request, None);
                                 if let Some(session_id) = &summary.session_id {
                                     agent_session::save_session_id(&request, session_id);
                                     sink.native_session_observed(session_id);
@@ -475,7 +569,7 @@ impl AgentEngine for StreamProcessEngine {
                                     )
                                     .await
                                 } else {
-                                    summary.outcome
+                                    runner.finish(summary).await
                                 }
                             }
                             CommandOutcome::Failure { stderr, stdout, .. } => {
@@ -562,7 +656,9 @@ async fn handle_retryable_api_errors(
         );
         match runner.run(retry_spec, timeout_seconds).await {
             CommandOutcome::Success { stdout } => {
-                summary = claude_launch_summary(request, &stdout, Some(&session_id));
+                summary = runner
+                    .summarize(&stdout, request, Some(&session_id))
+                    .with_preceding_report(&mut summary);
                 if let Some(session_id) = &summary.session_id {
                     agent_session::save_session_id(request, session_id);
                 }
@@ -572,6 +668,7 @@ async fn handle_retryable_api_errors(
                     outcome: ExecutionOutcome::Failed {
                         message: failure_message(stderr.into_bytes(), stdout.into_bytes()),
                     },
+                    final_report: None,
                     session_id: Some(session_id),
                     user_message_id: None,
                     auto_memory_path: None,
@@ -622,17 +719,17 @@ async fn handle_deferred_mcp_loop(
 
     loop {
         let Some(deferred_tool_use) = summary.deferred_tool_use.clone() else {
-            return summary.outcome;
+            return runner.finish(summary).await;
         };
         let answered_tool_use_id = answered_interactive_form_tool_use_id(&request);
         if answered_tool_use_id.as_deref() == Some(deferred_tool_use.id.as_str())
             && wegent_mcp_runtime::interactive_mcp::is_interactive_form_tool(
                 &deferred_tool_use.name,
             )
-            && completed_with_content(&summary.outcome)
+            && completed_with_content(&summary)
         {
             log_executor_event("ignoring stale deferred form after answer", &fields);
-            return summary.outcome;
+            return runner.finish(summary).await;
         }
         if !stale_answer_defer_drained
             && answered_tool_use_id.as_deref() == Some(deferred_tool_use.id.as_str())
@@ -644,8 +741,9 @@ async fn handle_deferred_mcp_loop(
             log_executor_event("draining stale answered interactive form defer", &fields);
             match runner.run(base_spec.clone(), timeout_seconds).await {
                 CommandOutcome::Success { stdout } => {
-                    summary =
-                        claude_launch_summary(&request, &stdout, summary.session_id.as_deref());
+                    summary = runner
+                        .summarize(&stdout, &request, summary.session_id.as_deref())
+                        .with_preceding_report(&mut summary);
                     if let Some(session_id) = &summary.session_id {
                         agent_session::save_session_id(&request, session_id);
                     }
@@ -722,12 +820,14 @@ async fn handle_deferred_mcp_loop(
                 );
                 match runner.run(retry_spec, timeout_seconds).await {
                     CommandOutcome::Success { stdout } => {
-                        summary = claude_launch_summary(&request, &stdout, Some(&session_id));
+                        summary = runner
+                            .summarize(&stdout, &request, Some(&session_id))
+                            .with_preceding_report(&mut summary);
                         if let Some(session_id) = &summary.session_id {
                             agent_session::save_session_id(&request, session_id);
                         }
                         if summary.deferred_tool_use.is_none() {
-                            return summary.outcome;
+                            return runner.finish(summary).await;
                         }
                     }
                     CommandOutcome::Failure { stderr, stdout, .. } => {
@@ -755,8 +855,9 @@ fn without_mcp_tools(mut spec: CommandSpec, server: &str) -> CommandSpec {
     }
 }
 
-fn completed_with_content(outcome: &ExecutionOutcome) -> bool {
-    matches!(outcome, ExecutionOutcome::Completed { content } if !content.trim().is_empty())
+fn completed_with_content(summary: &crate::stream::ClaudeStreamSummary) -> bool {
+    matches!(&summary.outcome, ExecutionOutcome::Completed { content }
+        if summary.final_report.is_some() || !content.trim().is_empty())
 }
 
 fn answered_interactive_form_tool_use_id(request: &ExecutionRequest) -> Option<String> {
@@ -796,17 +897,26 @@ fn claude_launch_summary(
     stdout: &str,
     follow_up_session: Option<&str>,
 ) -> crate::stream::ClaudeStreamSummary {
+    claude_launch_summary_with_report(request, stdout, follow_up_session, false)
+}
+
+fn claude_launch_summary_with_report(
+    request: &ExecutionRequest,
+    stdout: &str,
+    follow_up_session: Option<&str>,
+    capture_report: bool,
+) -> crate::stream::ClaudeStreamSummary {
     let bound = request
         .claude_edit
         .as_ref()
         .map(|edit| edit.target_session_id.as_str())
         .or(request.bound_claude_session_id.as_deref())
-        .or(follow_up_session.filter(|_| request.new_session));
-    let mut summary = if request.new_session || bound.is_some() {
-        crate::stream::collect_with_root_session(stdout)
-    } else {
-        collect_claude_stream_summary(stdout)
-    };
+        .or(follow_up_session.filter(|_| request.new_session || capture_report));
+    let mut summary = crate::stream::collect_stream_summary(
+        stdout,
+        request.new_session || bound.is_some() || capture_report,
+        capture_report,
+    );
     if let Some(bound) = bound {
         let confirmed = summary.session_id.as_deref() == Some(bound);
         let diagnostic_without_session = summary.session_id.is_none()
@@ -817,6 +927,7 @@ fn claude_launch_summary(
             summary.outcome = ExecutionOutcome::Failed {
                 message: "Claude Code did not confirm the saved conversation session".into(),
             };
+            summary.final_report = None;
             summary.session_id = None;
             summary.deferred_tool_use = None;
             summary.retryable_api_error = false;

@@ -54,6 +54,7 @@ import { MyResources } from './components/MyResources'
 import { PublishedResources } from './components/PublishedResources'
 import type { ResourceCreateRequest } from './components/ResourceCreateButton'
 import { ResourceTypeFilter } from './components/ResourceTypeFilter'
+import dynamic from 'next/dynamic'
 import { CollaborationTemplateMarketplace } from './CollaborationTemplateMarketplace'
 import { SkillMarketplaceSearch } from './components/SkillMarketplaceSearch'
 import type { ManagedResourceType, ResourceNavigationType } from './types'
@@ -68,7 +69,10 @@ import {
   type ResourceListState,
 } from '@/features/settings/components/SkillListWithScope'
 
-type ActiveResourceNavigationType = Exclude<ResourceNavigationType, 'all' | 'template'>
+type ActiveResourceNavigationType = Exclude<
+  ResourceNavigationType,
+  'all' | 'template' | 'workbench'
+>
 
 const discoverTypes: ActiveResourceNavigationType[] = ['agent', 'skill', 'mcp']
 const mineTypes: ManagedResourceType[] = ['agent', 'skill', 'model', 'shell', 'retriever']
@@ -151,14 +155,14 @@ function TeamSkillResources({
   )
 }
 
-/** Routes collaboration templates to their dedicated marketplace page. */
+const WorkbenchMarketplace = dynamic(() => import('./WorkbenchMarketplace'))
+
+/** Dedicated workspaces never mount the discovery page or load its provider lists. */
 export function ResourceLibraryPage() {
-  const searchParams = useSearchParams()
-  return searchParams.get('type') === 'template' ? (
-    <CollaborationTemplateMarketplace />
-  ) : (
-    <ResourceLibraryContent />
-  )
+  const type = useSearchParams().get('type')
+  if (type === 'workbench') return <WorkbenchMarketplace />
+  if (type === 'template') return <CollaborationTemplateMarketplace />
+  return <ResourceLibraryContent />
 }
 
 /** Resource library body with URL-driven marketplace search state. */
@@ -498,9 +502,9 @@ function ResourceLibraryContent() {
 
   /** Switches resource types while resetting filters that no longer apply. */
   const handleTypeChange = (nextType: ResourceNavigationType | 'all') => {
-    if (nextType === 'template') {
+    if (nextType === 'template' || nextType === 'workbench') {
       replaceParams({
-        type: 'template',
+        type: nextType,
         tab: null,
         keyword: null,
         source: null,
