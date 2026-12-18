@@ -303,7 +303,15 @@ export class BrowserHistoryStore {
       }
       const title = normalizedTitle(entry.title)
       if (title !== entry.title) scrubbed = true
-      safe.push({ ...entry, title })
+      const actor = normalizedActor(entry.actor)
+      if (actor !== entry.actor) scrubbed = true
+      safe.push({
+        id: entry.id,
+        url: entry.url,
+        title,
+        visitTimeMs: entry.visitTimeMs,
+        ...(actor ? { actor } : {}),
+      })
     }
     this.entries = safe
       .sort((left, right) => left.visitTimeMs - right.visitTimeMs)
@@ -338,9 +346,11 @@ export function normalizedTitle(title: string | null): string | null {
   return normalized && !hasTitleCredential(normalized) ? normalized : null
 }
 
-function isBrowserHistoryEntry(value: unknown): value is BrowserHistoryEntry {
+type StoredBrowserHistoryEntry = Omit<BrowserHistoryEntry, 'actor'> & { actor?: unknown }
+
+function isBrowserHistoryEntry(value: unknown): value is StoredBrowserHistoryEntry {
   if (!value || typeof value !== 'object') return false
-  const entry = value as Partial<BrowserHistoryEntry>
+  const entry = value as Partial<StoredBrowserHistoryEntry>
   return (
     typeof entry.id === 'string' &&
     typeof entry.url === 'string' &&
@@ -348,4 +358,8 @@ function isBrowserHistoryEntry(value: unknown): value is BrowserHistoryEntry {
     typeof entry.visitTimeMs === 'number' &&
     Number.isFinite(entry.visitTimeMs)
   )
+}
+
+function normalizedActor(value: unknown): BrowserHistoryActor | undefined {
+  return value === 'user' || value === 'agent' || value === 'unknown' ? value : undefined
 }
