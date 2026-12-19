@@ -5,31 +5,17 @@
 //! classifications are left for triage on the source board.
 
 use super::Input;
-use serde_json::{Value, json};
-use std::sync::LazyLock;
-use wegent_project_coordination::feedback_handoff::CANDIDATE_TAG;
-
-static SIGNALS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../../../shared/protocol/wework_iteration_signal.json"
-    ))
-    .expect("the bundled iteration signal vocabulary must be valid JSON")
-});
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+use wegent_protocol::feedback::{CANDIDATE_TAG, Profile, Signal, Source};
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Classification {
-    area: &'static str,
-    symptom: &'static str,
-    evidence: &'static str,
-}
+pub(super) struct Classification(Signal);
 
 impl Classification {
     pub(super) fn from_keys(area: &str, symptom: &str, evidence: &str) -> Option<Self> {
-        Some(Self {
-            area: SIGNALS["area"].get(area)?.as_str()?,
-            symptom: SIGNALS["symptom"].get(symptom)?.as_str()?,
-            evidence: SIGNALS["evidence"].get(evidence)?.as_str()?,
-        })
+        Signal::from_keys(area, symptom, evidence).map(Self)
     }
 
     // A classifier may fill a completely absent classification. It cannot
@@ -62,26 +48,17 @@ impl Classification {
                 "evidence" => &mut evidence,
                 _ => return None,
             };
-            let label = SIGNALS.get(field)?.get(value)?.as_str()?;
-            if slot.replace(label).is_some() {
+            if slot.replace(value).is_some() {
                 return None;
             }
         }
-        Some(Self {
-            area: area?,
-            symptom: symptom?,
-            evidence: evidence?,
-        })
+        Self::from_keys(area?, symptom?, evidence?)
     }
 
-    pub(super) fn issue(&self, rule: &str) -> Option<Input> {
-        Input::decode(json!({
-            "title":format!("反馈候选 · {} · {}", self.area, self.symptom),
-            "description":format!("反馈涉及{}，现象为{}。上报的证据类型为{}。当前尚未核实，请独立复现、查重并评估影响。", self.area, self.symptom, self.evidence),
-            "tags":[CANDIDATE_TAG],
-            "automation_rule_id":rule,
-            "notify_assignee":false,
-        })).ok()
+    pub(super) fn issue(&self, profile: Profile, rule: &str) -> Option<Input> {
+        let mut item = profile.candidate(self.0, Source::Feedback)?;
+        item["automation_rule_id"] = Value::String(rule.to_owned());
+        Input::decode(item).ok()
     }
 }
 
@@ -100,7 +77,7 @@ mod tests {
         ]);
         let candidate = Classification::from_tags(&tags)
             .unwrap()
-            .issue("rule")
+            .issue(Profile::default(), "rule")
             .unwrap();
         assert_eq!(candidate.title, "反馈候选 · 个人助理 · 操作失败");
         assert_eq!(

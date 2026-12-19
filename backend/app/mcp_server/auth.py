@@ -40,6 +40,9 @@ class MCPAuthInfo:
     project_group_execution: bool | None = False
     project_knowledge_base_ids: frozenset[int] = frozenset()
     device_manager_execution_id: int | None = None
+    dispatch_id: str | None = None
+    dispatch_role: str | None = None
+    manager_agent_id: str | None = None
 
 
 def authenticate_mcp_token(
@@ -64,6 +67,9 @@ def authenticate_mcp_token(
             subtask_id=token_info.subtask_id,
             project_group_execution=token_info.project_group_execution,
             device_manager_execution_id=token_info.device_manager_execution_id,
+            dispatch_id=token_info.dispatch_id,
+            dispatch_role=token_info.dispatch_role,
+            manager_agent_id=token_info.manager_agent_id,
         )
 
     if not allow_user_token:

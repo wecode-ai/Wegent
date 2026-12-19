@@ -1,6 +1,11 @@
 //! Local project rules compile into the existing durable execution/workflow queue.
 use super::*;
-use wegent_automation::{next_run_after_checked, scheduled_dispatch_allowed, AutomationSchedule};
+use collaboration::local_user_id;
+pub(in crate::task_runtime) use schedule::{enforce_execution_workday, workday_block};
+use schedule::{next_schedule, rule_dispatch_allowed};
+
+#[path = "local_automation_schedule.rs"]
+mod schedule;
 
 #[path = "local_automation_history.rs"]
 pub(super) mod history;
@@ -8,22 +13,35 @@ pub(super) mod history;
 #[path = "local_automation_targets.rs"]
 mod targets;
 
+#[path = "local_automation_selection.rs"]
+mod selection;
+
+#[path = "local_automation_filters.rs"]
+mod filters;
+
 #[derive(Clone, Copy)]
 pub(super) enum AutomationEvent<'a> {
-    Created,
-    TagsAdded(&'a [String]),
+    Created {
+        priority: &'a str,
+        tags: &'a Value,
+    },
+    TagsAdded {
+        priority: &'a str,
+        added_tags: &'a [String],
+    },
     StatusChanged {
         previous: &'a str,
         current: &'a str,
         origin_rule_id: Option<&'a str>,
+        task: &'a LoopItem,
     },
 }
 
 impl AutomationEvent<'_> {
     fn event_type(&self) -> &'static str {
         match self {
-            Self::Created => "task.created",
-            Self::TagsAdded(_) => "task.tag_added",
+            Self::Created { .. } => "task.created",
+            Self::TagsAdded { .. } => "task.tag_added",
             Self::StatusChanged { .. } => "task.status_changed",
         }
     }
@@ -33,11 +51,18 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn rules(project: &LoopItem) -> Vec<Value> {
+fn rules(project: &LoopItem) -> &[Value] {
     project.metadata["automatic_processing_rules"]
         .as_array()
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default()
+}
+
+fn is_assignment(rule: &Value) -> bool {
+    matches!(
+        text(rule, "targetKind"),
+        "agent" | "human" | "collaboration_group"
+    )
 }
 
 fn creates_issue(rule: &Value) -> bool {
@@ -47,6 +72,27 @@ fn creates_issue(rule: &Value) -> bool {
             .get("execution_target")
             .or_else(|| config.get("executionTarget"))
             .is_some_and(|target| target == "create_issue")
+}
+
+fn external_local_board(metadata: &Value) -> bool {
+    metadata["project_store"] != "backend"
+        && matches!(
+            text(metadata, "task_provider"),
+            "github" | "gitlab" | "dingtalk_aitable"
+        )
+}
+
+fn check_schedule_board(metadata: &Value, rule: &Value) -> Result<(), TaskRuntimeError> {
+    if !creates_issue(rule) {
+        return Ok(());
+    }
+    match metadata["task_provider"].as_str() {
+        None | Some("local") => Ok(()),
+        Some(provider) if external_local_board(metadata) => Err(TaskRuntimeError::Invalid(format!(
+            "local_automation_requires_native_board: {provider} boards cannot run create_issue schedules locally. Save the rule disabled or use a native local Issue board."
+        ))),
+        _ => Err(TaskRuntimeError::UnsupportedProvider("external".into())),
+    }
 }
 
 fn automation_agent(
@@ -67,6 +113,15 @@ fn automation_agent(
     Ok(agent)
 }
 
+// Historical drafts with invalid flags or misplaced conditions should not
+// become unconditional assignments when the project is opened again.
+fn enabled(rule: &Value) -> bool {
+    matches!(rule.get("enabled"), None | Some(Value::Bool(true)))
+        && !text(rule, "id").trim().is_empty()
+        && (text(rule, "targetKind") != "human" || local_user_id(text(rule, "targetId")).is_some())
+        && !filters::misplaced(rule, None)
+}
+
 pub(super) fn validate_rules(
     connection: &Connection,
     project_id: &str,
@@ -83,10 +138,30 @@ pub(super) fn validate_rules(
         .map(|rule| (text(rule, "id"), rule))
         .collect();
     let mut changed_targets = Vec::new();
+    let provider = text(metadata, "task_provider");
+    let external_board = external_local_board(metadata);
+    let mut ids = HashSet::with_capacity(rules.len());
     for rule in rules {
-        let old = previous.get(text(rule, "id")).copied();
+        let id = text(rule, "id");
+        if !ids.insert(id) {
+            return Err(TaskRuntimeError::Invalid(
+                "automation rule IDs must be unique within a project".into(),
+            ));
+        }
+        let old = previous.get(id).copied();
         if old == Some(rule) {
             continue;
+        }
+        if rule.get("enabled").is_some_and(|value| !value.is_boolean()) {
+            return Err(TaskRuntimeError::Invalid(
+                "enabled must be a boolean".into(),
+            ));
+        }
+        let pausing = old.filter(|_| rule["enabled"] == false);
+        if filters::misplaced(rule, pausing) {
+            return Err(TaskRuntimeError::Invalid(
+                "Use eventConfig for local automation filters".into(),
+            ));
         }
         if rule
             .get("workdayOnly")
@@ -96,25 +171,29 @@ pub(super) fn validate_rules(
                 "workdayOnly must be a boolean".into(),
             ));
         }
-        if text(rule, "id").is_empty() || text(rule, "targetId").is_empty() {
+        let target = text(rule, "targetId");
+        if id.trim().is_empty() || id != id.trim() || target.trim().is_empty() {
             return Err(TaskRuntimeError::Invalid(
                 "automation rule requires an id and target".into(),
             ));
         }
-        if !matches!(
-            text(rule, "targetKind"),
-            "agent" | "human" | "collaboration_group"
-        ) {
+        if !is_assignment(rule) {
             return Err(TaskRuntimeError::Invalid(
                 "unsupported local automation target".into(),
             ));
         }
-        let enabling =
-            rule["enabled"] != false && old.is_none_or(|prior| prior["enabled"] == false);
+        if text(rule, "targetKind") == "human"
+            && local_user_id(target).is_none()
+            && pausing.is_none_or(|prior| text(prior, "targetId") != target)
+        {
+            return Err(TaskRuntimeError::Invalid("invalid local assignee".into()));
+        }
+        let is_enabled = enabled(rule);
+        let enabling = is_enabled && old.is_none_or(|prior| !enabled(prior));
         let changed = |fields: &[&str]| {
             old.is_none_or(|prior| fields.iter().any(|key| prior[*key] != rule[*key]))
         };
-        if rule["enabled"] != false
+        if is_enabled
             && (enabling
                 || changed(&[
                     "targetId",
@@ -140,12 +219,8 @@ pub(super) fn validate_rules(
         }
         match text(rule, "triggerType") {
             "schedule" => {
-                if creates_issue(rule)
-                    && metadata["task_provider"]
-                        .as_str()
-                        .is_some_and(|provider| provider != "local")
-                {
-                    return Err(TaskRuntimeError::UnsupportedProvider("external".into()));
+                if is_enabled || !external_board {
+                    check_schedule_board(metadata, rule)?;
                 }
                 next_schedule(rule, Utc::now())?;
             }
@@ -153,7 +228,17 @@ pub(super) fn validate_rules(
                 if matches!(
                     text(rule, "eventType"),
                     "task.created" | "task.tag_added" | "task.status_changed"
-                ) => {}
+                ) =>
+            {
+                // External creates and updates bypass the transaction emitting Issue events.
+                if external_board && is_enabled {
+                    return Err(TaskRuntimeError::Invalid(format!(
+                        "local_automation_requires_native_board: {provider} boards do not emit {} locally. Save the rule disabled or use a native local Issue board.",
+                        text(rule, "eventType")
+                    )));
+                }
+                filters::Filters::parse(rule)?;
+            }
             _ => {
                 return Err(TaskRuntimeError::Invalid(
                     "unsupported local automation trigger".into(),
@@ -161,7 +246,7 @@ pub(super) fn validate_rules(
             }
         }
         if text(rule, "eventType") == "task.status_changed" {
-            validate_status_rule(metadata, &rule["eventConfig"], rule["enabled"] != false)?;
+            validate_status_rule(metadata, &rule["eventConfig"], is_enabled)?;
         }
     }
     targets::validate(connection, project_id, metadata, &changed_targets)
@@ -201,114 +286,32 @@ fn validate_status_rule(
     Ok(())
 }
 
-fn next_schedule(
-    rule: &Value,
-    after: chrono::DateTime<Utc>,
-) -> Result<chrono::DateTime<Utc>, TaskRuntimeError> {
-    next_run_after_checked(
-        &AutomationSchedule::Cron {
-            expression: text(rule, "cronExpression").into(),
-            workday_only: rule["enabled"] != false
-                && rule["workdayOnly"].as_bool().unwrap_or(false),
-        },
-        text(rule, "timezone"),
-        after,
-    )
-    .map_err(TaskRuntimeError::Invalid)?
-    .ok_or_else(|| TaskRuntimeError::Invalid("invalid automation schedule or timezone".into()))
-}
-
-fn rule_dispatch_allowed(
-    rule: &Value,
-    at: chrono::DateTime<Utc>,
-) -> Result<bool, TaskRuntimeError> {
-    scheduled_dispatch_allowed(
-        &AutomationSchedule::Cron {
-            expression: String::new(),
-            workday_only: rule["workdayOnly"] == true,
-        },
-        at,
-    )
-    .map_err(TaskRuntimeError::Invalid)
-}
-
-fn execution_workday_allowed(
+pub(super) fn on_project_event(
     connection: &Connection,
-    execution: &LocalExecution,
-    at: chrono::DateTime<Utc>,
-) -> Result<bool, TaskRuntimeError> {
-    let Some(run_id) = execution
-        .execution_payload
-        .as_ref()
-        .and_then(|payload| payload["automation_run_id"].as_str())
-    else {
-        return Ok(true);
-    };
-    let Some(run) = get_item_from(connection, run_id, "automation_run")? else {
-        return Ok(true);
-    };
-    if run.metadata["trigger"] == "scheduled" {
-        return rule_dispatch_allowed(&run.metadata, at);
-    }
-    Ok(true)
-}
-
-pub(in crate::task_runtime) fn enforce_execution_workday(
-    connection: &Connection,
-    execution: &LocalExecution,
-    at: chrono::DateTime<Utc>,
-) -> Result<bool, TaskRuntimeError> {
-    match execution_workday_allowed(connection, execution, at) {
-        Ok(true) => Ok(true),
-        Ok(false) => {
-            connection.execute("UPDATE loop_item_executions SET status='cancelled',observed_state='cancelled',sync_state='in_sync',observed_at=?1,termination_reason='cancelled_before_start',error_message='scheduled execution skipped on a China non-workday',completed_at=?1,updated_at=?1,version=version+1 WHERE id=?2", params![now(), execution.id])?;
-            Ok(false)
-        }
-        Err(TaskRuntimeError::Invalid(error)) => {
-            // Preserve pending work until an offline calendar update covers this date.
-            connection.execute("UPDATE loop_item_executions SET status='queued',error_message=?1,updated_at=?2,version=version+1 WHERE id=?3", params![error, now(), execution.id])?;
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-pub(super) fn on_event(
-    connection: &Connection,
-    project_id: &str,
+    project: &LoopItem,
     task_id: &str,
     event: AutomationEvent<'_>,
 ) -> Result<(), TaskRuntimeError> {
-    let project = get_item_from(connection, project_id, "project")?
-        .ok_or(TaskRuntimeError::ProjectNotFound)?;
-    if matches!(event, AutomationEvent::Created)
-        && get_item_from(connection, task_id, "task")?
-            .is_some_and(|task| task.assignee_user_id.is_some())
-    {
-        return Ok(());
-    }
     let origin_rule_id = match event {
         AutomationEvent::StatusChanged { origin_rule_id, .. } => origin_rule_id,
         _ => None,
     };
-    for rule in rules(&project) {
-        if rule["enabled"] == false
-            || text(&rule, "triggerType") != "event"
-            || text(&rule, "eventType") != event.event_type()
-            || origin_rule_id == Some(text(&rule, "id"))
+    let mut creation_assignments = Vec::new();
+    for rule in rules(project) {
+        if !enabled(rule)
+            || text(rule, "triggerType") != "event"
+            || text(rule, "eventType") != event.event_type()
+            || origin_rule_id == Some(text(rule, "id"))
         {
             continue;
         }
-        if let AutomationEvent::TagsAdded(added_tags) = &event {
-            if !rule["eventConfig"]["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .any(|tag| added_tags.iter().any(|added| added == tag))
-            {
-                continue;
-            }
+        // Treat invalid filters on previously saved rules as non-matches.
+        if !filters::Filters::parse(rule).is_ok_and(|filters| filters.matches(event)) {
+            continue;
+        }
+        if matches!(event, AutomationEvent::Created { .. }) && is_assignment(rule) {
+            creation_assignments.push(rule);
+            continue;
         }
         if let AutomationEvent::StatusChanged {
             previous, current, ..
@@ -318,9 +321,46 @@ pub(super) fn on_event(
                 continue;
             }
         }
-        run_for_issue(connection, &project, task_id, &rule, "event", None)?;
+        run_for_issue(connection, project, task_id, rule, "event", None)?;
     }
-    Ok(())
+    match creation_assignments.as_slice() {
+        [] => Ok(()),
+        [rule] => run_for_issue(connection, project, task_id, rule, "event", None).map(|_| ()),
+        candidates => record_creation_conflicts(connection, project, task_id, candidates),
+    }
+}
+
+// Local creation has no rule picker. Keep the Issue unassigned and let a
+// manual retry select one rule by its own failed run ID.
+fn record_creation_conflicts(
+    connection: &Connection,
+    project: &LoopItem,
+    task_id: &str,
+    candidates: &[&Value],
+) -> Result<(), TaskRuntimeError> {
+    let stamp = now();
+    let assignments = targets::assignments(connection, &project.id, &project.metadata, candidates)?;
+    let snapshots = selection::snapshots(&assignments);
+    let conflicts = candidates
+        .iter()
+        .map(|rule| {
+            let mut run = new_run(project, task_id, rule, "event", None, &stamp);
+            run["status"] = json!("failed");
+            run["error"] = json!(concat!(
+                "automation_selection_required: Multiple automations match this Issue. ",
+                "Retry one rule or assign the Issue manually."
+            ));
+            run["completedAt"] = json!(stamp);
+            run["creationSelection"] = json!({
+                "projectVersion": project.version,
+                "issueVersion": 1,
+                "targetKind": rule["targetKind"],
+                "revision": selection::revision(rule, &snapshots),
+            });
+            run
+        })
+        .collect();
+    history::insert_batch(connection, &project.id, &stamp, conflicts)
 }
 
 fn matches_status(metadata: &Value, config: &Value, previous: &str, current: &str) -> bool {
@@ -362,11 +402,12 @@ pub(in crate::task_runtime) fn on_status_changed(
         .flatten()
         .filter(|run| run.cloud_project_id == task.cloud_project_id)
         .map(|run| text(&run.metadata, "automationId").to_owned());
-    on_task_status_changed(connection, &task, previous, origin_rule_id.as_deref())
+    on_task_status_changed(connection, None, &task, previous, origin_rule_id.as_deref())
 }
 
-fn on_task_status_changed(
+pub(super) fn on_task_status_changed(
     connection: &Connection,
+    project: Option<&LoopItem>,
     task: &LoopItem,
     previous: Option<&str>,
     origin_rule_id: Option<&str>,
@@ -378,19 +419,45 @@ fn on_task_status_changed(
     ) else {
         return Ok(());
     };
-    if previous != current {
-        on_event(
-            connection,
-            project_id,
-            &task.id,
-            AutomationEvent::StatusChanged {
-                previous,
-                current,
-                origin_rule_id,
-            },
-        )?;
+    if previous == current {
+        return Ok(());
     }
-    Ok(())
+    let loaded;
+    let project = match project {
+        Some(project) if project.id == project_id => project,
+        Some(_) => return Err(TaskRuntimeError::TaskNotFound),
+        None => {
+            loaded = get_item_from(connection, project_id, "project")?
+                .ok_or(TaskRuntimeError::ProjectNotFound)?;
+            &loaded
+        }
+    };
+    on_project_event(
+        connection,
+        project,
+        &task.id,
+        AutomationEvent::StatusChanged {
+            previous,
+            current,
+            origin_rule_id,
+            task,
+        },
+    )
+}
+
+fn new_run(
+    project: &LoopItem,
+    task_id: &str,
+    rule: &Value,
+    trigger: &str,
+    scheduled_for: Option<&str>,
+    stamp: &str,
+) -> Value {
+    let run_id = format!("local-run-{}", Uuid::new_v4());
+    json!({"id": run_id, "automationId": rule["id"], "projectId": project.id, "issueId": task_id,
+        "trigger": trigger, "status": "queued", "timezone": rule["timezone"].as_str().unwrap_or("UTC"), "scheduledFor": scheduled_for.unwrap_or(stamp),
+        "taskId": null, "backendTaskId": null, "deviceId": null, "error": null, "startedAt":null, "expiresAt":null,
+        "createdAt": stamp, "updatedAt": stamp, "completedAt": null, "workdayOnly": rule["workdayOnly"] == true})
 }
 
 fn run_for_issue(
@@ -401,19 +468,14 @@ fn run_for_issue(
     trigger: &str,
     scheduled_for: Option<&str>,
 ) -> Result<Value, TaskRuntimeError> {
-    let run_id = format!("local-run-{}", Uuid::new_v4());
     let stamp = now();
-    let mut run = json!({"id": run_id, "automationId": rule["id"], "projectId": project.id, "issueId": task_id,
-        "trigger": trigger, "status": "queued", "timezone": rule["timezone"].as_str().unwrap_or("UTC"), "scheduledFor": scheduled_for.unwrap_or(&stamp),
-        "taskId": null, "backendTaskId": null, "deviceId": null, "error": null, "startedAt":null, "expiresAt":null,
-        "createdAt": stamp, "updatedAt": stamp, "completedAt": null});
-    run["workdayOnly"] = json!(rule["workdayOnly"] == true);
+    let mut run = new_run(project, task_id, rule, trigger, scheduled_for, &stamp);
     // A queued run owns the attempt links created during dispatch. The caller's
     // transaction commits the run and its final initial state together.
     history::insert(connection, &run)?;
     // A bad rule must be visible as a failed run without losing the user's Issue.
     connection.execute_batch("SAVEPOINT local_automation_dispatch")?;
-    match dispatch(connection, project, task_id, rule, &run_id) {
+    match dispatch(connection, project, task_id, rule, text(&run, "id")) {
         Ok(has_execution) => {
             if !has_execution {
                 run["status"] = json!("succeeded");
@@ -439,7 +501,7 @@ fn run_for_issue(
     if run["status"] != "queued" {
         connection.execute(
             "UPDATE loop_items SET metadata=?1 WHERE id=?2 AND resource_type='automation_run'",
-            params![run.to_string(), run_id],
+            params![run.to_string(), text(&run, "id")],
         )?;
     }
     Ok(run)
@@ -493,13 +555,11 @@ fn dispatch(
     let prompt = (task.metadata["automation"]["rule_id"] != rule["id"]
         || task.description != text(rule, "prompt"))
     .then(|| text(rule, "prompt"));
-    let has_execution = match text(rule, "targetKind") {
+    let (user_id, agent_id, group, has_execution) = match text(rule, "targetKind") {
         "human" => {
-            let user_id: i64 = target_id
-                .parse()
-                .map_err(|_| TaskRuntimeError::Invalid("invalid local assignee".into()))?;
-            connection.execute("UPDATE loop_items SET assignee_user_id=?1, assignee_agent_id=NULL, version=version+1, updated_at=?2 WHERE id=?3", params![user_id, now(), task_id])?;
-            false
+            let user_id = local_user_id(target_id)
+                .ok_or_else(|| TaskRuntimeError::Invalid("invalid local assignee".into()))?;
+            (Some(user_id), None, None, false)
         }
         "agent" => {
             let agent = automation_agent(connection, &project.id, target_id)?;
@@ -517,22 +577,7 @@ fn dispatch(
                 task.priority.as_deref().unwrap_or("none"),
                 json!({"message":message, "automation_run_id":run_id, "runnerSelection": rule["runnerSelection"]}),
             )?;
-            connection.execute(
-                "UPDATE loop_items
-                 SET assignee_agent_id=?1, assignee_user_id=NULL,
-                     status=?4, version=version+1, updated_at=?2
-                 WHERE id=?3",
-                params![
-                    target_id,
-                    now(),
-                    task_id,
-                    project_status::robot_assignment_status(
-                        &project.metadata,
-                        task.status.as_deref().unwrap_or_default(),
-                    )
-                ],
-            )?;
-            true
+            (None, Some(target_id), None, true)
         }
         "collaboration_group" => {
             let group = collaboration_group(project, target_id)?;
@@ -540,7 +585,7 @@ fn dispatch(
                 connection,
                 CollaborationGroupExecutionInput {
                     item_id: task_id,
-                    project_id: &project.id,
+                    project,
                     group: &group,
                     issue_title: task.title.as_deref().unwrap_or_default(),
                     issue_description: &task.description,
@@ -550,17 +595,7 @@ fn dispatch(
                     payload: json!({"automation_run_id":run_id,"runnerSelection":rule["runnerSelection"]}),
                 },
             )?;
-            let mut metadata = task.metadata.clone();
-            metadata["collaboration_group"] = group;
-            let current_status = task.status.as_deref().unwrap_or_default();
-            let status = if execution.is_some() {
-                project_status::robot_assignment_status(&project.metadata, current_status)
-            } else {
-                current_status
-            };
-            connection.execute("UPDATE loop_items SET metadata=?1, assignee_agent_id=NULL, assignee_user_id=NULL, status=?2, version=version+1, updated_at=?3 WHERE id=?4",
-                params![metadata.to_string(), status, now(), task_id])?;
-            execution.is_some()
+            (None, None, Some(group.to_string()), execution.is_some())
         }
         _ => {
             return Err(TaskRuntimeError::Invalid(
@@ -568,11 +603,47 @@ fn dispatch(
             ))
         }
     };
+    let status = if has_execution {
+        Some(project_status::robot_assignment_status(
+            &project.metadata,
+            task.status.as_deref().unwrap_or_default(),
+        ))
+    } else {
+        task.status.as_deref()
+    };
+    // Preserve the dispatch just linked by a human group. Reassignments to a
+    // direct recipient or an AI group must retire the previous coordinator.
+    let had_group = task.metadata["collaboration_group"].is_object()
+        || task.metadata["human_coordination_dispatch"].is_string()
+        || task.metadata["collaboration_group_assignment_key"].is_string();
+    connection.execute(
+        "UPDATE loop_items
+         SET assignee_user_id=:user, assignee_agent_id=:agent, status=:status,
+             metadata=CASE
+               WHEN :group IS NULL AND :had_group THEN json_remove(metadata,'$.collaboration_group',
+                   '$.human_coordination_dispatch','$.collaboration_group_assignment_key')
+               WHEN :group IS NULL THEN metadata
+               ELSE json_set(CASE
+                   WHEN NOT :had_group THEN metadata
+                   WHEN :has_execution THEN json_remove(metadata,'$.human_coordination_dispatch',
+                       '$.collaboration_group_assignment_key')
+                   ELSE json_remove(metadata,'$.collaboration_group_assignment_key')
+                 END,'$.collaboration_group',json(:group))
+             END,
+             version=version+1, updated_at=:stamp
+         WHERE id=:task",
+        rusqlite::named_params! {
+            ":user": user_id, ":agent": agent_id, ":status": status,
+            ":group": group, ":had_group": had_group, ":has_execution": has_execution,
+            ":stamp": now(), ":task": task_id,
+        },
+    )?;
     if has_execution {
         let updated =
             get_item_from(connection, task_id, "task")?.ok_or(TaskRuntimeError::TaskNotFound)?;
         on_task_status_changed(
             connection,
+            Some(project),
             &updated,
             task.status.as_deref(),
             Some(text(rule, "id")),
@@ -640,16 +711,24 @@ impl LocalTaskStore {
         run_id: &str,
     ) -> Result<Value, TaskRuntimeError> {
         let run = self.project_automation_run(project_id, run_id)?;
-        let current = self.automation_run_state(project_id, &run)?;
-        if !matches!(text(&current, "status"), "failed" | "cancelled") {
+        // Creation conflicts never own executions. Check the selected target
+        // once, under the write lock, without first rendering its history.
+        let choice = run.get("creationSelection");
+        let current = choice
+            .is_none()
+            .then(|| self.automation_run_state(project_id, &run))
+            .transpose()?;
+        let status = text(current.as_ref().unwrap_or(&run), "status");
+        if !matches!(status, "failed" | "cancelled") {
             return Err(TaskRuntimeError::Invalid(
                 "only failed or cancelled automation runs can be retried".into(),
             ));
         }
-        self.run_project_automation(
+        self.run_project_automation_with_selection(
             project_id,
             text(&run, "automationId"),
             Some(text(&run, "issueId")),
+            choice.map(|choice| text(choice, "revision")),
         )
     }
 
@@ -684,7 +763,7 @@ impl LocalTaskStore {
             }
             let has_scheduled_rule = rules(&project)
                 .iter()
-                .any(|rule| rule["enabled"] != false && text(rule, "triggerType") == "schedule");
+                .any(|rule| enabled(rule) && text(rule, "triggerType") == "schedule");
             if !has_scheduled_rule {
                 continue;
             }
@@ -694,19 +773,24 @@ impl LocalTaskStore {
             let mut project = get_item_from(&transaction, &project.id, "project")?
                 .ok_or(TaskRuntimeError::ProjectNotFound)?;
             let mut changed = false;
-            for rule in rules(&project) {
-                if rule["enabled"] == false || text(&rule, "triggerType") != "schedule" {
+            for rule in rules(&project).to_vec() {
+                if !enabled(&rule) || text(&rule, "triggerType") != "schedule" {
                     continue;
                 }
                 let key = format!("{}:{}", text(&rule, "id"), rule["version"]);
-                let next = match next_schedule(&rule, current_time) {
+                let next = match check_schedule_board(&project.metadata, &rule)
+                    .and_then(|()| next_schedule(&rule, current_time))
+                {
                     Ok(next) => next,
                     Err(error) => {
+                        let error = error.to_string();
+                        if project.metadata["automation_schedule_errors"][&key] == error {
+                            continue;
+                        }
                         if !project.metadata["automation_schedule_errors"].is_object() {
                             project.metadata["automation_schedule_errors"] = json!({});
                         }
-                        project.metadata["automation_schedule_errors"][&key] =
-                            json!(error.to_string());
+                        project.metadata["automation_schedule_errors"][&key] = json!(error);
                         changed = true;
                         continue;
                     }
@@ -762,18 +846,33 @@ impl LocalTaskStore {
         rule_id: &str,
         issue_id: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.run_project_automation_with_selection(project_id, rule_id, issue_id, None)
+    }
+
+    fn run_project_automation_with_selection(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+        issue_id: Option<&str>,
+        selection: Option<&str>,
+    ) -> Result<Value, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let project = get_item_from(&transaction, project_id, "project")?
             .ok_or(TaskRuntimeError::ProjectNotFound)?;
         let rule = rules(&project)
-            .into_iter()
-            .find(|rule| text(rule, "id") == rule_id)
-            .ok_or_else(|| TaskRuntimeError::Invalid("automation rule was not found".into()))?;
+            .iter()
+            .find(|rule| text(rule, "id") == rule_id);
+        if let Some(expected) = selection {
+            selection::validate(&transaction, &project, issue_id, rule, expected)?;
+        }
+        let rule =
+            rule.ok_or_else(|| TaskRuntimeError::Invalid("automation rule was not found".into()))?;
+        check_schedule_board(&project.metadata, rule)?;
         let ids = if let Some(id) = issue_id {
             vec![id.to_owned()]
         } else {
-            rule_issue_ids(&transaction, &project, &rule, Utc::now())?
+            rule_issue_ids(&transaction, &project, rule, Utc::now())?
         };
         let mut runs = Vec::new();
         for id in ids {
@@ -781,7 +880,7 @@ impl LocalTaskStore {
                 &transaction,
                 &project,
                 &id,
-                &rule,
+                rule,
                 "manual",
                 None,
             )?);

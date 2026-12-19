@@ -111,8 +111,9 @@ pub(crate) async fn classify(
         project: project_id,
         issue: item_id,
     };
-    let (status, event) = transaction_outcome::run(
+    let (status, event) = transaction_outcome::run_with_options(
         &state.mysql,
+        super::automation_write_options(),
         async |tx| submit(state, tx, source, &principal, &body, &classification).await,
         || anyhow!("Feedback classification transaction failed"),
     )
@@ -175,7 +176,16 @@ async fn submit(
     if accepted.is_some_and(|previous| previous != &keys) {
         return Ok(skip(FeedbackHandoff::Stale));
     }
-    let outcome = deliver_candidate(state, tx, source, actor, destination, classification).await?;
+    let outcome = deliver_candidate(
+        state,
+        tx,
+        source,
+        &run.parent_id,
+        actor,
+        destination,
+        classification,
+    )
+    .await?;
     if let Completion::Commit((FeedbackHandoff::Delivered, _)) = &outcome {
         tx.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.feedback_classification',CAST(? AS JSON),'$.feedback_handoff_status','delivered') WHERE id=?",
             (Json(keys),run.id.as_str())).await?;
@@ -295,7 +305,7 @@ async fn original_revision(
     let row: Option<(String,Json<Value>)> = tx.fetch_optional(format!(
         "SELECT status,metadata FROM loop_items WHERE public_id=? AND cloud_project_id=? AND parent_id=? \
          AND resource_type='incoming_event' AND source='wework' AND title='task.created' \
-         AND (status='processed' OR (status='processing' AND due_at>UTC_TIMESTAMP(6))) \
+         AND (status='processed' OR (status IN ('processing','dispatching') AND due_at>UTC_TIMESTAMP(6))) \
          AND {LIVE} AND EXISTS (SELECT 1 FROM loop_items WHERE id=? AND resource_type='incoming_hook' \
          AND source='wework' AND status='active' AND cloud_project_id=? AND {LIVE}) FOR SHARE"),
         (id.as_str(),issue.cloud_project_id.as_str(),hook,hook,issue.cloud_project_id.as_str())
@@ -308,7 +318,7 @@ async fn original_revision(
     // while the original event is still being dispatched.
     let matched =
         original["matched_runs"] == json!([run.id]) && original["reason"] == "unclassified";
-    let dispatching = status == "processing"
+    let dispatching = matches!(status.as_str(), "processing" | "dispatching")
         && original.get("matched_runs").is_none()
         && original.get("reason").is_none()
         && original["processing_started_at"].is_string();

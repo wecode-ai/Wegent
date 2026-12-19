@@ -225,6 +225,14 @@ class LoopItemExecution(Base):
             "status",
         ),
         Index(
+            "idx_exec_runtime_continuation",
+            "runtime_task_id",
+            "executor_owner_user_id",
+            "loop_item_id",
+            "cloud_project_id",
+            "runtime_device_id",
+        ),
+        Index(
             "idx_exec_dispatch_due",
             "status",
             "execution_environment",

@@ -1,5 +1,5 @@
 {
-  "revision": "d72be4c081af",
+  "revision": "e58a37b2904c",
   "tables": [
     {
       "table": "background_executions",
@@ -81,6 +81,7 @@
         "CREATE INDEX idx_exec_dispatch_due ON loop_item_executions (status, execution_environment, next_dispatch_at, id)",
         "CREATE INDEX idx_exec_item_status ON loop_item_executions (loop_item_id, status)",
         "CREATE INDEX idx_exec_runtime_capacity ON loop_item_executions (executor_owner_user_id, runtime_instance_id, status)",
+        "CREATE INDEX idx_exec_runtime_continuation ON loop_item_executions (runtime_task_id, executor_owner_user_id, loop_item_id, cloud_project_id, runtime_device_id)",
         "CREATE INDEX idx_exec_scope_status ON loop_item_executions (execution_scope, status)",
         "CREATE INDEX idx_exec_status_device ON loop_item_executions (status, execution_device_id)",
         "CREATE INDEX idx_exec_team_status ON loop_item_executions (team_id, status)"

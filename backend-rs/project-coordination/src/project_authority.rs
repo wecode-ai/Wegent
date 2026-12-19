@@ -579,10 +579,9 @@ pub async fn execution_priority_on(
     project_id: &str,
     user_id: i64,
 ) -> Result<i64> {
-    let statement = crate::cloud_projects::collaboration_access::access_sql(
+    let statement = crate::cloud_projects::collaboration_access::access_sql_for_project_ids(
         i32::try_from(user_id)?,
-        Some(project_id.parse()?),
-        None,
+        &[project_id.parse()?],
     );
     let access: Option<MysqlRow> = query.fetch_optional(statement, ()).await?;
     let priority: i64 = access

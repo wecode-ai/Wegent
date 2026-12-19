@@ -253,7 +253,8 @@ pub(super) fn ensure_execution_binding(
     let address = json!({"deviceId": device, "taskId": task});
     connection.execute(
         "UPDATE loop_item_comments SET metadata=json_set(metadata,'$.runtime_address',json(?1)), updated_at=?2
-         WHERE deleted_at IS NULL AND json_extract(metadata,'$.execution_id')=?3",
+         WHERE deleted_at IS NULL AND json_valid(metadata)
+           AND json_extract(metadata,'$.execution_id')=?3",
         params![address.to_string(), now(), execution_id],
     )?;
     // An explicit unlink is durable; reopening the database must not undo it.
@@ -325,8 +326,10 @@ pub(super) fn repair_missing_execution_activity(
     for id in ids {
         let execution = execution_row(&transaction, id)?;
         let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM loop_item_comments WHERE json_extract(metadata,'$.execution_id')=?1)",
-            [id], |row| row.get(0),
+            "SELECT EXISTS(SELECT 1 FROM loop_item_comments
+             WHERE json_valid(metadata) AND json_extract(metadata,'$.execution_id')=?1)",
+            [id],
+            |row| row.get(0),
         )?;
         if !exists {
             let (status, content) = match execution.status.as_str() {

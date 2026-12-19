@@ -11,26 +11,159 @@ from hashlib import sha256
 from typing import Any, Callable, Mapping
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import ColumnElement
 
 from app.models.delivery import (
     CloudProject,
     LoopItemChangeRequestIndex,
     LoopItemTaskBinding,
     LoopNode,
+    ProjectAutomationRule,
+    ProjectAutomationRun,
+    ProjectIncomingEvent,
     adapt_loop_node_values_for_dialect,
     loop_datetime_is_unset,
     loop_datetime_value_is_unset,
     loop_node_non_nullable_attributes,
     loop_unset_datetime_for_connection,
 )
+from app.services.project_event_wakeup import NATIVE_QUEUED, READY_RECEIPT_PREFIX
 
 ChangeRequestKey = tuple[str, str, str, int | None]
 Identity = Callable[[Mapping[str, Any]], ChangeRequestKey]
+READY_MARKER_POSITION = -2
 _PAGE_SIZE = 200
+
+
+def requires_exact_head(metadata: Mapping[str, Any]) -> bool:
+    event = metadata.get("event_type")
+    if event == "change_request.checks_completed":
+        return True
+    config = metadata.get("event_config")
+    return (
+        event in ("change_request.checks_failed", "change_request.merge_conflict")
+        and isinstance(config, dict)
+        and config.get("require_head_match") is True
+    )
+
+
+def requires_rust_check_rule(metadata: Mapping[str, Any]) -> bool:
+    """The Python processor cannot verify an exact webhook revision."""
+    config = metadata.get("event_config")
+    return requires_exact_head(metadata) or (
+        metadata.get("event_type") == "change_request.checks_failed"
+        and isinstance(config, dict)
+        and bool(config.get("excluded_check_apps"))
+    )
+
+
+def python_owns_incoming_event() -> ColumnElement[bool]:
+    """Leave exact GitHub deliveries for the Rust worker, including mixed rules."""
+    event = ProjectIncomingEvent
+    rules = LoopNode.__table__.alias("webhook_rule")
+    rule = rules.c
+    name = func.lower(
+        func.trim(event.metadata_json["headers"]["x-github-event"].as_string())
+    )
+    # Keep these prefixes in sync with project_change_requests::rule_route.
+    prefix = case(
+        (name == "pull_request", "pr-webhook:conflict:"),
+        (name.in_(("check_run", "check_suite", "workflow_run")), "pr-webhook:check:"),
+    )
+    routed = (
+        select(1)
+        .with_hint(rules, "FORCE INDEX (idx_loop_items_project_path)", "mysql")
+        .where(
+            event.source == "github",
+            event.metadata_json["collection_mode"].as_string() == "webhook",
+            rule.cloud_project_id == event.cloud_project_id,
+            rule.path == prefix + event.parent_id,
+            rule.resource_type == "automation_rule",
+            rule.status == "enabled",
+            loop_datetime_is_unset(rule.deleted_at),
+        )
+        .correlate(LoopNode.__table__)
+        .exists()
+    )
+    # A waiter has to pass its wake-up to the next project even when the
+    # original rule is disabled. Only the native worker manages that queue.
+    return and_(
+        ~routed,
+        event.metadata_json["check_retry"].as_string().is_(None),
+        event.metadata_json["continuation_active"].as_string().is_(None),
+        event.metadata_json["continuation_wait"].as_string().is_(None),
+    )
+
+
+def requeue_check_retry(
+    db: Session, rule: ProjectAutomationRule, run: ProjectAutomationRun
+) -> bool:
+    """Only the Rust worker can reauthorize this run on its original receipt."""
+    rule_meta = rule.metadata_json or {}
+    metadata = run.metadata_json or {}
+    event = metadata.get("event")
+    target = metadata.get("execution_target")
+    exact = requires_exact_head(rule_meta)
+    if not exact and not (
+        isinstance(event, dict)
+        and event.get("source") == "github"
+        and "receipt_id" in event
+    ):
+        return False
+    if (
+        not exact
+        or rule.status != "enabled"
+        or not isinstance(event, dict)
+        or not isinstance(target, dict)
+        or event.get("source") != "github"
+        or event.get("rule_version") != rule.version
+        or not event.get("receipt_id")
+        or not target.get("binding_id")
+        or not target.get("binding_version")
+        or not run.public_id
+    ):
+        raise ValueError("The original GitHub event or rule version is unavailable")
+    receipt = (
+        db.query(ProjectIncomingEvent)
+        .filter(
+            ProjectIncomingEvent.id == event["receipt_id"],
+            ProjectIncomingEvent.cloud_project_id == run.cloud_project_id,
+            ProjectIncomingEvent.parent_id == event.get("subscription_id"),
+            ProjectIncomingEvent.source == "github",
+            ProjectIncomingEvent.status == "processed",
+            loop_datetime_is_unset(ProjectIncomingEvent.deleted_at),
+        )
+        .populate_existing()
+        .with_for_update()
+        .one_or_none()
+    )
+    stored = (receipt.metadata_json or {}) if receipt else {}
+    if (
+        not receipt
+        or stored.get("collection_mode") != "webhook"
+        or not isinstance(stored.get("payload"), dict)
+        or run.id not in (stored.get("matched_runs") or [])
+    ):
+        raise ValueError(
+            "The original GitHub delivery is unavailable or already queued"
+        )
+    receipt.metadata_json = {
+        **stored,
+        "attempt_count": 0,
+        "check_retry": {
+            "rule_id": rule.id,
+            "run_id": run.id,
+            "version": run.version + 1,
+        },
+    }
+    receipt.status = NATIVE_QUEUED
+    receipt.storage_prefix = READY_RECEIPT_PREFIX + str(receipt.id)
+    receipt.version += 1
+    return True
 
 
 def index_key(project: str, identity: ChangeRequestKey) -> str:
@@ -41,6 +174,10 @@ def index_key(project: str, identity: ChangeRequestKey) -> str:
         separators=(",", ":"),
     )
     return sha256(key.encode()).hexdigest()[:36]
+
+
+def project_marker(project: str) -> str:
+    return index_key(project, ("github", "", "", None))
 
 
 def receipt_path(key: str, head: str | None) -> str | None:
@@ -102,6 +239,9 @@ def _seed_legacy(db: Session, project: str, identity: Identity) -> None:
     cursor = ""
     candidates = (
         db.query(binding.id, binding.metadata_json["change_requests"])
+        # InnoDB appends the primary key to this index. A resource_type-only
+        # plan would rescan and sort every project's executions on each page.
+        .with_hint(binding, "FORCE INDEX (idx_loop_items_project_type)", "mysql")
         .filter(
             binding.cloud_project_id == project,
             loop_datetime_is_unset(binding.deleted_at),
@@ -130,9 +270,12 @@ def _seed_legacy(db: Session, project: str, identity: Identity) -> None:
             break
 
 
-def _initialize(db: Session, project: str, marker: str, identity: Identity) -> None:
+def initialize_project_index(
+    db: Session, project: str, marker: str, identity: Identity
+) -> bool:
+    """Build the legacy projection once, within the caller's transaction."""
     # Serialize first use on a private index row, never an exclusive lock on
-    # the project. The marker and pages commit or roll back with the binding.
+    # the project. Recheck after waiting for a concurrent writer or backfill.
     project_id = (
         db.query(CloudProject.id)
         .filter(
@@ -155,15 +298,18 @@ def _initialize(db: Session, project: str, marker: str, identity: Identity) -> N
     )
     if ready is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Invalid change request index")
-    if ready.sort_order == -2 and loop_datetime_value_is_unset(ready.deleted_at):
-        return
+    if ready.sort_order == READY_MARKER_POSITION and loop_datetime_value_is_unset(
+        ready.deleted_at
+    ):
+        return False
     _seed_legacy(db, project, identity)
-    ready.sort_order = -2
+    ready.sort_order = READY_MARKER_POSITION
     if not loop_datetime_value_is_unset(ready.deleted_at):
         ready.deleted_at = loop_unset_datetime_for_connection(
             db.connection(), "deleted_at"
         )
     db.flush()
+    return True
 
 
 def _index_values(db: Session, project: str) -> dict[str, Any]:
@@ -204,7 +350,7 @@ def lock_index(
     db: Session, binding: LoopItemTaskBinding, key: str, identity: Identity
 ) -> LoopItemChangeRequestIndex:
     project = str(binding.cloud_project_id)
-    marker = index_key(project, ("github", "", "", None))
+    marker = project_marker(project)
     model = LoopItemChangeRequestIndex
     present = {
         public_id
@@ -213,10 +359,10 @@ def lock_index(
             model.public_id.in_((marker, key)),
             loop_datetime_is_unset(model.deleted_at),
         )
-        if public_id != marker or position == -2
+        if public_id != marker or position == READY_MARKER_POSITION
     }
     if marker not in present:
-        _initialize(db, project, marker, identity)
+        initialize_project_index(db, project, marker, identity)
     if key not in present:
         _reserve(db, project, key)
     index = (

@@ -43,6 +43,7 @@ export function createWeworkProjectAgentConfigurationHost(
     'standInApi' | 'getLocalRuntimeSidebarIdentity' | 'personalAssistantAccountApi'
   > & {
     userId: number
+    devices?: import('@/types/api').DeviceInfo[]
   }
 ): ProjectAgentConfigurationHost {
   const editor =
@@ -69,6 +70,7 @@ export function createWeworkProjectAgentConfigurationHost(
               key={JSON.stringify([personal.userId, props.projectId])}
               {...props}
               userId={personal.userId}
+              devices={personal.devices ?? []}
               api={personal.standInApi!}
               accountApi={personal.personalAssistantAccountApi}
               agentApi={agentResourceApi}

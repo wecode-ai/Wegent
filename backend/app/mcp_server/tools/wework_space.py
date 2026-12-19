@@ -14,6 +14,8 @@ import logging
 from io import BytesIO
 from typing import Any
 
+from fastapi import HTTPException
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -25,6 +27,7 @@ from app.models.cloud_project import LoopItemTaskBinding
 from app.models.delivery import (
     CloudProject,
     Delivery,
+    DeliveryAsset,
     LoopItem,
     loop_datetime_is_unset,
 )
@@ -45,7 +48,8 @@ from app.schemas.delivery import (
     LoopItemUpdate,
 )
 from app.schemas.project_chat import LoopItemAssign, ProjectChatMention
-from app.services.board_tools import candidates
+from app.services.board_tools import access, candidates
+from app.services.board_tools.creation import create_native_issue, select_creation_rule
 from app.services.cloud_files import cloud_file_service
 from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.cloud_projects.service import cloud_project_service
@@ -64,6 +68,7 @@ from app.services.project_chat.issue_comments import (
     add_issue_comment,
     list_issue_comments,
 )
+from app.services.project_internal_events import rule_subscription_id
 from app.stores.tasks import task_store
 
 BOARD_TASK_SOURCES = {
@@ -80,24 +85,46 @@ def _user(db: Session, user_id: int) -> User:
     return user
 
 
-def _task_labels(db: Session, token_info: MCPAuthInfo) -> dict[str, Any]:
-    if token_info.auth_type != "task" or token_info.task_id is None:
-        return {}
-    task = task_store.get_by_id(db, task_id=token_info.task_id)
-    task_json = task.json if task and isinstance(task.json, dict) else {}
+def _task_labels(task_json: dict[str, Any]) -> dict[str, Any]:
     metadata = task_json.get("metadata")
     labels = metadata.get("labels") if isinstance(metadata, dict) else None
-    return dict(labels) if isinstance(labels, dict) else {}
+    return labels if isinstance(labels, dict) else {}
 
 
 def _board_context(db: Session, token_info: MCPAuthInfo) -> dict[str, str]:
-    labels = _task_labels(db, token_info)
+    if token_info.auth_type != "task" or token_info.task_id == 0:
+        return {}
+    # Optional sections repeat the same lookup. Each batch write commits on
+    # its own, so transaction identity must change before the next admission.
+    cached = db.info.get("wework_board_context")
+    if cached and cached[0] is db.get_transaction() and cached[1] == token_info:
+        return cached[2]
+    context = _context_from_task(db, token_info)
+    transaction = db.get_transaction()
+    if context and transaction is not None:
+        db.info["wework_board_context"] = (transaction, token_info, context)
+    return context
+
+
+def _context_from_task(
+    db: Session,
+    token_info: MCPAuthInfo,
+    *,
+    manager_operation: bool = False,
+) -> dict[str, str]:
+    task = (
+        task_store.get_active_task(
+            db, task_id=token_info.task_id, owner_user_id=token_info.user_id
+        )
+        if token_info.task_id
+        else None
+    )
+    task_json = task.json if task and isinstance(task.json, dict) else {}
+    labels = _task_labels(task_json)
     source = str(labels.get("source") or "")
     project_id = str(labels.get("weworkSpaceProjectId") or "")
     item_id = str(labels.get("weworkSpaceTaskId") or "")
-    if source not in BOARD_TASK_SOURCES or not project_id or not item_id:
-        return {}
-    return {
+    context = {
         "source": source,
         "space_id": project_id,
         "item_id": item_id,
@@ -107,6 +134,17 @@ def _board_context(db: Session, token_info: MCPAuthInfo) -> dict[str, str]:
         "dispatch_role": str(labels.get("dispatchRole") or ""),
         "manager_agent_id": str(labels.get("managerAgentId") or ""),
     }
+    if source not in BOARD_TASK_SOURCES or not project_id or not item_id:
+        context = {}
+    access.validate_dispatch(
+        db,
+        token_info,
+        labels,
+        context,
+        task=task_json,
+        manager_operation=manager_operation,
+    )
+    return context
 
 
 def _manager_board_context(db: Session, token_info: MCPAuthInfo) -> dict[str, str]:
@@ -114,55 +152,28 @@ def _manager_board_context(db: Session, token_info: MCPAuthInfo) -> dict[str, st
 
     if token_info.auth_type != "task" or token_info.task_id is None:
         raise ValueError("Dispatch management requires Task authentication")
-    context = _board_context(db, token_info)
-    labels = _task_labels(db, token_info)
-    execution_id = labels.get("projectRobotExecutionId")
-    if execution_id:
-        from app.models.loop_item_execution import LoopItemExecution
-
-        execution = db.get(LoopItemExecution, int(execution_id))
-        if (
-            execution is None
-            or execution.optional_backend_task_id != token_info.task_id
-            or execution.executor_owner_user_id != token_info.user_id
-        ):
-            raise ValueError("Authenticated Task is not bound to this execution")
-        origin = execution.runtime_origin_context
-        context.update(
-            space_id=str(execution.cloud_project_id),
-            item_id=execution.loop_item_id,
-            dispatch_role=origin.get("dispatch_role", ""),
-            dispatch_id=origin.get("dispatch_id", ""),
-            manager_agent_id=origin.get("manager_agent_id", ""),
-        )
+    context = _context_from_task(db, token_info, manager_operation=True)
     if context.get("dispatch_role") != "manager":
         raise ValueError("Authenticated Task is not a dispatch manager")
     return context
 
 
-def _space_id(db: Session, token_info: MCPAuthInfo, requested: str = "") -> str:
-    scoped = _board_context(db, token_info).get("space_id", "")
-    if scoped and requested and requested != scoped:
-        raise ValueError("Space does not match the authenticated board task")
-    resolved = requested or scoped
-    if not resolved:
-        raise ValueError("space_id is required")
-    return resolved
-
-
-def _item_id(db: Session, token_info: MCPAuthInfo, requested: str = "") -> str:
-    resolved = requested or _board_context(db, token_info).get("item_id", "")
-    if not resolved:
-        raise ValueError("item_id is required")
-    return resolved
+def _space_id(
+    db: Session,
+    token_info: MCPAuthInfo,
+    requested: str = "",
+    *,
+    action: str | None = None,
+) -> str:
+    return access.resolve_space_id(
+        _board_context(db, token_info), requested, action=action
+    )
 
 
 def _project(db: Session, project_id: str, user_id: int) -> CloudProject:
-    require_cloud_project_role(db, int(project_id), user_id, BaseRole.Viewer)
-    project = db.get(CloudProject, int(project_id))
-    if project is None:
-        raise ValueError("Project not found")
-    return project
+    return require_cloud_project_role(
+        db, int(project_id), user_id, BaseRole.Viewer
+    ).project
 
 
 def _project_view(project: CloudProject) -> dict[str, Any]:
@@ -184,17 +195,27 @@ def _item_view(db: Session, item: LoopItem, user_id: int) -> dict[str, Any]:
     return LoopItemResponse.model_validate(values).model_dump(mode="json")
 
 
-def _read_item(
+def _visible_item(
     db: Session, project: CloudProject, item_id: str, user_id: int
-) -> dict[str, Any]:
+) -> LoopItem | dict[str, object]:
+    """Authorize with the current provider without building unused Issue details."""
     if project.task_provider in {"github", "gitlab"}:
         values = external_loop_item_provider.get(db, item_id, user_id)
         if str(values.get("cloud_project_id")) != str(project.id):
             raise ValueError("Board item not found in this space")
-        return LoopItemResponse.model_validate(values).model_dump(mode="json")
+        return values
     item = loop_item_service.get(db, item_id, user_id)
     if str(item.cloud_project_id) != str(project.id):
         raise ValueError("Board item not found in this space")
+    return item
+
+
+def _read_item(
+    db: Session, project: CloudProject, item_id: str, user_id: int
+) -> dict[str, Any]:
+    item = _visible_item(db, project, item_id, user_id)
+    if isinstance(item, dict):
+        return LoopItemResponse.model_validate(item).model_dump(mode="json")
     return _item_view(db, item, user_id)
 
 
@@ -432,10 +453,18 @@ def update_space(
     project: dict[str, Any],
     space_id: str = "",
 ) -> dict[str, Any]:
-    """Update the current Backend project space."""
+    """Update project name, description, tags or membership_mode at its current version."""
 
     with SessionLocal() as db:
-        resolved = _space_id(db, token_info, space_id)
+        resolved = _space_id(db, token_info, space_id, action="update_space")
+        if project.keys() - {
+            "version",
+            "name",
+            "description",
+            "tags",
+            "membership_mode",
+        }:
+            raise ValueError("Unsupported project field for update_space")
         if "membership_mode" in project:
             from app.services.board_tools.members import require_personal_context
 
@@ -464,64 +493,114 @@ def list_board_items(
     """List project Issues (事项), distinct from personal tasks and conversations."""
 
     with SessionLocal() as db:
-        if (
-            participating
-            and _board_context(db, token_info).get("dispatch_role") == "executor"
-        ):
+        context = _board_context(db, token_info)
+        if participating and access.is_executor(context):
             raise ValueError("Executor cannot enumerate participating Issues")
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
+        resolved = access.resolve_space_id(context, space_id, action="list_board_items")
+        project = _project(db, resolved, token_info.user_id)
         items = _list_items(
             db, project, token_info.user_id, participating=participating
         )
         return {"items": items, "participation": "mine"} if participating else items
 
 
-@mcp_tool(server="wework_space")
-async def create_board_item(
+@mcp_tool(name="create_board_item", server="wework_space")
+async def _create_board_item_tool(
     token_info: MCPAuthInfo, item: dict[str, Any], space_id: str = ""
 ) -> dict[str, Any]:
     """Create a board item and activate an assigned Wegent robot if present."""
 
-    with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        user = _user(db, token_info.user_id)
-        created = loop_item_provider_router.create(
-            db,
-            project,
-            user,
-            LoopItemCreate.model_validate(item),
-        )
-        from app.services.project_automation_domain import ProjectAutomationEvent
-        from app.services.project_incoming_hooks import project_incoming_hook_service
+    try:
+        return await create_board_item(token_info, item, space_id)
+    except HTTPException as error:
+        detail = error.detail
+        if (
+            error.status_code == 409
+            and isinstance(detail, dict)
+            and detail.get("code")
+            in {"automation_selection_required", "automation_selection_stale"}
+        ):
+            return {"error": {**detail, "retryable": False}}
+        raise
 
-        response = LoopItemResponse.model_validate(created.values)
+
+async def create_board_item(
+    token_info: MCPAuthInfo, item: dict[str, Any], space_id: str = ""
+) -> dict[str, Any]:
+    from app.services.project_automation_domain import ProjectAutomationEvent
+    from app.services.project_event_wakeup import notify_native_events
+    from app.services.project_incoming_hooks import project_incoming_hook_service
+
+    with SessionLocal() as db:
+        # Check write access before exposing any matching rule names.
+        project = require_cloud_project_role(
+            db,
+            int(_space_id(db, token_info, space_id, action="create_board_item")),
+            token_info.user_id,
+            BaseRole.Developer,
+        ).project
+        user = _user(db, token_info.user_id)
+        if project.task_provider == "local":
+            result, event = create_native_issue(db, project, user, item)
+            native = event is not None and bool(
+                event.metadata_json.get("feedback_handoff_revision")
+            )
+            db.commit()
+            if event is None:
+                return result
+            # Read the generated key without opening a new transaction across Redis.
+            event_id = str(inspect(event).identity[0])
+            if native:
+                await notify_native_events([event_id])
+                return result
+            try:
+                await project_incoming_hook_service.process_event(db, event_id)
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Board MCP automation processing failed project=%s item=%s",
+                    project.id,
+                    result["id"],
+                )
+            return _read_item(db, project, result["id"], token_info.user_id)
+
+        values = LoopItemCreate.model_validate(item)
+        # External writes cannot be rolled back. Select before the POST without
+        # holding rule locks across HTTP. Dispatch rechecks the selected ID.
+        provider = project.task_provider
+        rule = (
+            select_creation_rule(db, project, user.id, values, preview=True)
+            if provider in {"github", "gitlab"}
+            else None
+        )
+        automation_id = rule.id if rule is not None else None
+        subscription_id = rule_subscription_id(rule) if rule is not None else None
+        created = loop_item_provider_router.create(db, project, user, values)
+        result = LoopItemResponse.model_validate(created.values).model_dump(mode="json")
+        if automation_id is None:
+            return result
         try:
             await project_incoming_hook_service.ingest_internal(
                 db,
                 ProjectAutomationEvent(
                     event_type="task.created",
                     project_id=str(project.id),
-                    subject_id=str(created.values["id"]),
-                    source=project.task_provider,
+                    subject_id=result["id"],
+                    source=provider,
+                    subscription_id=subscription_id,
                     actor_user_id=user.id,
-                    payload=response.model_dump(mode="json"),
+                    payload=result,
                 ),
-                automation_id=(
-                    response.workflow.ai_automation_rule_id
-                    if response.workflow
-                    and response.workflow.advancement_policy == "ai"
-                    else None
-                ),
+                automation_id=automation_id,
             )
         except Exception:
             db.rollback()
             logger.exception(
                 "Board MCP automation processing failed project=%s item=%s",
                 project.id,
-                created.values.get("id"),
+                result["id"],
             )
-        result = _read_item(db, project, str(created.values["id"]), token_info.user_id)
-        return result
+        return _read_item(db, project, result["id"], token_info.user_id)
 
 
 @mcp_tool(server="wework_space")
@@ -531,10 +610,10 @@ def get_board_item(
     """Read one board item, defaulting to the authenticated Task's item."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        return _read_item(
-            db, project, _item_id(db, token_info, item_id), token_info.user_id
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="get_board_item"
         )
+        return _read_item(db, project, resolved_item_id, token_info.user_id)
 
 
 @mcp_tool(server="wework_space")
@@ -544,7 +623,10 @@ def get_assignment_candidates(
     """List project members, agents and saved role assignments under groups."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
+        resolved = _space_id(
+            db, token_info, space_id, action="get_assignment_candidates"
+        )
+        project = _project(db, resolved, token_info.user_id)
         return candidates.read(db, project, token_info.user_id)
 
 
@@ -572,8 +654,9 @@ def send_notification(
 
     with SessionLocal() as db:
         context = _board_context(db, token_info)
+        access.require_action(context, "send_notification")
         resolved_space = (
-            _space_id(db, token_info, space_id)
+            access.resolve_space_id(context, space_id)
             if space_id or context.get("space_id")
             else None
         )
@@ -604,8 +687,9 @@ async def assign_board_item(
     """
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="assign_board_item"
+        )
         current = _read_item(db, project, resolved_item_id, token_info.user_id)
         runner, handoff = (
             prepare_manager_handoff(
@@ -661,9 +745,10 @@ async def update_board_item(
     """Update a board item and activate a newly assigned Wegent robot."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        current = _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="update_board_item"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         values = LoopItemUpdate.model_validate(item)
         _update_item(
             db,
@@ -686,9 +771,10 @@ def list_board_item_comments(
     """Read the latest Issue activity comments, or page forward after a sequence."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="list_board_item_comments"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         return list_issue_comments(
             db,
             user_id=token_info.user_id,
@@ -716,9 +802,10 @@ def add_board_item_comment(
     """
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="add_board_item_comment"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         return add_issue_comment(
             db,
             user_id=token_info.user_id,
@@ -737,7 +824,7 @@ def list_space_files(
     """List files and folders in the current Backend project space."""
 
     with SessionLocal() as db:
-        resolved = _space_id(db, token_info, space_id)
+        resolved = _space_id(db, token_info, space_id, action="list_space_files")
         return [
             CloudFileResponse.model_validate(value).model_dump(mode="json")
             for value in cloud_file_service.list(
@@ -753,7 +840,7 @@ def read_space_file(
     """Read a Backend project-space file as inline text/base64 content."""
 
     with SessionLocal() as db:
-        resolved = _space_id(db, token_info, space_id)
+        resolved = _space_id(db, token_info, space_id, action="read_space_file")
         file = cloud_file_service.get(db, int(file_id), token_info.user_id)
         if str(file.cloud_project_id) != resolved or not file.object_key:
             raise ValueError("File not found in this space")
@@ -769,7 +856,7 @@ def _item_attachments(
     db: Session, project: CloudProject, item_id: str, user_id: int
 ) -> list[dict[str, Any]]:
     """Read attachment metadata using the authorized caller's Session."""
-    _read_item(db, project, item_id, user_id)
+    _visible_item(db, project, item_id, user_id)
     values = loop_item_attachment_provider_router.list(db, item_id, user_id)
     return [
         LoopItemAttachmentResponse.model_validate(value).model_dump(mode="json")
@@ -784,8 +871,9 @@ def list_item_attachments(
     """List attachments of a board item."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="list_item_attachments"
+        )
         return _item_attachments(db, project, resolved_item_id, token_info.user_id)
 
 
@@ -803,9 +891,10 @@ def upload_item_attachment(
 
     content = _decode_upload(content_text, content_base64)
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="upload_item_attachment"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         attachment = loop_item_attachment_provider_router.add(
             db,
             resolved_item_id,
@@ -830,9 +919,10 @@ def read_item_attachment(
     """Read a board-item attachment as inline text/base64 content."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="read_item_attachment"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         if attachment_id not in _attachment_ids(
             db, resolved_item_id, token_info.user_id
         ):
@@ -853,9 +943,10 @@ def delete_item_attachment(
     """Delete a board-item attachment."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="delete_item_attachment"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         if attachment_id not in _attachment_ids(
             db, resolved_item_id, token_info.user_id
         ):
@@ -878,9 +969,10 @@ def create_delivery(
     """Create a Delivery draft, optionally snapshotting selected Issue chat messages."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="create_delivery"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         binding = _delivery_binding(db, token_info, resolved_item_id)
         delivery = delivery_service.create_delivery(
             db,
@@ -916,9 +1008,10 @@ def upload_delivery_asset(
     """Upload inline text/base64 content into the authenticated Task's draft."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="upload_delivery_asset"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         _delivery_draft_for_binding(db, token_info, resolved_item_id, delivery_id)
         asset = delivery_service.add_asset(
             db,
@@ -936,7 +1029,7 @@ def _item_deliveries(
     db: Session, project: CloudProject, item_id: str, user_id: int
 ) -> list[dict[str, Any]]:
     """Read delivery summaries using the authorized caller's Session."""
-    _read_item(db, project, item_id, user_id)
+    _visible_item(db, project, item_id, user_id)
     external_loop_item_provider.ensure_shadow(db, item_id, user_id)
     return [
         _delivery_view(db, delivery)
@@ -951,23 +1044,26 @@ def list_deliveries(
     """List immutable deliveries associated with a board item."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="list_deliveries"
+        )
         return _item_deliveries(db, project, resolved_item_id, token_info.user_id)
 
 
 @mcp_tool(server="wework_space")
 def read_delivery(
-    token_info: MCPAuthInfo, delivery_id: str, space_id: str = ""
+    token_info: MCPAuthInfo, delivery_id: str, space_id: str = "", item_id: str = ""
 ) -> dict[str, Any]:
-    """Read a delivery and its Markdown/chat handoff content."""
+    """Read a delivery. Executors must explicitly target a direct parent's item_id."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id or None, action="read_delivery"
+        )
         delivery = delivery_service.get_delivery(db, delivery_id, token_info.user_id)
-        item = db.get(LoopItem, delivery.loop_item_id)
-        if item is None or str(item.cloud_project_id) != str(project.id):
-            raise ValueError("Delivery not found in this space")
+        if resolved_item_id and delivery.loop_item_id != resolved_item_id:
+            raise ValueError("Delivery not found on this board item")
+        _visible_item(db, project, delivery.loop_item_id, token_info.user_id)
         return DeliveryDetailResponse(
             **_delivery_view(db, delivery),
             markdown=delivery_service.read_markdown(delivery),
@@ -986,21 +1082,15 @@ def download_delivery_asset(
     """Read a Delivery asset as inline text/base64 content."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="download_delivery_asset"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         delivery = delivery_service.get_delivery(db, delivery_id, token_info.user_id)
         if delivery.loop_item_id != resolved_item_id:
             raise ValueError("Delivery not found on this board item")
-        asset = next(
-            (
-                candidate
-                for candidate in delivery_service.list_assets(db, delivery_id)
-                if candidate.id == asset_id
-            ),
-            None,
-        )
-        if asset is None:
+        asset = db.get(DeliveryAsset, asset_id)
+        if asset is None or asset.delivery_id != delivery_id:
             raise ValueError("Delivery asset not found")
         content = delivery_service.storage.get_bytes(
             asset.object_key, settings.DELIVERY_MAX_ASSET_SIZE_MB * 1024 * 1024
@@ -1038,8 +1128,9 @@ async def finalize_delivery(
 
     issue_status_changed = False
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="finalize_delivery"
+        )
         item = _read_item(db, project, resolved_item_id, token_info.user_id)
         issue_status_changed = item.get("status") != "completed"
         _delivery_draft_for_binding(db, token_info, resolved_item_id, delivery_id)
@@ -1067,9 +1158,10 @@ def discard_delivery_draft(
     """Discard the authenticated Task's unfinished Delivery draft."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        resolved_item_id = _item_id(db, token_info, item_id)
-        _read_item(db, project, resolved_item_id, token_info.user_id)
+        project, resolved_item_id = access.target(
+            db, token_info, space_id, item_id, action="discard_delivery_draft"
+        )
+        _visible_item(db, project, resolved_item_id, token_info.user_id)
         _delivery_draft_for_binding(db, token_info, resolved_item_id, delivery_id)
         delivery_service.discard_draft(db, delivery_id, token_info.user_id)
         return {"discarded": True}
@@ -1084,7 +1176,8 @@ def reorder_board_items(
     """Persist the order of board items in one board lane."""
 
     with SessionLocal() as db:
-        project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
+        resolved = _space_id(db, token_info, space_id, action="reorder_board_items")
+        project = _project(db, resolved, token_info.user_id)
         if project.task_provider in {"github", "gitlab"}:
             return _list_items(db, project, token_info.user_id)
         items = loop_item_service.reorder(

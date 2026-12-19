@@ -157,6 +157,15 @@ export function CollaborationApp({
     project,
   })
   const scheduleView = useProjectScheduleViewOptions(project)
+  function restoreScheduleOptions() {
+    if (!project) return
+    void scheduleView
+      .restore(async () => {
+        const latest = await api.projects.get(project.id)
+        if (latest.version > project.version) commands.replaceProject(latest)
+      })
+      .catch(() => host.notify?.(messages.loadFailed, 'error'))
+  }
   const {
     createProjectOpen,
     setCreateProjectOpen,
@@ -320,6 +329,7 @@ export function CollaborationApp({
         }}
         assignmentsLabel={messages.assignments}
         executionLabel={messages.executionStatus}
+        translate={translate}
         updatedLabel={messages.updatedAt}
         startAtLabel={messages.startTime}
         dueAtLabel={messages.endTime}
@@ -580,7 +590,7 @@ export function CollaborationApp({
                       hasPersonalViewOptions={scheduleView.hasPersonalOverride}
                       savingProjectViewOptions={savingScheduleView}
                       onViewOptionsChange={scheduleView.changeOptions}
-                      onResetViewOptions={scheduleView.resetOptions}
+                      onResetViewOptions={restoreScheduleOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
                         openIssue({
@@ -610,7 +620,7 @@ export function CollaborationApp({
                       hasPersonalViewOptions={scheduleView.hasPersonalOverride}
                       savingProjectViewOptions={savingScheduleView}
                       onViewOptionsChange={scheduleView.changeOptions}
-                      onResetViewOptions={scheduleView.resetOptions}
+                      onResetViewOptions={restoreScheduleOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
                         openIssue({

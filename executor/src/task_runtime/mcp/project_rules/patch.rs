@@ -15,20 +15,26 @@ const FIELDS: &[(&str, &str)] = &[
     ("runner_selection", "runnerSelection"),
 ];
 
-pub(super) fn needs_current(rule: &Value) -> bool {
-    rule["enabled"] == true
-        || [
-            "trigger_type",
-            "event_type",
-            "event_config",
-            "cron_expression",
-            "workday_only",
-            "target_kind",
-            "target_id",
-            "assignment_id",
-        ]
+fn edits_trigger(rule: &Value) -> bool {
+    [
+        "trigger_type",
+        "event_type",
+        "event_config",
+        "cron_expression",
+        "workday_only",
+    ]
+    .iter()
+    .any(|key| rule.get(key).is_some())
+}
+
+fn edits_target(rule: &Value) -> bool {
+    ["target_kind", "target_id", "assignment_id"]
         .iter()
         .any(|key| rule.get(key).is_some())
+}
+
+pub(super) fn needs_current(rule: &Value) -> bool {
+    rule["enabled"] == true || edits_trigger(rule) || edits_target(rule)
 }
 
 pub(super) fn write_body(
@@ -37,23 +43,6 @@ pub(super) fn write_body(
     assignments: Option<&Assignments>,
 ) -> Result<Value, String> {
     let rule = &args["rule"];
-    if args["space"]["project_store"] != "backend"
-        && rule["event_type"]
-            .as_str()
-            .or_else(|| current?["eventType"].as_str())
-            == Some("task.created")
-        && rule["event_config"].get("tags").is_some()
-    {
-        return Err("Filtering task.created by tag requires a Backend project".into());
-    }
-    if args["space"]["project_store"] != "backend"
-        && (rule["event_type"]
-            .as_str()
-            .is_some_and(|event| event.starts_with("change_request."))
-            || rule["event_config"].get("feedback_handoff").is_some())
-    {
-        return Err("PR events and feedback handoff require a Backend project".into());
-    }
     if let Some(handoff) = rule["event_config"]
         .get("feedback_handoff")
         .filter(|item| !item.is_null())
@@ -89,24 +78,15 @@ pub(super) fn write_body(
             .ok_or("A positive expected_version is required")?);
     }
     let old = current.unwrap_or(&Value::Null);
-    if creating
-        || [
-            "trigger_type",
-            "event_type",
-            "event_config",
-            "cron_expression",
-            "workday_only",
-        ]
-        .iter()
-        .any(|key| rule.get(key).is_some())
-    {
-        set_trigger(&mut body, rule, old)?;
+    if creating || edits_trigger(rule) {
+        set_trigger(
+            &mut body,
+            rule,
+            old,
+            args["space"]["project_store"] == "backend",
+        )?;
     }
-    if creating
-        || ["target_kind", "target_id", "assignment_id"]
-            .iter()
-            .any(|key| rule.get(key).is_some())
-    {
+    if creating || edits_target(rule) {
         set_target(&mut body, rule, old, assignments)?;
     }
     Ok(body)
@@ -123,7 +103,11 @@ fn set_target(
     let assignment = if selects_roles(rule) {
         assignments
             .ok_or("Project roles are unavailable")?
-            .resolve(kind, id, rule["assignment_id"].as_str())?
+            .resolve(
+                kind,
+                id,
+                Some(string_argument(rule, "assignment_id").map_err(|e| e.to_string())?),
+            )?
     } else {
         None
     };
@@ -150,36 +134,50 @@ fn set_target(
     Ok(())
 }
 
-fn set_trigger(body: &mut Value, rule: &Value, old: &Value) -> Result<(), String> {
+fn set_schedule(body: &mut Value, rule: &Value, old: &Value) -> Result<(), String> {
+    let config = &rule["event_config"];
+    let keep_legacy_scope = old["triggerType"] == "schedule"
+        && event::field(&old["eventConfig"], "execution_target") != "create_issue"
+        && config["execution_target"] == "existing_issue";
+    if rule.get("event_type").is_some()
+        || config
+            .as_object()
+            .is_some_and(|fields| fields.keys().any(|key| key != "execution_target"))
+        || config
+            .get("execution_target")
+            .is_some_and(|target| target != "create_issue" && !keep_legacy_scope)
+    {
+        return Err("A schedule accepts only the create_issue execution target".into());
+    }
+    if old["triggerType"] != "schedule" && !rule["cron_expression"].is_string() {
+        return Err("A schedule requires cron_expression".into());
+    }
+    if old["triggerType"] != "schedule" {
+        body["eventConfig"] = json!({"execution_target":"create_issue"});
+        body["eventType"] = Value::Null;
+    } else if config["execution_target"] == "create_issue"
+        && event::field(&old["eventConfig"], "execution_target") != "create_issue"
+    {
+        let mut updated = old["eventConfig"].as_object().cloned().unwrap_or_default();
+        updated.remove("executionTarget");
+        updated.insert("execution_target".into(), json!("create_issue"));
+        body["eventConfig"] = Value::Object(updated);
+    }
+    Ok(())
+}
+
+pub(super) fn set_trigger(
+    body: &mut Value,
+    rule: &Value,
+    old: &Value,
+    backend: bool,
+) -> Result<(), String> {
     let trigger = rule["trigger_type"]
         .as_str()
         .or_else(|| old["triggerType"].as_str());
     let config = &rule["event_config"];
     match trigger {
-        Some("schedule") => {
-            let keep_legacy_scope = old["triggerType"] == "schedule"
-                && old["eventConfig"]["execution_target"] != "create_issue"
-                && old["eventConfig"]["executionTarget"] != "create_issue"
-                && config["execution_target"] == "existing_issue";
-            if rule.get("event_type").is_some()
-                || config
-                    .as_object()
-                    .is_some_and(|fields| fields.keys().any(|key| key != "execution_target"))
-                || config
-                    .get("execution_target")
-                    .is_some_and(|target| target != "create_issue" && !keep_legacy_scope)
-            {
-                return Err("A schedule accepts only the create_issue execution target".into());
-            }
-            if old["triggerType"] != "schedule" && !rule["cron_expression"].is_string() {
-                return Err("A schedule requires cron_expression".into());
-            }
-            if old["triggerType"] != "schedule" || config["execution_target"] == "create_issue" {
-                body["eventConfig"] = json!({"execution_target":"create_issue"});
-                body["eventType"] = Value::Null;
-            }
-            Ok(())
-        }
+        Some("schedule") => set_schedule(body, rule, old),
         Some("event") => {
             if rule.get("cron_expression").is_some() || rule["workday_only"] == true {
                 return Err("Event rules cannot use a schedule".into());
@@ -188,110 +186,18 @@ fn set_trigger(body: &mut Value, rule: &Value, old: &Value) -> Result<(), String
                 .as_str()
                 .or_else(|| old["eventType"].as_str())
                 .ok_or("An event requires event_type")?;
-            body["workdayOnly"] = json!(false);
-            body["cronExpression"] = Value::Null;
-            if old["eventType"] != event || old["triggerType"] != "event" || !config.is_null() {
-                body["eventConfig"] = event_config(event, config, old)?;
+            if old["triggerType"] != "event" {
+                body["workdayOnly"] = json!(false);
+                body["cronExpression"] = Value::Null;
+            }
+            if old["eventType"] != event
+                || old["triggerType"] != "event"
+                || config.as_object().is_some_and(|fields| !fields.is_empty())
+            {
+                body["eventConfig"] = event::merge(event, config, old, backend)?;
             }
             Ok(())
         }
         _ => Err("Choose an event or schedule trigger".into()),
     }
-}
-
-fn allows(event: &str, key: &str) -> bool {
-    match key {
-        "require_head_match" => matches!(
-            event,
-            "change_request.checks_completed"
-                | "change_request.checks_failed"
-                | "change_request.merge_conflict"
-        ),
-        "subscription_id" | "repositories" | "target_branches" => {
-            event.starts_with("change_request.")
-        }
-        "feedback_handoff" => event == "task.created",
-        "tags" => matches!(event, "task.created" | "task.tag_added"),
-        "statuses" | "transition" => event == "task.status_changed",
-        _ => false,
-    }
-}
-
-fn preserved_config(event: &str, old: &Value) -> serde_json::Map<String, Value> {
-    let prior = &old["eventConfig"];
-    if old["eventType"] == event {
-        let mut fields = prior.as_object().cloned().unwrap_or_default();
-        fields.remove("feedback_handoff_grant");
-        fields.remove("executionTarget");
-        return fields;
-    }
-    let mut keep = serde_json::Map::new();
-    if event.starts_with("change_request.")
-        && old["eventType"]
-            .as_str()
-            .is_some_and(|old| old.starts_with("change_request."))
-    {
-        for key in [
-            "subscription_id",
-            "repositories",
-            "target_branches",
-            "require_head_match",
-        ] {
-            if let Some(value) = prior.get(key).filter(|_| allows(event, key)) {
-                keep.insert(key.into(), value.clone());
-            }
-        }
-    }
-    keep
-}
-
-fn event_config(event: &str, config: &Value, old: &Value) -> Result<Value, String> {
-    let target = if event.starts_with("change_request.") {
-        "continue_binding"
-    } else {
-        "existing_issue"
-    };
-    if config
-        .get("execution_target")
-        .is_some_and(|value| value != target)
-    {
-        return Err(format!("{event} requires {target}"));
-    }
-    let mut fields = preserved_config(event, old);
-    fields.insert("execution_target".into(), json!(target));
-    if event == "change_request.checks_completed" {
-        fields.insert("require_head_match".into(), json!(true));
-    }
-    for (key, value) in config.as_object().into_iter().flatten() {
-        if key == "execution_target" {
-            continue;
-        }
-        if !allows(event, key) || key == "require_head_match" && value != true {
-            return Err(format!("{key} does not apply to {event}"));
-        }
-        if value.as_array().is_some_and(|values| {
-            values
-                .iter()
-                .any(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
-        }) {
-            return Err(format!("{key} cannot contain an empty value"));
-        }
-        fields.insert(key.clone(), value.clone());
-    }
-    let result = Value::Object(fields);
-    if event == "task.tag_added"
-        && !result["tags"]
-            .as_array()
-            .is_some_and(|tags| !tags.is_empty())
-    {
-        return Err("task.tag_added requires event_config.tags".into());
-    }
-    if event.starts_with("change_request.")
-        && !result["subscription_id"]
-            .as_str()
-            .is_some_and(|id| !id.trim().is_empty())
-    {
-        return Err("PR events require event_config.subscription_id".into());
-    }
-    Ok(result)
 }

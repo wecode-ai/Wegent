@@ -1,8 +1,11 @@
-import { groupAgentModels, resolveRunnerSelection, runnerModelKey } from '@wegent/collaboration'
 import { createAssignmentCatalogLoader } from '@/api/local/assignmentRouting'
 import { isKnownRuntimeProviderId } from '@/providers'
-import { requestRunnerSelection } from '@wegent/collaboration/runner-selection'
 import {
+  needsAutomationRunnerValidation,
+  validateAutomationRunnerSelection,
+} from '@wegent/collaboration/runner-selection'
+import {
+  groupAgentModels,
   mapAutomationExecutionCatalog,
   type CollaborationExecutionEnvironmentConfig,
   type CollaborationMember,
@@ -405,122 +408,47 @@ export function createLocalWorkspaceApi(
     const project = await delivery.projects.get(projectId)
     return project.automatic_processing_rules ?? []
   }
-  const validateRunnerSelections = async (
+  const validateRule = async (
     project: CollaborationProject,
-    rules: WorkspaceAutomationRule[],
-    previous?: WorkspaceAutomationRule
+    rule: WorkspaceAutomationRule,
+    previous?: WorkspaceAutomationRule,
+    onUnavailableModel?: 'save_disabled'
   ) => {
-    if (!projectAgentApi) return
-    const projectId = project.id
+    if (!projectAgentApi || !needsAutomationRunnerValidation(rule, previous)) return
+    const group =
+      rule.targetKind === 'collaboration_group'
+        ? project.collaboration_groups?.find(group => group.id === rule.targetId)
+        : undefined
+    if (rule.targetKind === 'collaboration_group' && !group) {
+      throw new Error('AUTOMATION_AGENT_UNAVAILABLE')
+    }
+    const ids = group ? groupAgentModels(group) : new Map([[rule.targetId, undefined]])
+    if (!ids.size) return
     const agents = new Map(
-      (await projectAgentApi.list(projectId, { forceRefresh: true })).map(agent => [
+      (await projectAgentApi.list(project.id, { forceRefresh: true })).map(agent => [
         agent.id,
         agent,
       ])
     )
-    const groups = new Map((project.collaboration_groups ?? []).map(group => [group.id, group]))
-    const loadCatalog = createAssignmentCatalogLoader(() => projectAgentApi.listModels())
-    let catalog: Awaited<ReturnType<typeof loadCatalog>> | undefined
-    const environments = await projectAgentApi.listRunnerEnvironments(projectId)
-    for (const rule of rules) {
-      if (!rule.enabled || rule.targetKind === 'human') continue
-      const group =
-        rule.targetKind === 'collaboration_group' ? groups.get(rule.targetId) : undefined
-      const ids = group ? groupAgentModels(group) : new Map([[rule.targetId, undefined]])
-      const members = Array.from(ids, ([id, model]) => {
-        const agent = agents.get(id)
-        if (!agent) throw new Error(`Automation agent '${id}' is unavailable`)
-        return model ? { ...agent, modelPolicy: { mode: 'fixed' as const, model } } : agent
-      })
-      for (const agent of members) {
-        if (!agent.executionPolicy || !agent.modelPolicy) continue
-        const selection = () => ({
-          ...(agent.executionPolicy?.mode === 'user_select'
-            ? { execution_policy: rule.runnerSelection?.execution_policy }
-            : {}),
-          ...(agent.modelPolicy?.mode === 'user_select'
-            ? { model: rule.runnerSelection?.model }
-            : {}),
-        })
-        const model = agent.modelPolicy.model ?? rule.runnerSelection?.model
-        if (model?.source === 'cloud') catalog ??= await loadCatalog()
-        const input = {
-          environments,
-          cloudModels: catalog?.byKey,
-          executionPolicy: agent.executionPolicy,
-          modelPolicy: agent.modelPolicy,
-          runtime: agent.runtime,
-          automatic: true,
-        }
-        try {
-          resolveRunnerSelection({ ...input, selection: selection() })
-        } catch (error) {
-          if (!(error instanceof Error)) throw error
-          const staleModel =
-            error.message.startsWith('RUNNER_MODEL_UNAVAILABLE:') &&
-            agent.modelPolicy.mode === 'user_select' &&
-            previous?.id === rule.id &&
-            previous.runnerSelection?.model &&
-            rule.runnerSelection?.model &&
-            runnerModelKey(previous.runnerSelection.model) ===
-              runnerModelKey(rule.runnerSelection.model)
-          if (
-            !staleModel &&
-            !/^(AUTOMATION_RUNNER_REQUIRED|RUNNER_MODEL_REQUIRED):/.test(error.message)
-          )
-            throw error
-          const cloudModels =
-            agent.modelPolicy.mode === 'user_select' && !catalog
-              ? async () => {
-                  catalog ??= await loadCatalog()
-                  return catalog.models
-                }
-              : (catalog?.models ?? [])
-          rule.runnerSelection = {
-            ...rule.runnerSelection,
-            ...(await requestRunnerSelection({
-              environments,
-              cloud_models: cloudModels,
-              cloud_only: agent.executionPolicy.mode === 'project_pool',
-              runtime: agent.runtime,
-              execution_policy: agent.executionPolicy,
-              model_policy: agent.modelPolicy,
-              automatic: true,
-            })),
-          }
-          resolveRunnerSelection({ ...input, cloudModels: catalog?.byKey, selection: selection() })
-        }
-      }
-      // Recheck the entire group after the last choice: one deferred selection
-      // must satisfy every member that delegates that choice to the operator.
-      for (const agent of members) {
-        if (!agent.executionPolicy || !agent.modelPolicy) continue
-        resolveRunnerSelection({
-          environments,
-          cloudModels: catalog?.byKey,
-          executionPolicy: agent.executionPolicy,
-          modelPolicy: agent.modelPolicy,
-          runtime: agent.runtime,
-          automatic: true,
-          selection: {
-            ...(agent.executionPolicy.mode === 'user_select'
-              ? { execution_policy: rule.runnerSelection?.execution_policy }
-              : {}),
-            ...(agent.modelPolicy.mode === 'user_select'
-              ? { model: rule.runnerSelection?.model }
-              : {}),
-          },
-        })
-      }
-    }
+    const members = Array.from(ids, ([id, model]) => {
+      const agent = agents.get(id)
+      if (!agent) throw new Error('AUTOMATION_AGENT_UNAVAILABLE')
+      return model ? { ...agent, modelPolicy: { mode: 'fixed' as const, model } } : agent
+    })
+    await validateAutomationRunnerSelection({
+      rule,
+      previous,
+      members,
+      environments: await projectAgentApi.listRunnerEnvironments(project.id),
+      loadCatalog: createAssignmentCatalogLoader(() => projectAgentApi.listModels()),
+      onUnavailableModel,
+    })
   }
   const persistProjectAutomaticProcessingRules = async (
     project: CollaborationProject,
-    rules: WorkspaceAutomationRule[],
-    previous?: WorkspaceAutomationRule
+    rules: WorkspaceAutomationRule[]
   ) => {
     const projectId = project.id
-    await validateRunnerSelections(project, rules, previous)
     const updated = await delivery.projects.update(projectId, {
       version: project.version,
       automaticProcessingRules: rules,
@@ -528,7 +456,7 @@ export function createLocalWorkspaceApi(
     return updated.version
   }
   const automationTargetName = async (
-    projectId: string,
+    project: CollaborationProject,
     targetKind: WorkspaceAutomationRule['targetKind'],
     targetId: string
   ) => {
@@ -540,17 +468,15 @@ export function createLocalWorkspaceApi(
     }
     if (targetKind === 'agent') {
       return (
-        (await listProjectAgents(projectId)).find(agent => agent.id === targetId)?.name ?? targetId
+        (await listProjectAgents(project.id)).find(agent => agent.id === targetId)?.name ?? targetId
       )
     }
-    return (
-      (await projectCollaborationGroups(projectId)).find(group => group.id === targetId)?.name ??
-      targetId
-    )
+    return project.collaboration_groups?.find(group => group.id === targetId)?.name ?? targetId
   }
   const localAutomations: NonNullable<SharedWorkspaceApi['automations']> = {
     list: projectAutomaticProcessingRules,
-    async create(projectId, input) {
+    async create(projectId, { onUnavailableModel, ...input }) {
+      const project = await delivery.projects.get(projectId)
       const now = new Date().toISOString()
       const rule: WorkspaceAutomationRule = {
         ...input,
@@ -558,7 +484,7 @@ export function createLocalWorkspaceApi(
         projectId,
         name: String(input.name ?? ''),
         enabled: input.enabled !== false,
-        targetName: await automationTargetName(projectId, input.targetKind, input.targetId),
+        targetName: await automationTargetName(project, input.targetKind, input.targetId),
         nextRunAt: null,
         lastRunAt: null,
         lastRunStatus: null,
@@ -566,8 +492,8 @@ export function createLocalWorkspaceApi(
         createdAt: now,
         updatedAt: now,
       }
-      const project = await delivery.projects.get(projectId)
       const rules = project.automatic_processing_rules ?? []
+      await validateRule(project, rule, undefined, onUnavailableModel)
       await persistProjectAutomaticProcessingRules(project, [...rules, rule])
       return rule
     },
@@ -588,20 +514,28 @@ export function createLocalWorkspaceApi(
             : 'The automatic processing rule changed. Refresh and try again.'
         )
       }
+      const targetKind = input.targetKind ?? current.targetKind
+      const targetId = input.targetId ?? current.targetId
       const updated: WorkspaceAutomationRule = {
         ...current,
         ...input,
         id: current.id,
         projectId,
+        targetKind,
+        targetId,
+        targetName:
+          targetKind === current.targetKind && targetId === current.targetId
+            ? current.targetName
+            : await automationTargetName(project, targetKind, targetId),
         name: String(input.name ?? current.name),
         enabled: input.enabled === undefined ? current.enabled : input.enabled !== false,
         version: current.version + 1,
         updatedAt: new Date().toISOString(),
       }
+      await validateRule(project, updated, current)
       await persistProjectAutomaticProcessingRules(
         project,
-        rules.map(rule => (rule.id === automationId ? updated : rule)),
-        current
+        rules.map(rule => (rule.id === automationId ? updated : rule))
       )
       return updated
     },

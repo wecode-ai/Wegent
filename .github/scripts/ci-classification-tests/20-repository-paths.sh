@@ -123,7 +123,7 @@ template_expected="${shared_expected/executor=false/executor=true}"
 assert_case "embedded templates validate the Executor and project workflow" \
   "${template_expected/wework_e2e=false/wework_e2e=true}" "shared/data/collaboration-templates.json"
 assert_case "English templates validate the Executor and clients" \
-  "${collaboration_package/executor=false/executor=true}" "packages/collaboration/src/templates/builtins.en.json"
+  "${collaboration_package/executor=false/executor=true}" "shared/data/collaboration-templates.en.json"
 
 converter_expected="${all_false/knowledge_doc_converter=false/knowledge_doc_converter=true}"
 converter_expected="${converter_expected/platform_e2e=false/platform_e2e=true}"
@@ -241,5 +241,5 @@ done
 shared_rust_expected="${backend_rs_expected/executor=false/executor=true}"
 assert_case "shared Rust libraries run both consumers" "$shared_rust_expected" \
   "shared/rust/crypto/src/lib.rs"
-assert_case "iteration signals validate both Rust consumers" \
-  "$shared_rust_expected" "shared/protocol/wework_iteration_signal.json"
+assert_case "feedback profiles validate both Rust consumers" \
+  "$shared_rust_expected" "shared/rust/protocol/src/feedback.json"

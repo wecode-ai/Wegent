@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { normalizeProjectAgent } from '../project-agent-config/model'
 import { SelectField } from '../controls/SelectField'
@@ -19,16 +19,21 @@ import type {
 import type { AgentProject } from './ProjectAgentPages'
 import { marketPermissions } from './agentMarketModel'
 import { agentTeamMessages } from './agentTeamMessages'
-import { AgentTeamRoleEditor } from './AgentTeamRoleEditor'
+import { AgentTeamRoleEditor, type RoleModelContext } from './AgentTeamRoleEditor'
 import { LeadSummary, TeamTree } from './AgentTeamTree'
 import {
   canManageWorkspaceTeams,
   collaborationGroupAgentId,
+  createLeaderTeamIndex,
+  createTeamGroups,
   firstTeamName,
+  projectGroupBindings,
   reviseTeamRoles,
   teamCandidates,
+  teamRoleDirectory,
   teamRoles,
 } from './agentTeamRoles'
+import { resourceId } from './issueAgentChoices'
 import { createTeamParticipants, RootTeamEditor } from './PlatformRootTeamEditor'
 import { usePanelData } from './usePanelData'
 import type { CollaborationPlatformHostAdapter } from './types'
@@ -36,7 +41,7 @@ import styles from './AgentTeamPanel.module.css'
 
 interface TeamProps {
   agent?: CollaborationOwnedAgent
-  project?: Pick<AgentProject, 'id' | 'agents' | 'refresh'> & {
+  project?: Pick<AgentProject, 'id' | 'agents' | 'groups' | 'refresh'> & {
     agentId: string
   }
   draftName?: string
@@ -233,13 +238,17 @@ type ScopedTeamProps = TeamProps & {
   workspace?: CollaborationWorkspace
 }
 
+const TeamSelect = memo(SelectField<string>)
+
 function ScopedTeam(props: ScopedTeamProps) {
   const { workspace, scopeId, agent, api, locale } = props
   const copy = agentTeamMessages[locale]
   const target = workspace ? api.workspaces! : api.projects
+  const projectGroups = props.project?.groups
   const resource = useMemo(
-    () => createAsyncResource(scopeId, () => target.listCollaborationGroups!(scopeId)),
-    [target, scopeId]
+    () =>
+      projectGroups ?? createTeamGroups(scopeId, () => target.listCollaborationGroups!(scopeId)),
+    [projectGroups, target, scopeId]
   )
   const userId = props.host.currentUser?.id
   const projectAgents = props.project?.agents
@@ -262,43 +271,81 @@ function ScopedTeam(props: ScopedTeamProps) {
       }),
     [api, scopeId, workspaceParticipants, projectAgents]
   )
-  const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
+  const snapshot = useSyncExternalStore(resource.subscribe, resource.getRosterSnapshot)
   const roster = useSyncExternalStore<ReturnType<typeof participants.getSnapshot>>(
     participants.subscribe,
     participants.getSnapshot
   )
-  // Project assignments reference project agent IDs, never cloud team IDs.
-  const leaderId = useMemo(
-    () =>
-      props.project?.agentId ??
-      (workspace && agent
-        ? collaborationGroupAgentId(agent)
-        : agent?.team_id
-          ? roster.data?.agents.find(row => row.team_id === agent.team_id)?.id
-          : undefined),
-    [workspace, roster.data, agent, props.project?.agentId]
+  const bindings = useMemo(
+    () => (!workspace && roster.data ? projectGroupBindings(roster.data.agents) : undefined),
+    [roster.data, workspace]
   )
-  const candidates = useMemo(() => {
-    if (!roster.data) return
-    if (workspace) return teamCandidates(roster.data)
-    return teamCandidates({
-      members: roster.data.members,
-      agents: roster.data.agents.map(({ id, name }) => ({ id, name })),
-    })
-  }, [roster.data, workspace])
+  const [chosenBinding, chooseBinding] = useState('')
+  const [teamId, select] = useState('')
+  const selectBinding = useCallback((id: string) => {
+    chooseBinding(id)
+    select('')
+  }, [])
+  const leaderOptions = useMemo(() => {
+    if (workspace || props.project || !agent?.team_id || !roster.data) return []
+    const id = String(agent.team_id)
+    return roster.data.agents
+      .filter(row => resourceId(row) === id)
+      .map(row => ({
+        value: row.id,
+        label: row.name + ' · #' + row.id,
+        testId: 'agent-team-binding-option-' + row.id,
+      }))
+  }, [workspace, props.project, agent?.team_id, roster.data])
+  const selectedBinding = bindings?.byId.get(chosenBinding)
+  const leaderId =
+    props.project?.agentId ??
+    (workspace && agent
+      ? collaborationGroupAgentId(agent)
+      : leaderOptions.length === 1
+        ? leaderOptions[0].value
+        : selectedBinding && resourceId(selectedBinding) === String(agent?.team_id)
+          ? selectedBinding.id
+          : undefined)
+  const owner = workspace ? 'workspace' : 'project'
+  const checking = projectGroups && !projectGroups.local && snapshot.status === 'loading'
+  const teamsForLeader = useMemo(
+    () => snapshot.data && createLeaderTeamIndex(snapshot.data, scopeId, owner, bindings),
+    [snapshot.data, scopeId, owner, bindings]
+  )
+  const teams = !checking && leaderId !== undefined ? teamsForLeader?.(leaderId) : undefined
+  const team = useSyncExternalStore(resource.subscribe, () =>
+    resource.getTeam(teams?.byId.get(teamId) ?? teams?.first)
+  )
+  const candidates = useMemo(
+    () => roster.data && teamCandidates(roster.data, bindings),
+    [roster.data, bindings]
+  )
+  const aliases = useMemo(() => bindings?.candidateAliases(team ?? null), [bindings, team])
+  const directory = useMemo(
+    () => candidates && teamRoleDirectory(candidates, aliases),
+    [candidates, aliases]
+  )
+  const modelHost = props.host.projectAgentConfiguration
   const projectModels = useMemo(() => {
-    if (workspace || !roster.data || !props.host.projectAgentConfiguration) return
-    const agents = new Map(
-      roster.data.agents.map(agent => [String(agent.id), normalizeProjectAgent({ ...agent })])
-    )
+    if (!bindings || !modelHost) return
+    const agents: RoleModelContext['agents'] = new Map()
     return {
       agents,
-      host: props.host.projectAgentConfiguration,
+      resolveAgent(id: string) {
+        const row = bindings.projectAgent(id)
+        if (!row) return
+        const cached = agents.get(row.id)
+        if (cached) return cached
+        const model = normalizeProjectAgent({ ...row })
+        agents.set(row.id, model)
+        return model
+      },
+      host: modelHost,
       projectId: scopeId,
       location: api.projects.location ?? 'cloud',
     }
-  }, [workspace, roster.data, props.host.projectAgentConfiguration, scopeId, api.projects])
-  const [teamId, select] = useState('')
+  }, [bindings, modelHost, scopeId, api.projects])
   const [refreshFailed, setRefreshFailed] = useState(false)
   const refreshCatalog = async () => {
     if (!resource.hasSubscribers()) return
@@ -309,21 +356,6 @@ function ScopedTeam(props: ScopedTeamProps) {
       if (resource.hasSubscribers()) setRefreshFailed(true)
     }
   }
-  const teams = useMemo(() => {
-    const managed =
-      snapshot.data?.filter(
-        group =>
-          group.owner_type === (workspace ? 'workspace' : 'project') &&
-          group.owner_id === scopeId &&
-          group.leader.kind === 'agent' &&
-          group.leader.id === leaderId
-      ) ?? []
-    return {
-      first: managed[0],
-      byId: new Map(managed.map(team => [team.id, team])),
-      options: managed.map(team => ({ value: team.id, label: team.name })),
-    }
-  }, [snapshot.data, leaderId, scopeId, workspace])
   if (snapshot.status === 'error' || roster.status === 'error') {
     const retry = () => {
       if (snapshot.status === 'error') void resource.reload()
@@ -331,17 +363,30 @@ function ScopedTeam(props: ScopedTeamProps) {
     }
     return <TeamFeedback locale={locale} retry={retry} />
   }
-  if (!snapshot.data || !candidates) return <TeamFeedback locale={locale} />
-  const team = teams.byId.get(teamId) ?? teams.first
+  if (!snapshot.data || !directory || checking) return <TeamFeedback locale={locale} />
+  const bindingPicker = leaderOptions.length > 1 && (
+    <TeamSelect
+      testId="agent-team-binding"
+      accessibleLabel={copy.projectAgent}
+      placeholder={copy.projectAgent}
+      options={leaderOptions}
+      value={leaderId ?? ''}
+      onChange={selectBinding}
+      density="compact"
+      className="mb-3 max-w-xs"
+    />
+  )
+  if (bindingPicker && !leaderId) return bindingPicker
   return (
     <>
+      {bindingPicker}
       {refreshFailed && (
         <p role="alert" className="text-sm text-text-secondary">
           {copy.refreshFailed}
         </p>
       )}
-      {teams.options.length > 1 && (
-        <SelectField
+      {team && teams && teams.options.length > 1 && (
+        <TeamSelect
           testId="agent-team-select"
           accessibleLabel={copy.team}
           value={team.id}
@@ -352,25 +397,19 @@ function ScopedTeam(props: ScopedTeamProps) {
         />
       )}
       <TeamDetails
-        key={team?.id ?? 'solo'}
+        key={team?.id ?? 'solo:' + leaderId}
         {...props}
         projectModels={projectModels}
-        groups={snapshot.data}
+        getGroups={resource.getGroups}
         participants={workspaceParticipants}
-        candidates={candidates}
+        directory={directory}
         team={team}
         refreshGroups={resource.reload}
         refreshCatalog={refreshCatalog}
-        leaderId={leaderId}
+        leaderId={team?.leader.id ?? leaderId}
         apply={saved => {
           if (!resource.hasSubscribers()) return
-          resource.update(
-            current =>
-              current &&
-              (team
-                ? current.map(group => (group.id === saved.id ? saved : group))
-                : [...current, saved])
-          )
+          resource.saveTeam(saved, !team)
           select(saved.id)
           props.host.notify?.(copy.saved, 'success')
           void props.project?.refresh()
@@ -382,15 +421,16 @@ function ScopedTeam(props: ScopedTeamProps) {
 
 function TeamDetails({
   projectModels,
+  project,
   agent,
   api,
   host,
   workspace,
   locale,
   team,
-  groups,
+  getGroups,
   participants,
-  candidates,
+  directory,
   apply,
   refreshGroups,
   refreshCatalog,
@@ -401,10 +441,10 @@ function TeamDetails({
   onEditBasics,
 }: ScopedTeamProps & {
   team?: CollaborationGroup
-  projectModels?: Omit<import('./AgentMemberModel').MemberModelContext, 'saved'>
-  groups: CollaborationGroup[]
+  projectModels?: Omit<RoleModelContext, 'saved'>
+  getGroups(): CollaborationGroup[]
   participants?: ReturnType<typeof createTeamParticipants>
-  candidates: ReturnType<typeof teamCandidates>
+  directory: ReturnType<typeof teamRoleDirectory>
   apply(group: CollaborationGroup): void
   refreshCatalog(): Promise<void>
   refreshGroups(): Promise<void>
@@ -414,7 +454,7 @@ function TeamDetails({
   const copy = agentTeamMessages[locale]
   const leaderKey = 'agent:' + leaderId
   const mayManage = !workspace || canManageWorkspaceTeams(workspace)
-  const leader = candidates.get(leaderKey)
+  const leader = directory.get(leaderKey)
   const name = draftName?.trim() || agent?.name || copy.unnamed
   const modelContext = useMemo(
     () =>
@@ -426,12 +466,14 @@ function TeamDetails({
       },
     [projectModels, team]
   )
-  const roles = useMemo(() => teamRoles(team, candidates, copy.unknown), [team, candidates, copy])
+  const roles = useMemo(() => teamRoles(team, directory, copy.unknown), [team, directory, copy])
+  const assigned = useMemo(() => directory.assigned(roles), [directory, roles])
   const [selected, select] = useState<string | undefined>(
     startAdding && leader && !team && mayManage ? 'new' : undefined
   )
-  const [advanced, showAdvanced] = useState<'create' | 'edit'>()
+  const [advanced, showAdvanced] = useState<{ groupId?: string; groups: CollaborationGroup[] }>()
   const [pending, setPending] = useState(false)
+  const [canReload, setCanReload] = useState(false)
   const adding = selected === 'new'
   const role = selected ? roles.get(selected) : roles.values().next().value
   const editable = mayManage && !team?.personal_team_managed && !team?.binding_required
@@ -439,7 +481,13 @@ function TeamDetails({
   const target = workspace ? api.workspaces! : api.projects
   const save = async (next: CollaborationGroupStage | null) => {
     if (!leader || !canEdit || pending) return
-    const roster = reviseTeamRoles(team, leader, roles, role, next)
+    const person = next?.assignee
+    // Model edits are authorized against the project agent, not its historic Team ID.
+    const binding =
+      person?.kind === 'agent' && 'model_override' in person
+        ? projectModels?.resolveAgent(person.id)?.id
+        : undefined
+    const roster = reviseTeamRoles(team, leader, roles, role, next, binding)
     if (
       roster.stages.length > 50 ||
       roster.members.some(member => member.responsibility?.length > 2000)
@@ -455,13 +503,20 @@ function TeamDetails({
             ...roster,
           })
         : await target.createCollaborationGroup!(scopeId, {
-            name: firstTeamName(name, groups),
+            name: firstTeamName(name, getGroups()),
             leader,
             coordinationMode: 'manager',
             ...roster,
           })
       select(next?.id)
+      setCanReload(false)
       apply(saved)
+    } catch (error) {
+      if (project?.groups && !project.groups.local) {
+        project.groups.invalidate()
+        setCanReload(true)
+      }
+      throw error
     } finally {
       setPending(false)
     }
@@ -474,7 +529,7 @@ function TeamDetails({
         onAdd={canEdit ? () => select('new') : undefined}
         roles={roles}
         selected={adding ? 'new' : role?.id}
-        candidates={candidates}
+        candidates={assigned}
         pending={pending}
         onSelect={select}
       />
@@ -484,7 +539,7 @@ function TeamDetails({
             key={role ? `${role.id}:${team?.version}` : 'new'}
             modelContext={modelContext}
             role={role}
-            candidates={candidates}
+            directory={directory}
             leaderKey={leaderKey}
             copy={copy}
             editable={canEdit}
@@ -509,7 +564,7 @@ function TeamDetails({
                     size="sm"
                     variant="outline"
                     data-testid="agent-team-settings"
-                    onClick={() => showAdvanced('edit')}
+                    onClick={() => showAdvanced({ groupId: team.id, groups: getGroups() })}
                   >
                     {copy.more}
                   </Button>
@@ -519,13 +574,25 @@ function TeamDetails({
                   size="sm"
                   variant="ghost"
                   data-testid="agent-team-create"
-                  onClick={() => showAdvanced('create')}
+                  onClick={() => showAdvanced({ groups: getGroups() })}
                 >
                   {copy.addTeam}
                 </Button>
               </div>
             )}
           </>
+        )}
+        {canReload && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="agent-team-reload"
+            disabled={pending}
+            onClick={() => void refreshGroups()}
+          >
+            {locale === 'zh-CN' ? '放弃修改并重新加载' : 'Discard changes and reload'}
+          </Button>
         )}
         {!editable ? (
           <p className={styles.hint}>{copy.readOnly}</p>
@@ -542,11 +609,11 @@ function TeamDetails({
               api={api}
               host={host}
               workspace={workspace}
-              groups={groups}
+              groups={advanced.groups}
               participantSource={participants}
               teamLeader={agent}
               locale={locale}
-              groupId={advanced === 'edit' ? team?.id : undefined}
+              groupId={advanced.groupId}
               onClose={() => showAdvanced(undefined)}
               onCreated={refreshGroups}
               onAgentAdded={refreshCatalog}

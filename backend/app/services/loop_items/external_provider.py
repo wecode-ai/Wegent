@@ -69,7 +69,11 @@ from app.services.loop_items.task_bindings import (
 )
 from app.services.notification_copy import NotificationTarget
 from app.services.notification_target import board_status_label
-from app.services.project_automation_domain import runnable_wegent_team
+from app.services.project_automation_domain import (
+    CreationAssignmentChanged,
+    require_creation_assignment,
+    runnable_wegent_team,
+)
 from app.services.runtime_cancellation import emit_runtime_cancellations
 
 logger = logging.getLogger(__name__)
@@ -1343,6 +1347,7 @@ class ExternalLoopItemProvider:
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
         on_agent_enqueued: Callable[[Session], None] | None = None,
+        creation_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, object]:
         """Assign an issue to a project member or robot.
 
@@ -1369,6 +1374,10 @@ class ExternalLoopItemProvider:
                 "Redelivery requires a native project Issue",
             )
         previous_assignee = self._assignee_from_labels(current_labels)
+        # Creation rules are selected only for an unassigned provider Issue.
+        # A provider-side edit may have no local assignment journal at all.
+        if creation_snapshot is not None and previous_assignee is not None:
+            raise CreationAssignmentChanged
         agent: ProjectChatAgent | None = None
         team: Kind | None = None
         group: dict[str, object] | None = None
@@ -1537,6 +1546,7 @@ class ExternalLoopItemProvider:
             assignee_name=assignee_name,
             user_id=user_id,
             automation_context=automation_context,
+            creation_snapshot=creation_snapshot,
         )
         if group is not None:
             self._dispatch_collaboration_group(
@@ -1652,6 +1662,7 @@ class ExternalLoopItemProvider:
         assignee_name: str | None,
         user_id: int,
         automation_context: dict[str, Any] | None = None,
+        creation_snapshot: dict[str, Any] | None = None,
     ) -> LoopItem:
         """Create or refresh the local index row of an assigned external task.
 
@@ -1670,6 +1681,11 @@ class ExternalLoopItemProvider:
                 version=1,
             )
             db.add(row)
+        elif creation_snapshot is not None:
+            # Lock only an existing index row, after provider I/O, before
+            # updating the local journal or admitting an execution.
+            db.refresh(row, with_for_update=True)
+            require_creation_assignment(row, creation_snapshot)
         metadata = dict(row.metadata_json or {})
         metadata["external_index"] = True
         if assignee_type == "agent":

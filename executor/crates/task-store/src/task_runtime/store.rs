@@ -199,6 +199,7 @@ pub enum TaskRuntimeError {
 #[derive(Clone)]
 pub struct LocalTaskStore {
     connection: Arc<Mutex<Connection>>,
+    agent_directory: Arc<Mutex<Option<project_team::Directory>>>,
     path: PathBuf,
 }
 
@@ -342,6 +343,7 @@ impl LocalTaskStore {
         if store_is_current(&connection)? {
             return Ok(Self {
                 connection: Arc::new(Mutex::new(connection)),
+                agent_directory: Default::default(),
                 path,
             });
         }
@@ -358,6 +360,7 @@ impl LocalTaskStore {
         }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            agent_directory: Default::default(),
             path,
         })
     }
@@ -448,7 +451,7 @@ pub(crate) fn numeric_id() -> String {
 
 struct CollaborationGroupExecutionInput<'a> {
     item_id: &'a str,
-    project_id: &'a str,
+    project: &'a LoopItem,
     group: &'a Value,
     issue_title: &'a str,
     issue_description: &'a str,
@@ -468,14 +471,14 @@ or explicitly update the Issue status. When updating the Issue status, use the \
 optional comment field when collaborators need an explanation. The Executor \
 already records manager and member runs in the Issue activity.";
 
+const PRIORITY_WEIGHTS: [(&str, i64); 4] =
+    [("low", 10), ("medium", 20), ("high", 30), ("urgent", 40)];
+
 fn priority_weight(priority: &str) -> i64 {
-    match priority {
-        "low" => 10,
-        "medium" => 20,
-        "high" => 30,
-        "urgent" => 40,
-        _ => 0,
-    }
+    PRIORITY_WEIGHTS
+        .iter()
+        .find_map(|&(name, weight)| (name == priority).then_some(weight))
+        .unwrap_or(0)
 }
 
 fn lease_expiry(now: &str, lease_seconds: u64) -> String {

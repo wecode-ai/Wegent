@@ -28,19 +28,16 @@ pub(crate) fn dispatch_actor(
     }
 }
 
-pub(crate) async fn continue_task(
+const CONTINUATION_METHOD: &str = "runtime.tasks.send";
+
+pub(super) async fn prepare_continuation(
     state: &AppState,
     binding: &Node,
+    device: &wegent_project_scheduler::ContinuationDevice,
     message: &str,
     selection: Option<&Value>,
-) -> Result<()> {
-    let identity = crate::device_identity::resolve_runtime_route_identity(
-        &state.mysql,
-        binding.task_user_id,
-        &binding.device_id,
-    )
-    .await?
-    .context("Device not found or access denied")?;
+) -> Result<Value> {
+    let identity = &device.route;
     let user: UserRow = state
         .mysql
         .fetch_one(
@@ -63,11 +60,29 @@ pub(crate) async fn continue_task(
     if let Some(selection) = selection {
         payload["modelSelection"] = selection.clone();
     }
-    let result = call(
+    let payload = enforce_remote_runtime_proxy(
         state,
         binding.task_user_id,
-        &identity.runtime_device_id,
-        "runtime.tasks.send",
+        identity.device_type,
+        CONTINUATION_METHOD,
+        payload,
+    )
+    .await?;
+    confirm_destination(state, binding, device).await?;
+    Ok(payload)
+}
+
+pub(super) async fn send_continuation(
+    state: &AppState,
+    binding: &Node,
+    device: &wegent_project_scheduler::ContinuationDevice,
+    payload: Value,
+) -> Result<()> {
+    let result = publish_on_route(
+        state,
+        binding.task_user_id,
+        &device.route,
+        CONTINUATION_METHOD,
         payload,
         std::time::Duration::from_secs(120),
     )
@@ -79,6 +94,42 @@ pub(crate) async fn continue_task(
                 .as_str()
                 .unwrap_or("Runtime continuation was rejected")
         )
+    }
+    Ok(())
+}
+
+// The binding and the transport must still identify the same installation
+// used for model selection, including when an App has taken a local alias.
+async fn confirm_destination(
+    state: &AppState,
+    binding: &Node,
+    expected: &wegent_project_scheduler::ContinuationDevice,
+) -> Result<()> {
+    use crate::device_identity as devices;
+    let owner = binding.task_user_id;
+    let address = binding.device_id.trim();
+    let route = &expected.route.runtime_device_id;
+    let current = if let Some(id) = devices::record_id_from_route(address)
+        && devices::record_id_from_route(route) == Some(id)
+    {
+        devices::resolve_owned_device_alias(&state.mysql, owner, address).await?
+    } else {
+        let rows: Vec<devices::DeviceKindRow> = state
+            .mysql
+            .fetch_all(devices::KINDS_DEVICE_QUERY, (owner,))
+            .await?;
+        let Some(bound) = devices::resolve_device_alias(&rows, address) else {
+            bail!("Device not found, access denied, or ambiguous historical identity");
+        };
+        devices::resolve_device_alias(&rows, route)
+            .filter(|device| device.id == bound.id)
+            .cloned()
+    };
+    if !current.is_some_and(|record| {
+        record.id == expected.record_id
+            && devices::identity_from_device(&record).as_ref() == Some(&expected.route)
+    }) {
+        bail!("Device identity changed before runtime continuation");
     }
     Ok(())
 }
@@ -116,6 +167,19 @@ pub(crate) async fn call_on_route(
 ) -> Result<Value> {
     let payload =
         enforce_remote_runtime_proxy(state, user_id, route.device_type, method, payload).await?;
+    publish_on_route(state, user_id, route, method, payload, timeout).await
+}
+
+// Both entry points already applied the proxy policy for this route. Do not
+// perform any further configuration lookups after the final authority check.
+async fn publish_on_route(
+    state: &AppState,
+    user_id: i64,
+    route: &crate::device_identity::RuntimeRouteIdentity,
+    method: &str,
+    payload: Value,
+    timeout: std::time::Duration,
+) -> Result<Value> {
     let rpc = state
         .socketio_rpc
         .as_ref()
@@ -450,7 +514,7 @@ pub(crate) fn apply_model_options(config: &mut Value, options: &Value) {
 const RUNTIME_MODEL_CONFIG_METHODS: [&str; 8] = [
     "runtime.text.generate",
     "runtime.tasks.create",
-    "runtime.tasks.send",
+    CONTINUATION_METHOD,
     "runtime.tasks.rollback",
     "runtime.tasks.interrupt_and_send",
     "runtime.tasks.supervisor.set",

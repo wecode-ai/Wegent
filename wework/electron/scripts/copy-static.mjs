@@ -4,15 +4,28 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const feedback = JSON.parse(
+  await readFile(resolve(root, '../../shared/rust/protocol/src/feedback.json'), 'utf8')
+)
+const reviewLabels = new Set([
+  ...Object.keys(feedback.profiles).map(id => 'assistant_schedule_native_profile_' + id),
+  ...Object.keys(feedback.messages.review.title).map(id => 'assistant_schedule_native_locale_' + id),
+])
 // Native decisions consume the same immutable translations as the workbench.
 for (const language of ['en', 'zh-CN']) {
   const { workbench } = JSON.parse(
     await readFile(resolve(root, `../src/i18n/locales/${language}/common.json`), 'utf8')
   )
+  for (const key of reviewLabels) {
+    if (typeof workbench[key] !== 'string' || !workbench[key].trim()) {
+      throw new Error(`Missing ${language} review label for ${key}`)
+    }
+  }
   const copy = Object.fromEntries(
     Object.entries(workbench).filter(
       ([key]) =>
-        key.startsWith('assistant_schedule_native_') ||
+        (key.startsWith('assistant_schedule_native_') &&
+          (!/^assistant_schedule_native_(profile|locale)_/.test(key) || reviewLabels.has(key))) ||
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('component_cache_') ||

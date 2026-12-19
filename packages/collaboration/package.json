@@ -655,6 +655,7 @@
     "@wegent/chat-core": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "dompurify": "3.4.13",
+    "fflate": "0.8.3",
     "jszip": "3.10.1",
     "katex": "0.16.47",
     "mermaid": "11.15.0",

@@ -8,7 +8,7 @@ use crate::task_runtime::stand_in_projection::{
 use std::collections::BTreeSet;
 
 mod personal_review;
-pub(super) use personal_review::{personal_review_source, valid_personal_review};
+pub(super) use personal_review::{personal_review_policy, personal_review_source};
 
 fn denied() -> AppIpcError {
     AppIpcError::new(
@@ -378,10 +378,8 @@ impl RuntimeWorkRpcHandler {
             let (entry, run) = self
                 .scheduled_read_binding(&actor, identity)
                 .ok_or_else(denied)?;
-            if entry.task_request["standInCalendar"]
-                .get("historyWindowHours")
-                .is_some()
-                || origin.get("scheduledHistoryWindowHours").is_some()
+            if super::automation_rpc::has_rolling_grant(&entry)
+                || crate::task_runtime::memory_policy::PersonalReviewGrant::requested(origin)
             {
                 let review = self.personal_review_grant(&entry, &run, origin, role, store)?;
                 return Ok(ReadScope {

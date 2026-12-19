@@ -119,6 +119,7 @@ export interface SharedIssueDetailCreateInput {
   tags?: string[];
   local_project_id?: number | null;
   local_project_name?: string | null;
+  assignment_pending?: boolean;
   assignee_user_id?: number | null;
   assignee_agent_id?: string | null;
   assignee_group_id?: string | null;
@@ -370,6 +371,7 @@ export function createSharedIssueDetailPort(
           ...(input.local_project_name !== undefined
             ? { localProjectName: input.local_project_name }
             : {}),
+          ...(input.assignment_pending ? { assignmentPending: true } : {}),
           ...(input.assignee_user_id !== undefined
             ? { assigneeUserId: input.assignee_user_id }
             : {}),

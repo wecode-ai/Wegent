@@ -131,7 +131,7 @@ pub(super) fn revise(
     }
     let original = current
         .and_then(|row| row["stages"].as_array())
-        .map_or(0, Vec::len);
+        .map_or(&[][..], Vec::as_slice);
     // Editing a historic binding must not silently switch a stored Team
     // reference to the project agent ID or add a second member for it.
     let mut bindings = HashMap::new();
@@ -141,23 +141,57 @@ pub(super) fn revise(
         }
     }
     let affected = apply_roles(roles, names, &roles_by_id, &mut stages, &bindings)?;
-    let duties = aggregate(&mut stages, original, &affected)?;
+    let previous: HashMap<_, _> = current
+        .and_then(|row| row["members"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|member| Some((agent(member)?, &member["responsibility"])))
+        .collect();
+    let duties = aggregate(&mut stages, original, &affected, &previous)?;
     let members = merge_members(members, &duties, &affected, names, &stages)?;
+    update_assignees(&mut stages, &members, original, &previous, &affected)?;
+    Ok((members, stages))
+}
+
+fn update_assignees(
+    stages: &mut [Value],
+    members: &[Value],
+    original: &[Value],
+    previous: &HashMap<&str, &Value>,
+    affected: &HashSet<String>,
+) -> Result<(), String> {
     let by_agent: HashMap<_, _> = members
         .iter()
         .filter_map(|m| Some((agent(m)?, m)))
         .collect();
-    for stage in stages.iter_mut().filter(|s| named(s)) {
-        if let Some(key) = agent(&stage["assignee"]).filter(|key| affected.contains(*key)) {
-            let mut person = by_agent[key].clone();
+    for (index, stage) in stages.iter_mut().enumerate() {
+        let Some(key) = agent(&stage["assignee"]).filter(|key| affected.contains(*key)) else {
+            continue;
+        };
+        let member = by_agent[key];
+        // Original stages stay in order. A stage can have instructions of its
+        // own, even when a role for the same person has just been renamed.
+        let independent = original
+            .get(index)
+            .map(|old| &old["assignee"])
+            .filter(|person| {
+                agent(person) == Some(key)
+                    && previous
+                        .get(key)
+                        .is_some_and(|duty| **duty != person["responsibility"])
+            });
+        if named(stage) {
+            let mut person = independent.unwrap_or(member).clone();
             person
                 .as_object_mut()
                 .ok_or("Invalid role assignee")?
                 .remove("model_override");
             stage["assignee"] = person;
+        } else if independent.is_none() {
+            stage["assignee"]["responsibility"] = member["responsibility"].clone();
         }
     }
-    Ok((members, stages))
+    Ok(())
 }
 
 fn apply_roles(
@@ -189,7 +223,15 @@ fn apply_roles(
                     .ok_or("This role has a human assignee. Edit it in the agent role editor.")?;
                 affected.insert(before.to_owned());
             }
-            &mut stages[index]
+            if named(&stages[index]) {
+                &mut stages[index]
+            } else {
+                // As in the editor, a newly named role follows the recipient's
+                // existing duties. Leave the index stable for other edits in this batch.
+                let implicit = stages[index].take();
+                stages.push(implicit);
+                stages.last_mut().expect("Just moved an implicit role")
+            }
         } else {
             stages.push(json!({}));
             stages.last_mut().expect("Just added a role")
@@ -205,22 +247,12 @@ fn apply_roles(
     Ok(affected)
 }
 
-fn aggregate(
-    stages: &mut Vec<Value>,
-    original: usize,
-    affected: &HashSet<String>,
-) -> Result<HashMap<String, String>, String> {
+fn role_duties(stages: &[Value], affected: &HashSet<String>) -> HashMap<String, String> {
     let mut duties: HashMap<String, String> = HashMap::new();
-    let mut index = 0;
-    stages.retain_mut(|stage| {
-        let implicit = index >= original && !named(stage);
-        index += 1;
+    for stage in stages.iter().filter(|s| named(s)) {
         let Some(key) = agent(&stage["assignee"]).filter(|key| affected.contains(*key)) else {
-            return !implicit;
+            continue;
         };
-        if !named(stage) && !implicit {
-            return true;
-        }
         let total = duties.entry(key.to_owned()).or_default();
         if let Some(text) = stage["description"]
             .as_str()
@@ -231,11 +263,42 @@ fn aggregate(
             }
             total.push_str(text);
         }
-        if implicit {
-            stage["id"] = json!(format!("{PREFIX}{}", Uuid::new_v4()));
+    }
+    duties
+}
+
+fn aggregate(
+    stages: &mut Vec<Value>,
+    original: &[Value],
+    affected: &HashSet<String>,
+    previous: &HashMap<&str, &Value>,
+) -> Result<HashMap<String, String>, String> {
+    let mut index = 0;
+    stages.retain_mut(|stage| {
+        let implicit = index >= original.len() && !named(stage);
+        index += 1;
+        if !implicit {
+            return true;
         }
+        if !agent(&stage["assignee"]).is_some_and(|key| affected.contains(key)) {
+            return false;
+        }
+        stage["id"] = json!(format!("{PREFIX}{}", Uuid::new_v4()));
         true
     });
+    let mut duties = role_duties(stages, affected);
+    // The advanced editor permits independent member instructions. Only
+    // replace the member duty when it matched the previous role descriptions.
+    for (key, old) in role_duties(original, affected) {
+        if let (Some(duty), Some(saved)) = (
+            duties.get_mut(&key),
+            previous.get(key.as_str()).and_then(|value| value.as_str()),
+        ) {
+            if old != saved {
+                saved.clone_into(duty);
+            }
+        }
+    }
     if stages.len() > 50 || duties.values().any(|duty| duty.chars().count() > 2000) {
         return Err(
             "An assignment supports 50 stages and 2,000 responsibility characters per member"

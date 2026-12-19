@@ -8,6 +8,9 @@ use anyhow::Result;
 use brz_mysql::{FromMysqlRow, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_project_coordination::project_authority as authority;
+use wegent_project_coordination::project_change_requests::{
+    CHECKS_FAILED, exact_head, github_repository,
+};
 use wegent_project_polling::sources::text;
 use wegent_storage::s3_signing::hex_sha256;
 
@@ -24,12 +27,7 @@ pub(super) struct Confirmed {
 }
 
 pub(super) fn required(rule: &Node) -> bool {
-    let metadata = &rule.metadata.0;
-    metadata["event_type"] == CHECKS_COMPLETED
-        || matches!(
-            metadata["event_type"].as_str(),
-            Some("change_request.checks_failed" | "change_request.merge_conflict")
-        ) && metadata["event_config"]["require_head_match"] == true
+    exact_head(&rule.metadata.0)
 }
 
 pub(super) fn authorized_route(rule: &Node, event: &AutomationEvent) -> bool {
@@ -39,9 +37,25 @@ pub(super) fn authorized_route(rule: &Node, event: &AutomationEvent) -> bool {
         && config["execution_target"] == "continue_binding"
 }
 
-fn repository(value: &Value) -> String {
-    let value = text(value).trim_matches('/');
-    value.strip_suffix(".git").unwrap_or(value).to_lowercase()
+pub(super) fn app_allowed(config: &Value, event: &AutomationEvent) -> bool {
+    if !matches!(event.event_type.as_str(), CHECKS_COMPLETED | CHECKS_FAILED) {
+        return true;
+    }
+    let Some(excluded) = config["excluded_check_apps"]
+        .as_array()
+        .filter(|apps| !apps.is_empty())
+    else {
+        return true;
+    };
+    // Workflow runs are native GitHub Actions deliveries and need not include
+    // an app. A suite or job must identify its app, never infer it from a title.
+    let app = text(&event.payload["check"]["app"]["slug"]);
+    let slug = match text(&event.payload["raw_event"]) {
+        "workflow_run" if app.is_empty() => "github-actions",
+        "workflow_run" | "check_run" | "check_suite" if !app.is_empty() => app,
+        _ => return false,
+    };
+    event.source == "github" && !excluded.iter().any(|v| text(v).eq_ignore_ascii_case(slug))
 }
 
 fn check_matches(event: &AutomationEvent, head: &str, number: u64) -> bool {
@@ -78,7 +92,7 @@ impl<'a> Revision<'a> {
     pub(super) fn observed(event: &'a AutomationEvent, resource: &Value) -> Option<Self> {
         let subject = &event.payload["subject"];
         let instance = text(&subject["instance_url"]).trim_end_matches('/');
-        let repo = repository(&subject["repository"]);
+        let repo = github_repository(text(&subject["repository"]));
         let head = subject["head_commit"].as_str()?;
         let number = subject["number"].as_u64()?;
         if event.source != "github"
@@ -88,7 +102,7 @@ impl<'a> Revision<'a> {
             || instance.is_empty()
             || !instance.eq_ignore_ascii_case(text(&resource["instance_url"]).trim_end_matches('/'))
             || repo.is_empty()
-            || repo != repository(&resource["path"])
+            || repo != github_repository(text(&resource["path"]))
             || !matches!(head.len(), 40 | 64)
             || !head.bytes().all(|c| c.is_ascii_hexdigit())
             || !check_matches(event, head, number)
@@ -141,7 +155,7 @@ impl<'a> Revision<'a> {
             && text(&stored["instance_url"])
                 .trim_end_matches('/')
                 .eq_ignore_ascii_case(self.instance)
-            && repository(&stored["repository"]) == self.repository
+            && github_repository(text(&stored["repository"])) == self.repository
             && stored["number"] == self.number
             && text(&stored["head_commit"]).eq_ignore_ascii_case(self.head)
     }
@@ -157,15 +171,17 @@ impl<'a> Revision<'a> {
         // requeue either a processing or unresolved receipt by project + path.
         // The locking read below also sees a writer that probed the path before
         // it became visible but has not yet committed its binding.
-        let path = format!("pr-wait:{key}:{}", self.head.to_ascii_lowercase());
-        state
-            .mysql
-            .execute(
-                "UPDATE loop_items SET path=? WHERE id=? AND cloud_project_id=? \
+        if receipt.metadata.0.get("check_retry").is_none() {
+            let path = format!("pr-wait:{key}:{}", self.head.to_ascii_lowercase());
+            state
+                .mysql
+                .execute(
+                    "UPDATE loop_items SET path=? WHERE id=? AND cloud_project_id=? \
              AND resource_type='incoming_event' AND status='processing' AND version=?",
-                (path, receipt.id.as_str(), project, receipt.version),
-            )
-            .await?;
+                    (path, receipt.id.as_str(), project, receipt.version),
+                )
+                .await?;
+        }
         // One unique public_id probe and one primary-key join. The indexed
         // array offset is a hint, never a substitute for checking the parent.
         let sql=format!("SELECT {COLUMNS}, request_position FROM (
@@ -209,6 +225,26 @@ impl<'a> Revision<'a> {
 }
 
 impl Confirmed {
+    // A retry may reuse only the run admitted for this same delivery. Never
+    // insert a new run, wait for another binding, or select a replacement task.
+    pub(super) async fn retry_run(
+        &self,
+        state: &Scheduler<'_>,
+        receipt: &Node,
+        rule: &Node,
+        public_id: &str,
+    ) -> Result<Option<Node>> {
+        let retry = &receipt.metadata.0["check_retry"];
+        let run = super::pending_retry(state, retry, rule, public_id).await?;
+        Ok(run.filter(|run| {
+            let meta = &run.metadata.0;
+            meta["event"]["receipt_id"] == receipt.id
+                && meta["event"]["rule_version"] == rule.version
+                && meta["execution_target"]["binding_id"] == self.binding.id
+                && meta["execution_target"]["binding_version"] == self.binding.version
+        }))
+    }
+
     pub(super) async fn authorized(
         &self,
         state: &Scheduler<'_>,

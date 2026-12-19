@@ -87,7 +87,7 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
                             .is_some_and(|category| grant_allows(context.grant(), category))
                     })
                     .cloned()
-                    .chain(feedback::available(context).then(feedback::tool))
+                    .chain(feedback::available(context).then(|| feedback::tool(context)))
                     .collect(),
             )
         }

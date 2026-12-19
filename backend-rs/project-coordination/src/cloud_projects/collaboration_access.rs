@@ -56,13 +56,16 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(",");
+    // The parents CTE yields at most one row per project. For a single
+    // project, scalar equality lets MySQL seek the workspace grant by key.
+    let parent_operator = if project_ids.len() == 1 { "=" } else { "IN" };
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
         .replace(
             "{membership_filter}",
-            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id IN (SELECT workspace_id FROM parents)))"),
+            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id {parent_operator} (SELECT workspace_id FROM parents)))"),
         )
         .replace(
             "{candidate_filter}",
@@ -235,7 +238,7 @@ mod tests {
                 project_key: Some("CP".to_owned()),
                 name: Some("Restricted project".to_owned()),
                 description: None,
-                created_by_user_id: 7,
+                created_by_user_id: Some(7),
                 status: "active".to_owned(),
                 version: 1,
                 created_at: None,
@@ -295,7 +298,7 @@ mod tests {
             None,
             vec![json!({"type": "direct", "role": "Developer"})],
         );
-        access.project.created_by_user_id = 8;
+        access.project.created_by_user_id = Some(8);
         access.public = true;
         let body = serde_json::to_value(access.response(7, "guest")).unwrap();
         assert_eq!(body["access_role"], "Developer");

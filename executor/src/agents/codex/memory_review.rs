@@ -198,10 +198,22 @@ mod tests {
 
     #[test]
     fn rolling_review_cannot_inherit_memory_writes_or_project_access() {
-        let request = serde_json::from_value(json!({"origin":{
-            "type":"stand_in_schedule","scheduledHistoryRead":true,"scheduledHistoryWindowHours":12
-        }}))
-        .unwrap();
+        let mut origin = json!({
+            "type":"stand_in_schedule","scheduledHistoryRead":true,"scheduledHistoryWindowHours":6
+        });
+        assert_rolling_tools(&origin, json!(["list_tasks", "read_task"]));
+        origin["scheduledHistoryWindowHours"] = json!(24);
+        origin["reviewProjectId"] = json!("42");
+        assert_rolling_tools(
+            &origin,
+            json!(["list_tasks", "read_task", "submit_review_conclusion"]),
+        );
+        origin["scheduledHistoryWindowHours"] = json!(25);
+        assert_rolling_tools(&origin, json!([]));
+    }
+
+    fn assert_rolling_tools(origin: &Value, expected: Value) {
+        let request = serde_json::from_value(json!({"origin":origin})).unwrap();
         let mut config = CodexLaunchConfig {
             config_overrides: vec![
                 "mcp_servers.wework_stand_in.url=\"http://bound\"".into(),
@@ -215,10 +227,7 @@ mod tests {
         append_thread_launch_params(&mut params, &config);
         let servers = &params["config"]["mcp_servers"];
         assert_eq!(servers.as_object().unwrap().len(), 1);
-        assert_eq!(
-            servers["wework_stand_in"]["enabled_tools"],
-            json!(["list_tasks", "read_task"])
-        );
+        assert_eq!(servers["wework_stand_in"]["enabled_tools"], expected);
         assert_eq!(params["config"]["features.shell_tool"], false);
     }
 

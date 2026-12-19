@@ -199,10 +199,10 @@ impl LocalTaskStore {
             "UPDATE loop_item_executions
              SET status = 'failed', completed_at = ?1, lease_expires_at = NULL,
                  sync_state = 'in_sync', error_message = ?2,
-                 termination_reason = 'runtime_preflight_failed',
+                 termination_reason = 'runtime_preflight_failed', priority_weight = ?4,
                  version = version + 1, updated_at = ?1
              WHERE id = ?3 AND status IN ('queued', 'claimed') AND start_requested_at IS NULL",
-            params![timestamp, error, execution_id],
+            params![timestamp, error, execution_id, current.priority_weight],
         )?;
         if changed != 1 {
             transaction.rollback()?;

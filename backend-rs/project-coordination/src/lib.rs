@@ -29,6 +29,7 @@ mod loop_items;
 pub mod loop_node_storage;
 pub mod loop_tasks;
 pub mod project_authority;
+pub mod project_change_requests;
 pub mod project_chat_message;
 pub mod project_device_access;
 pub mod project_execution;

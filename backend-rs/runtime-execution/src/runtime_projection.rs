@@ -21,10 +21,7 @@ use crate::device_identity::{
 use crate::project_chat_message::Message;
 use crate::sql_support::StatementArg;
 
-use super::execution_aggregate::{
-    ERROR_LIMIT, ExecutionRow, TERMINAL_RUN_STATUSES, accept_observation,
-    bind_activity_runtime_turn, set_automation_run_status, transition_terminal,
-};
+use super::execution_aggregate::{ERROR_LIMIT, ExecutionRow, TERMINAL_RUN_STATUSES};
 
 /// `loop_datetime_is_unset` for `project_chat_messages.deleted_at`.
 const UNSET_DELETED_AT: &str = "(project_chat_messages.deleted_at IS NULL OR project_chat_messages.deleted_at IN \
@@ -221,6 +218,24 @@ pub struct RuntimeIdentity<'a> {
 }
 
 impl<'a> RuntimeIdentity<'a> {
+    // A terminal event locks its execution after resolving the Runtime address.
+    // Read the activity committed by a concurrent acknowledgement with that
+    // locked version, even if the address lookup happened before the commit.
+    fn settles_execution(&self) -> bool {
+        self.event_name != "response.subagent.activity"
+            && !non_binding_runtime_event(self.event_name)
+            && terminal_status(self.event_name, self.payload).is_some()
+    }
+
+    pub(crate) fn transaction_options(&self) -> brz_mysql::MysqlTransactionOptions {
+        let options = brz_mysql::MysqlTransactionOptions::default();
+        if self.settles_execution() {
+            options.with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted)
+        } else {
+            options
+        }
+    }
+
     pub fn is_private_discussion(&self) -> bool {
         self.payload["conversationContext"] == "private_discussion"
     }
@@ -471,226 +486,8 @@ pub fn non_binding_runtime_event(event_name: &str) -> bool {
         || event_name == "runtime.turn.updated"
 }
 
-/// `handle_runtime_event`: the execution aggregate's acceptance rules and
-/// transitions. Returns the elected row when the event was accepted.
-pub async fn handle_runtime_event<T: MysqlTransaction>(
-    transaction: &mut T,
-    activities: &impl ProjectionActivities<T>,
-    row: &ExecutionRow,
-    identity: &RuntimeIdentity<'_>,
-    messages: &mut Vec<Message>,
-) -> MysqlResult<Option<ExecutionRow>> {
-    // `handle_runtime_event`'s first rule (`service.py:3243-3248`): thread
-    // metadata, Goal and lifecycle notifications can retain the previous
-    // request's turn identity while a continuation starts, so they never bind
-    // the execution aggregate — even with a valid sequence.
-    if non_binding_runtime_event(identity.event_name) {
-        return Ok(None);
-    }
-    // The socket projection calls `handle_runtime_event` with
-    // `allow_unsequenced_terminal=False`, so any event without an event
-    // sequence is rejected, terminal or not.
-    let Some(sequence) = event_seq(identity.payload) else {
-        tracing::warn!(
-            execution = row.id,
-            task = identity.runtime_task_id,
-            event = identity.event_name,
-            "Rejected Runtime event without sequence"
-        );
-        return Ok(None);
-    };
-    if sequence <= row.last_event_seq.unwrap_or(0) {
-        return Ok(None);
-    }
-    if row.is_terminal() {
-        return Ok(None);
-    }
-    if identity.event_name == "response.subagent.activity" {
-        // A child activity shares the task's sequence but cannot bind a parent turn.
-        let updated = transaction
-            .execute(
-                "UPDATE loop_item_executions SET last_event_seq=? \
-                 WHERE id=? AND version=? AND status IN ('running', 'claimed', 'cancel_requested') \
-                 AND last_event_seq < ?",
-                (sequence, row.id, row.version.unwrap_or(0), sequence),
-            )
-            .await?;
-        return Ok((updated.rows_affected == 1).then(|| ExecutionRow {
-            last_event_seq: Some(sequence),
-            ..row.clone()
-        }));
-    }
-    let seq = Some(sequence);
-    let now = Utc::now().naive_utc();
-    let terminal = terminal_status(identity.event_name, identity.payload);
-    let data = event_data(identity.payload);
-    let (status, error, note, reason, observed_state) = match terminal {
-        Some("completed") => (
-            "completed",
-            String::new(),
-            final_text(identity.payload),
-            "runtime_succeeded",
-            "succeeded",
-        ),
-        Some("failed") if row.status_or_empty() != "cancel_requested" => {
-            let value = identity
-                .payload
-                .get("error")
-                .or_else(|| data.and_then(|data| data.get("error")))
-                .cloned()
-                .unwrap_or_else(|| json!("Runtime task ended with failed"));
-            (
-                "failed",
-                error_text(&value),
-                None,
-                "runtime_failed",
-                "failed",
-            )
-        }
-        Some(_) => {
-            let value = identity
-                .payload
-                .get("error")
-                .or_else(|| data.and_then(|data| data.get("error")));
-            let error = value.map(error_text).unwrap_or_default();
-            (
-                "cancelled",
-                error.clone(),
-                (!error.is_empty()).then_some(error),
-                "runtime_cancelled",
-                "cancelled",
-            )
-        }
-        None => {
-            let origin = activity::execution_origin_context(row);
-            let answer = origin
-                .get("human_request_id")
-                .and_then(Value::as_str)
-                .zip(
-                    origin
-                        .get("comment_trigger_message_id")
-                        .and_then(Value::as_str),
-                )
-                .filter(|(_, message)| {
-                    activity::client_message_id(identity.payload) == Some(*message)
-                });
-            let locked_issue = if answer.is_some() {
-                if let Some(issue_id) = row.loop_item_id.as_deref() {
-                    crate::project_store::locked(transaction, "task", issue_id).await?
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let updated = accept_observation(transaction, row, sequence, now).await?;
-            if updated != 1 {
-                return Ok(None);
-            }
-            // Streaming updates after the first running observation only need
-            // the status projection. Do not process the event snapshot again.
-            let first_start = (row.observed_state.as_deref() != Some("running")
-                || row.last_event_seq.unwrap_or_default() == 0)
-                .then(|| row.observed_start(now));
-            set_automation_run_status(
-                transaction,
-                row.automation_run_id.as_deref(),
-                "running",
-                first_start,
-            )
-            .await?;
-            let turn_id = identity
-                .payload
-                .get("subtaskId")
-                .or_else(|| identity.payload.get("subtask_id"))
-                .and_then(Value::as_str);
-            bind_activity_runtime_turn(transaction, row, turn_id).await?;
-            if let Some((request, message)) = answer
-                && let Some(issue) = locked_issue.filter(|issue| {
-                    Some(issue.cloud_project_id.as_str()) == row.cloud_project_id.as_deref()
-                })
-            {
-                crate::project_chat_message::settle_human_reply(
-                    transaction,
-                    issue,
-                    request,
-                    message,
-                )
-                .await?;
-            }
-            return Ok(Some(ExecutionRow {
-                status: Some(if row.status_or_empty() == "cancel_requested" {
-                    "cancel_requested".to_owned()
-                } else {
-                    "running".to_owned()
-                }),
-                version: row.version.map(|version| version + 1),
-                last_event_seq: seq,
-                started_at: Some(row.observed_start(now)),
-                ..row.clone()
-            }));
-        }
-    };
-    let Some(locked) = reload_execution(transaction, row.id).await? else {
-        return Ok(None);
-    };
-    if locked.status != row.status
-        || locked.version != row.version
-        || locked.last_event_seq != row.last_event_seq
-    {
-        return Ok(None);
-    }
-    if activity::linked_activity(transaction, row).await?.is_none() {
-        activity::open_runtime_activity(transaction, activities, row).await?;
-    }
-    let updated = transition_terminal(
-        transaction,
-        row,
-        status,
-        &error,
-        note.as_deref(),
-        Some(row.version.unwrap_or(0)),
-        seq,
-        reason,
-        observed_state,
-        now,
-    )
-    .await?;
-    if updated != 1 {
-        return Ok(None);
-    }
-    if status == "completed" && is_collaboration_member(row) {
-        record_member_result(transaction, row.id, note.as_deref().unwrap_or_default()).await?;
-    }
-    let run_status = match status {
-        "completed" => "succeeded",
-        "failed" => "failed",
-        _ => "cancelled",
-    };
-    set_automation_run_status(
-        transaction,
-        row.automation_run_id.as_deref(),
-        run_status,
-        None,
-    )
-    .await?;
-    *messages = activity::finish_runtime_activity(
-        transaction,
-        activities,
-        row,
-        status,
-        note.as_deref().unwrap_or(&error),
-        seq,
-        None,
-    )
-    .await?;
-    Ok(Some(ExecutionRow {
-        status: Some(status.to_owned()),
-        version: row.version.map(|version| version + 1),
-        last_event_seq: seq,
-        ..row.clone()
-    }))
-}
+mod execution_event;
+pub use execution_event::handle_runtime_event;
 
 mod public_reply;
 #[cfg(feature = "test-support")]
@@ -705,52 +502,73 @@ pub struct Projected {
     pub terminal_activity: Option<(Box<Message>, bool)>,
 }
 
+enum ChatLookup<'a> {
+    Deferred(i64, &'a str),
+    Stream(ChatProjectionDevices<'a>, Option<i64>),
+    Unavailable,
+}
+
+impl ChatProjectionDevices<'_> {
+    async fn streaming_id(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        task: &str,
+    ) -> MysqlResult<Option<i64>> {
+        let args = self
+            .chat_ids
+            .iter()
+            .cloned()
+            .chain(std::iter::once(task.to_owned()))
+            .map(StatementArg::Str)
+            .collect::<Vec<_>>();
+        tx.fetch_optional(streaming_candidate_statement(self.chat_ids.len()), args)
+            .await
+    }
+}
+
 /// `project_runtime_event`: the streaming chat projection.
 async fn project_runtime_event<T: MysqlTransaction>(
     transaction: &mut T,
     activities: &impl ProjectionActivities<T>,
-    user_id: i64,
-    device_id: &str,
+    lookup: ChatLookup<'_>,
     identity: &RuntimeIdentity<'_>,
     accepted_terminal: bool,
     messages: &mut Vec<Message>,
 ) -> MysqlResult<Option<Projected>> {
-    let Some(mut devices) = ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
-    else {
-        return Ok(None);
-    };
-    // `project_runtime_event`'s completed-activity restore runs before the
-    // streaming read (`project_chat/service.py:1263-1385`); a discovered row
-    // settles the event there and never reaches the streaming fallback.
-    if identity.event_name == "response.completed" {
-        match activity::project_completed(
-            transaction,
-            &mut devices,
-            &identity.runtime_task_id,
-            identity,
-            accepted_terminal,
-        )
-        .await?
-        {
-            activity::Discovery::Found(projected) => return Ok(projected),
-            activity::Discovery::Absent => {}
+    let deferred = matches!(lookup, ChatLookup::Deferred(..));
+    let (mut devices, mut candidate_id) = match lookup {
+        ChatLookup::Unavailable => return Ok(None),
+        ChatLookup::Stream(devices, id) => (devices, id),
+        ChatLookup::Deferred(user_id, device_id) => {
+            let Some(mut devices) =
+                ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
+            else {
+                return Ok(None);
+            };
+            // `project_runtime_event`'s completed-activity restore runs before the
+            // streaming read (`project_chat/service.py:1263-1385`); a discovered row
+            // settles the event there and never reaches the streaming fallback.
+            if identity.event_name == "response.completed" {
+                match activity::project_completed(
+                    transaction,
+                    &mut devices,
+                    &identity.runtime_task_id,
+                    identity,
+                    accepted_terminal,
+                )
+                .await?
+                {
+                    activity::Discovery::Found(projected) => return Ok(projected),
+                    activity::Discovery::Absent => {}
+                }
+            }
+            let id = devices
+                .streaming_id(transaction, &identity.runtime_task_id)
+                .await?;
+            (devices, id)
         }
-    }
-    let candidate: Option<MysqlRow> = transaction
-        .fetch_optional(streaming_candidate_statement(devices.chat_ids.len()), {
-            let mut args = devices
-                .chat_ids
-                .iter()
-                .cloned()
-                .map(StatementArg::Str)
-                .collect::<Vec<_>>();
-            args.push(StatementArg::Str(identity.runtime_task_id.clone()));
-            args
-        })
-        .await?;
-    let mut candidate_id = candidate
-        .map(|row| row.get_required::<i64>("project_chat_messages_id"))
-        .transpose()?;
+    };
+    let user_id = devices.user_id;
     if candidate_id.is_none() {
         // No open activity: `project_runtime_event` falls back to
         // `_open_activity_from_execution` (`project_chat/service.py:1637`).
@@ -767,15 +585,21 @@ async fn project_runtime_event<T: MysqlTransaction>(
             true,
         )
         .await?;
-        if let Some(execution) = fallback_execution
-            && let Some(opened) =
+        if let Some(execution) = fallback_execution.filter(|row| !row.authorization_revoked()) {
+            // Chat-only events can discover a parent here for the first time.
+            if deferred {
+                lifecycle::lock_issue_version(transaction, execution.loop_item_id.as_deref())
+                    .await?;
+            }
+            if let Some(opened) =
                 activity::open_runtime_activity(transaction, activities, &execution).await?
-            && matches!(opened.status.as_str(), "pending" | "streaming")
-            && opened.runtime_task_id == identity.runtime_task_id
-            && devices.chat_ids.contains(&opened.runtime_device_id)
-        {
-            candidate_id = Some(opened.id);
-            messages.push(opened);
+                && matches!(opened.status.as_str(), "pending" | "streaming")
+                && opened.runtime_task_id == identity.runtime_task_id
+                && devices.chat_ids.contains(&opened.runtime_device_id)
+            {
+                candidate_id = Some(opened.id);
+                messages.push(opened);
+            }
         }
     }
     let Some(candidate_id) = candidate_id else {
@@ -970,7 +794,7 @@ pub async fn project(
     }
     let device_id = device_id.to_owned();
     mysql
-        .with_transaction(async |transaction| {
+        .with_transaction_options(identity.transaction_options(), async |transaction| {
             project_in_transaction(transaction, activities, user_id, &device_id, identity).await
         })
         .await
@@ -994,28 +818,49 @@ async fn project_in_transaction<T: MysqlTransaction>(
         (Vec::new(), None)
     } else {
         let ids = owned_identity_ids(transaction, user_id, device_id).await?;
-        let execution = execution_for_runtime(
-            transaction,
-            &ids,
-            &task_id,
-            Some(user_id),
-            identity.cancels_initial_manager(),
-        )
-        .await?;
-        (ids, execution)
+        let execution =
+            execution_lookup::event_execution(transaction, &ids, user_id, identity).await?;
+        // A manager's plan cannot finish its parent dispatch. Check the same
+        // parent for revocation before reaching any chat-only projection.
+        let manager_plan = execution.as_ref().is_some_and(|row| {
+            row.runtime_task_id.as_deref() != Some(task_id.as_str())
+                && !identity.cancels_initial_manager()
+        });
+        if manager_plan
+            && execution
+                .as_ref()
+                .is_some_and(ExecutionRow::authorization_revoked)
+        {
+            return Ok((None, lifecycle::Effects::default()));
+        }
+        (ids, execution.filter(|_| !manager_plan))
     };
-    let previous_version = if non_binding {
-        None
-    } else {
-        lifecycle::item_version(transaction, execution.as_ref()).await?
-    };
+    let (chat, previous_version) = lifecycle::prepare_chat(
+        transaction,
+        execution.as_ref(),
+        identity,
+        user_id,
+        device_id,
+    )
+    .await?;
     let mut messages = Vec::new();
-    let matched = match execution.as_ref().filter(|_| !non_binding) {
+    let matched = match execution.as_ref() {
         Some(row) => {
             handle_runtime_event(transaction, activities, row, identity, &mut messages).await?
         }
         None => None,
     };
+    if matched
+        .as_ref()
+        .or(execution.as_ref())
+        .is_some_and(ExecutionRow::authorization_revoked)
+    {
+        // The Runtime result remains private to the Runtime. Deliver only
+        // the cancelled execution and the closed activity, never its output.
+        let effects =
+            lifecycle_effects(transaction, matched, previous_version, identity, messages).await?;
+        return Ok((None, effects));
+    }
     if matched.is_none()
         && let Some(settled) = human_reply::settle(transaction, user_id, &ids, identity).await?
     {
@@ -1058,8 +903,7 @@ async fn project_in_transaction<T: MysqlTransaction>(
             project_runtime_event(
                 transaction,
                 activities,
-                user_id,
-                device_id,
+                chat,
                 identity,
                 accepted_terminal,
                 &mut messages,
@@ -1097,15 +941,22 @@ async fn lifecycle_effects(
             .await?
             .zip(previous_version)
             .is_some_and(|(current, previous)| current != previous);
-    let detail = final_text(identity.payload)
-        .or_else(|| {
-            identity
-                .payload
-                .get("error")
-                .or_else(|| event_data(identity.payload)?.get("error"))
-                .map(error_text)
-        })
-        .unwrap_or_default();
+    let detail = if matched
+        .as_ref()
+        .is_none_or(ExecutionRow::authorization_revoked)
+    {
+        String::new()
+    } else {
+        final_text(identity.payload)
+            .or_else(|| {
+                identity
+                    .payload
+                    .get("error")
+                    .or_else(|| event_data(identity.payload)?.get("error"))
+                    .map(error_text)
+            })
+            .unwrap_or_default()
+    };
     Ok(lifecycle::Effects {
         matched,
         changed,

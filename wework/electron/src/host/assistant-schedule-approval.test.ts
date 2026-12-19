@@ -24,7 +24,7 @@ vi.mocked(readFile).mockImplementation(async path =>
   JSON.stringify(assistantScheduleCopy(String(path).includes('zh-CN') ? 'zh-CN' : 'en'))
 )
 
-const preview = {
+const privatePreview = {
   operation: 'create',
   roleName: 'Review',
   roleId: 'review-id',
@@ -38,8 +38,16 @@ const preview = {
   askBeforeAct: true,
   historyWindowHours: 12,
   historyConversations: [],
-  reviewProjectId: '9007199254740993',
+  reviewProjectId: null,
   remainingMs: 45_000,
+}
+
+const preview = {
+  ...privatePreview,
+  reviewProjectId: '9007199254740993',
+  reviewProfile: 'wework',
+  reviewLocale: 'en',
+  reviewAutomationId: 'team-recap_42',
 }
 
 describe('native assistant schedule consent', () => {
@@ -59,11 +67,16 @@ describe('native assistant schedule consent', () => {
       for (const part of [
         copy.assistant_schedule_native_project_name + ' · "研发 Wework\\nID 1\\u202e"',
         copy.assistant_schedule_native_project + ' · ' + preview.reviewProjectId,
+        copy.assistant_schedule_native_rule + ' · ' + preview.reviewAutomationId,
+        copy.assistant_schedule_native_profile +
+          ' · ' +
+          copy.assistant_schedule_native_profile_wework,
+        copy.assistant_schedule_native_locale + ' · ' + copy.assistant_schedule_native_locale_en,
         preview.schedule.expression,
         preview.timezone,
         preview.roleName,
         copy.assistant_schedule_native_workdays,
-        copy.assistant_schedule_native_rolling,
+        copy.assistant_schedule_native_rolling.replace('{{hours}}', '12'),
         copy.assistant_schedule_native_share,
         'Title\\nApprove\\u202e' + 'x'.repeat(600) + 'final instruction',
       ])
@@ -76,6 +89,21 @@ describe('native assistant schedule consent', () => {
         copy.assistant_schedule_native_project + ' · ' + preview.reviewProjectId
       )
       expect(unnamed).not.toContain(copy.assistant_schedule_native_project_name + ' · ')
+      const general = assistantScheduleDialogs(
+        {
+          ...privatePreview,
+          reviewProjectId: '42',
+          reviewProfile: 'general',
+          reviewLocale: 'zh-CN',
+          historyWindowHours: 24,
+        },
+        copy
+      )
+        .map(page => page.detail)
+        .join('\n')
+      expect(general).toContain(copy.assistant_schedule_native_profile_general)
+      expect(general).toContain(copy['assistant_schedule_native_locale_zh-CN'])
+      expect(general).not.toContain(copy.assistant_schedule_native_rule)
       expect(pages.length).toBeGreaterThan(1)
       pages.forEach((page, index) => {
         expect(page).toMatchObject({ defaultId: 0, cancelId: 0, noLink: true })
@@ -89,13 +117,40 @@ describe('native assistant schedule consent', () => {
       expect(() =>
         assistantScheduleDialogs({ ...preview, historyWindowHours: null }, copy)
       ).toThrow()
+      for (const hours of [1, 6, 24]) {
+        const privateReview = assistantScheduleDialogs(
+          { ...privatePreview, historyWindowHours: hours },
+          copy
+        )
+          .map(page => page.detail)
+          .join('\n')
+        expect(privateReview).toContain(language === 'en' ? `${hours}-hour` : `${hours} 小时`)
+        expect(privateReview).toContain(copy.assistant_schedule_native_private)
+        expect(privateReview).not.toContain(copy.assistant_schedule_native_share)
+      }
+      for (const historyWindowHours of [0, -1, 25, 1.5, '12', undefined]) {
+        expect(() => assistantScheduleDialogs({ ...preview, historyWindowHours }, copy)).toThrow()
+      }
+      expect(() =>
+        assistantScheduleDialogs({ ...preview, historyConversations: [null] }, copy)
+      ).toThrow()
+      for (const fields of [
+        { reviewProfile: 'text' },
+        { reviewLocale: 'unsupported' },
+        { reviewAutomationId: 'rule\nother' },
+        { reviewAutomationId: 'x'.repeat(65) },
+        { reviewProjectId: null },
+        { reviewProjectId: '9223372036854775808' },
+      ]) {
+        expect(() => assistantScheduleDialogs({ ...preview, ...fields }, copy)).toThrow()
+      }
     }
   )
 
   test('a replaced owner cannot submit a late response or authorize from an event payload', async () => {
     const requestId = '12121212-1212-4212-8212-121212121212'
     const event = 'runtime.assistant_schedule.confirmation'
-    const request = vi.fn().mockResolvedValue({ ...preview, reviewProjectId: null })
+    const request = vi.fn().mockResolvedValue(privatePreview)
     const owner = new AssistantScheduleApproval({ request })
     const dialogStarted = Promise.withResolvers<AbortSignal>()
     const finished = Promise.withResolvers<void>()

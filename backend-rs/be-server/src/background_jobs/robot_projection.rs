@@ -141,11 +141,18 @@ pub(super) async fn terminal_on(
     at: NaiveDateTime,
     notify: bool,
 ) -> MysqlResult<Effects> {
-    if row.context()["dispatch_role"] == "member" {
+    // A pre-start cancellation may have just written the note on the locked row.
+    let revoked = super::model::revoked_cancellation(status, &row.execution_note)
+        || super::model::revoked_cancellation(status, note);
+    let detail = if revoked { "" } else { detail };
+    if !revoked && row.context()["dispatch_role"] == "member" {
         tx.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?), error_message=IF(?='failed',?,error_message) WHERE id=?", (detail, status, detail, row.id)).await?;
     }
     let mut output = Vec::new();
     if let Some(mut message) = linked(tx, row).await? {
+        if revoked {
+            message.content.clear();
+        }
         super::activity::finish(tx, &mut message, status, detail).await?;
         save_message(tx, &message).await?;
         let children:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE project_id=? AND task_id=? AND trigger_message_id=? AND sender_type='agent' AND {LIVE} ORDER BY id"),(message.project_id.as_str(),message.task_id.as_str(),message.message_id.as_str())).await?;
@@ -156,6 +163,9 @@ pub(super) async fn terminal_on(
                 || child.status == "canceled"
             {
                 continue;
+            }
+            if revoked {
+                child.content.clear();
             }
             child.status = status.to_owned();
             child.message_type = "text".to_owned();
@@ -178,10 +188,19 @@ pub(super) async fn terminal_on(
         } else {
             description.trim().chars().take(2000).collect()
         };
-        tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='automation_run' AND (status<>? OR description<>? OR NOT(completed_at<=>?))",(run_status,description.as_str(),at,row.automation_run_id.as_str(),run_status,description.as_str(),at)).await?;
+        // An authorized retry may already be pending without its execution.
+        // The previous attempt must not terminate that new run version.
+        tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) \
+            WHERE id=? AND resource_type='automation_run' \
+            AND COALESCE(CAST(JSON_EXTRACT(metadata,'$.retry_execution_floor_id') AS UNSIGNED),0) < ? \
+            AND (status<>? OR description<>? OR NOT(completed_at<=>?))",
+            (run_status,description.as_str(),at,row.automation_run_id.as_str(),row.id,run_status,description.as_str(),at)).await?;
     }
     let mut effects = Effects::from(output);
-    if notify && let Some(notice) = notify_on(tx, app, row, status, detail).await? {
+    if notify
+        && !revoked
+        && let Some(notice) = notify_on(tx, app, row, status, detail).await?
+    {
         effects.notices.push(notice);
     }
     Ok(effects)
@@ -317,7 +336,12 @@ pub(super) async fn notify_on(
 }
 
 pub(super) async fn repair_terminal(state: &AppState) -> Result<usize> {
-    let rows:Vec<Execution>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions e WHERE e.status IN ('completed','failed','cancelled') AND e.automation_run_id<>'' AND e.id=(SELECT MAX(newest.id) FROM loop_item_executions newest WHERE newest.automation_run_id=e.automation_run_id) AND EXISTS (SELECT 1 FROM loop_items r WHERE r.id=e.automation_run_id AND r.resource_type='automation_run' AND r.status NOT IN ('succeeded','failed','cancelled','skipped')) LIMIT 100"),()).await?;
+    let rows:Vec<Execution>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions e \
+        WHERE e.status IN ('completed','failed','cancelled') AND e.automation_run_id<>'' \
+        AND e.id=(SELECT MAX(newest.id) FROM loop_item_executions newest WHERE newest.automation_run_id=e.automation_run_id) \
+        AND EXISTS (SELECT 1 FROM loop_items r WHERE r.id=e.automation_run_id AND r.resource_type='automation_run' \
+            AND r.status NOT IN ('succeeded','failed','cancelled','skipped') \
+            AND COALESCE(CAST(JSON_EXTRACT(r.metadata,'$.retry_execution_floor_id') AS UNSIGNED),0) < e.id) LIMIT 100"),()).await?;
     let mut repaired = 0;
     for row in rows {
         let messages = state

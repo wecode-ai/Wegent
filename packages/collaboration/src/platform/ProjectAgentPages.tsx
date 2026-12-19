@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createContext, useState, type ReactNode } from 'react'
+import { createTeamGroups } from './agentTeamRoles'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationLocale } from '../i18n'
-import type { CollaborationAgent, CollaborationWorkspace } from '../types'
+import type { CollaborationAgent, CollaborationGroup, CollaborationWorkspace } from '../types'
 import type { CollaborationPlatformHostAdapter } from './types'
 import { platformMessages } from './platformMessages'
 import {
@@ -38,11 +39,71 @@ export function ProjectAgentPages({ children, ...context }: PageHost & { childre
   )
 }
 
+export function createProjectAgentGroups(
+  projectId: string,
+  list: NonNullable<SharedWorkspaceApi['projects']['listCollaborationGroups']>,
+  local: boolean
+) {
+  let embedded: CollaborationGroup[] | undefined
+  let revision: symbol | undefined
+  let active: { id: string | null; saved: boolean } | undefined
+  // Consume invalidations on the next editor visit, never while editing.
+  const invalidate = () => {
+    revision = Symbol('team refresh')
+  }
+  const source = createTeamGroups(projectId, async () => embedded ?? list(projectId))
+  return {
+    getRosterSnapshot: source.getRosterSnapshot,
+    reload: source.reload,
+    invalidate,
+    // A visit lasts across tab changes. The list owns the initial read and a
+    // confirmed write supplies the first read back for that same agent.
+    forEditor(id: string | null) {
+      const visit = { id, saved: false }
+      return {
+        ...source,
+        local,
+        invalidate,
+        subscribe(listener: () => void) {
+          if (local || active === visit) return source.subscribe(listener)
+          if (
+            active &&
+            (!active.saved || active.id !== id) &&
+            source.getRosterSnapshot().status !== 'loading'
+          )
+            invalidate()
+          active = visit
+          return source.subscribe(listener, revision)
+        },
+        saveTeam(saved: CollaborationGroup, creating: boolean) {
+          visit.saved = true
+          source.saveTeam(saved, creating)
+        },
+      }
+    },
+    acknowledgeLocalSave(groups: CollaborationGroup[] | undefined) {
+      embedded = groups
+    },
+    // New local project snapshots must not detach the editor's in-flight save.
+    subscribeRoster(listener: () => void, groups?: CollaborationGroup[]) {
+      if (!local) return source.subscribe(listener)
+      if (groups !== embedded) {
+        embedded = groups
+        invalidate()
+      }
+      return source.subscribe(listener, revision)
+    },
+  }
+}
+
+export type ProjectAgentGroups = ReturnType<typeof createProjectAgentGroups>
+
 export type AgentProject = {
   id: string
   name: string
   local: boolean
   agents: CollaborationAgent[]
+  groups?: ReturnType<ProjectAgentGroups['forEditor']>
   editor?: { id: string; content: ReactNode; backLabel: string }
   bind?(agent: { name: string; teamId: number }): Promise<string | false>
   refresh(): Promise<void>

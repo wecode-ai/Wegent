@@ -39,7 +39,7 @@ ARG APP_VERSION=dev
 COPY executor/src /app/executor/src
 COPY shared/protocol /app/shared/protocol
 COPY shared/data/collaboration-templates.json /app/shared/data/collaboration-templates.json
-COPY packages/collaboration/src/templates/builtins.en.json /app/packages/collaboration/src/templates/builtins.en.json
+COPY shared/data/collaboration-templates.en.json /app/shared/data/collaboration-templates.en.json
 RUN cd /app/executor \
     && find src -type f -exec touch {} + \
     && APP_VERSION="${APP_VERSION}" cargo build --release --locked --bin wegent-executor

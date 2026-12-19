@@ -8,7 +8,11 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { createPortal } from 'react-dom'
-import { ProjectAgentPageContext, ProjectAgentPage } from '../platform/ProjectAgentPages'
+import {
+  createProjectAgentGroups,
+  ProjectAgentPageContext,
+  ProjectAgentPage,
+} from '../platform/ProjectAgentPages'
 import {
   useProjectSettingsRefresh,
   ProjectSettingsRefreshFeedback,
@@ -18,12 +22,14 @@ import { Plus, Search, UserRoundPlus, X } from 'lucide-react'
 import {
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { useDocumentEvent } from '../dom-events'
+import { useDocumentEvent, useWindowEvent } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationAgent, CollaborationProject } from '../types'
@@ -90,7 +96,6 @@ export function ProjectAgentConfiguration({
   const [search, setSearch] = useState<string>()
   const workspaceId = project.workspace_id
   const projectId = project.id
-  const projectRefresh = useProjectSettingsRefresh(api, projectId, onProjectChanged)
   const projectStore = project.project_store
   const canManage =
     canManageOverride ??
@@ -100,9 +105,12 @@ export function ProjectAgentConfiguration({
   const role = project.workspace_access_role
   const currentUserId = platform?.host.currentUser?.id
   const namespace = resourceContext?.namespace ?? project.namespace ?? 'default'
-  const resource = useMemo(
-    () =>
-      createProjectAgentConfigurationState({
+  // The mounted member list and its editor share saved groups for this permission scope.
+  const hasPages = Boolean(pages)
+  const { resource, groups } = useMemo(() => {
+    const list = api.projects?.listCollaborationGroups
+    return {
+      resource: createProjectAgentConfigurationState({
         api,
         projectId,
         workspaceId,
@@ -113,7 +121,42 @@ export function ProjectAgentConfiguration({
         scope,
         namespace,
       }),
-    [api, projectId, workspaceId, projectStore, role, canManage, scope, namespace, currentUserId]
+      groups:
+        hasPages && list
+          ? createProjectAgentGroups(projectId, list, projectStore === 'local')
+          : undefined,
+    }
+  }, [
+    api,
+    projectId,
+    workspaceId,
+    projectStore,
+    role,
+    canManage,
+    scope,
+    namespace,
+    currentUserId,
+    hasPages,
+  ])
+  const acceptProject = useCallback(
+    (next: CollaborationProject) => {
+      // A local group write advances the project by one version. Only that
+      // exact response is already reflected in the shared group resource.
+      if (
+        projectStore === 'local' &&
+        project.version != null &&
+        next.version === project.version + 1
+      )
+        groups?.acknowledgeLocalSave(next.collaboration_groups)
+      if (projectStore === 'backend') groups?.invalidate()
+      onProjectChanged?.(next)
+    },
+    [groups, projectStore, project.version, onProjectChanged]
+  )
+  const projectRefresh = useProjectSettingsRefresh(
+    api,
+    projectId,
+    onProjectChanged && acceptProject
   )
   const supportsExistingAgentSelection = host?.supportsExistingAgentSelection ?? true
   const input = useMemo(
@@ -159,6 +202,24 @@ export function ProjectAgentConfiguration({
     error,
     canBrowseSources,
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
+  const editorGroups = useMemo(
+    () => groups?.forEditor(editingAgentId),
+    [groups, editingAgentId, editingVersion, composerVersion]
+  )
+  const previousProject = useRef({ groups, version: project.version })
+  useEffect(() => {
+    const previous = previousProject.current
+    if (
+      projectStore === 'backend' &&
+      previous.groups === groups &&
+      previous.version !== project.version
+    )
+      groups?.invalidate()
+    previousProject.current = { groups, version: project.version }
+  }, [groups, projectStore, project.version])
+  useWindowEvent('focus', () => groups?.invalidate(), {
+    enabled: !!groups && projectStore === 'backend',
+  })
   const removingBinding = pendingRemoval?.definitionSource === 'shared_agent'
   const usesLocalAgentCreator = projectStore === 'local' && Boolean(host?.renderLocalAgentCreator)
   const supportsAgentCreation =
@@ -278,6 +339,7 @@ export function ProjectAgentConfiguration({
     id: projectId,
     name: project.name ?? projectId,
     agents,
+    groups: editorGroups,
     local: projectStore === 'local',
     refresh: projectRefresh.refresh,
   }
@@ -634,6 +696,7 @@ export function ProjectAgentConfiguration({
           )}
           <ProjectAgentList
             leaderId={project.leader_agent_id}
+            groups={groups}
             localRoster={projectStore === 'local' ? project.collaboration_groups : undefined}
             agentRevision={agentRevision}
             api={api}

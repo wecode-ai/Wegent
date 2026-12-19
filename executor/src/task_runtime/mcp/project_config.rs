@@ -5,12 +5,12 @@
 use super::*;
 use std::sync::LazyLock;
 
-mod iteration;
+mod templates;
 #[cfg(test)]
 mod tests;
 
 pub(super) fn handles(name: &str) -> bool {
-    project_team::handles(name) || project_rules::handles(name) || iteration::handles(name)
+    project_team::handles(name) || project_rules::handles(name) || templates::handles(name)
 }
 
 pub(super) fn allowed(context: &SpaceMcpRequestContext) -> bool {
@@ -32,13 +32,13 @@ pub(super) fn space_schema() -> Value {
 pub(super) fn definitions() -> Vec<Value> {
     let mut definitions = project_team::tools();
     definitions.extend(project_rules::tools());
-    definitions.extend(iteration::tools());
+    definitions.extend(templates::tools());
     for definition in &mut definitions {
         let name = definition["name"]
             .as_str()
             .expect("configuration tool name");
-        let create = name.starts_with("create_");
-        let read = name.starts_with("list_") || name == iteration::PREVIEW;
+        let create = name.starts_with("create_") || name == templates::APPLY;
+        let read = name.starts_with("list_") || name == templates::PREVIEW;
         let configures_roles = name == "configure_project_agent_roles";
         definition["annotations"]["readOnlyHint"] = json!(read);
         if create || configures_roles {
@@ -144,8 +144,8 @@ pub(super) async fn call(
                 user,
             }
         };
-        if iteration::handles(name) {
-            return iteration::run(&project, name, &args, || {
+        if templates::handles(name) {
+            return templates::run(&project, name, &args, || {
                 claim_creation(runtime, context, name, &args)
             })
             .await;
@@ -169,6 +169,7 @@ fn claim_creation(
     args: &Value,
 ) -> Result<(), String> {
     if !(name.starts_with("create_")
+        || name == templates::APPLY
         || name == "configure_project_agent_roles" && args["expected_version"] == 0)
     {
         return Ok(());
@@ -232,6 +233,22 @@ pub(super) async fn request(
     segments: &[&str],
     body: Option<&Value>,
 ) -> Result<Value, String> {
+    send(context, method, project_url(context, segments)?, body).await
+}
+
+pub(super) async fn get_with_query(
+    context: &BackendToolContext<'_>,
+    segments: &[&str],
+    query: &[(&str, &str)],
+) -> Result<Value, String> {
+    let mut url = project_url(context, segments)?;
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    send(context, reqwest::Method::GET, url, None).await
+}
+
+fn project_url(context: &BackendToolContext<'_>, segments: &[&str]) -> Result<url::Url, String> {
     let root = crate::agents::runtime_capabilities::api_url(
         context.backend_url,
         "/api/v1/cloud-projects",
@@ -246,7 +263,7 @@ pub(super) async fn request(
             path.push(id);
         }
     }
-    send(context, method, url, body).await
+    Ok(url)
 }
 
 pub(super) async fn execution_environment(

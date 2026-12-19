@@ -28,6 +28,27 @@ pub(super) fn insert(connection: &Connection, run: &Value) -> Result<(), TaskRun
     Ok(())
 }
 
+// All conflicts for one creation share a timestamp and history boundary.
+pub(super) fn insert_batch(
+    connection: &Connection,
+    project: &str,
+    stamp: &str,
+    runs: Vec<Value>,
+) -> Result<(), TaskRuntimeError> {
+    backfill::preserve_boundary(connection, project, stamp)?;
+    connection.execute(
+        "INSERT INTO loop_items
+          (id,resource_type,cloud_project_id,path,metadata,created_at,updated_at)
+         SELECT id,'automation_run',?1,
+                '/automation/' || hex(rule) || '/' || ?2 || '/' || id,metadata,?2,?2
+           FROM (SELECT json_extract(value,'$.id') AS id,
+                        json_extract(value,'$.automationId') AS rule, value AS metadata
+                   FROM json_each(?3))",
+        params![project, stamp, Value::Array(runs).to_string()],
+    )?;
+    Ok(())
+}
+
 // All normal, resumed and retried attempts are linked in the transaction
 // creating the execution. Status is always read from the execution itself.
 pub(in crate::task_runtime::store) fn record_attempt(
@@ -112,14 +133,22 @@ static HISTORY: LazyLock<String> = LazyLock::new(|| {
             s.latest,s.running,s.failed,s.cancelled,s.queued,
             e.runtime_task_id,e.runtime_device_id,e.error_message,
             s.started_at,s.updated_at,s.completed_at,b.pending,
-            ?3 IS NOT NULL AND (SELECT key FROM anchor) IS NULL AS invalid_cursor
+            ?3 IS NOT NULL AND (SELECT key FROM anchor) IS NULL AS invalid_cursor,
+            CASE WHEN json_type(r.metadata,'$.creationSelection')='object' AND {available}
+                 THEN (SELECT version FROM loop_items
+                        WHERE id=?1 AND resource_type='project' AND deleted_at IS NULL)
+            END AS available_project_version,
+            t.version AS issue_version,
+            t.priority AS issue_priority,
+            CASE WHEN json_type(r.metadata,'$.creationSelection')='object'
+                 THEN json_extract(t.metadata,'$.tags') END AS issue_tags
        FROM coverage b
        LEFT JOIN runs r ON TRUE
        LEFT JOIN loop_items t ON t.id=r.issue_id AND t.cloud_project_id=?1
         AND t.resource_type='task' AND t.deleted_at IS NULL
        LEFT JOIN states s ON s.run_id=r.id
        LEFT JOIN loop_item_executions e ON e.id=s.latest
-      ORDER BY r.created_at DESC,r.id DESC",backfill::BACKLOG)
+      ORDER BY r.created_at DESC,r.id DESC",backfill::BACKLOG,available=selection::AVAILABLE)
 });
 
 impl LocalTaskStore {
@@ -204,6 +233,8 @@ impl LocalTaskStore {
         let mut statement = connection.prepare_cached(&HISTORY)?;
         let mut rows = statement.query(params![project, rule, anchor, limit, exact])?;
         let mut page = Vec::new();
+        let current_project = std::cell::OnceCell::new();
+        let mut current_rule = None;
         while let Some(row) = rows.next()? {
             if row.get::<_, bool>(14)? {
                 return Err(TaskRuntimeError::Invalid(
@@ -216,7 +247,45 @@ impl LocalTaskStore {
                 return Ok(None);
             }
             if !matches!(row.get_ref(0)?, rusqlite::types::ValueRef::Null) {
-                page.push(run_state(row)?);
+                let mut run = run_state(row)?;
+                if let Some(choice) = run
+                    .as_object_mut()
+                    .and_then(|run| run.remove("creationSelection"))
+                {
+                    let retryable = match row.get::<_, Option<i64>>(15)? {
+                        None => false,
+                        // Agents and their project bindings can be archived without a
+                        // project version bump. Only direct human choices are static.
+                        Some(version)
+                            if choice["targetKind"] == "human"
+                                && choice["revision"].is_string()
+                                && choice["projectVersion"] == version
+                                && choice["issueVersion"]
+                                    == row.get::<_, i64>("issue_version")? =>
+                        {
+                            true
+                        }
+                        Some(_) => {
+                            // Recheck edited Issues and projects, including old choices that
+                            // predate filter enforcement. Resolve the rule once per page.
+                            if current_rule.is_none() {
+                                let loaded = get_item_from(&connection, project, "project")?
+                                    .ok_or(TaskRuntimeError::ProjectNotFound)?;
+                                let project = current_project.get_or_init(|| loaded);
+                                let candidate =
+                                    rules(project).iter().find(|item| text(item, "id") == rule);
+                                current_rule =
+                                    Some(selection::Current::new(&connection, project, candidate)?);
+                            }
+                            match current_rule.as_ref().and_then(Option::as_ref) {
+                                Some(current) => current.matches(text(&choice, "revision"), row)?,
+                                None => false,
+                            }
+                        }
+                    };
+                    run["retryable"] = json!(retryable);
+                }
+                page.push(run);
             }
         }
         Ok(Some(page))

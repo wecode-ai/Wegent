@@ -58,8 +58,9 @@ fn project_role_edits_preserve_native_stages_routing_and_other_participants() {
     let mut saved = runtime.get_project(&project.id).unwrap();
     let mut rows = saved.metadata["collaboration_groups"].take();
     let model = json!({"runtime":"codex","provider":"internal","model_id":"pinned"});
-    let review = rows[0]["stages"][0].clone();
+    let mut review = rows[0]["stages"][0].clone();
     assert_eq!(review["id"], "review");
+    assert_eq!(review["assignee"]["responsibility"], "Build");
     rows[0]["members"][1]["model_override"] = model.clone();
     runtime
         .update_project(
@@ -83,6 +84,7 @@ fn project_role_edits_preserve_native_stages_routing_and_other_participants() {
     assert!(call(CONFIGURE_ROLES, patch.clone()).is_err());
     let saved = runtime.get_project(&project.id).unwrap();
     let row = &saved.metadata["collaboration_groups"][0];
+    review["assignee"]["responsibility"] = json!("Build and document");
     assert_eq!(row["stages"][0], review);
     assert_eq!(row["members"][1]["model_override"], model);
     assert!(row["stages"][1]["assignee"].get("model_override").is_none());
@@ -94,6 +96,38 @@ fn project_role_edits_preserve_native_stages_routing_and_other_participants() {
         .contains("model override"));
     let detail = call(LIST_AGENTS, json!({"agent_id":leader["id"]})).unwrap();
     assert_eq!(detail["items"][0]["assignments"][0], changed);
+
+    // Independent member and stage instructions from the advanced editor
+    // must survive a role rename through the public tool.
+    let mut rows = saved.metadata["collaboration_groups"].clone();
+    rows[0]["members"][1]["responsibility"] = json!("Maintain both editions");
+    rows[0]["stages"][0]["assignee"]["responsibility"] = json!("Compare editions");
+    rows[0]["stages"][1]["assignee"]["responsibility"] = json!("Document changes");
+    runtime
+        .update_project(
+            &project.id,
+            ProjectUpdate {
+                version: saved.version,
+                collaboration_groups: Some(rows.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let renamed = call(
+        CONFIGURE_ROLES,
+        json!({
+            "agent_id":leader["id"], "expected_version":2,
+            "roles":[{"role_id":assignment["roles"][0]["role_id"],"agent_id":worker["id"],
+                "name":"Deliver","responsibility":"Build and document"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(renamed["roles"][0]["name"], "Deliver");
+    let saved = runtime.get_project(&project.id).unwrap();
+    let row = &saved.metadata["collaboration_groups"][0];
+    rows[0]["stages"][1]["name"] = json!("Deliver");
+    assert_eq!(row["members"], rows[0]["members"]);
+    assert_eq!(row["stages"], rows[0]["stages"]);
 }
 
 #[test]
@@ -410,6 +444,8 @@ async fn cloud_catalog_resolves_project_bindings_without_exporting_protected_con
     assert!(assignments.agent_name("a").is_none());
     assert!(assignments.resolve("agent", "a", None).is_err());
     assert_eq!(assignments.leader("1"), Some(("agent", "b")));
+    Assignments::require_agent(&context, "b").await.unwrap();
+    assert!(Assignments::require_agent(&context, "a").await.is_err());
     assert!(assignments.resolve("agent", "b", None).is_err());
     assert!(assignments.resolve("agent", "other", Some("1")).is_err());
     assert_eq!(

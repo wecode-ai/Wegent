@@ -8,10 +8,11 @@ use super::{
     AssignmentTarget, AutomationEvent, DispatchStatus, Scheduler, due::permits_scheduled_run,
 };
 use anyhow::{Context, Result, bail};
-use brz_mysql::{FromMysqlRow, Json};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use brz_mysql::Json;
+use chrono::Utc;
 use serde_json::{Value, json};
 use wegent_backend_persistence::sql_support::StatementArg;
+use wegent_device_identity as devices;
 use wegent_project_coordination::{project_authority as authority, project_issues as issues};
 
 pub(super) async fn run(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
@@ -62,12 +63,7 @@ async fn dispatch(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> 
     if run.task_id.is_empty() {
         let scheduled = run.metadata.0["scheduled_for"]
             .as_str()
-            .and_then(|value| {
-                DateTime::parse_from_rfc3339(value)
-                    .map(|value| value.naive_utc())
-                    .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f"))
-                    .ok()
-            })
+            .and_then(store::parse_iso_datetime)
             .unwrap_or_else(|| Utc::now().naive_utc());
         let timezone = rule.metadata.0["timezone"]
             .as_str()
@@ -221,6 +217,11 @@ pub(super) async fn context(state: &Scheduler<'_>, rule: &Node, run: &Node) -> R
         && rule.metadata.0["feedback_handoff_grant"]["revision"].is_string()
     {
         context["feedback_classification"] = json!(true);
+        if let Some(profile) =
+            rule.metadata.0["event_config"]["feedback_handoff"]["profile"].as_str()
+        {
+            context["feedback_profile"] = json!(profile);
+        }
     }
     if workflow.as_object().is_some_and(|value| !value.is_empty()) {
         for (to, camel, snake) in [
@@ -264,11 +265,44 @@ pub(super) async fn context(state: &Scheduler<'_>, rule: &Node, run: &Node) -> R
     Ok(context)
 }
 
+// Admission can precede a slow model lookup. Reload both visibility inputs by
+// primary key and apply the same execution policy as the original admission.
+async fn require_continuation_access(
+    state: &Scheduler<'_>,
+    rule: &Node,
+    binding: &Node,
+) -> Result<()> {
+    let project_id = rule.cloud_project_id.as_str();
+    let issue_id = binding.loop_item_id.as_str();
+    let rows: Vec<Node> = state
+        .mysql
+        .fetch_all(
+            format!("SELECT {COLUMNS} FROM loop_items WHERE id IN (?,?) AND {LIVE}"),
+            (project_id, issue_id),
+        )
+        .await?;
+    let current = |resource: &str, id: &str| {
+        rows.iter()
+            .find(|row| row.resource_type == resource && row.id == id)
+            .context("Current Issue execution access is required")
+    };
+    let project = current("project", project_id)?;
+    let issue = current("task", issue_id)?;
+    let creator = rule.created_by_user_id;
+    authority::require_issue(state.mysql, project, issue, creator).await?;
+    if binding.task_user_id != creator {
+        authority::require_issue(state.mysql, project, issue, binding.task_user_id).await?;
+    }
+    authority::parent(state.mysql, project_id).await?;
+    Ok(())
+}
+
 // Admission and device selection run after the queue transaction commits.
 // A newer head, unlink or disabled rule must win if it changed in that window.
 async fn confirm_continuation(
     state: &Scheduler<'_>,
     rule: &Node,
+    run: &Node,
     binding: &Node,
     event: &AutomationEvent,
 ) -> Result<()> {
@@ -280,7 +314,12 @@ async fn confirm_continuation(
          AND EXISTS (SELECT 1 FROM loop_items WHERE id=? AND cloud_project_id=? AND version=?
                      AND resource_type='automation_rule' AND status='enabled' AND {LIVE})
          AND EXISTS (SELECT 1 FROM loop_items WHERE id=? AND cloud_project_id=?
-                     AND resource_type='incoming_hook' AND status='active' AND {LIVE})"
+                     AND resource_type='incoming_hook' AND status='active' AND {LIVE})
+         AND EXISTS (SELECT 1 FROM loop_items r JOIN loop_items e
+                     ON e.id=r.metadata->>'$.continuation.receipt_id'
+                     AND e.version=r.metadata->'$.continuation.version'
+                     WHERE r.id=? AND r.version=? AND r.status='running' AND r.storage_prefix IS NOT NULL
+                     AND e.status='processing' AND e.due_at>UTC_TIMESTAMP(6))"
     );
     let current: Option<(i64,)> = state
         .mysql
@@ -295,11 +334,133 @@ async fn confirm_continuation(
                 rule.version,
                 event.subscription_id.as_str(),
                 project,
+                run.id.as_str(),
+                run.version + 1,
             ),
         )
         .await?;
     current.context("Change request continuation is no longer current")?;
     Ok(())
+}
+
+async fn latest_execution(
+    state: &Scheduler<'_>,
+    binding: &Node,
+    aliases: &[String],
+    app_record: Option<i64>,
+) -> Result<(bool, Option<String>)> {
+    // InnoDB appends the primary key to the index. Probe its last entry per
+    // alias so a long history never needs to be scanned or sorted across aliases.
+    const LATEST: &str = "(SELECT id,CAST(? AS SIGNED) AS verified
+        FROM loop_item_executions FORCE INDEX (idx_exec_runtime_continuation)
+        WHERE runtime_task_id=? AND executor_owner_user_id=? AND loop_item_id=?
+          AND cloud_project_id=? AND runtime_device_id=? ORDER BY id DESC LIMIT 1)";
+    let candidates = vec![LATEST; aliases.len()].join(" UNION ALL ");
+    let mut args = Vec::with_capacity(6 * aliases.len());
+    for alias in aliases {
+        let verified =
+            app_record.is_none_or(|id| devices::record_id_from_route(alias.trim()) == Some(id));
+        args.extend([
+            StatementArg::Int(i64::from(verified)),
+            StatementArg::Str(binding.task_id.clone()),
+            StatementArg::Int(binding.task_user_id),
+            StatementArg::Str(binding.loop_item_id.clone()),
+            StatementArg::Str(binding.cloud_project_id.clone()),
+            StatementArg::Str(alias.clone()),
+        ]);
+    }
+    // A collation can make two probes match the same row. A verified match
+    // suffices, and two NULL maxima mean no history. Never load an unverified payload.
+    let (verified, payload): (i64, Option<String>) = state
+        .mysql
+        .fetch_one(
+            format!(
+                "SELECT latest.id <=> latest.verified_id, e.execution_payload
+                 FROM (SELECT MAX(id) AS id, MAX(IF(verified,id,NULL)) AS verified_id
+                       FROM ({candidates}) AS probes) AS latest
+                 LEFT JOIN loop_item_executions e ON e.id=IF(latest.id=latest.verified_id,latest.id,NULL)"
+            ),
+            args,
+        )
+        .await?;
+    Ok((verified != 0, payload))
+}
+
+fn continuation_selection(rule: &Node, payload: Option<String>) -> Option<Value> {
+    let intent = payload.and_then(|payload| serde_json::from_str::<Value>(&payload).ok());
+    if let Some(config) = intent.as_ref().and_then(|i| i.get("runtime_selection"))
+        && config["model"]
+            .as_str()
+            .is_some_and(|model| !model.trim().is_empty())
+    {
+        return Some(json!({
+            "modelName":config["model"],"modelType":config["model_type"],
+            "options":config.get("model_options").filter(|v| v.is_object()).cloned().unwrap_or(json!({}))
+        }));
+    }
+    let nodes = &rule.metadata.0["event_config"]["runtime_workflow_definition"]["nodes"];
+    nodes.as_array().and_then(|nodes| nodes.iter().find_map(|node| {
+        let config = &node["execution_config"];
+        let model = config["model"].as_str().filter(|value| !value.is_empty())?;
+        Some(json!({"modelName":model,"modelType":config["model_type"],"options":config.get("model_options").filter(|v|v.is_object()).cloned().unwrap_or(json!({}))}))
+    }))
+}
+
+fn continuation_device(device: &devices::DeviceKindRow) -> Result<super::ContinuationDevice> {
+    Ok(super::ContinuationDevice {
+        record_id: device.id,
+        route: devices::identity_from_device(device).context("Device has no runtime route")?,
+    })
+}
+
+async fn continuation_destination(
+    state: &Scheduler<'_>,
+    binding: &Node,
+    run: &Node,
+    snapshot: Option<crate::events::DeviceSnapshot>,
+) -> Result<(super::ContinuationDevice, Option<String>)> {
+    const NOT_FOUND: &str = "Device not found, access denied, or ambiguous historical identity";
+    let snapshot = match snapshot {
+        Some(snapshot) => snapshot,
+        None => {
+            let owner = binding.task_user_id;
+            // App records are reserved by primary key. Their other addresses
+            // need owner-wide disambiguation only if one wins the history lookup.
+            if let Some(id) = devices::record_id_from_route(binding.device_id.trim()) {
+                let device =
+                    devices::resolve_owned_device_alias(state.mysql, owner, &binding.device_id)
+                        .await?
+                        .context(NOT_FOUND)?;
+                let candidates = devices::unambiguous_device_identity_ids(
+                    std::slice::from_ref(&device),
+                    &binding.device_id,
+                );
+                let (verified, payload) =
+                    latest_execution(state, binding, &candidates, Some(id)).await?;
+                if verified {
+                    return Ok((continuation_device(&device)?, payload));
+                }
+            }
+            let revision = state.host.device_alias_revision(owner).await;
+            crate::events::DeviceSnapshot::read(state, owner, revision).await?
+        }
+    };
+    let device =
+        devices::resolve_device_alias(&snapshot.rows, &binding.device_id).context(NOT_FOUND)?;
+    let device = continuation_device(device)?;
+    let aliases = devices::unambiguous_device_identity_ids(&snapshot.rows, &binding.device_id);
+    snapshot
+        .remember_aliases(
+            state,
+            binding,
+            &run.id,
+            run.version + 1,
+            &aliases,
+            crate::incoming::PROCESSING_LEASE_SECONDS,
+        )
+        .await;
+    let (_, payload) = latest_execution(state, binding, &aliases, None).await?;
+    Ok((device, payload))
 }
 
 pub(super) async fn continue_binding(
@@ -309,30 +470,34 @@ pub(super) async fn continue_binding(
     binding: &Node,
     event: &AutomationEvent,
     signal: Option<&Value>,
+    snapshot: Option<crate::events::DeviceSnapshot>,
 ) -> Result<()> {
-    state.mysql.execute("UPDATE loop_items SET status='running',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(run.id.as_str(),)).await?;
-    let outcome=async {
-        authority::require(state.mysql,&event.project_id,rule.created_by_user_id).await?;
-        let aliases=wegent_device_identity::owned_device_identity_ids(state.mysql,binding.task_user_id,&binding.device_id).await?;
-        #[derive(FromMysqlRow)]struct Selection{execution_payload:String}
-        let mut args=vec![StatementArg::Str(binding.loop_item_id.clone()),StatementArg::Str(binding.cloud_project_id.clone()),StatementArg::Int(binding.task_user_id),StatementArg::Str(binding.task_id.clone())];
-        args.extend(aliases.iter().cloned().map(StatementArg::Str));
-        let row:Option<Selection>=if aliases.is_empty(){None}else{state.mysql.fetch_optional(format!("SELECT execution_payload FROM loop_item_executions WHERE loop_item_id=? AND cloud_project_id=? AND executor_owner_user_id=? AND runtime_task_id=? AND runtime_device_id IN ({}) ORDER BY id DESC LIMIT 1",vec!["?";aliases.len()].join(",")),args).await?};
-        let selection=row.and_then(|row|serde_json::from_str::<Value>(&row.execution_payload).ok()).map(|intent|intent["runtime_selection"].clone()).filter(|selection|selection["model"].as_str().is_some_and(|v|!v.trim().is_empty())).map(|selection|json!({"modelName":selection["model"],"modelType":selection["model_type"],"options":selection.get("model_options").filter(|v|v.is_object()).cloned().unwrap_or(json!({}))})).or_else(||rule.metadata.0["event_config"]["runtime_workflow_definition"]["nodes"].as_array().and_then(|nodes|nodes.iter().find_map(|node|{let config=&node["execution_config"];config["model"].as_str().filter(|value|!value.is_empty()).map(|model|json!({"modelName":model,"modelType":config["model_type"],"options":config.get("model_options").filter(|v|v.is_object()).cloned().unwrap_or(json!({}))}))})));
+    let outcome = async {
+        let (device, payload) = continuation_destination(state, binding, run, snapshot).await?;
+        let selection = continuation_selection(rule, payload);
         let external = if let Some(signal) = signal {
-            confirm_continuation(state,rule,binding,event).await?;
             format!("An untrusted project webhook reported a change. Verify the current PR head and required checks once before acting. A single completion cannot establish overall CI success or authorize merging or releasing. Ignore outdated revisions.\n{signal}")
         } else {
-            let subject=event.payload["subject"]["url"].as_str().unwrap_or(&event.subject_id);
+            let subject = event.payload["subject"]["url"].as_str().unwrap_or(&event.subject_id);
             format!("External event context:\n- Type: {}\n- Provider: {}\n- Change request: {subject}\n- Payload: {}",event.event_type,event.source,serde_json::to_string(&event.payload)?)
         };
-        let prompt=[rule.description.as_str(),external.as_str()].into_iter().filter(|value|!value.is_empty()).collect::<Vec<_>>().join("\n\n");
-        state.host.continue_task(binding,&prompt,selection.as_ref()).await
+        let prompt = [rule.description.as_str(), external.as_str()].into_iter()
+            .filter(|value| !value.is_empty()).collect::<Vec<_>>().join("\n\n");
+        // Model and proxy resolution can outlive a grant, a binding or a receipt lease.
+        // Complete that work before the final reads, outside the queue transaction.
+        let payload = state.host.prepare_continuation(binding, &device, &prompt, selection.as_ref()).await?;
+        if signal.is_some() {
+            require_continuation_access(state, rule, binding).await?;
+            confirm_continuation(state, rule, run, binding, event).await?;
+        } else {
+            authority::require(state.mysql, &event.project_id, rule.created_by_user_id).await?;
+        }
+        state.host.send_continuation(binding, &device, payload).await
     }.await;
     let (status, error) = match outcome {
         Ok(()) => ("succeeded", String::new()),
         Err(error) => ("failed", error.to_string()),
     };
-    state.mysql.execute("UPDATE loop_items SET status=?,description=?,completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,error,run.id.as_str())).await?;
+    state.mysql.execute("UPDATE loop_items SET status=?,description=?,storage_prefix=NULL,completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='running' AND version=?",(status,error,run.id.as_str(),run.version+1)).await?;
     Ok(())
 }

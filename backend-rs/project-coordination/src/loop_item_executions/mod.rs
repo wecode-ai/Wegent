@@ -21,5 +21,7 @@ pub use statuses::manager_round_outcomes;
 mod transaction_view;
 pub use transaction_view::TransactionView;
 pub(crate) mod revocation;
-pub use revocation::{CancellationPublication, ExecutionCancellations};
+pub use revocation::{CancellationPublication, ExecutionCancellations, REVOCATION_NOTE_PREFIX};
 pub(crate) use revocation::{PendingCancellations, revoke_unauthorized_project_work};
+#[cfg(feature = "test-support")]
+pub use revocation::{verify_revocation_request, verify_revocation_scope};

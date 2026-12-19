@@ -8,6 +8,7 @@ use super::*;
 use crate::runtime_work::automations::{
     Automation, AutomationRun, AutomationSchedule, ConversationMode,
 };
+use crate::task_runtime::{mcp::ReviewRoute, memory_policy::PersonalReviewGrant};
 
 const CANDIDATES: usize = 64;
 const MESSAGES: usize = 20;
@@ -19,6 +20,7 @@ pub(super) struct Review {
     start: i64,
     end: i64,
     project_id: Option<String>,
+    route: ReviewRoute,
 }
 
 #[derive(PartialEq, Eq)]
@@ -69,25 +71,27 @@ pub(in crate::runtime_work::handler) fn personal_review_source(
             })
 }
 
-pub(in crate::runtime_work::handler) fn valid_personal_review(entry: &Automation) -> bool {
+pub(in crate::runtime_work::handler) fn personal_review_policy(
+    entry: &Automation,
+) -> Result<Option<PersonalReviewGrant<'_>>, AppIpcError> {
+    if !super::super::automation_rpc::has_rolling_grant(entry) {
+        return Ok(None);
+    }
     let calendar = &entry.task_request["standInCalendar"];
     let owner = &entry.task_request["standInOwner"];
-    matches!(entry.conversation_mode, ConversationMode::Independent)
-        && entry.continuation_payload.is_none()
-        && owner["roleId"]
+    if !matches!(entry.conversation_mode, ConversationMode::Independent)
+        || entry.continuation_payload.is_some()
+        || !owner["roleId"]
             .as_str()
             .is_some_and(|role| !role.is_empty() && role != "@primary")
-        && matches!(StandInPermissionSource::from_queued_value(owner.get("accountScope")),
+        || !matches!(StandInPermissionSource::from_queued_value(owner.get("accountScope")),
             StandInPermissionSource::ControlSavedTask(account) if owner["userId"]==account.user)
-        && calendar["historyWindowHours"] == 12
-        && [
-            "historyTaskIds",
-            "readSources",
-            "readSourceParent",
-            "template",
-        ]
-        .iter()
-        .all(|key| calendar.get(*key).is_none())
+    {
+        return Err(denied());
+    }
+    PersonalReviewGrant::from_calendar(calendar)
+        .map(Some)
+        .ok_or_else(denied)
 }
 
 impl RuntimeWorkRpcHandler {
@@ -102,12 +106,8 @@ impl RuntimeWorkRpcHandler {
         let user = origin["userId"].as_i64().ok_or_else(denied)?;
         let role_id = role["id"].as_str().ok_or_else(denied)?;
         let connection = self.backend_connection_snapshot()?.ok_or_else(denied)?;
-        if !valid_personal_review(entry)
-            || origin["scheduledHistoryWindowHours"] != 12
-            || origin["reviewProjectId"] != entry.task_request["standInCalendar"]["reviewProjectId"]
-            || origin["scheduledSourceRead"] == true
-            || origin["weeklyReview"] == true
-            || origin["memoryReview"] == true
+        let grant = personal_review_policy(entry)?.ok_or_else(denied)?;
+        if PersonalReviewGrant::from_origin(origin).as_ref() != Some(&grant)
             || !self.stand_in_role_runs_here(role)
             || store
                 .assistant_is_stopped(user, role_id)
@@ -123,15 +123,14 @@ impl RuntimeWorkRpcHandler {
         }
         let start = run
             .scheduled_for
-            .checked_sub_signed(chrono::Duration::hours(12))
+            .checked_sub_signed(chrono::Duration::hours(grant.hours))
             .ok_or_else(denied)?;
         Ok(Review {
             run: run.id.clone(),
             start: start.timestamp_millis(),
             end: run.scheduled_for.timestamp_millis(),
-            project_id: entry.task_request["standInCalendar"]["reviewProjectId"]
-                .as_str()
-                .map(str::to_owned),
+            project_id: grant.project_id.map(str::to_owned),
+            route: grant.route,
         })
     }
 
@@ -181,6 +180,7 @@ impl RuntimeWorkRpcHandler {
             &account,
             project,
             &review.run,
+            &review.route,
             args,
         )
         .await
@@ -418,6 +418,7 @@ mod tests {
             start: end - 12 * 3600 * 1000,
             end,
             project_id: None,
+            route: ReviewRoute::default(),
         };
         let messages = (0..1000)
             .map(|i| json!({"role":"user","createdAt":end-1000+i,"content":format!("row-{i}")}))
@@ -450,6 +451,7 @@ mod tests {
             start,
             end,
             project_id: None,
+            route: ReviewRoute::default(),
         };
         let mut output = review.coverage(1, false);
         review.project_messages(

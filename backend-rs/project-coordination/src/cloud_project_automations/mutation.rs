@@ -13,6 +13,7 @@ use crate::{
     board_snapshot::repository::ProjectRow,
     loop_item_executions::TransactionView,
     loop_node_storage::{LoopNodeSchema, MYSQL_UNSET_DATETIME_SQL, json_literal},
+    project_change_requests::rule_route,
     project_store,
 };
 use brz_mysql::{MysqlTransaction, MysqlTransactionService};
@@ -172,6 +173,9 @@ async fn insert(
         ("id", literal(&id)),
         ("resource_type", "'automation_rule'".into()),
         ("cloud_project_id", format!("'{project}'")),
+        // New rules belong to the project, independently of hook deletion.
+        // Keep internal and scheduled rules out of the legacy parentless range.
+        ("parent_id", format!("'{project}'")),
         ("title", literal(values.title)),
         ("description", literal(values.description)),
         ("status", status(values.enabled).into()),
@@ -181,6 +185,11 @@ async fn insert(
     ]);
     if let Some(due) = values.due_at {
         fields.insert("due_at", date_sql(due));
+    }
+    if values.enabled
+        && let Some(path) = rule_route(&values.metadata)
+    {
+        fields.insert("path", literal(&path));
     }
     schema.insert(tx, fields).await.map_err(internal_error)?;
     if triggers::bind_workflow(&mut values.metadata, &id)? {
@@ -235,6 +244,13 @@ fn update_sql(
     if row.enabled != values.enabled {
         set.push(format!("status={}", status(values.enabled)));
     }
+    let route = rule_route(&values.metadata).filter(|_| values.enabled);
+    if deleted.is_none() {
+        set.push("parent_id=cloud_project_id".into());
+    }
+    // A backfilled numeric subscription has a path even though the original
+    // metadata still holds a number. Derive the path only from the new rule.
+    set.push(format!("path={}", literal(route.as_deref().unwrap_or(""))));
     if row.due_at != due {
         set.push(format!(
             "due_at={}",
@@ -298,4 +314,50 @@ pub(super) async fn delete(
         tx.execute(sql, ()).await.map_err(internal_error)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_repairs_and_clears_legacy_rule_routes() {
+        let mut row = Rule {
+            id: "rule".into(),
+            project_id: "42".into(),
+            title: "Checks".into(),
+            description: "Continue".into(),
+            agent_id: String::new(),
+            updated_by: Some(7),
+            enabled: true,
+            due_at: None,
+            version: 1,
+            created_at: NaiveDateTime::default(),
+            updated_at: NaiveDateTime::default(),
+            deleted_at: None,
+            metadata: json!({"trigger_type":"event","event_type":"change_request.checks_completed",
+                "event_config":{"subscription_id":"hook","execution_target":"continue_binding",
+                    "require_head_match":true}}),
+        };
+        let mut values = Changes {
+            actor: 7,
+            title: &row.title,
+            description: &row.description,
+            enabled: true,
+            due_at: None,
+            metadata: row.metadata.clone(),
+        };
+        let save = update_sql(&row, &values, None, None);
+        assert!(save.contains("path='pr-webhook:check:hook'"));
+        values.enabled = false;
+        let disable = update_sql(&row, &values, None, None);
+        assert!(disable.contains("path=''"));
+
+        row.metadata["event_type"] = json!("change_request.checks_failed");
+        row.metadata["event_config"] = json!({"subscription_id":17});
+        values.enabled = true;
+        values.metadata = json!({"trigger_type":"event","event_type":"task.created"});
+        let internal = update_sql(&row, &values, None, None);
+        assert!(internal.contains("path=''"));
+    }
 }

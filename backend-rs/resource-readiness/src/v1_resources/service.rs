@@ -27,6 +27,7 @@ fn workspace_map(rows: Vec<(i64, String)>) -> std::collections::HashMap<i64, Vec
 struct AgentSummary {
     id: i64,
     name: String,
+    technical_name: String,
     status: String,
 }
 
@@ -102,6 +103,8 @@ pub async fn list_personal_resources(
                 .map(|summary| AgentResource {
                     id: summary.id.to_string(),
                     name: summary.name,
+                    technical_name: summary.technical_name,
+                    shared: false,
                     team_id: summary.id,
                     owner_type: "user",
                     owner_id: user_id.to_string(),
@@ -125,6 +128,8 @@ pub async fn list_personal_resources(
                     &row.name,
                     row.metadata.as_ref().map(|metadata| &metadata.0),
                 ),
+                technical_name: row.name,
+                shared: false,
                 team_id: row.id,
                 owner_type: "user",
                 owner_id: user_id.to_string(),
@@ -171,6 +176,7 @@ async fn agent_summaries_with_readiness(
         summaries.push(AgentSummary {
             id: team.id,
             name: agent_display_name(team),
+            technical_name: team.name.clone(),
             status,
         });
     }

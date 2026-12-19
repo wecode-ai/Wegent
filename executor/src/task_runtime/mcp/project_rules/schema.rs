@@ -14,12 +14,12 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             CREATE,
-            "Create a project rule. Use event with task.created for real-time feedback on new Issues. A schedule creates one Issue per occurrence with the prompt as its description. A responsible agent with collaborators coordinates its roles. For existing-Issue events, put required coordination instructions in the agent's roles. Supply a runnable runner_selection when delegated policies require it. Set enabled=false to stage.",
+            "Create a project rule. Use task.created for new Issues. A schedule creates one Issue per occurrence. Choose an agent alone or specify assignment_id to use its collaborators. Supply a runnable runner_selection when delegated policies require it. Set enabled=false to stage.",
             object(json!({"space":space,"rule":rule_schema(true)}), &["space","rule"]),
         ),
         tool(
             UPDATE,
-            "Patch a project rule at its current version. Use rule.enabled=false to pause or true to resume. Omitted target fields preserve the exact existing assignment. Provide both target_kind and target_id to change it. Supply the new event_type or cron_expression when changing trigger_type.",
+            "Patch a project rule at its current version. Use rule.enabled=false to pause or true to resume. Omit all target fields to preserve the current assignment. To change it provide target_kind and target_id, adding assignment_id for collaboration. Omitted compatible filters and PR execution targets are preserved. Supply the new event_type or cron_expression when changing trigger_type.",
             object(json!({
                 "space":space,"automation_id":id,"expected_version":{"type":"integer","minimum":1},
                 "rule":rule_schema(false)
@@ -35,7 +35,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             SUBSCRIPTIONS,
-            "Read active code-host webhooks in a Backend project. Use their IDs for PR checks or merge conflict events. Only a unique existing project task binding can resume. No webhook URLs or credentials are returned.",
+            "Read active repository webhooks in a Backend project. Match the subscription ID, repository and source_type to the PR event before configuring a rule. Exact commit checks require a compatible webhook and a unique bound task. Webhook URLs and credentials are omitted.",
             object(json!({"space":space}), &["space"]),
         ),
         tool(
@@ -57,21 +57,26 @@ fn object(properties: Value, required: &[&str]) -> Value {
 }
 
 fn rule_schema(create: bool) -> Value {
-    let strings = json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1});
-    let config = object(
+    let strings = json!({"type":"array","items":{"type":"string","minLength":1}});
+    let mut config = object(
         json!({
-            "tags":{ "type":"array","items":{"type":"string","minLength":1},"minItems":1,"description":"Match a tag on a new Backend Issue (task.created) or one newly added tag (task.tag_added). Leave out the filter to match all new Issues." },
+            "tags":{"type":"array","items":{"type":"string","minLength":1},"description":"Issue events match any listed tag. task.tag_added requires at least one tag and matches only newly added tags."},
+            "sources":{"type":"array","items":{"type":"string","minLength":1},"description":"Local Issue events use wework. Only task.created also accepts local as an alias."},
+            "priorities":strings,
             "statuses":strings,"transition":{"enum":["entered_processing","any"]},
-            "execution_target":{"enum":["create_issue","existing_issue","continue_binding"],"description":"Schedules use create_issue. Issue events use existing_issue. PR events use continue_binding."},
-            "subscription_id":{"type":"string","minLength":1,"description":"Required for PR events. Use a same-project ID from list_project_automation_subscriptions."},
+            "execution_target":{"enum":["create_issue","existing_issue","continue_binding"],"description":"Schedules create an Issue. Issue events use existing_issue. Ordinary PR events default to create_issue and can use continue_binding to resume a unique bound task. Exact commit checks require continue_binding."},
+            "subscription_id":{"type":"string","minLength":1,"description":"Required for PR events. Use an existing same-project subscription. list_project_automation_subscriptions lists active webhooks."},
             "repositories":strings,"target_branches":strings,
-            "require_head_match":{"const":true,"description":"Checks completed always requires a matching current commit. Opt into the same check for checks_failed or merge_conflict."},
+            "require_head_match":{"type":"boolean","description":"Always true for checks_completed. Set true on checks_failed or merge_conflict to require an exact GitHub webhook commit and continue_binding."},
+            "excluded_check_apps":{"type":"array","items":{"type":"string","minLength":1},"description":"GitHub checks_failed and checks_completed only. Ignore listed app slugs case-insensitively. Omit to preserve, or send [] to clear."},
             "feedback_handoff":{
                 "description":"Backend task.created only. Hand classified feedback to one enabled task.created rule of another native project where you have write access. For untagged Issues, instruct the source agent to triage and use classify_current_feedback in the dispatched task. Omit to preserve or set null to remove.",
                 "oneOf":[
                     object(json!({
                         "project_id":{"type":"string","minLength":1},
-                        "automation_id":{"type":"string","minLength":1,"maxLength":64}
+                        "automation_id":{"type":"string","minLength":1,"maxLength":64},
+                        "profile":{"enum":wegent_protocol::feedback::profile_ids(),"description":"Built-in classification vocabulary. Defaults to general."},
+                        "locale":{"enum":wegent_protocol::feedback::locale_ids(),"description":"Language for the candidate Issue. Defaults to zh-CN."}
                     }), &["project_id","automation_id"]),
                     {"type":"null"}
                 ]
@@ -79,6 +84,13 @@ fn rule_schema(create: bool) -> Value {
         }),
         &[],
     );
+    if create {
+        config["properties"]["statuses"]["minItems"] = json!(1);
+    } else {
+        config["properties"]["statuses"]["description"] =
+            json!("Omit to retain selected statuses. Send [] to clear them without removing the transition filter.");
+    }
+    config["description"] = json!("All specified Issue filters must match. Omit compatible filters to retain them. An empty sources, priorities, tags, repositories or target_branches array clears that filter. task.tag_added always requires tags.");
     let selection = object(
         json!({
             "execution_policy":project_team::execution_policy_schema(),
@@ -103,9 +115,9 @@ fn rule_schema(create: bool) -> Value {
             "workday_only":{"type":"boolean","description":"Apply the mainland China statutory workday calendar to a schedule."},
             "target_kind":{"enum":["agent","human"]},
             "target_id":{"type":"string","minLength":1,"maxLength":128,"description":"Project agent ID or human member ID."},
-            "assignment_id":{"type":"string","minLength":1,"description":"Choose a role configuration when the responsible agent has multiple assignments."},
+            "assignment_id":{"type":"string","minLength":1,"description":"Use a saved assignment from list_project_agents for collaboration. Selecting an agent without this ID runs it alone."},
             "runner_selection":{"oneOf":[selection,{"type":"null"}],"description":"Resolve policies delegated to the user with list_project_runner_options. Explicit null clears the selection."},
-            "enabled":{"type":"boolean","description":"Defaults to true."}
+            "enabled":{"type":"boolean","description":"Defaults to true. Local projects backed by GitHub, GitLab or DingTalk AI Table do not emit Issue events or support create_issue schedules. Save task.* rules and create_issue schedules there with enabled=false. These schedules cannot run manually either."}
         }),
         required,
     )

@@ -13,7 +13,7 @@ from croniter import croniter
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models.delivery import ProjectChatAgent
+from app.models.delivery import LoopItem, ProjectChatAgent
 from app.models.kind import Kind
 from app.services.execution.team_readiness import (
     validate_team_execution_readiness,
@@ -44,6 +44,12 @@ class ProjectAutomationEvent:
     subject_type: str = "task"
     event_id: str | None = None
     subscription_id: str | None = None
+    internal: bool = False
+
+
+def subscription_rule_path(event: str, subscription: str) -> str:
+    """Ordinary subscriptions use a separate namespace from Rust-owned webhooks."""
+    return f"event-rule:{event}:{subscription}"
 
 
 def utcnow() -> datetime:
@@ -64,6 +70,28 @@ def utc_aware(
 def metadata(row: object) -> dict:
     value = getattr(row, "metadata_json", None)
     return dict(value) if isinstance(value, dict) else {}
+
+
+class CreationAssignmentChanged(Exception):
+    """A later assignment superseded the original task.created dispatch."""
+
+
+def require_creation_assignment(item: LoopItem, snapshot: dict) -> None:
+    """Compare the locked assignment, including reassignments back to the creator."""
+    current = item.metadata_json or {}
+    history = snapshot.get("assignment_history")
+    group = current.get("collaboration_group") or {}
+    if (
+        (item.assignee_user_id or 0) != (snapshot.get("assignee_user_id") or 0)
+        or (item.assignee_team_id or 0) != (snapshot.get("assignee_team_id") or 0)
+        or (item.assignee_agent_id or "") != (snapshot.get("assignee_agent_id") or "")
+        or (group.get("id") or "") != (snapshot.get("assignee_group_id") or "")
+        or (
+            isinstance(history, list)
+            and len(current.get("assignment_history") or []) != len(history)
+        )
+    ):
+        raise CreationAssignmentChanged
 
 
 def _observed_timestamp(value: object) -> datetime | None:
@@ -94,7 +122,7 @@ def issue_creation_observation(run: dict, task_id: str | None) -> dict:
     started = _observed_timestamp(run.get("first_started_at"))
     fields: dict[str, object] = {"issue_created_at": created, "started_at": started}
     if created and started and started >= created:
-        fields["triage_latency_ms"] = (started - created) // timedelta(milliseconds=1)
+        fields["start_latency_ms"] = (started - created) // timedelta(milliseconds=1)
     status = run.get("feedback_handoff_status")
     if status in ("delivered", "unclassified", "unavailable", "stale", "failed"):
         fields["feedback_handoff_status"] = status

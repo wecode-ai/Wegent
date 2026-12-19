@@ -16,6 +16,7 @@ def seed(engine: Engine) -> None:
     from app.models.delivery import CloudProject, LoopItem, LoopNode
     from app.models.kind import Kind
     from app.models.project import Project
+    from app.models.resource_member import ResourceMember
     from app.models.task import TaskResource
     from app.models.user import User
 
@@ -25,6 +26,7 @@ def seed(engine: Engine) -> None:
             User.__table__,
             Kind.__table__,
             Project.__table__,
+            ResourceMember.__table__,
             TaskResource.__table__,
             LoopNode.__table__,
         ],
@@ -45,6 +47,52 @@ def seed(engine: Engine) -> None:
             for key in ("independent-0", "independent-1", "shared")
         )
         db.commit()
+
+
+def verify_project_grant_collations(engine: Engine) -> None:
+    """A connection's text collation must not change project visibility."""
+    from app.models.delivery import CloudProject
+    from app.models.kind import Kind
+    from app.models.resource_member import ResourceMember
+    from app.schemas.base_role import ROLE_HIERARCHY, BaseRole
+    from app.services.cloud_project_visibility import project_access_query
+
+    with Session(engine) as db:
+        workspace = Kind(
+            user_id=1, kind="CollaborationWorkspace", name="permissions", json={}
+        )
+        db.add(workspace)
+        db.add(CloudProject(id="101", name="Permissions", status="active"))
+        db.flush()
+        for kind, entity, role in (
+            ("workspace", str(workspace.id), "Owner"),
+            ("user", "1", "Viewer"),
+            ("user", "2", "Developer"),
+        ):
+            db.add(
+                ResourceMember.create(
+                    "CloudProject", 101, kind, entity, role, status="approved"
+                )
+            )
+        db.flush()
+        original = db.scalar(text("SELECT @@collation_connection"))
+        try:
+            for collation in ("utf8mb4_unicode_ci", "utf8mb4_general_ci"):
+                db.execute(
+                    text("SET collation_connection = :value"), {"value": collation}
+                )
+                for user_id, expected in (
+                    (1, BaseRole.Maintainer),
+                    (2, BaseRole.Developer),
+                ):
+                    project, priority = project_access_query(db, user_id, 101).one()
+                    assert (
+                        project.id == "101"
+                        and priority == ROLE_HIERARCHY[expected.value]
+                    )
+                assert project_access_query(db, 3, 101).first() is None
+        finally:
+            db.execute(text("SET collation_connection = :value"), {"value": original})
 
 
 def record(db: Session, issue_id: str, member_id: str = "1") -> bool:
@@ -318,6 +366,7 @@ def main() -> None:
         from app.db.session import engine
 
         seed(engine)
+        verify_project_grant_collations(engine)
         # Retain the upstream regression at MySQL's default isolation as well.
         repeatable_engine = engine.execution_options(isolation_level="REPEATABLE READ")
         verify_independent_initial_assignments(repeatable_engine)

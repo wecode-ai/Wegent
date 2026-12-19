@@ -2931,6 +2931,11 @@ async fn handle_task_runtime_request(
                             start_at: optional_nullable_task_string(todo, "start_at")?.flatten(),
                             due_at: optional_nullable_task_string(todo, "due_at")?.flatten(),
                             personal_task: todo["personal_task"].as_bool().unwrap_or(false),
+                            assignment_pending:
+                                crate::task_runtime::TaskCreateOptions::parse_assignment_pending(
+                                    todo,
+                                )
+                                .map_err(|error| AppIpcError::new("bad_request", error))?,
                             request_id: optional_nullable_task_string(todo, "request_id")?
                                 .flatten(),
                         },

@@ -3,9 +3,8 @@
 
 //! A completed workflow or check suite is a request to verify the current
 //! revision. Individual jobs and polling must not create completion signals.
-use super::{Event, Value, github, json, resource, subject, text};
-
-pub const CHECKS_COMPLETED: &str = "change_request.checks_completed";
+use super::{Event, Value, github, github_repository, json, resource, subject, text};
+pub use wegent_project_coordination::project_change_requests::CHECKS_COMPLETED;
 
 // Legacy notifications can derive a missing instance from provider defaults.
 // Strict revision signals need a concrete repository origin in the delivery.
@@ -14,11 +13,11 @@ pub fn github_revision_source(payload: &Value, headers: &Value) -> bool {
     let Ok(url) = url::Url::parse(text(&repo["html_url"])) else {
         return false;
     };
-    let path = text(&repo["full_name"]);
+    let path = github_repository(text(&repo["full_name"]));
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || path.is_empty()
-        || !url.path().trim_matches('/').eq_ignore_ascii_case(path)
+        || github_repository(url.path()) != path
     {
         return false;
     }
@@ -34,13 +33,6 @@ pub fn github_revision_source(payload: &Value, headers: &Value) -> bool {
             item
         }
         "check_run" | "check_suite" | "workflow_run" => {
-            // Review apps are advisory and never a blocking suite.
-            if matches!(
-                text(&item["app"]["slug"]).to_ascii_lowercase().as_str(),
-                "coderabbit" | "coderabbitai"
-            ) {
-                return false;
-            }
             let Some([pr]) = item["pull_requests"].as_array().map(Vec::as_slice) else {
                 return false;
             };
@@ -52,7 +44,7 @@ pub fn github_revision_source(payload: &Value, headers: &Value) -> bool {
     pr["number"].as_u64().is_some_and(|number| number > 0)
         && !text(&pr["head"]["sha"]).is_empty()
         && (base["id"].is_null() || base["id"] == repo["id"])
-        && (base["full_name"].is_null() || text(&base["full_name"]).eq_ignore_ascii_case(path))
+        && (base["full_name"].is_null() || github_repository(text(&base["full_name"])) == path)
 }
 
 pub fn github_webhook(payload: &Value, headers: &Value) -> Vec<Event> {
@@ -100,6 +92,7 @@ fn completion(payload: &Value, name: &str) -> Option<Event> {
         payload: json!({
             "raw_event":name, "action":"completed", "conclusion":"success",
             "check":{"id":id, "head_sha":sha, "check_suite_id":suite,
+                "app":{"slug":check["app"]["slug"].as_str()},
                 "run_attempt":check["run_attempt"].as_u64().unwrap_or(1)}
         }),
     })
@@ -192,12 +185,17 @@ mod tests {
     }
 
     #[test]
-    fn strict_webhooks_require_an_observed_origin_and_exclude_advisory_reviews() {
+    fn strict_webhooks_require_an_observed_origin_and_preserve_the_app_slug() {
         let headers = json!({"x-github-event":"check_suite"});
         let mut delivery = payload("check_suite");
         assert!(github_revision_source(&delivery, &headers));
-        delivery["check_suite"]["app"] = json!({"slug":"coderabbitai"});
-        assert!(!github_revision_source(&delivery, &headers));
+        delivery["check_suite"]["app"] = json!({"slug":"review-bot","private":"secret"});
+        assert!(github_revision_source(&delivery, &headers));
+        let normalized = github_webhook(&delivery, &headers);
+        assert_eq!(
+            normalized[0].payload["check"]["app"],
+            json!({"slug":"review-bot"})
+        );
         let mut delivery = payload("check_suite");
         delivery["repository"]["html_url"] = json!("https://github.com/acme/fork");
         assert!(!github_revision_source(&delivery, &headers));

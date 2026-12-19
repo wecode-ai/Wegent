@@ -61,6 +61,7 @@ pub(crate) async fn run_worker(
         };
         reconcile_after_register(
             &ReconcileServices {
+                cursors: &runtime.reconcile_cursors,
                 mysql: &state.mysql,
                 transport: crate::runtime_work::transport(&state),
             },
@@ -84,6 +85,7 @@ pub(crate) async fn run_worker(
 pub(crate) async fn verify_reconnect_projection(
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
+    super::project_chat_snapshot::verify_revoked_snapshot(mysql).await?;
     wegent_runtime_execution::device_reconcile::verify_reconnect_projection(
         mysql,
         &ProjectActivities,

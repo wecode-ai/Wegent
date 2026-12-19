@@ -4,16 +4,16 @@ use super::super::{
     automation_rpc::automation_store_error,
     runtime_owner::connection_owner_key,
     stand_in::settings_error,
-    stand_in_history::{personal_review_source, valid_personal_review},
-    stand_in_schedules::{
-        calendar_trigger, review_project_id, selected_review_project,
-        validate_personal_review_runtime,
-    },
+    stand_in_history::{personal_review_policy, personal_review_source},
+    stand_in_schedules::{calendar_trigger, review_project_id, validate_personal_review_runtime},
     stand_in_tasks::required,
     turns::{ControlAccountScope, StandInPermissionSource},
 };
 use super::*;
 use crate::runtime_work::automations::{Automation, AutomationStore};
+use crate::task_runtime::memory_policy::{
+    review_route_fields, PersonalReviewGrant, REVIEW_ROUTE_FIELDS,
+};
 
 mod change;
 mod project;
@@ -51,8 +51,7 @@ impl AssistantCalendar<'_> {
             && owner["roleId"] == self.role_id
             && request["deviceId"] == self.device
             && policy.is_object()
-            && selected_review_project(policy).is_ok()
-            && (policy.get("historyWindowHours").is_none() || valid_personal_review(entry))
+            && personal_review_policy(entry).is_ok()
             && owner.get("accountScope").is_none_or(|scope| {
                 matches!(StandInPermissionSource::from_queued_value(Some(scope)),
                     StandInPermissionSource::ControlSavedTask(account) if account.user == self.user)
@@ -71,7 +70,7 @@ impl AssistantCalendar<'_> {
             vec![public_entry(&self.entry(id)?, true)]
         } else {
             self.store
-                .list()
+                .list_calendar_for_role(self.role_id)
                 .into_iter()
                 .filter(|entry| self.owns(entry))
                 .map(|entry| public_entry(&entry, false))
@@ -88,14 +87,8 @@ impl AssistantCalendar<'_> {
         let count = args["count"].as_u64().unwrap_or(20).min(100) as usize;
         let items: Vec<_> = self
             .store
-            .list_runs(Some(&entry.id))
+            .recent_calendar_runs(&entry.id, self.role_id, count)
             .into_iter()
-            .filter(|run| {
-                run.coordination.as_ref().is_some_and(|binding| {
-                    binding.user_id == self.user && binding.role_id == self.role_id
-                })
-            })
-            .take(count)
             .map(|run| {
                 json!({"run_id":run.id,"scheduled_for":run.scheduled_for,
                 "updated_at":run.updated_at,"status":run.status})
@@ -117,18 +110,21 @@ impl AssistantCalendar<'_> {
 }
 
 fn public_entry(entry: &Automation, detail: bool) -> Value {
-    let count = entry.task_request["standInCalendar"]["historyTaskIds"]
-        .as_array()
-        .map_or(0, Vec::len);
+    let policy = &entry.task_request["standInCalendar"];
+    let count = policy["historyTaskIds"].as_array().map_or(0, Vec::len);
     let mut value = json!({
         "schedule_id":entry.id,"version":entry.version,
         "role_id":entry.task_request["standInOwner"]["roleId"],
         "title":entry.name,"schedule":entry.schedule,"enabled":entry.enabled,
         "timezone":entry.timezone,"next_run_at":entry.next_run_at,
         "last_run_at":entry.last_run_at,"history_conversation_count":count,
-        "history_window_hours":entry.task_request["standInCalendar"]["historyWindowHours"],
-        "review_project_id":entry.task_request["standInCalendar"]["reviewProjectId"],
+        "history_window_hours":policy["historyWindowHours"],
+        "review_project_id":policy["reviewProjectId"],
+        "review_profile":null,"review_locale":null,"review_automation_id":null,
     });
+    for (name, _, setting) in review_route_fields(policy) {
+        value[name] = json!(setting);
+    }
     if detail {
         value["message"] = json!(entry.prompt);
     }
@@ -206,7 +202,7 @@ impl RuntimeWorkRpcHandler {
         let user = self
             .trusted_control_account_scope(context)
             .await?
-            .ok_or_else(denied)?
+            .ok_or_else(super::assistants::owner_scope_required)?
             .user;
         let connection = self
             .verified_grant_connection()

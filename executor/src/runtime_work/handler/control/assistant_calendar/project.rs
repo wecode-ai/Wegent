@@ -56,7 +56,7 @@ impl RuntimeWorkRpcHandler {
         owner: &[u8; 32],
         entry: &Automation,
     ) -> Result<Option<String>, AppIpcError> {
-        let Some(id) = selected_review_project(&entry.task_request["standInCalendar"])? else {
+        let Some(id) = personal_review_policy(entry)?.and_then(|grant| grant.project_id) else {
             return Ok(None);
         };
         if !entry.enabled {

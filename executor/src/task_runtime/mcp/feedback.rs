@@ -4,53 +4,19 @@
 //! Only the trusted dispatch context supplies the source address. The API
 //! revalidates execution, current authority and the original creation event.
 use super::*;
-use std::sync::LazyLock;
+use wegent_protocol::feedback::Profile;
 
 pub(super) const CLASSIFY: &str = "classify_current_feedback";
-const FIELDS: [&str; 3] = ["area", "symptom", "evidence"];
-static CLASSIFICATION: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../shared/protocol/wework_iteration_signal.json"
-    ))
-    .expect("checked-in feedback classification")
-});
-
-pub(super) fn schema() -> Value {
-    let mut properties = json!({});
-    for field in FIELDS {
-        let choices = CLASSIFICATION[field]
-            .as_object()
-            .expect("classification field")
-            .keys()
-            .collect::<Vec<_>>();
-        properties[field] = json!({"type":"string","enum":choices});
-    }
-
-    json!({"type":"object","properties":properties,"required":FIELDS,"additionalProperties":false})
-}
-
-pub(super) fn labels(args: &Value) -> Result<[&'static str; 3], String> {
-    let invalid = || "Only an approved feedback classification is accepted".to_owned();
-    if args.as_object().map(|o| o.len()) != Some(FIELDS.len()) {
-        return Err(invalid());
-    }
-    let label = |key: &str| {
-        CLASSIFICATION[key]
-            .get(args[key].as_str()?)
-            .and_then(Value::as_str)
-    };
-    let area = label("area").ok_or_else(invalid)?;
-    let symptom = label("symptom").ok_or_else(invalid)?;
-    let evidence = label("evidence").ok_or_else(invalid)?;
-
-    Ok([area, symptom, evidence])
-}
-
-pub(super) fn tool() -> Value {
+pub(super) fn tool(context: &SpaceMcpRequestContext) -> Value {
+    let profile = context
+        .feedback_source
+        .as_ref()
+        .expect("authorized classification")
+        .profile;
     let mut definition = super::tool(
         CLASSIFY,
         "For this feedback Issue only, classify a verified, actionable problem after triage. Use one area, symptom and evidence category. Skip unsupported or duplicate reports. The server controls the approved project and verifies this active execution. Never include free text, personal details or IDs.",
-        schema(),
+        profile.schema(),
     );
     definition["annotations"] = json!({"readOnlyHint":false,"openWorldHint":true});
     definition
@@ -58,6 +24,7 @@ pub(super) fn tool() -> Value {
 
 #[derive(Debug, Clone)]
 pub(super) struct Execution {
+    profile: Profile,
     id: i64,
     device: String,
     task: String,
@@ -93,6 +60,13 @@ impl Execution {
                 .map(str::to_owned)
         };
         Some(Self {
+            profile: Profile::select(
+                match origin.get("feedback_profile") {
+                    Some(value) => Some(value.as_str()?),
+                    None => None,
+                },
+                None,
+            )?,
             id: origin["executionId"].as_i64().filter(|n| *n > 0)?,
             device: identity("runtimeDeviceId")?,
             task: identity("runtimeLocalTaskId")?,
@@ -117,8 +91,11 @@ pub(super) async fn classify(
     if !available(context) {
         return Err(DENIED.into());
     }
-    labels(&args)?;
     let source = context.feedback_source.as_ref().ok_or(DENIED)?;
+    source
+        .profile
+        .parse(&args)
+        .ok_or("Only an approved feedback classification is accepted")?;
     let grant = context.grant().ok_or(DENIED)?;
     let project = grant.space_id.as_deref().ok_or(DENIED)?;
     let issue = grant.item_id.as_deref().ok_or(DENIED)?;
@@ -201,6 +178,8 @@ mod tests {
             ("type", json!("board_comment")),
             ("executionId", Value::Null),
             ("feedback_classification", json!(false)),
+            ("feedback_profile", json!(true)),
+            ("feedback_profile", json!("unknown")),
             ("projectStore", json!("local")),
             ("event", json!({})),
         ] {

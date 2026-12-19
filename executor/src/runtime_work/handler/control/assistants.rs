@@ -11,6 +11,13 @@ use wegent_local_task_store::StandInProfileDraft;
 #[cfg(test)]
 mod tests;
 
+pub(super) fn owner_scope_required() -> AppIpcError {
+    AppIpcError::new(
+        "permission_denied",
+        "Use a verified personal conversation on this device. If this conversation is bound to a project, open a new conversation outside the project.",
+    )
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn control_assistants(
         &self,
@@ -23,7 +30,7 @@ impl RuntimeWorkRpcHandler {
         let user = self
             .trusted_control_account_scope(context)
             .await?
-            .ok_or_else(denied)?
+            .ok_or_else(owner_scope_required)?
             .user;
         let owner = self
             .verified_grant_connection()

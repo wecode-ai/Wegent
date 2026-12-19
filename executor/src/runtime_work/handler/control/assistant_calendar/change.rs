@@ -1,5 +1,6 @@
 //! Build a proposed write from trusted state. Build it again after owner approval.
 use super::*;
+use crate::task_runtime::memory_policy::personal_review_hours;
 
 pub(super) enum Decision {
     Complete(Value),
@@ -61,6 +62,9 @@ impl RuntimeWorkRpcHandler {
                 ]
                 .iter()
                 .any(|key| args.get(*key).is_some())
+                    || REVIEW_ROUTE_FIELDS
+                        .iter()
+                        .any(|(name, _)| args.get(*name).is_some())
                 {
                     return Err(denied());
                 }
@@ -85,10 +89,20 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn history_selection(&self, args: &Value) -> Result<Value, AppIpcError> {
-        if args.get("review_project_id").is_some() && args["history_window_hours"] != 12 {
+        if args.get("review_project_id").is_none()
+            && REVIEW_ROUTE_FIELDS
+                .iter()
+                .any(|(key, _)| args.get(*key).is_some())
+        {
             return Err(AppIpcError::new(
                 "bad_request",
-                "review_project_id requires an explicit 12-hour personal review",
+                "Review classification, language and automation require an approved project",
+            ));
+        }
+        if args.get("review_project_id").is_some() && args.get("history_window_hours").is_none() {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "review_project_id requires an explicit personal review window",
             ));
         }
         match (
@@ -96,11 +110,22 @@ impl RuntimeWorkRpcHandler {
             args.get("history_window_hours"),
         ) {
             (None, None) => Ok(json!({})),
-            (None, Some(hours)) if hours.as_u64() == Some(12) => {
-                let mut review = json!({"historyWindowHours":12});
+            (None, Some(hours)) if personal_review_hours(hours).is_some() => {
+                let mut review = json!({"historyWindowHours":hours});
                 if let Some(target) = args.get("review_project_id") {
                     review["reviewProjectId"] =
                         json!(review_project_id(target.as_str().unwrap_or_default())?);
+                    for (name, field) in REVIEW_ROUTE_FIELDS {
+                        if let Some(value) = args.get(name) {
+                            review[field] = value.clone();
+                        }
+                    }
+                    if PersonalReviewGrant::from_calendar(&review).is_none() {
+                        return Err(AppIpcError::new(
+                            "bad_request",
+                            "Invalid review destination settings",
+                        ));
+                    }
                 }
                 Ok(review)
             }
@@ -121,7 +146,7 @@ impl RuntimeWorkRpcHandler {
             }
             _ => Err(AppIpcError::new(
                 "bad_request",
-                "Select either exact personal conversations or a 12-hour personal review window",
+                "Select either exact personal conversations or a bounded personal review window",
             )),
         }
     }
@@ -137,11 +162,9 @@ impl RuntimeWorkRpcHandler {
                 .queued_value()
                 .ok_or_else(denied)?;
         let policy = &entry.task_request["standInCalendar"];
-        let target = selected_review_project(policy)?;
-        if policy.get("historyWindowHours").is_some() && !valid_personal_review(&entry) {
-            return Err(denied());
-        }
-        let review_team = if entry.enabled && policy.get("historyWindowHours").is_some() {
+        let grant = personal_review_policy(&entry)?;
+        let target = grant.as_ref().and_then(|grant| grant.project_id);
+        let review_team = if entry.enabled && grant.is_some() {
             let store = self
                 .issue_store_pool
                 .open(&self.task_store_path)
@@ -199,7 +222,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        let detail = json!({
+        let mut detail = json!({
             "operation":if entry.version==0 {"create"} else {"update"},"version":entry.version,
             "deviceId":calendar.device,"roleId":calendar.role_id,"roleName":calendar.role_name,
             "title":entry.name,"message":entry.prompt,"schedule":entry.schedule,"timezone":entry.timezone,
@@ -207,6 +230,9 @@ impl RuntimeWorkRpcHandler {
             "assistantEnabled":calendar.enabled,"historyWindowHours":policy["historyWindowHours"],"historyConversations":history,
             "reviewProjectId":target
         });
+        for (_, field, value) in review_route_fields(policy) {
+            detail[field] = json!(value);
+        }
         let review = Review {
             detail,
             settings_version: calendar.settings_version,

@@ -35,6 +35,7 @@ class _PersonalResourceCatalog:
 @dataclass(frozen=True)
 class _AgentSummary:
     id: int
+    technical_name: str
     name: str
     status: str
 
@@ -106,6 +107,8 @@ class WorkspacePersonalResourceService:
                     "id": str(agent.id),
                     "name": agent.name,
                     "team_id": agent.id,
+                    "technical_name": agent.technical_name,
+                    "shared": False,
                     "owner_type": "user",
                     "owner_id": str(user.id),
                     "owner_name": user.user_name,
@@ -147,7 +150,10 @@ def _list_owned_agents(
         )
         return [
             _AgentSummary(
-                row.id, agent_catalog_name(row.name, row.metadata), "unchecked"
+                row.id,
+                row.name,
+                agent_catalog_name(row.name, row.metadata),
+                "unchecked",
             )
             for row in rows
         ]
@@ -156,6 +162,7 @@ def _list_owned_agents(
     return [
         _AgentSummary(
             team.id,
+            team.name,
             agent_display_name(team),
             agent_status(db, team, execution_user_id=user_id, readiness=readiness),
         )

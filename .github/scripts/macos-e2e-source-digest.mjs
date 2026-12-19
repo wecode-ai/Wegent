@@ -24,7 +24,7 @@ const groups = [
         "sdk/plugin-creator",
         "shared/assets",
         "shared/data/collaboration-templates.json",
-        "packages/collaboration/src/templates/builtins.en.json",
+        "shared/data/collaboration-templates.en.json",
         "shared/protocol",
       ]
     : [
@@ -37,7 +37,6 @@ const groups = [
         "shared/assets/codex-models",
         "shared/data/builtin-connector-apps.json",
         "shared/data/collaboration-team.sql",
-        "shared/protocol/wework_iteration_signal.json",
         "packages/smart-app-sdk/wegent.js",
         "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
       ]),

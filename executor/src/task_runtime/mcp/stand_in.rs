@@ -1,5 +1,6 @@
 //! A context-bound surface for inspecting identities and proposing reviewed changes.
 use super::*;
+use crate::task_runtime::memory_policy::PersonalReviewGrant;
 use crate::task_runtime::personal_stand_in::{
     connection_excludes_resource, is_primary_dingtalk, matches_delegation_account,
     requires_dingtalk_delegation, stand_in_connection,
@@ -189,19 +190,18 @@ impl ScheduledRead {
         if origin["type"] != "stand_in_schedule" {
             return None;
         }
+        if PersonalReviewGrant::requested(origin) {
+            let grant = PersonalReviewGrant::from_origin(origin)?;
+            return Some(Self::PersonalReview(Arc::new(
+                super::review_signal::ReviewAccess::new(grant.project_id.is_some(), grant.route),
+            )));
+        }
         match (
             origin["scheduledSourceRead"] == true,
             origin["scheduledHistoryRead"] == true,
         ) {
             (true, false) => Some(Self::Connections),
-            (false, true) if origin["scheduledHistoryWindowHours"] == 12 => {
-                Some(Self::PersonalReview(Arc::new(
-                    super::review_signal::ReviewAccess::new(origin["reviewProjectId"].is_string()),
-                )))
-            }
-            (false, true) if origin.get("scheduledHistoryWindowHours").is_none() => {
-                Some(Self::History)
-            }
+            (false, true) => Some(Self::History),
             _ => None,
         }
     }
@@ -230,7 +230,7 @@ impl StandInMcpIdentity {
 #[test]
 fn rolling_review_has_only_bounded_history_and_shares_its_budget_across_handles() {
     let origin = json!({"type":"stand_in_schedule","userId":7,"deviceId":"mac",
-        "standInId":"recap","scheduledHistoryRead":true,"scheduledHistoryWindowHours":12});
+        "standInId":"recap","scheduledHistoryRead":true,"scheduledHistoryWindowHours":6});
     let request: ExecutionRequest = serde_json::from_value(json!({"origin":origin})).unwrap();
     let context = SpaceMcpRequestContext {
         stand_in: stand_in_identity(&request),
@@ -244,6 +244,10 @@ fn rolling_review_has_only_bounded_history_and_shares_its_budget_across_handles(
     assert_eq!(names, vec![json!("list_tasks"), json!("read_task")]);
     let mut approved = origin;
     approved["reviewProjectId"] = json!("42");
+    approved["scheduledHistoryWindowHours"] = json!(24);
+    approved["reviewProfile"] = json!("wework");
+    approved["reviewLocale"] = json!("en");
+    approved["reviewAutomationId"] = json!("team-recap");
     let bound = SpaceMcpRequestContext {
         stand_in_scheduled_read: ScheduledRead::from_origin(&approved),
         ..context
@@ -260,6 +264,20 @@ fn rolling_review_has_only_bounded_history_and_shares_its_budget_across_handles(
             json!("submit_review_conclusion")
         ]
     );
+    for (key, value) in [
+        ("reviewProfile", json!("free-form")),
+        ("reviewLocale", json!("unknown")),
+        ("reviewAutomationId", json!("not/a/rule")),
+        ("reviewProjectId", json!("")),
+        ("scheduledHistoryWindowHours", json!(25)),
+        ("memoryReview", json!(true)),
+    ] {
+        let mut invalid = approved.clone();
+        invalid[key] = value;
+        assert!(ScheduledRead::from_origin(&invalid).is_none());
+        let request = serde_json::from_value(json!({"origin":invalid})).unwrap();
+        assert!(stand_in_identity(&request).is_none());
+    }
 }
 
 pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcpIdentity> {
@@ -272,8 +290,8 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
     let scheduled_read = ScheduledRead::from_origin(origin);
     if origin["type"] == "stand_in_schedule"
         && scheduled_read.is_none()
-        && origin["weeklyReview"] != true
-        && origin["memoryReview"] != true
+        && (PersonalReviewGrant::requested(origin)
+            || (origin["weeklyReview"] != true && origin["memoryReview"] != true))
     {
         return None;
     }

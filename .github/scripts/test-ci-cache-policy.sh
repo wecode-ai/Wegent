@@ -145,7 +145,7 @@ shared_protocol="${warmup_all_false/docker=false/docker=true}"
 shared_protocol="${shared_protocol/wework_target=false/wework_target=true}"
 assert_warmup_case "Shared protocol warms runtime images and desktop sidecar" "$shared_protocol" \
   "shared/protocol/runtime_task_create_request_v2.schema.json"
-for template in shared/data/collaboration-templates.json packages/collaboration/src/templates/builtins.en.json; do
+for template in shared/data/collaboration-templates.json shared/data/collaboration-templates.en.json; do
   assert_warmup_case "Embedded collaboration templates warm desktop, Executor and Web: $template" \
     "${shared_protocol/node=false/node=true}" "$template"
 done
@@ -159,7 +159,7 @@ fi
 
 if ! ruby - "$workflow_dir" "$script_dir/../.." <<'RUBY'
 workflow_dir, root = ARGV
-templates = %w[shared/data/collaboration-templates.json packages/collaboration/src/templates/builtins.en.json]
+templates = %w[shared/data/collaboration-templates.json shared/data/collaboration-templates.en.json]
 ['ci-cache-warmup.yml', 'wework-e2e.yml', 'e2e-tests.yml'].each do |name|
   File.read(File.join(workflow_dir, name)).scan(/hashFiles\([^)]*\)/).each do |expression|
     next unless expression.include?("'executor/src/")

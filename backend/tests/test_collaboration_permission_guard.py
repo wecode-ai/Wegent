@@ -9,8 +9,9 @@ ROOT = Path(__file__).parents[2]
 CONTRACT = ROOT / "docs/zh/wegent/developer-guide/collaboration-permissions.md"
 # CP07/CP14: explicit participants across providers manage one Issue only.
 # Only native assignments grant access. Project and execution rights stay separate.
+# CP16: retain the runtime outcome after revocation without publishing or advancing.
 APPROVED_CONTRACT_SHA256 = (
-    "f13bda2e86a09b9e8ed128b9d1a393bc48744924cf40aad35f7efdb0dfb0157c"
+    "398b208ba9df33bef77d9aeed0a9bf521fa414db63b5396121ae5b117547e00e"
 )
 
 

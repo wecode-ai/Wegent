@@ -20,6 +20,8 @@ function literal(value: unknown): string {
 
 type Translate = (key: string) => string
 
+const maxReviewHours = 24
+
 function timing(preview: Record<string, unknown>, text: Translate): string {
   const schedule = object(preview.schedule)
   const timezone = literal(preview.timezone)
@@ -46,28 +48,60 @@ function timing(preview: Record<string, unknown>, text: Translate): string {
   throw new Error('Unknown assistant calendar trigger')
 }
 
+function reviewDestination(preview: Record<string, unknown>, text: Translate): string[] {
+  const project = preview.reviewProjectId
+  const profile = preview.reviewProfile
+  const locale = preview.reviewLocale
+  const rule = preview.reviewAutomationId
+  if (
+    typeof project !== 'string' ||
+    !/^[1-9][0-9]{0,18}$/.test(project) ||
+    BigInt(project) > 9223372036854775807n ||
+    typeof profile !== 'string' ||
+    typeof locale !== 'string' ||
+    (rule !== undefined && (typeof rule !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(rule)))
+  ) {
+    throw new Error('Invalid assistant calendar review destination')
+  }
+  const destination = [text('project') + ' · ' + project]
+  if (typeof preview.reviewProjectName === 'string' && preview.reviewProjectName.trim()) {
+    destination.unshift(text('project_name') + ' · ' + literal(preview.reviewProjectName))
+  }
+  destination.push(text('profile') + ' · ' + text('profile_' + profile))
+  destination.push(text('locale') + ' · ' + text('locale_' + locale))
+  if (rule !== undefined) destination.push(text('rule') + ' · ' + rule)
+  return [...destination, text('share')]
+}
+
 function history(preview: Record<string, unknown>, text: Translate): string[] {
   const selected = preview.historyConversations
   if (!Array.isArray(selected)) throw new Error('Invalid assistant calendar history')
   const project = preview.reviewProjectId
-  if (project !== null) {
-    if (
-      preview.historyWindowHours !== 12 ||
-      selected.length ||
-      typeof project !== 'string' ||
-      !/^[1-9][0-9]{0,18}$/.test(project)
-    ) {
-      throw new Error('Invalid assistant calendar review project')
-    }
-    const destination = [text('project') + ' · ' + project]
-    if (typeof preview.reviewProjectName === 'string' && preview.reviewProjectName.trim()) {
-      destination.unshift(text('project_name') + ' · ' + literal(preview.reviewProjectName))
-    }
-    return [text('rolling'), destination.join('\n'), text('share')]
+  const hours = preview.historyWindowHours
+  if (
+    project === null &&
+    ['reviewProfile', 'reviewLocale', 'reviewAutomationId'].some(key => key in preview)
+  ) {
+    throw new Error('Missing assistant calendar review project')
   }
-  if (preview.historyWindowHours === 12 && !selected.length)
-    return [text('rolling'), text('private')]
-  if (preview.historyWindowHours !== null) throw new Error('Unknown assistant calendar history')
+  if (hours !== null) {
+    if (
+      typeof hours !== 'number' ||
+      !Number.isSafeInteger(hours) ||
+      hours < 1 ||
+      hours > maxReviewHours ||
+      selected.length
+    ) {
+      throw new Error('Invalid assistant calendar review window')
+    }
+    const template = text('rolling')
+    if (!template.includes('{{hours}}')) throw new Error('Missing assistant calendar review window')
+    const rolling = template.replace('{{hours}}', String(hours))
+    return project === null
+      ? [rolling, text('private')]
+      : [rolling, ...reviewDestination(preview, text)]
+  }
+  if (project !== null) throw new Error('Missing assistant calendar review window')
   if (!selected.length) return [text('none')]
   return [
     text('selected'),

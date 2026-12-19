@@ -114,28 +114,39 @@ fn set_target(item: &mut Value, rule: &Value, assignments: Option<&Assignments>)
 }
 
 fn event_config(config: &Value) -> Value {
-    let mut result = project(
-        config,
-        &[
-            ("executionTarget", "execution_target"),
-            ("execution_target", "execution_target"),
-            ("subscriptionId", "subscription_id"),
-            ("subscription_id", "subscription_id"),
-            ("require_head_match", "require_head_match"),
-            ("transition", "transition"),
-        ],
-    );
+    let mut result = json!({});
+    for key in [
+        "execution_target",
+        "subscription_id",
+        "require_head_match",
+        "transition",
+    ] {
+        let value = event::field(config, key);
+        if value.is_string() || value.is_boolean() || value.is_number() {
+            result[key] = value.clone();
+        }
+    }
     if config["feedback_handoff"].is_object() {
         result["feedback_handoff"] = project(
             &config["feedback_handoff"],
             &[
                 ("project_id", "project_id"),
                 ("automation_id", "automation_id"),
+                ("profile", "profile"),
+                ("locale", "locale"),
             ],
         );
     }
-    for key in ["tags", "statuses", "repositories", "target_branches"] {
-        if let Some(values) = config[key].as_array() {
+    for key in [
+        "tags",
+        "statuses",
+        "sources",
+        "priorities",
+        "repositories",
+        "target_branches",
+        "excluded_check_apps",
+    ] {
+        if let Some(values) = event::field(config, key).as_array() {
             result[key] = Value::Array(
                 values
                     .iter()
@@ -208,7 +219,7 @@ pub(super) fn runs(rows: Vec<Value>) -> Value {
                         ("deviceId", "device_id"),
                         ("startedAt", "started_at"),
                         ("issueCreatedAt", "issue_created_at"),
-                        ("triageLatencyMs", "triage_latency_ms"),
+                        ("startLatencyMs", "start_latency_ms"),
                         ("feedbackHandoffStatus", "feedback_handoff_status"),
                         ("createdAt", "created_at"),
                         ("updatedAt", "updated_at"),

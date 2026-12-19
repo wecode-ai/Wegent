@@ -1,11 +1,12 @@
 //! Device-local calendar arrangements are bound to a confirmed personal assistant.
 use super::*;
+use crate::task_runtime::memory_policy::MAX_PERSONAL_REVIEW_HOURS;
 
 pub(super) fn operations() -> Vec<Value> {
     let mut fields = json!({
         "role_id":text(), "title":text(), "message":text(),
         "at":{"type":"string","format":"date-time"},
-        "cron":{"type":"string","minLength":1,"description":"Five-field cron in timezone. For example, 0 8,20 * * * runs every 12 hours at 08:00 and 20:00."},
+        "cron":{"type":"string","minLength":1,"description":"Five-field cron in timezone. For example, 0 8,20 * * * runs at 08:00 and 20:00. Timing is independent of history access."},
         "timezone":{"type":"string","minLength":1,"description":"IANA time zone, for example Asia/Shanghai."},
         "workday_only":{"type":"boolean","description":"Restrict a recurring cron to China statutory workdays, including adjusted weekends. Defaults to false."}
     });
@@ -16,12 +17,24 @@ pub(super) fn operations() -> Vec<Value> {
         "description":"Only when explicitly authorized, select exact local, personal conversation IDs for read-only review. Does not grant future, cloud, project or external source history."
     });
     create["history_window_hours"] = json!({
-        "type":"integer","enum":[12],
-        "description":"Explicit, read-only rolling personal review. At each trigger, sample this owner's ordinary local conversations from the previous 12 hours. Excludes project and connected-source work. Mutually exclusive with history_conversation_ids. Omit both to grant no history."
+        "type":"integer","minimum":1,"maximum":MAX_PERSONAL_REVIEW_HOURS,
+        "description":"Only with explicit approval, sample this owner's ordinary local conversations from the specified number of hours before each scheduled time. Read-only. Excludes project and connected-source work. Never infer the window from the cron. Mutually exclusive with history_conversation_ids. Omit both to grant no history."
     });
     create["review_project_id"] = json!({
         "type":"string","pattern":"^[1-9][0-9]{0,18}$",
-        "description":"Only with history_window_hours=12. Optionally authorize one backend project to receive at most one evidence-based, fixed-category conclusion per run. This may trigger an Issue rule. No transcript, links or free-form text are shared. Omit for a private review. The destination cannot be edited."
+        "description":"Only with history_window_hours. Optionally authorize one backend project to receive at most one evidence-based, fixed-category conclusion per run. This may trigger an Issue rule. No transcript, links or free-form text are shared. Omit for a private review. The destination cannot be edited."
+    });
+    create["review_profile"] = json!({
+        "type":"string","enum":wegent_protocol::feedback::profile_ids(),
+        "description":"Only with review_project_id. Choose the approved set of fixed finding categories. Defaults to general."
+    });
+    create["review_locale"] = json!({
+        "type":"string","enum":wegent_protocol::feedback::locale_ids(),
+        "description":"Only with review_project_id. Language for the generated project finding. Defaults to zh-CN."
+    });
+    create["review_automation_id"] = json!({
+        "type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]{1,64}$",
+        "description":"Only with review_project_id. Optional owner-selected rule in the destination project. The review destination, categories, language and rule cannot be changed after approval."
     });
     fields["schedule_id"] = text();
     fields["version"] = integer(1, u64::MAX);
@@ -55,16 +68,26 @@ pub(super) fn operations() -> Vec<Value> {
 fn arrangement() -> Value {
     let string = json!({"type":"string"});
     let when = json!({"type":["string","null"]});
+    let optional_ids = |ids: Vec<&str>| {
+        ids.into_iter()
+            .map(Value::from)
+            .chain([Value::Null])
+            .collect::<Vec<_>>()
+    };
     json!({
         "type":"object","additionalProperties":false,
         "properties":{
             "schedule_id":string,"version":integer(1,u64::MAX),"role_id":string,
             "title":string,"message":string,"enabled":boolean(),"schedule":schedule(),
             "timezone":string,"next_run_at":when,"last_run_at":when,
-            "history_conversation_count":integer(0,50),"history_window_hours":{"enum":[null,12]},
-            "review_project_id":{"type":["string","null"]}
+            "history_conversation_count":integer(0,50),
+            "history_window_hours":{"type":["integer","null"],"minimum":1,"maximum":MAX_PERSONAL_REVIEW_HOURS},
+            "review_project_id":{"type":["string","null"]},
+            "review_profile":{"enum":optional_ids(wegent_protocol::feedback::profile_ids())},
+            "review_locale":{"enum":optional_ids(wegent_protocol::feedback::locale_ids())},
+            "review_automation_id":{"type":["string","null"]}
         },
-        "required":["schedule_id","version","role_id","title","enabled","schedule","timezone","next_run_at","last_run_at","history_conversation_count","history_window_hours","review_project_id"]
+        "required":["schedule_id","version","role_id","title","enabled","schedule","timezone","next_run_at","last_run_at","history_conversation_count","history_window_hours","review_project_id","review_profile","review_locale","review_automation_id"]
     })
 }
 

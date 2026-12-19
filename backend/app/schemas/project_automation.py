@@ -100,6 +100,17 @@ class ProjectAutomationWorkflowMigration(ProjectChatSchema):
     automation: ProjectAutomationCreate
     workflow_definition: ProjectWorkflowDefinition
 
+    @model_validator(mode="after")
+    def validate_event_filters(self) -> Self:
+        rule = self.automation
+        if rule.trigger_type == "event" and (rule.event_type or "").startswith(
+            "change_request."
+        ):
+            for key in ("priorities", "tags"):
+                if rule.event_config.get(key) not in (None, []):
+                    raise ValueError(f"Change request events do not carry {key}")
+        return self
+
 
 class ProjectAutomationView(ProjectChatSchema):
     id: str
@@ -160,7 +171,7 @@ class ProjectAutomationRunView(ProjectChatSchema):
     completed_at: datetime | None = None
     issue_created_at: datetime | None = None
     started_at: datetime | None = None
-    triage_latency_ms: int | None = Field(default=None, ge=0)
+    start_latency_ms: int | None = Field(default=None, ge=0)
     feedback_handoff_status: (
         Literal["delivered", "unclassified", "unavailable", "stale", "failed"] | None
     ) = None

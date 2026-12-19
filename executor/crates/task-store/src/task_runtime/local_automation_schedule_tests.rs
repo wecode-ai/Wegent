@@ -65,6 +65,61 @@ fn schedule_creates_one_group_issue_per_occurrence_without_triggering_creation_r
 }
 
 #[test]
+fn switching_to_an_external_board_blocks_only_schedules_that_create_issues() {
+    let (_directory, store, project) = setup();
+    let task = issue(&store, &project, "inbox");
+    let mut legacy = workday_rule();
+    legacy["workdayOnly"] = json!(false);
+    let mut create = legacy.clone();
+    create["eventConfig"] = json!({"executionTarget":"create_issue"});
+    legacy["id"] = json!("existing");
+    set_rules(&store, &project, json!([create, legacy]));
+
+    // Simulate a previously enabled rule surviving a board change.
+    let due = "2026-10-02T01:00:00Z";
+    store
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.task_provider','github',
+            '$.automation_schedule',json(?1)) WHERE id=?2",
+            params![
+                json!({"workdays:1":due,"existing:1":due}).to_string(),
+                project.id
+            ],
+        )
+        .unwrap();
+    let before = store.get_project(&project.id).unwrap();
+    store
+        .tick_project_automations_at(due.parse().unwrap())
+        .unwrap();
+    let current = store.get_project(&project.id).unwrap();
+    assert_eq!(current.next_item_number, before.next_item_number);
+    assert!(current.metadata["automation_schedule_errors"]["workdays:1"]
+        .as_str()
+        .unwrap()
+        .contains("local_automation_requires_native_board"));
+    assert!(runs(&store, &project, "workdays").is_empty());
+    assert_eq!(runs(&store, &project, "existing")[0]["issueId"], task.id);
+
+    create["enabled"] = json!(false);
+    set_rules(&store, &project, json!([create, legacy]));
+    for id in [None, Some(task.id.as_str())] {
+        let error = store
+            .run_project_automation(&project.id, "workdays", id)
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("local_automation_requires_native_board"));
+    }
+    let manual = store
+        .run_project_automation(&project.id, "existing", Some(&task.id))
+        .unwrap();
+    assert_eq!(manual[0]["status"], "succeeded");
+    assert!(runs(&store, &project, "workdays").is_empty());
+}
+
+#[test]
 fn enabling_validates_all_changed_roles_in_one_read_and_does_not_block_emergency_pause() {
     let (_directory, store, project) = setup();
     let leader = agent(&store, &project);

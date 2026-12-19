@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from app.api.endpoints.project_incoming_hooks import _event_view
 from app.models.delivery import (
     CloudProject,
     LoopItem,
@@ -23,7 +24,6 @@ from app.models.delivery import (
 )
 from app.schemas.project_incoming_hook import ChangeRequestBindingInput
 from app.services import project_change_request_index, runtime_work_service
-from app.services.project_automation_domain import ProjectAutomationEvent
 from app.services.project_change_request_bindings import (
     project_change_request_binding_service,
 )
@@ -273,6 +273,7 @@ def test_observed_resource_matches_vendor_numeric_identity_by_path() -> None:
     }
 
     assert resource_matches(configured, observed)
+    assert resource_matches(configured, {**observed, "path": "/Acme/App.GIT/"})
 
 
 def test_observed_resource_rejects_different_instance() -> None:
@@ -443,6 +444,55 @@ async def test_unresolved_change_request_event_resumes_after_binding(
         "app.tasks.robot_queue_tasks.consume_queues_background",
         AsyncMock(),
     )
+    # One webhook can serve both exact and legacy rules. Neither the direct
+    # Python worker nor the sweep may consume it before the Rust scheduler.
+    strict = ProjectAutomationRule(
+        cloud_project_id=str(project.id),
+        path=f"pr-webhook:check:{subscription.id}",
+        title="Verify checks",
+        description="Verify the bound revision.",
+        status="enabled",
+        created_by_user_id=test_user.id,
+        metadata_json={
+            "trigger_type": "event",
+            "event_type": "change_request.checks_failed",
+            "event_config": {
+                "subscription_id": str(subscription.id),
+                "execution_target": "continue_binding",
+                "require_head_match": True,
+            },
+        },
+    )
+    test_db.add(strict)
+    test_db.commit()
+    assert (
+        await project_incoming_hook_service.process_event(test_db, str(event.id)) == 0
+    )
+    assert await project_incoming_hook_service.check_pending(test_db) == 0
+    test_db.refresh(event)
+    assert event.status == "received"
+    assert event.metadata_json["attempt_count"] == 0
+    assert test_db.query(ProjectAutomationRun).count() == 0
+    strict.status = "disabled"
+    # A parked receipt still owns a native queue wake-up after disabling its
+    # rule. The Python worker must leave that handoff to the native scheduler.
+    original_metadata = event.metadata_json
+    event.metadata_json = {
+        **original_metadata,
+        "continuation_wait": {"key": "session", "deadline": 123},
+    }
+    event.status = "queued"
+    test_db.commit()
+    assert await project_incoming_hook_service.check_pending(test_db) == 0
+    assert (
+        await project_incoming_hook_service.process_event(test_db, str(event.id)) == 0
+    )
+    test_db.refresh(event)
+    assert event.status == "queued"
+    assert event.metadata_json["attempt_count"] == 0
+    event.metadata_json = original_metadata
+    event.status = "received"
+    test_db.commit()
     await project_incoming_hook_service.process_event(test_db, str(event.id))
 
     test_db.refresh(event)
@@ -471,6 +521,7 @@ async def test_unresolved_change_request_event_resumes_after_binding(
     )
     test_db.add(binding)
     test_db.flush()
+    strict.status = "enabled"
     project_change_request_binding_service.upsert(
         test_db,
         binding=binding,
@@ -486,7 +537,15 @@ async def test_unresolved_change_request_event_resumes_after_binding(
     )
 
     test_db.refresh(event)
-    assert event.status == "received"
+    assert event.status == "queued"
+    assert _event_view(event).status == "received"
+    assert event.storage_prefix == f"evt:due:0:id:{event.id}"
+    assert await project_incoming_hook_service.check_pending(test_db) == 0
+    test_db.refresh(event)
+    assert event.status == "queued"
+    assert event.metadata_json["attempt_count"] == 1
+    strict.status = "disabled"
+    test_db.commit()
     send_runtime_message = AsyncMock(
         return_value=SimpleNamespace(accepted=True, error=None)
     )
@@ -496,7 +555,7 @@ async def test_unresolved_change_request_event_resumes_after_binding(
         send_runtime_message,
     )
 
-    await project_incoming_hook_service.process_event(test_db, str(event.id))
+    assert await project_incoming_hook_service.check_pending(test_db) == 1
 
     test_db.refresh(event)
     test_db.refresh(first_run)
@@ -593,6 +652,7 @@ def test_change_request_cannot_bind_to_two_active_tasks(
     for duplicate in (
         values,
         values.model_copy(update={"url": "https://github.com/ACME/App/pull/7"}),
+        values.model_copy(update={"url": "https://github.com/ACME/App.GIT/pull/7"}),
     ):
         with pytest.raises(HTTPException) as exc_info:
             project_change_request_binding_service.upsert(
@@ -662,8 +722,12 @@ def test_index_is_atomic_and_requeues_only_the_confirmed_revision(
 
 
 def test_exact_receipts_survive_backlog_and_concurrent_confirmation(
-    test_db, bound_change_request
+    test_db, bound_change_request, monkeypatch
 ) -> None:
+    wakeups: list[str] = []
+    monkeypatch.setattr(
+        "app.services.project_event_wakeup.notify_committed_events", wakeups.extend
+    )
     binding, _, values = bound_change_request
     key = _active_pr_indexes(test_db).one().public_id
     path = f"pr-wait:{key}:{'a' * 40}"
@@ -694,16 +758,32 @@ def test_exact_receipts_survive_backlog_and_concurrent_confirmation(
         )
         for _ in range(201)
     )
-    test_db.flush()
+    test_db.commit()
     claimed = receipts[1].version
+    confirmed = values.model_copy(update={"head_commit": "A" * 40})
     project_change_request_binding_service.upsert(
-        test_db,
-        binding=binding,
-        values=values.model_copy(update={"head_commit": "A" * 40}),
+        test_db, binding=binding, values=confirmed, commit=False
     )
+    assert not wakeups
+    test_db.rollback()
+    test_db.commit()
+    assert not wakeups
+
+    savepoint = test_db.begin_nested()
+    project_change_request_binding_service.upsert(
+        test_db, binding=binding, values=confirmed, commit=False
+    )
+    savepoint.rollback()
+    test_db.commit()
+    assert not wakeups
+
+    project_change_request_binding_service.upsert(
+        test_db, binding=binding, values=confirmed
+    )
+    assert sorted(wakeups) == sorted(receipt.id for receipt in receipts[:2])
     for receipt in receipts:
         test_db.refresh(receipt)
-    assert [receipt.status for receipt in receipts] == [
+    assert [_event_view(receipt).status for receipt in receipts] == [
         "received",
         "received",
         "unresolved",
@@ -712,7 +792,7 @@ def test_exact_receipts_survive_backlog_and_concurrent_confirmation(
     assert receipts[1].version == claimed + 1 and not receipts[1].path
     assert receipts[1].metadata_json["payload"] == {"original": True}
     assert receipts[1].metadata_json["attempt_count"] == 0
-    assert test_db.query(ProjectIncomingEvent).filter_by(status="received").count() == 2
+    assert test_db.query(ProjectIncomingEvent).filter_by(status="queued").count() == 2
 
 
 def test_ambiguous_change_request_resolution_does_not_guess(
@@ -821,45 +901,6 @@ def test_ambiguous_change_request_resolution_does_not_guess(
         ),
     )
     assert _active_pr_indexes(test_db).count() == 3
-
-
-@pytest.mark.asyncio
-async def test_internal_event_is_persisted_before_rule_matching(
-    test_db,
-    test_user,
-) -> None:
-    project = CloudProject(
-        project_key="INTERNAL",
-        name="Internal event",
-        created_by_user_id=test_user.id,
-        storage_prefix="projects/internal-event",
-    )
-    authorize_project(test_db, project)
-    test_db.add(project)
-    test_db.commit()
-
-    dispatched = await project_incoming_hook_service.ingest_internal(
-        test_db,
-        ProjectAutomationEvent(
-            event_type="task.created",
-            project_id=str(project.id),
-            subject_id="issue-1",
-            subject_type="task",
-            source="wework",
-            actor_user_id=test_user.id,
-            payload={"id": "issue-1"},
-            event_id="task-created:issue-1",
-        ),
-    )
-
-    assert dispatched == 0
-    hook = test_db.query(ProjectIncomingHook).one()
-    event = test_db.query(ProjectIncomingEvent).one()
-    assert hook.source == "wework"
-    assert hook.metadata_json["collection_mode"] == "internal"
-    assert event.parent_id == hook.id
-    assert event.status == "processed"
-    assert event.metadata_json["normalized_events"][0]["event_type"] == "task.created"
 
 
 @pytest.mark.parametrize("removed", ["unlinked_at", "deleted_at"])

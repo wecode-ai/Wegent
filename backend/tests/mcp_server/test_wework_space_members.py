@@ -64,7 +64,7 @@ def test_member_tools_preserve_roles_and_restore_inheritance(
 
 
 def test_issue_dispatch_cannot_manage_project_members(board, monkeypatch):
-    _, token, space = board
+    project, token, space = board
     monkeypatch.setattr(
         wework_space,
         "_board_context",
@@ -73,6 +73,21 @@ def test_issue_dispatch_cannot_manage_project_members(board, monkeypatch):
     with pytest.raises(HTTPException) as denied:
         dispatch("add_space_member", token, {"space": space, "user_id": token.user_id})
     assert denied.value.detail["code"] == "scope_violation"
+    with pytest.raises(HTTPException) as denied:
+        wework_space.update_space(
+            token, {"version": project.version, "membership_mode": "restricted"}
+        )
+    assert denied.value.detail["code"] == "scope_violation"
+
+
+def test_generic_project_edits_keep_project_configuration_separate(board):
+    project, token, space = board
+    patch = {"version": project.version, "name": "Edited project"}
+    for key in ("ai_automation", "execution_environment", "automaticProcessingRules"):
+        with pytest.raises(ValueError, match="Unsupported project field"):
+            wework_space.update_space(token, {**patch, key: {}}, space["space_id"])
+    updated = wework_space.update_space(token, patch, space["space_id"])
+    assert updated["name"] == "Edited project"
 
 
 def test_membership_mode_uses_observed_project_version(board):

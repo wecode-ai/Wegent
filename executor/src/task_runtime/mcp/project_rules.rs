@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Project rules use the native board mutation and scheduler on each store.
+//! Direct targets and explicitly selected assignments retain the native agent
+//! and collaboration_group representations. Structural edits merge compatible
+//! event filters before sending the native replacement eventConfig.
 use super::*;
 use crate::task_runtime::{LoopItem, ProjectUpdate};
 use project_team::Assignments;
 use reqwest::Method;
 
+mod event;
 mod patch;
 mod runners;
 mod schema;
@@ -32,12 +36,17 @@ pub(super) fn handles(name: &str) -> bool {
     )
 }
 
+/// Templates validate native trigger semantics before creating any agents.
+pub(super) fn validate_draft_trigger(rule: &Value, backend: bool) -> Result<(), String> {
+    patch::set_trigger(&mut json!({}), rule, &Value::Null, backend)
+}
+
 fn automation_id(args: &Value) -> Result<&str, String> {
     string_argument(args, "automation_id").map_err(|error| error.to_string())
 }
 
 fn selects_roles(rule: &Value) -> bool {
-    rule["target_kind"] == "agent" || rule.get("assignment_id").is_some()
+    rule.get("assignment_id").is_some()
 }
 
 fn find_rule<'a>(rules: &'a [Value], args: &Value) -> Result<&'a Value, String> {
@@ -199,8 +208,11 @@ fn local_rule(project_id: &str, body: Value, current: Option<&Value>) -> Result<
     Ok(rule)
 }
 
-async fn backend_rules(context: &BackendToolContext<'_>) -> Result<Vec<Value>, String> {
-    let result = project_config::request(context, Method::GET, &["automations"], None).await?;
+async fn backend_rules(
+    context: &BackendToolContext<'_>,
+    query: &[(&str, &str)],
+) -> Result<Vec<Value>, String> {
+    let result = project_config::get_with_query(context, &["automations"], query).await?;
     match result {
         Value::Array(rows) => Ok(rows),
         _ => Err("Unexpected project automation list".into()),
@@ -220,7 +232,7 @@ pub(super) async fn backend(
             Ok(response)
         }
         LIST => {
-            let rules = backend_rules(context).await?;
+            let rules = backend_rules(context, &[]).await?;
             let assignments = if rules
                 .iter()
                 .any(|rule| rule["targetKind"] == "collaboration_group")
@@ -263,11 +275,18 @@ async fn backend_write(
         Method::PATCH
     };
     let rule = &args["rule"];
-    // The native PATCH merges scalar edits. Only structural edits need the
-    // existing trigger/target to preserve filters and explicit runner choices.
+    // Structural edits and re-enabling a rule need its current configuration,
+    // including the trigger's subscription, but never the execution history.
     let existing;
     let current = if name == UPDATE && patch::needs_current(rule) {
-        existing = backend_rules(context).await?;
+        existing = backend_rules(
+            context,
+            &[
+                ("automation_id", automation_id(args)?),
+                ("include_history", "false"),
+            ],
+        )
+        .await?;
         Some(find_rule(&existing, args)?)
     } else {
         None
@@ -284,6 +303,10 @@ async fn backend_write(
         }
         Some(index)
     } else {
+        if rule["target_kind"] == "agent" {
+            let target = string_argument(rule, "target_id").map_err(|e| e.to_string())?;
+            Assignments::require_agent(context, target).await?;
+        }
         None
     };
     let body = patch::write_body(args, current, assignments.as_ref())?;

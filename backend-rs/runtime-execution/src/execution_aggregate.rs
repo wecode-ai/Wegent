@@ -17,6 +17,8 @@ use chrono::{NaiveDateTime, Utc};
 use std::sync::LazyLock;
 
 use crate::sql_support::StatementArg;
+pub use wegent_project_coordination::project_execution::AUTHORIZATION_REVOKED;
+use wegent_project_coordination::project_execution::revoked_cancellation;
 
 /// `CAPACITY_STATUSES`: the execution statuses that still accept events.
 pub const CAPACITY_STATUSES: &str = "'running', 'claimed', 'cancel_requested'";
@@ -91,6 +93,8 @@ pub struct ExecutionRow {
     pub approved_by_user_id: Option<i64>,
     #[mysql(rename = "loop_item_executions_approved_at")]
     pub approved_at: Option<NaiveDateTime>,
+    #[mysql(rename = "loop_item_executions_runtime_instance_id")]
+    pub runtime_instance_id: Option<String>,
     #[mysql(rename = "loop_item_executions_runtime_device_id")]
     pub runtime_device_id: Option<String>,
     #[mysql(rename = "loop_item_executions_runtime_task_id")]
@@ -108,6 +112,15 @@ impl ExecutionRow {
 
     pub fn is_terminal(&self) -> bool {
         TERMINAL_RUN_STATUSES.contains(&self.status_or_empty())
+    }
+
+    /// Only a server-recorded revocation suppresses delivery. Ordinary user
+    /// cancellations and stalled executions keep their existing semantics.
+    pub fn authorization_revoked(&self) -> bool {
+        revoked_cancellation(
+            self.status_or_empty(),
+            self.execution_note.as_deref().unwrap_or_default(),
+        )
     }
 
     pub fn observed_start(&self, now: NaiveDateTime) -> NaiveDateTime {

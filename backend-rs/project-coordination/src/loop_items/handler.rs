@@ -149,7 +149,6 @@ async fn loop_items(
         number: project_number,
         visibility: &visibility,
         provider_is_local: project.task_provider() == "local",
-        created_by_user_id: project.created_by_user_id,
         default_issue_security,
     };
     let items = response_values_many(

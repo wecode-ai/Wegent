@@ -4,9 +4,9 @@
 
 //! Automation writes share the authentication session and lock project before rule.
 use super::{
-    ApiResult, FastApiError, RULE_COLUMNS, Rule, StatusCode, Value, cloud_project_not_found,
-    datetime_is_unset, input, internal_error, json, literal, mutation, parse_project_id,
-    recent_runs, require_role, rule_view,
+    ApiResult, FastApiError, RECENT_RUNS, RULE_COLUMNS, Rule, StatusCode, Value,
+    cloud_project_not_found, datetime_is_unset, input, internal_error, json, literal, mutation,
+    parse_project_id, require_role, rule_view,
 };
 use crate::{
     ProjectState,
@@ -180,7 +180,7 @@ async fn mutate(
         let body=if let Some(id)=saved{
             let row=tx.fetch_one(format!("SELECT {RULE_COLUMNS} \nFROM loop_items \nWHERE loop_items.id = {} AND loop_items.resource_type IN ('automation_rule')",literal(&id)),()).await.map_err(internal_error)?;
             let rule=Rule::from_row(row).map_err(internal_error)?;
-            let recent=tx.fetch_all(recent_runs(&id),()).await.map_err(internal_error)?;
+            let recent=tx.fetch_all(RECENT_RUNS,(id,)).await.map_err(internal_error)?;
             serde_json::to_vec(&rule_view(rule,recent)?)
         }else{
             let row=project_row(tx,project,false).await?;

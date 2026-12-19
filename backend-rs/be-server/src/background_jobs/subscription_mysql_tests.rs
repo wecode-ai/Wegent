@@ -37,13 +37,35 @@ async fn ddl(mysql: &MysqlService, sql: &str) -> Result<()> {
         .await?;
     Ok(())
 }
+
+async fn seed(mysql: &MysqlService) -> Result<()> {
+    crate::migrations::upgrade(mysql).await?;
+    mysql
+        .execute(
+            "INSERT INTO kinds(user_id,kind,name,namespace,json,is_active,created_at,updated_at) \
+         VALUES (7,'Subscription','ordinary','default',?,1,NOW(),NOW()), \
+                (7,'Subscription','wiki','default',?,1,NOW(),NOW())",
+            (
+                Json(json!({"spec":{},"_internal":{"bound_task_id":99}})),
+                Json(json!({"spec":{"codeWikiRef":{"id":9}},"_internal":{}})),
+            ),
+        )
+        .await?;
+    mysql.execute(
+        "INSERT INTO background_executions \
+         (id,user_id,subscription_id,task_id,trigger_type,trigger_reason,prompt,status,result_summary, \
+          error_message,retry_attempt,version,started_at,completed_at,created_at,updated_at) \
+         SELECT runs.id,7,k.id,10,'interval','','prompt','RUNNING','','',0,0,NOW(),NOW(),NOW(),NOW() \
+         FROM (SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4) AS runs \
+         JOIN kinds k ON k.user_id=7 AND k.kind='Subscription' AND k.namespace='default' \
+                      AND k.name=IF(runs.id=4,'wiki','ordinary')",
+        (),
+    ).await?;
+    Ok(())
+}
+
 async fn verify(mysql: &MysqlService) -> Result<()> {
-    ddl(mysql,"CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id BIGINT NOT NULL,kind VARCHAR(64) NOT NULL,name VARCHAR(255) NOT NULL,namespace VARCHAR(255) NOT NULL,json JSON NOT NULL,is_active TINYINT NOT NULL DEFAULT 1,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB").await?;
-    ddl(mysql,"CREATE TABLE background_executions (id BIGINT PRIMARY KEY,user_id BIGINT NOT NULL DEFAULT 7,subscription_id BIGINT NOT NULL DEFAULT 1,task_id BIGINT NOT NULL DEFAULT 10,inbox_message_id BIGINT NOT NULL DEFAULT 0,trigger_type VARCHAR(50) NOT NULL DEFAULT 'interval',trigger_reason VARCHAR(500) NOT NULL DEFAULT '',prompt TEXT NOT NULL,status VARCHAR(50) NOT NULL DEFAULT 'RUNNING',result_summary TEXT NOT NULL,error_message TEXT NOT NULL,retry_attempt INT NOT NULL DEFAULT 0,version INT NOT NULL DEFAULT 0,started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,completed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB").await?;
-    mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,json) VALUES (1,7,'Subscription','ordinary','default',?),(2,7,'Subscription','wiki','default',?)",(Json(json!({"spec":{},"_internal":{"bound_task_id":99}})),Json(json!({"spec":{"codeWikiRef":{"id":9}},"_internal":{}})))).await?;
-    for id in 1..=4 {
-        mysql.execute("INSERT INTO background_executions(id,subscription_id,prompt,result_summary,error_message) VALUES (?,?,'prompt','','')",(id,if id==4{2}else{1})).await?;
-    }
+    seed(mysql).await?;
     let (completed, failed) = tokio::join!(
         state::transition::<_, brz_redis::RedisService>(
             mysql,
@@ -66,7 +88,7 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
         completed?, failed?,
         "exactly one competing terminal callback must commit"
     );
-    let stats = statistics(mysql, 1).await?;
+    let stats = statistics(mysql, "ordinary").await?;
     assert_eq!(stats["status"]["executionCount"], 1);
     assert_eq!(stats["_internal"]["execution_count"], 1);
     assert_eq!(stats["_internal"]["bound_task_id"], 99);
@@ -85,23 +107,32 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
         )
         .await?
     );
-    assert_eq!(statistics(mysql, 1).await?, stats);
-    // A real constraint failure after the execution update must roll back both
-    // writes. CREATE TRIGGER is unsupported by MySQL's prepared protocol.
-    ddl(mysql,"ALTER TABLE kinds ADD CONSTRAINT reject_statistics CHECK (id<>1 OR JSON_EXTRACT(json,'$.status.executionCount')<=1)").await?;
-    assert!(
-        state::transition::<_, brz_redis::RedisService>(
-            mysql,
-            None,
-            2,
-            "FAILED",
-            None,
-            Some("error")
+    assert_eq!(statistics(mysql, "ordinary").await?, stats);
+    // Reject the statistics write after updating the execution in the same transaction.
+    mysql
+        .execute(
+            "CREATE TRIGGER reject_statistics BEFORE UPDATE ON kinds FOR EACH ROW \
+         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test statistics failure'",
+            (),
         )
-        .await
-        .is_err()
+        .await?;
+    let failure = state::transition::<_, brz_redis::RedisService>(
+        mysql,
+        None,
+        2,
+        "FAILED",
+        None,
+        Some("error"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        failure
+            .downcast_ref::<brz_mysql::MysqlError>()
+            .and_then(brz_mysql::MysqlError::database_code),
+        Some(1644)
     );
-    ddl(mysql, "ALTER TABLE kinds DROP CHECK reject_statistics").await?;
+    mysql.execute("DROP TRIGGER reject_statistics", ()).await?;
     let row: brz_mysql::MysqlRow = mysql
         .fetch_one(
             "SELECT status,version FROM background_executions WHERE id=2",
@@ -126,7 +157,7 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
         .await?
     );
     assert_eq!(
-        statistics(mysql, 1).await?,
+        statistics(mysql, "ordinary").await?,
         stats,
         "ordinary silent completion is excluded from statistics"
     );
@@ -141,15 +172,18 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
         )
         .await?
     );
-    let stats = statistics(mysql, 2).await?;
+    let stats = statistics(mysql, "wiki").await?;
     assert_eq!(stats["status"]["executionCount"], 1);
     assert_eq!(stats["status"]["lastExecutionStatus"], "COMPLETED_SILENT");
     assert!(stats["status"]["successCount"].is_null());
     Ok(())
 }
-async fn statistics(mysql: &MysqlService, id: i64) -> Result<Value> {
+async fn statistics(mysql: &MysqlService, name: &str) -> Result<Value> {
     let row: brz_mysql::MysqlRow = mysql
-        .fetch_one("SELECT json FROM kinds WHERE id=?", (id,))
+        .fetch_one(
+            "SELECT json FROM kinds WHERE kind='Subscription' AND user_id=7 AND namespace='default' AND name=?",
+            (name,),
+        )
         .await?;
     Ok(row.get_at::<Json<Value>>(0)?.0)
 }

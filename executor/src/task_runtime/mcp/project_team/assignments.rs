@@ -45,6 +45,21 @@ impl Assignments {
         Self::catalog(context, &Value::Null).await
     }
 
+    /// Direct automation targets need caller access, independent of any roles.
+    pub async fn require_agent(
+        context: &BackendToolContext<'_>,
+        target: &str,
+    ) -> Result<(), String> {
+        let agents = cloud_agents(context, &Value::Null).await?;
+        if agents
+            .iter()
+            .any(|agent| agent["id"] == target && Self::active_name(agent).is_some())
+        {
+            return Ok(());
+        }
+        Err("The target agent is unavailable in this project".into())
+    }
+
     pub(super) async fn catalog(
         context: &BackendToolContext<'_>,
         args: &Value,
@@ -125,7 +140,10 @@ impl Assignments {
     }
 
     pub fn agent_name(&self, key: &str) -> Option<&str> {
-        let agent = self.agents.get(key)?;
+        Self::active_name(self.agents.get(key)?)
+    }
+
+    fn active_name(agent: &Value) -> Option<&str> {
         if agent["can_use"] != true || agent["status"] != "active" {
             return None;
         }
@@ -134,6 +152,18 @@ impl Assignments {
 
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.rows.get(*self.by_id.get(key)?)
+    }
+
+    pub(in super::super) fn assignment_names(&self) -> impl Iterator<Item = &str> {
+        self.rows.iter().filter_map(|row| row["name"].as_str())
+    }
+
+    pub(in super::super) fn agents(&self) -> impl Iterator<Item = &Value> {
+        self.agents.values()
+    }
+
+    pub(in super::super) fn agent_has_roles(&self, agent: &str) -> bool {
+        self.by_agent.contains_key(agent)
     }
 
     pub(super) fn canonical<'a>(&'a self, key: &'a str) -> &'a str {
@@ -164,8 +194,8 @@ impl Assignments {
             .map(move |index| &self.rows[*index])
     }
 
-    /// Automatic processing selects the leader's assignment, except for
-    /// explicitly human targets, which the editor also offers individually.
+    /// Call only after collaboration was selected. Issue delegation and role
+    /// editing can infer a single assignment. Automation rules supply its ID.
     pub fn resolve(
         &self,
         kind: &str,

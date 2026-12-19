@@ -196,9 +196,16 @@ classify_path() {
       changed[executor_manager]=true
       changed[platform_e2e]=true
       ;;
-    shared/rust/* | shared/protocol/wework_iteration_signal.json)
+    shared/rust/*)
       changed[backend_rs]=true
       changed[executor]=true
+      changed[platform_e2e]=true
+      changed[wework_e2e]=true
+      ;;
+    shared/data/collaboration-templates.en.json)
+      changed[executor]=true
+      changed[frontend]=true
+      changed[wework]=true
       changed[platform_e2e]=true
       changed[wework_e2e]=true
       ;;
@@ -240,9 +247,6 @@ classify_path() {
       changed[platform_e2e]=true
       ;;
     packages/chat-core/* | packages/collaboration/*)
-      if [[ "$path" == packages/collaboration/src/templates/builtins.en.json ]]; then
-        changed[executor]=true
-      fi
       changed[frontend]=true
       changed[wework]=true
       changed[platform_e2e]=true

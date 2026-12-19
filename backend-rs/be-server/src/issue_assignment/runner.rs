@@ -364,7 +364,7 @@ pub(super) async fn assign(
             tx,
             &issue,
             None,
-            &format!(
+            queue::IntentScope::Reusable(&format!(
                 "project_{}:{}",
                 if target.kind == "agent" {
                     "robot"
@@ -372,7 +372,7 @@ pub(super) async fn assign(
                     "team"
                 },
                 issue.id
-            ),
+            )),
             admission,
         )
         .await?;
@@ -443,9 +443,6 @@ async fn assign_group(
     ordering: Option<Reordering>,
     actor: i32,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
-    let previous_user = i32::try_from(issue.assignee_user_id)
-        .ok()
-        .filter(|id| *id != 0);
     let assignment = match groups::prepare_assignment(
         state,
         &project,
@@ -453,24 +450,17 @@ async fn assign_group(
         &input.assignee_id,
         i64::from(actor),
         context(input),
+        groups::AdmissionPolicy::OnAssignmentChange,
     )
     .await
     {
         Ok(assignment) => assignment,
         Err(error) => return Ok(Err(routing_error(tx, state, actor, error).await?)),
     };
-    groups::apply_assignment_on(tx, &project, &assignment).await?;
-    finish_group(
-        tx,
-        state,
-        &project,
-        &assignment,
-        input,
-        ordering,
-        previous_user,
-    )
-    .await
-    .map(Ok)
+    let changed = groups::apply_assignment_on(tx, &project, &assignment).await?;
+    finish_group(tx, state, &project, &assignment, input, ordering, changed)
+        .await
+        .map(Ok)
 }
 
 pub(super) async fn finish_group(
@@ -480,20 +470,36 @@ pub(super) async fn finish_group(
     assignment: &groups::GroupAssignment,
     input: &AssignmentInput,
     ordering: Option<Reordering>,
-    previous_user: Option<i32>,
+    changed: bool,
 ) -> MysqlResult<Effects> {
     let actor = assignment.actor;
     let issue = &assignment.issue;
     let mut effects = Effects {
-        previous_user,
+        previous_user: i32::try_from(issue.assignee_user_id)
+            .ok()
+            .filter(|id| *id != 0),
         ..Effects::default()
     };
+    if let Some(order) = ordering {
+        tx.execute(
+            "UPDATE loop_items SET sort_order=? WHERE id=?",
+            (order.own_order, issue.id.as_str()),
+        )
+        .await?;
+        order.persist(tx).await?;
+    }
+    // Manual handoff is once per immutable assignment. Explicit automation
+    // retries and independent coordinator commands own their own receipts.
+    if !changed {
+        return Ok(effects);
+    }
     if let Some(admission) = &assignment.admission {
         let execution = queue::enqueue_intent_on(
             tx,
             issue,
             None,
-            &format!("collaboration-group:{}:{}", issue.id, assignment.key),
+            // OnAssignmentChange only admits a freshly generated assignment key.
+            queue::IntentScope::Fresh(&groups::manual_scope(&issue.id, &assignment.key)),
             admission,
         )
         .await?;
@@ -521,14 +527,6 @@ pub(super) async fn finish_group(
             )
             .await?,
         );
-    }
-    if let Some(order) = ordering {
-        tx.execute(
-            "UPDATE loop_items SET sort_order=? WHERE id=?",
-            (order.own_order, issue.id.as_str()),
-        )
-        .await?;
-        order.persist(tx).await?;
     }
     Ok(effects)
 }

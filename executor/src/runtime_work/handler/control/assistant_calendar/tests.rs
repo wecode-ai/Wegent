@@ -113,7 +113,7 @@ async fn approved_create(
     caller: &ControlContext,
     args: Value,
 ) -> Value {
-    let rolling = args["history_window_hours"] == 12;
+    let hours = args["history_window_hours"].as_u64();
     review(
         handler,
         caller,
@@ -124,8 +124,8 @@ async fn approved_create(
             assert_eq!(preview["enabled"], true);
             assert_eq!(preview["title"], "Personal recap");
             assert_eq!(preview["message"], "Private review details");
-            if rolling {
-                assert_eq!(preview["historyWindowHours"], 12);
+            if let Some(hours) = hours {
+                assert_eq!(preview["historyWindowHours"], hours);
                 assert_eq!(preview["historyConversations"], json!([]));
             } else {
                 assert!(preview["historyWindowHours"].is_null());
@@ -313,11 +313,17 @@ async fn calendar_rejects_foreign_grants_and_never_exposes_another_calendar() {
 
 #[tokio::test]
 async fn rolling_scope_is_opt_in_bound_to_a_real_run_and_revoked_on_pause() {
+    for hours in [6, 12, 24] {
+        check_rolling_scope(hours).await;
+    }
+}
+
+async fn check_rolling_scope(hours: i64) {
     let root = tempfile::tempdir().unwrap();
     let (handler, caller) = fixture(root.path());
     let call = |name, args| handler.control_operation(&caller, name, args);
     let mut request = create();
-    request["history_window_hours"] = json!(12);
+    request["history_window_hours"] = json!(hours);
     assert_eq!(
         call("create_assistant_schedule", request.clone())
             .await
@@ -329,16 +335,32 @@ async fn rolling_scope_is_opt_in_bound_to_a_real_run_and_revoked_on_pause() {
         .as_object_mut()
         .unwrap()
         .remove("history_conversation_ids");
-    let created = approved_create(&handler, &caller, request).await;
+    let created = approved_create(&handler, &caller, request.clone()).await;
     assert_output_contract("create_assistant_schedule", &created);
     let result = &created["arrangement"];
-    assert_eq!(result["history_window_hours"], 12);
+    assert_eq!(result["history_window_hours"], hours);
     assert_eq!(result["history_conversation_count"], 0);
     let id = result["schedule_id"].as_str().unwrap();
+    request["history_window_hours"] = json!(hours - 1);
+    assert_eq!(
+        call("create_assistant_schedule", request)
+            .await
+            .unwrap_err()
+            .code,
+        "request_key_conflict"
+    );
+    let patch = json!({"role_id":ROLE,"schedule_id":id,"version":result["version"],"history_window_hours":hours-1});
+    assert_eq!(
+        call("update_assistant_schedule", patch)
+            .await
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
     let (entry, run) = handler.automation_store.start_manual_run(id).unwrap();
     let actor = run.coordination.as_ref().unwrap().task_id.as_str();
     let origin = json!({"type":"stand_in_schedule","initiatedBy":"stand_in",
-        "scheduledHistoryRead":true,"scheduledHistoryWindowHours":12,"userId":7,"deviceId":DEVICE,
+        "scheduledHistoryRead":true,"scheduledHistoryWindowHours":hours,"userId":7,"deviceId":DEVICE,
         "standInId":ROLE,"automationId":id});
     let execution = json!({"user_id":7,"origin":origin,"runtimeLocalTaskId":actor,
         "standInSchedule":{"userId":7,"roleId":ROLE,"id":id,"version":entry.version,"runId":run.id,
@@ -369,7 +391,7 @@ async fn rolling_scope_is_opt_in_bound_to_a_real_run_and_revoked_on_pause() {
     assert_eq!(timestamp_ms_field(&sample, "windowEnd"), Some(end));
     assert_eq!(
         timestamp_ms_field(&sample, "windowStart"),
-        Some(end - 12 * 3600 * 1000)
+        Some(end - hours * 3600 * 1000)
     );
     assert!(sample["items"]
         .as_array()
@@ -398,16 +420,68 @@ async fn rolling_scope_is_opt_in_bound_to_a_real_run_and_revoked_on_pause() {
             "permission_denied"
         );
     }
+    handler.store.update_task(actor, |link| {
+        link.runtime_handle["origin"]["scheduledHistoryWindowHours"] = json!(hours - 1);
+    });
+    assert_eq!(list().await.unwrap_err().code, "permission_denied");
+    handler.store.update_task(actor, |link| {
+        link.runtime_handle["origin"]["scheduledHistoryWindowHours"] = json!(hours);
+    });
+    assert_eq!(list().await.unwrap(), sample);
     review(
         &handler,
         &caller,
         "update_assistant_schedule",
         json!({"role_id":ROLE,"schedule_id":id,"version":entry.version,"enabled":false}),
-        |_| "approve",
+        |preview| {
+            assert_eq!(preview["historyWindowHours"], hours);
+            "approve"
+        },
     )
     .await
     .unwrap();
     assert_eq!(list().await.unwrap_err().code, "permission_denied");
+}
+
+#[tokio::test]
+async fn invalid_history_windows_are_never_inferred_or_rounded() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, caller) = fixture(root.path());
+    let mut request = create();
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("history_conversation_ids");
+    for hours in [
+        Value::Null,
+        json!("6"),
+        json!(6.5),
+        json!(0),
+        json!(-1),
+        json!(25),
+    ] {
+        request["history_window_hours"] = hours;
+        let error = handler
+            .control_operation(&caller, "create_assistant_schedule", request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "bad_request");
+    }
+    request["history_window_hours"] = json!(6);
+    for (field, value) in [
+        ("review_profile", json!("general")),
+        ("review_locale", json!("en")),
+        ("review_automation_id", json!("recap")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value;
+        let error = handler
+            .control_operation(&caller, "create_assistant_schedule", invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "bad_request");
+    }
+    assert!(handler.automation_store.list().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -586,11 +660,29 @@ async fn alternate_editors_cannot_grant_or_repurpose_an_approved_review() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate the native model discovery fixture.
 async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
     use axum::{routing::get, Json, Router};
 
+    let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
-    let (handler, caller) = fixture(root.path());
+    let _home =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _claude =
+        crate::test_env::ScalarEnv::set("WEGENT_CLAUDE_HOME", root.path().to_str().unwrap());
+    let (mut handler, caller) = fixture(root.path());
+    super::super::super::tests::native_history_test_support::install_native_model_discovery(
+        &mut handler,
+        root.path(),
+    );
+    let store = handler
+        .issue_store_pool
+        .open(&handler.task_store_path)
+        .unwrap();
+    let mut settings = store.personal_stand_in(7, DEVICE).unwrap();
+    settings["roles"][0]["model"] =
+        json!({"runtime":"codex","provider":"openai","model_id":"gpt-test"});
+    store.save_personal_stand_in(7, DEVICE, settings).unwrap();
     // Match the flattened Rust CollaborativeProject response. Backend project
     // store alone does not identify the active task provider.
     let details = Arc::new(std::sync::Mutex::new(json!({
@@ -627,7 +719,24 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
     args.as_object_mut()
         .unwrap()
         .remove("history_conversation_ids");
-    args["history_window_hours"] = json!(12);
+    args["history_window_hours"] = json!(24);
+    for (field, value) in [
+        ("review_profile", json!("free-text")),
+        ("review_locale", json!("unknown")),
+        ("review_automation_id", json!("rule/another")),
+        ("review_automation_id", json!("x".repeat(65))),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        assert_eq!(
+            handler
+                .control_operation(&caller, create_name, bad)
+                .await
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+    }
     for invalid in ["0", "-1", "042", "42/other", "9223372036854775808"] {
         let mut bad = args.clone();
         bad["review_project_id"] = json!(invalid);
@@ -638,7 +747,10 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
     }
     let rejected = review(&handler, &caller, create_name, args.clone(), |preview| {
         assert_eq!(preview["reviewProjectId"], "42");
-        assert_eq!(preview["historyWindowHours"], 12);
+        assert_eq!(preview["historyWindowHours"], 24);
+        assert_eq!(preview["reviewProfile"], "general");
+        assert_eq!(preview["reviewLocale"], "zh-CN");
+        assert!(preview.get("reviewAutomationId").is_none());
         assert_eq!(preview["reviewProjectName"], "研发 Wework");
         assert!(!preview.to_string().contains("private-project-"));
         details.lock().unwrap()["access_role"] = json!("Viewer");
@@ -672,10 +784,23 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
         assert!(handler.automation_store.list().is_empty());
         details.lock().unwrap()[key] = before;
     }
-    let saved = approved_create(&handler, &caller, args.clone()).await;
+    args["review_profile"] = json!("wework");
+    args["review_locale"] = json!("en");
+    args["review_automation_id"] = json!("team-recap_42");
+    let saved = review(&handler, &caller, create_name, args.clone(), |preview| {
+        assert_eq!(preview["reviewProfile"], "wework");
+        assert_eq!(preview["reviewLocale"], "en");
+        assert_eq!(preview["reviewAutomationId"], "team-recap_42");
+        "approve"
+    })
+    .await
+    .unwrap();
     assert_output_contract(create_name, &saved);
     let entry = &saved["arrangement"];
     assert_eq!(entry["review_project_id"], "42");
+    assert_eq!(entry["review_profile"], "wework");
+    assert_eq!(entry["review_locale"], "en");
+    assert_eq!(entry["review_automation_id"], "team-recap_42");
     let id = entry["schedule_id"].as_str().unwrap();
     assert!(!saved.to_string().contains("研发"));
     assert!(!handler
@@ -685,6 +810,12 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
         .task_request
         .to_string()
         .contains("研发"));
+    check_approved_run(&handler, id).await;
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
     for provider in [
         json!("github"),
         json!("gitlab"),
@@ -705,6 +836,22 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
     let mut update =
         json!({"role_id":ROLE,"schedule_id":id,"version":entry["version"],"enabled":false});
     let update_name = "update_assistant_schedule";
+    for (field, value) in [
+        ("review_profile", json!("general")),
+        ("review_locale", json!("zh-CN")),
+        ("review_automation_id", json!("different")),
+    ] {
+        let mut bad = update.clone();
+        bad[field] = value;
+        assert_eq!(
+            handler
+                .control_operation(&caller, update_name, bad)
+                .await
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+    }
     update["review_project_id"] = json!("43");
     assert!(handler
         .control_operation(&caller, update_name, update.clone())
@@ -729,6 +876,9 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
     update.as_object_mut().unwrap().remove("review_project_id");
     let paused = review(&handler, &caller, update_name, update, |preview| {
         assert_eq!(preview["reviewProjectId"], "42");
+        assert_eq!(preview["reviewProfile"], "wework");
+        assert_eq!(preview["reviewLocale"], "en");
+        assert_eq!(preview["reviewAutomationId"], "team-recap_42");
         assert!(preview.get("reviewProjectName").is_none());
         "approve"
     })
@@ -737,4 +887,50 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
     assert_eq!(paused["arrangement"]["enabled"], false);
     assert_eq!(paused["arrangement"]["review_project_id"], "42");
     server.abort();
+}
+
+async fn check_approved_run(handler: &RuntimeWorkRpcHandler, id: &str) {
+    let (entry, run) = handler.automation_store.start_manual_run(id).unwrap();
+    let actor = run.coordination.as_ref().unwrap().task_id.as_str();
+    let (payload, _) = handler
+        .prepare_stand_in_schedule(&entry, json!({"taskId":actor,"message":entry.prompt}))
+        .await
+        .unwrap();
+    let origin = &payload["origin"];
+    assert_eq!(origin["scheduledHistoryWindowHours"], 24);
+    assert_eq!(origin["reviewProjectId"], "42");
+    assert_eq!(origin["reviewProfile"], "wework");
+    assert_eq!(origin["reviewLocale"], "en");
+    assert_eq!(origin["reviewAutomationId"], "team-recap_42");
+    let mut execution = payload["executionRequest"].clone();
+    execution["user_id"] = json!(7);
+    execution["origin"] = origin.clone();
+    execution["runtimeLocalTaskId"] = json!(actor);
+    execution["standInSchedule"] =
+        json!({"userId":7,"roleId":ROLE,"id":id,"version":entry.version,"runId":run.id});
+    let identity = crate::task_runtime::mcp::stand_in_identity(
+        &serde_json::from_value(execution.clone()).unwrap(),
+    )
+    .unwrap();
+    let mut active = seed(handler, actor);
+    active.runtime_handle = json!({"origin":origin,"executionRequest":execution});
+    handler.store.upsert_task(active);
+    let list = || handler.stand_in_task_operation(identity.clone(), "list_tasks", json!({}));
+    let sample = list().await.unwrap();
+    assert_eq!(
+        timestamp_ms_field(&sample, "windowEnd"),
+        Some(run.scheduled_for.timestamp_millis())
+    );
+    for (field, value) in [
+        ("reviewProjectId", json!("43")),
+        ("reviewProfile", json!("general")),
+        ("reviewLocale", json!("zh-CN")),
+        ("reviewAutomationId", json!("other")),
+    ] {
+        handler.store.update_task(actor, |link| {
+            link.runtime_handle["origin"] = origin.clone();
+            link.runtime_handle["origin"][field] = value;
+        });
+        assert_eq!(list().await.unwrap_err().code, "permission_denied");
+    }
 }

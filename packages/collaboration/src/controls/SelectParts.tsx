@@ -71,7 +71,7 @@ export function SelectTrigger({
 type ContentProps = Omit<ComponentProps<typeof UiSelectContent>, 'className'> & {
   className?: string
 }
-export function SelectContent({ className, children, ...props }: ContentProps) {
+export function SelectContent({ className, children, onClick, ...props }: ContentProps) {
   const theme = useCollaborationPortalTheme()
   return (
     <UiSelectContent
@@ -80,6 +80,17 @@ export function SelectContent({ className, children, ...props }: ContentProps) {
       sideOffset={4}
       collisionPadding={8}
       {...props}
+      onClick={event => {
+        onClick?.(event)
+        // Inline popovers inside a label would activate its trigger again after selection.
+        if (
+          event.target instanceof Element &&
+          event.target.closest('[role="option"]') &&
+          event.currentTarget.closest('label')
+        ) {
+          event.preventDefault()
+        }
+      }}
       className={cn(
         theme.className,
         controlPopup,

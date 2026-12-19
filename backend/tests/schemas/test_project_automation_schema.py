@@ -13,6 +13,7 @@ from app.schemas.project_automation import (
     ProjectAutomationRunView,
     ProjectAutomationUpdate,
     ProjectAutomationView,
+    ProjectAutomationWorkflowMigration,
 )
 
 
@@ -84,6 +85,24 @@ def test_workflow_trigger_accepts_explicit_target_without_schedule_fields() -> N
 
     assert value.trigger_type == "workflow"
     assert value.cron_expression is None
+
+
+@pytest.mark.parametrize("field", ["tags", "priorities"])
+def test_workflow_migration_rejects_issue_filters_on_pr_events(field: str) -> None:
+    rule = {
+        **_base_create(),
+        "triggerType": "event",
+        "eventType": "change_request.checks_completed",
+        "cronExpression": None,
+        "eventConfig": {"subscription_id": "hook", field: ["high"]},
+    }
+    request = {"projectVersion": 1, "automation": rule, "workflowDefinition": {}}
+    with pytest.raises(ValidationError, match=field):
+        ProjectAutomationWorkflowMigration.model_validate(request)
+    rule["eventConfig"] = {"subscription_id": "hook", field: []}
+    ProjectAutomationWorkflowMigration.model_validate(request)
+    rule.update(eventType="task.created", eventConfig={field: ["high"]})
+    ProjectAutomationWorkflowMigration.model_validate(request)
 
 
 @pytest.mark.parametrize("event", [None, "change_request.checks_completed"])

@@ -39,7 +39,12 @@ export function createRuntimeComposerApi(
       const snapshot = decodeRuntimeComposerSnapshot(address, response)
       if (snapshot.runtime !== undefined && snapshot.runtime !== 'codex') return snapshot
       const inventory = await (concurrentCloudInventory ?? readCloudInventory())
-      if ('plugins' in inventory) return { ...snapshot, cloudInstalledPlugins: inventory.plugins }
+      if ('plugins' in inventory)
+        return {
+          ...snapshot,
+          cloudInstalledPlugins: inventory.plugins,
+          cloudInventoryDeviceId: address.deviceId,
+        }
       console.warn(
         '[Wework] Failed to read cloud plugin membership; keeping the runtime catalog.',
         inventory.error

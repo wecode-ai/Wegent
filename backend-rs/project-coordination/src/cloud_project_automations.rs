@@ -17,11 +17,13 @@ use crate::auth::SessionUser;
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
 use crate::cloud_projects::cloud_project_not_found;
 use crate::http_compat::FastApiError;
-use brz_http_server::StatusCode;
+use crate::project_store::parse_iso_datetime;
+use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, RequestMysql};
 use chrono::NaiveDateTime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 
 type ApiResult<T> = Result<T, FastApiError>;
@@ -96,63 +98,71 @@ async fn require_role(
     Ok(access)
 }
 
+#[derive(Default, Deserialize)]
+struct ListQuery {
+    automation_id: Option<String>,
+    include_history: Option<bool>,
+}
+
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/automations", group = project_coordination)]
 async fn list_automations(
     #[inject(mysql)] mysql: RequestMysql<'_>,
     project_id: &str,
     #[auth] current_user: SessionUser,
+    query: Query<ListQuery>,
 ) -> ApiResult<Vec<ProjectAutomationView>> {
-    automations(&mysql, parse_project_id(project_id)?, current_user.0.id).await
+    automations(
+        &mysql,
+        parse_project_id(project_id)?,
+        current_user.0.id,
+        query.0,
+    )
+    .await
 }
 
 async fn automations(
     mysql: &impl Mysql,
     project_id: i64,
     user_id: i32,
+    query: ListQuery,
 ) -> ApiResult<Vec<ProjectAutomationView>> {
     require_role(mysql, project_id, user_id, "Viewer").await?;
+    let mut args = vec![project_id.to_string()];
+    let filter = if let Some(id) = query.automation_id {
+        args.push(id);
+        "AND loop_items.id = ?"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT {RULE_COLUMNS} \nFROM loop_items \n\
-         WHERE loop_items.cloud_project_id = '{project_id}' \
+         WHERE loop_items.cloud_project_id = ? {filter} \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND loop_items.resource_type IN ('automation_rule') \
          ORDER BY loop_items.updated_at DESC"
     );
-    let rows: Vec<MysqlRow> = mysql.fetch_all(sql, ()).await.map_err(internal_error)?;
-    let rules = rows
-        .into_iter()
-        .map(Rule::from_row)
-        .collect::<MysqlResult<Vec<_>>>()
-        .map_err(internal_error)?;
-    if rules.is_empty() {
-        return Ok(Vec::new());
-    }
-    let ids = rules
-        .iter()
-        .map(|rule| literal(&rule.id))
-        .collect::<Vec<_>>()
-        .join(",");
-    // Apply the per-rule limit before hiding workflow children, as the Source does.
-    let sql = format!(
-        "SELECT parent_id,status,workflow_parent FROM (SELECT parent_id,status, \
-        JSON_EXTRACT(metadata,'$.workflow_parent_run_id') AS workflow_parent, \
-        ROW_NUMBER() OVER(PARTITION BY parent_id ORDER BY created_at DESC) AS run_position \
-        FROM loop_items WHERE resource_type='automation_run' AND parent_id IN ({ids})) ranked \
-        WHERE run_position<=20 ORDER BY parent_id,run_position"
-    );
-    let runs: Vec<Run> = mysql.fetch_all(sql, ()).await.map_err(internal_error)?;
-    let mut recent = std::collections::HashMap::<String, Vec<Run>>::new();
-    for run in runs {
-        recent.entry(run.parent_id.clone()).or_default().push(run);
-    }
-    rules
-        .into_iter()
-        .map(|rule| {
+    let rows: Vec<MysqlRow> = mysql.fetch_all(sql, args).await.map_err(internal_error)?;
+    let mut views = Vec::with_capacity(rows.len());
+    let mut remaining = rows.into_iter();
+    while !remaining.as_slice().is_empty() {
+        let rules = remaining
+            .by_ref()
+            .take(64)
+            .map(Rule::from_row)
+            .collect::<MysqlResult<Vec<_>>>()
+            .map_err(internal_error)?;
+        let mut recent = if query.include_history == Some(false) {
+            HashMap::new()
+        } else {
+            recent_runs(mysql, &rules).await?
+        };
+        for rule in rules {
             let history = recent.remove(&rule.id).unwrap_or_default();
-            rule_view(rule, history)
-        })
-        .collect()
+            views.push(rule_view(rule, history)?);
+        }
+    }
+    Ok(views)
 }
 
 #[derive(Debug, FromMysqlRow)]
@@ -162,12 +172,32 @@ struct Run {
     workflow_parent: Option<Json<Value>>,
 }
 
-fn recent_runs(id: &str) -> String {
-    format!(
-        "SELECT parent_id,status,JSON_EXTRACT(metadata,'$.workflow_parent_run_id') AS workflow_parent \
-        FROM loop_items WHERE parent_id={} AND resource_type='automation_run' ORDER BY created_at DESC LIMIT 20",
-        literal(id)
-    )
+// Each branch can stop after 20 reverse index reads, before hiding workflow children.
+const RECENT_RUNS: &str = "SELECT parent_id,status,JSON_EXTRACT(metadata,'$.workflow_parent_run_id') AS workflow_parent,created_at,sort_order,id \
+     FROM loop_items FORCE INDEX (idx_loop_items_parent_type_created) \
+     WHERE parent_id=? AND resource_type='automation_run' \
+     ORDER BY created_at DESC,sort_order DESC,id DESC LIMIT 20";
+
+async fn recent_runs(mysql: &impl Mysql, rules: &[Rule]) -> ApiResult<HashMap<String, Vec<Run>>> {
+    let ids = rules
+        .iter()
+        .map(|rule| rule.id.as_str())
+        .collect::<Vec<_>>();
+    let sql = if ids.len() == 1 {
+        RECENT_RUNS.to_owned()
+    } else {
+        let branches = vec![format!("({RECENT_RUNS})"); ids.len()].join(" UNION ALL ");
+        format!(
+            "SELECT parent_id,status,workflow_parent FROM ({branches}) recent \
+             ORDER BY parent_id,created_at DESC,sort_order DESC,id DESC"
+        )
+    };
+    let runs: Vec<Run> = mysql.fetch_all(sql, ids).await.map_err(internal_error)?;
+    let mut recent = HashMap::<String, Vec<Run>>::new();
+    for run in runs {
+        recent.entry(run.parent_id.clone()).or_default().push(run);
+    }
+    Ok(recent)
 }
 
 #[derive(Debug, Serialize)]
@@ -269,18 +299,6 @@ fn datetime_is_unset(value: NaiveDateTime) -> bool {
     matches!(value.and_utc().timestamp(), 0 | 1) && value.and_utc().timestamp_subsec_nanos() == 0
 }
 
-/// `datetime.fromisoformat` for a metadata `last_run_at` string; only the
-/// naive/aware forms the source writes are parsed.
-fn parse_iso_datetime(value: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-        .ok()
-        .or_else(|| {
-            chrono::DateTime::parse_from_rfc3339(value)
-                .ok()
-                .map(|value| value.naive_utc())
-        })
-}
-
 /// `_utc_aware(value)` with the default UTC naive timezone, rendered like
 /// pydantic: RFC 3339 with the `Z` suffix (microseconds only when nonzero).
 fn utc_datetime(value: NaiveDateTime) -> String {
@@ -328,12 +346,114 @@ mod tests {
     #[tokio::test]
     async fn missing_access_stops_before_listing_rules() {
         let mysql = crate::sql_test_support::KindQueryCapture::default();
-        let result = automations(&mysql, 42, 7).await;
-        assert!(result.is_err());
+        for query in [
+            ListQuery::default(),
+            ListQuery {
+                automation_id: Some("r-1".into()),
+                include_history: Some(false),
+            },
+        ] {
+            assert!(automations(&mysql, 42, 7, query).await.is_err());
+        }
         let queries = mysql.queries();
-        assert_eq!(queries.len(), 1);
-        assert!(queries[0].sql.contains("resource_members"));
-        assert!(!queries[0].sql.contains("automation_rule"));
+        assert_eq!(queries.len(), 2);
+        for query in queries {
+            assert!(query.sql.contains("resource_members"));
+            assert!(!query.sql.contains("automation_rule"));
+        }
+    }
+
+    #[tokio::test]
+    async fn configuration_reads_skip_history_and_lists_batch_it_per_rule() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
+        use brz_http_server::__private::query_object;
+
+        let database = MysqlRows::start_results(|sql| {
+            if sql.contains("AS anon_3_priority") {
+                let access = vec![
+                    ("loop_items_id", Text("42".into())),
+                    ("loop_items_public_id", Null),
+                    ("loop_items_project_key", Null),
+                    ("loop_items_name", Null),
+                    ("loop_items_description", Null),
+                    ("loop_items_created_by_user_id", I32(7)),
+                    ("loop_items_status", Text("active".into())),
+                    ("loop_items_version", I64(1)),
+                    ("loop_items_created_at", Null),
+                    ("loop_items_updated_at", Null),
+                    ("loop_items_metadata", Null),
+                    ("anon_1", Null),
+                    ("anon_3_priority", I64(4)),
+                ];
+                return (access.clone(), vec![access]);
+            }
+            if sql.contains("automation_rule") {
+                let rule = |id: usize| {
+                    vec![
+                        ("id", Text(format!("r-{id}"))),
+                        ("cloud_project_id", Text("42".into())),
+                        ("title", Null),
+                        ("description", Null),
+                        ("assignee_agent_id", Null),
+                        ("updated_by_user_id", Null),
+                        ("status", Text("enabled".into())),
+                        ("due_at", Null),
+                        ("version", I64(3)),
+                        ("created_at", DateTime),
+                        ("updated_at", DateTime),
+                        ("deleted_at", Null),
+                        (
+                            "metadata",
+                            Text(
+                                r#"{"dispatch_target":{"kind":"agent","id":"1","name":"A"}}"#
+                                    .into(),
+                            ),
+                        ),
+                    ]
+                };
+                let count = if sql.contains("loop_items.id = ?") {
+                    1
+                } else {
+                    65
+                };
+                return (rule(1), (1..=count).map(rule).collect());
+            }
+            if sql.contains("automation_run") {
+                let id = if sql.contains("UNION ALL") {
+                    "r-1"
+                } else {
+                    "r-65"
+                };
+                let run = vec![
+                    ("parent_id", Text(id.into())),
+                    ("status", Text("succeeded".into())),
+                    ("workflow_parent", Null),
+                ];
+                return (run.clone(), vec![run]);
+            }
+            (vec![("id", I64(1))], vec![])
+        })
+        .await;
+        let read =
+            query_object::<ListQuery>(Some("automation_id=r-1&include_history=false")).unwrap();
+        let selected = automations(&database.mysql, 42, 7, read.0).await.unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, "r-1");
+        assert_eq!(selected[0].version, 3);
+        assert_eq!(selected[0].last_run_status, None);
+        let list = query_object::<ListQuery>(None).unwrap();
+        let rules = automations(&database.mysql, 42, 7, list.0).await.unwrap();
+        assert_eq!(rules.len(), 65);
+        assert_eq!(rules[0].last_run_status.as_deref(), Some("succeeded"));
+        assert_eq!(rules[1].last_run_status, None);
+        assert_eq!(rules[64].last_run_status.as_deref(), Some("succeeded"));
+        let reads = database
+            .requests()
+            .into_iter()
+            .filter(|query| query.sql.contains("automation_"))
+            .map(|query| query.args)
+            .collect::<Vec<_>>();
+        assert_eq!(reads, [2, 1, 64, 1]);
     }
 
     #[test]

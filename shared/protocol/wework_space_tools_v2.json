@@ -1345,7 +1345,7 @@
     },
     {
       "name": "batch_create_board_items",
-      "description": "Create ordinary Issues with durable deduplication and existing domain automation. This does not replace submit_workflow_plan.",
+      "description": "Create ordinary Issues with durable deduplication and existing domain automation. For backend projects, preview to resolve multiple matching automations with item.automation_rule_id. Resubmit only failed entries with a new operation_key. This does not replace submit_workflow_plan.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1441,6 +1441,12 @@
                     },
                     "notify_assignee": {
                       "type": "boolean"
+                    },
+                    "automation_rule_id": {
+                      "description": "Backend projects only. Select one matching Issue creation automation.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "workflow": {
                       "type": ["object", "null"]

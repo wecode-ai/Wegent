@@ -47,15 +47,13 @@ mod project_config;
 mod project_rules;
 mod project_team;
 mod review_signal;
-pub(crate) use review_signal::publish_review_signal;
+pub(crate) use review_signal::{publish_review_signal, ReviewRoute};
 mod stand_in;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
 mod tool_list;
 pub(crate) use context::is_independent_issue_origin;
-#[cfg(test)]
-use context::role_categories;
-use context::space_context_grant;
+use context::{role_categories, space_context_grant};
 pub(crate) use stand_in::stand_in_identity;
 pub(crate) use stand_in::stand_in_mcp_client_config;
 pub(crate) use stand_in::StandInMcpIdentity;
@@ -1204,10 +1202,15 @@ async fn call_individual_tool(
                 object.insert("space_id".to_owned(), json!(project_id));
             }
         }
-        if !object.contains_key("item_id") {
+        if name != "update_space" && !object.contains_key("item_id") {
             if let Some(item_id) = default_item_id.as_deref() {
                 object.insert("item_id".to_owned(), json!(item_id));
             }
+        }
+    }
+    if name == "update_space" {
+        if let Err(error) = validate_space_update(&mut arguments) {
+            return text_result(error, true);
         }
     }
     if name == "get_current_context" && (default_project_id.is_none() || default_item_id.is_none())
@@ -1271,13 +1274,7 @@ async fn call_individual_tool(
             true,
         );
     }
-    if name == "update_space"
-        && arguments
-            .get("project")
-            .unwrap_or(&arguments)
-            .get("membership_mode")
-            .is_some()
-    {
+    if name == "update_space" && arguments["project"].get("membership_mode").is_some() {
         if !grant_allows(grant, BoardToolCategory::ProjectMembership) {
             return text_result(
                 "Issue dispatch does not grant project member management".into(),
@@ -1392,12 +1389,7 @@ async fn call_individual_tool(
             .and_then(|value| serde_json::to_value(value).map_err(invalid_json)),
         "update_space" => {
             let project_id = string_argument(&arguments, "space_id");
-            let input = parse(
-                arguments
-                    .get("project")
-                    .cloned()
-                    .unwrap_or_else(|| arguments.clone()),
-            );
+            let input = parse(arguments["project"].clone());
             match (project_id, input) {
                 (Ok(project_id), Ok(input)) => runtime
                     .update_project(project_id, input)
@@ -1537,17 +1529,23 @@ async fn call_individual_tool(
         }
         "create_board_item" => {
             let project_id = string_argument(&arguments, "space_id");
-            let raw = arguments
-                .get("item")
-                .cloned()
-                .unwrap_or_else(|| arguments.clone());
-            let input = parse(raw);
-            match (project_id, input) {
-                (Ok(project_id), Ok(input)) => runtime
-                    .create_task(project_id, input)
+            let item = arguments.get("item").unwrap_or(&arguments);
+            let input = parse_local_issue_creation(item);
+            let pending = super::TaskCreateOptions::parse_assignment_pending(item)
+                .map_err(|message| super::TaskRuntimeError::Invalid(message.into()));
+            match (project_id, input, pending) {
+                (Ok(project_id), Ok(input), Ok(assignment_pending)) => runtime
+                    .create_task_with_options(
+                        project_id,
+                        input,
+                        super::TaskCreateOptions {
+                            assignment_pending,
+                            ..Default::default()
+                        },
+                    )
                     .await
                     .and_then(|item| serde_json::to_value(item).map_err(invalid_json)),
-                (Err(error), _) | (_, Err(error)) => Err(error),
+                (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
             }
         }
         "update_board_item" => {
@@ -2042,47 +2040,31 @@ async fn call_individual_tool(
         }
         _ => return text_result(format!("Unknown wework_space tool: {name}"), true),
     };
-    match result {
-        Ok(mut value) => {
-            if let Some(project_id) = requested_project_id.as_deref() {
-                if is_dingtalk_project(runtime, project_id)
-                    && is_dingtalk_read_tool(name)
-                    && primary_document_read_failed(&value)
-                {
-                    if let Some(item_id) = default_item_id.as_deref() {
-                        if let Ok(fallback) = runtime.dws_read_fallback(project_id, item_id) {
-                            value["bundled_dws_fallback"] = fallback;
-                        }
-                    }
-                }
+    // dws_read_fallback checks the provider by project ID, including external boards.
+    let fallback = if is_dingtalk_read_tool(name)
+        && result.as_ref().map_or(true, primary_document_read_failed)
+    {
+        requested_project_id
+            .as_deref()
+            .zip(default_item_id.as_deref())
+            .and_then(|(project_id, item_id)| runtime.dws_read_fallback(project_id, item_id).ok())
+    } else {
+        None
+    };
+    let value = match (result, fallback) {
+        (Ok(mut value), fallback) => {
+            if let Some(fallback) = fallback {
+                value["bundled_dws_fallback"] = fallback;
             }
-            text_result(value.to_string(), false)
+            value
         }
-        Err(error) => {
-            let fallback = requested_project_id
-                .as_deref()
-                .filter(|project_id| {
-                    is_dingtalk_project(runtime, project_id) && is_dingtalk_read_tool(name)
-                })
-                .and_then(|project_id| {
-                    default_item_id.as_deref().and_then(|item_id| {
-                        runtime
-                            .dws_read_fallback(project_id, item_id)
-                            .ok()
-                            .map(|fallback| {
-                                json!({
-                                    "provider_error": error.to_string(),
-                                    "bundled_dws_fallback": fallback,
-                                })
-                            })
-                    })
-                });
-            match fallback {
-                Some(value) => text_result(value.to_string(), false),
-                None => text_result(error.to_string(), true),
-            }
-        }
-    }
+        (Err(error), Some(fallback)) => json!({
+            "provider_error": error.to_string(),
+            "bundled_dws_fallback": fallback,
+        }),
+        (Err(error), None) => return text_result(error.to_string(), true),
+    };
+    text_result(value.to_string(), false)
 }
 
 async fn local_update_issue_status(
@@ -2171,17 +2153,6 @@ fn project_space_ref(
         Some("backend") => Ok(json!({"project_store":"backend","space_id":project_id})),
         _ => Err("Project storage identity is unavailable".into()),
     }
-}
-
-fn is_dingtalk_project(runtime: &TaskRuntime, project_id: &str) -> bool {
-    runtime
-        .list_projects()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|project| project.id == project_id)
-        .is_some_and(|project| {
-            project.metadata["task_provider"].as_str() == Some("dingtalk_aitable")
-        })
 }
 
 fn is_dingtalk_read_tool(name: &str) -> bool {
@@ -2919,7 +2890,7 @@ async fn call_backend_tool(
             .json(arguments),
         "update_space" => client
             .patch(format!("{base}/cloud-projects/{project_id}"))
-            .json(arguments.get("project").unwrap_or(arguments)),
+            .json(&arguments["project"]),
         "describe_space_table" => {
             client.get(format!("{base}/cloud-projects/{project_id}/aitable/table"))
         }
@@ -3386,10 +3357,12 @@ fn build_tools() -> Vec<Value> {
                             "membership_mode": {"type": "string", "enum": ["inherit", "restricted"]},
                             "tags": {"type": "array", "items": {"type": "string"}}
                         },
-                        "required": ["version"]
+                        "required": ["version"],
+                        "additionalProperties": false
                     }
                 },
-                "required": ["space_id", "project"]
+                "required": ["space_id", "project"],
+                "additionalProperties": false
             }),
         ),
         tool(
@@ -3868,7 +3841,12 @@ fn grant_allows(grant: Option<&SpaceContextGrant>, category: BoardToolCategory) 
     if category == BoardToolCategory::ProjectMembership {
         return !is_role_bound(grant);
     }
-    grant.is_none_or(|grant| grant.categories.is_empty() || grant.categories.contains(&category))
+    grant.is_none_or(|grant| {
+        grant
+            .role
+            .is_none_or(|role| role_categories(role).contains(&category))
+            && (grant.categories.is_empty() || grant.categories.contains(&category))
+    })
 }
 
 fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
@@ -3895,6 +3873,11 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "update_space_member"
         | "remove_space_member" => Some(BoardToolCategory::ProjectMembership),
         "create_space"
+        | "list_spaces"
+        | "describe_space_board"
+        | "aggregate_board_items"
+        | "list_board_items"
+        | "search_board_items"
         | "batch_update_board_items"
         | "batch_assign_board_items"
         | "batch_create_board_items"
@@ -3908,18 +3891,13 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "submit_workflow_plan"
         | "update_issue_status"
         | "reorder_board_items" => Some(BoardToolCategory::Management),
-        "list_spaces"
-        | "describe_space_board"
-        | "aggregate_board_items"
-        | "batch_get_board_items"
+        "batch_get_board_items"
         | "batch_list_board_item_comments"
         | "batch_add_board_item_comments"
         | "get_board_operation"
         | "get_current_context"
-        | "list_board_items"
         | "list_space_files"
         | "read_space_file"
-        | "search_board_items"
         | "get_board_item"
         | "list_board_item_comments"
         | "add_board_item_comment"
@@ -3955,6 +3933,34 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, super::TaskRuntimeError> {
     serde_json::from_value(value)
         .map_err(|error| super::TaskRuntimeError::Invalid(error.to_string()))
+}
+
+fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
+    // Both input forms must use the public MCP fields before local or Backend routing.
+    if let Some(fields) = arguments.as_object_mut() {
+        if !fields.contains_key("project") {
+            let space_id = fields.remove("space_id");
+            let project = std::mem::take(fields);
+            fields.insert("project".into(), Value::Object(project));
+            if let Some(id) = space_id {
+                fields.insert("space_id".into(), id);
+            }
+        }
+    }
+    let definition = tools()
+        .iter()
+        .find(|tool| tool["name"] == "update_space")
+        .expect("update_space tool definition");
+    batch::validate(&definition["inputSchema"], arguments)
+}
+
+fn parse_local_issue_creation(value: &Value) -> Result<super::TaskCreate, super::TaskRuntimeError> {
+    if !value["automation_rule_id"].is_null() {
+        return Err(super::TaskRuntimeError::Invalid(
+            "unsupported_operation: automation_rule_id requires a backend project".into(),
+        ));
+    }
+    parse(value.clone())
 }
 
 fn string_argument<'a>(value: &'a Value, key: &str) -> Result<&'a str, super::TaskRuntimeError> {
@@ -5189,9 +5195,24 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.contains(&"get_current_context"));
         assert!(names.contains(&"upload_item_attachment"));
+        assert!(!names.contains(&"list_board_items"));
         assert!(!names.contains(&"assign_board_item"));
         assert!(!names.contains(&"update_board_item"));
         assert!(!names.contains(&"update_issue_status"));
+        let mut empty_categories = grant.clone();
+        empty_categories.categories.clear();
+        let listed = call_tool_with_grant(
+            &runtime,
+            "list_board_items",
+            json!({"space_id":"space-1"}),
+            Some(empty_categories),
+        )
+        .await;
+        assert_eq!(listed["isError"], true);
+        assert!(listed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cannot call wework_space tool"));
 
         let denied = call_tool_with_grant(
             &runtime,

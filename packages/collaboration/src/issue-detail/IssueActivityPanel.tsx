@@ -44,7 +44,7 @@ import type {
 } from '../types'
 import { taskExecutionStatusLabel } from './taskBindingPresentation'
 
-import { activityDisplayBody } from './activityDisplayBody'
+import { activityDisplayBody, executionErrorText } from './activityDisplayBody'
 import { issueActivityEntries } from './issueActivityEntries'
 
 export function IssueActivityPanel({
@@ -435,7 +435,7 @@ export function IssueActivityPanel({
                             className="text-error"
                             data-testid={`collaboration-run-error-${entry.run.id}`}
                           >
-                            {entry.run.error_message}
+                            {executionErrorText(entry.run.error_message, translate)}
                           </p>
                         ) : null}
                       </>

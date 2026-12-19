@@ -67,12 +67,16 @@ pub(super) fn local(
     Ok(result)
 }
 
-pub(super) async fn backend(
+pub(in super::super) async fn configure_backend_roles(
     context: &BackendToolContext<'_>,
     args: &Value,
+    catalog: Option<Assignments>,
 ) -> Result<Value, String> {
     let ids = requested_agents(args)?;
-    let assignments = Assignments::backend(context).await?;
+    let assignments = match catalog {
+        Some(assignments) => assignments,
+        None => Assignments::backend(context).await?,
+    };
     let names = ids
         .into_iter()
         .filter_map(|key| Some((key.to_owned(), assignments.agent_name(key)?.to_owned())))
@@ -143,7 +147,7 @@ fn prepare(
             .iter()
             .any(|key| args.get(*key).is_some())
         {
-            return Err("Template stages, leader responsibility and required tags are initial setup fields. Edit existing workflow stages in the project agent editor.".into());
+            return Err("Stages, leader responsibility and required tags are initial setup fields. Edit existing workflow stages in the project agent editor.".into());
         }
         body.insert("version".into(), row["version"].clone());
         row["leader"].clone()

@@ -65,15 +65,17 @@ impl LocalTaskStore {
             .ok_or_else(|| {
                 TaskRuntimeError::Invalid("Local Team is unavailable for this project".into())
             })?;
-        if project_id != DEFAULT_WORK_ITEM_PROJECT_ID {
-            tx.execute(
+        let inserted = project_id != DEFAULT_WORK_ITEM_PROJECT_ID
+            && tx.execute(
                 "INSERT INTO loop_items(id,resource_type,cloud_project_id,parent_id,status,created_at,updated_at)
                  VALUES ('project-team:' || json_array(?1,?2),'project_team_binding',?1,?2,'active',?3,?3)
                  ON CONFLICT(id) DO NOTHING",
                 params![project_id, team_ref, now()],
-            )?;
-        }
+            )? != 0;
         tx.commit()?;
+        if inserted {
+            self.invalidate_agent_directory(project_id)?;
+        }
         drop(connection);
         self.get_chat_agent(project_id, &source.id)
     }
@@ -85,6 +87,7 @@ impl LocalTaskStore {
     ) -> Result<ChatAgent, TaskRuntimeError> {
         let connection = self.connection()?;
         let id = insert_chat_agent(&connection, project_id, input)?;
+        self.invalidate_agent_directory(project_id)?;
         drop(connection);
         self.get_chat_agent(project_id, &id)
     }
@@ -116,6 +119,7 @@ impl LocalTaskStore {
                     params![now(), id],
                 )?;
                 transaction.commit()?;
+                self.invalidate_agent_directory(project_id)?;
                 drop(connection);
                 return self.get_chat_agent(project_id, &id).map(Some);
             }
@@ -124,6 +128,7 @@ impl LocalTaskStore {
         }
         let id = insert_chat_agent(&transaction, project_id, input)?;
         transaction.commit()?;
+        self.invalidate_agent_directory(project_id)?;
         drop(connection);
         self.get_chat_agent(project_id, &id).map(Some)
     }
@@ -144,6 +149,7 @@ impl LocalTaskStore {
                         params![status, project_id, agent_id, input.version])? != 1 {
                         return Err(TaskRuntimeError::VersionConflict);
                     }
+                    self.invalidate_agent_directory(project_id)?;
                     drop(connection);
                     return self.get_chat_agent(project_id, agent_id);
                 }
@@ -285,6 +291,7 @@ impl LocalTaskStore {
         if changed != 1 {
             return Err(TaskRuntimeError::VersionConflict);
         }
+        self.invalidate_agent_directory(project_id)?;
         drop(connection);
         self.get_chat_agent(project_id, agent_id)
     }
@@ -300,7 +307,7 @@ impl LocalTaskStore {
             if connection.execute("UPDATE loop_items SET status='archived',version=version+1 WHERE resource_type='project_team_binding' AND id='project-team:' || json_array(?1,?2) AND version=?3",params![project_id, agent_id, version])? != 1 {
                 return Err(TaskRuntimeError::VersionConflict);
             }
-            return Ok(());
+            return self.invalidate_agent_directory(project_id);
         }
         let changed = connection.execute(
             "UPDATE loop_items
@@ -311,7 +318,7 @@ impl LocalTaskStore {
         if changed != 1 {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        Ok(())
+        self.invalidate_agent_directory(project_id)
     }
 
     pub fn delete_chat_agent(
@@ -373,14 +380,14 @@ impl LocalTaskStore {
         if bound {
             if transaction.execute("DELETE FROM loop_items WHERE resource_type='project_team_binding' AND id='project-team:' || json_array(?1,?2) AND version=?3",params![project_id, agent_id, version])? != 1 { return Err(TaskRuntimeError::VersionConflict); }
             transaction.commit()?;
-            return Ok(());
+            return self.invalidate_agent_directory(project_id);
         }
         let changed = transaction.execute("UPDATE loop_items SET status='archived',deleted_at=?1,updated_at=?1,version=version+1 WHERE id=?2 AND cloud_project_id=?3 AND resource_type='chat_agent' AND version=?4 AND deleted_at IS NULL", params![now(), agent_id, project_id, version])?;
         if changed != 1 {
             return Err(TaskRuntimeError::VersionConflict);
         }
         transaction.commit()?;
-        Ok(())
+        self.invalidate_agent_directory(project_id)
     }
 
     pub fn get_chat_agent(

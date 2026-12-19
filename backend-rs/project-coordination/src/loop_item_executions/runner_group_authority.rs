@@ -16,12 +16,12 @@ use super::{
     executions::QueueExecution,
     runner_annotation::{IssueMeta, integer, truthy},
     runner_eligibility::{
-        ChatAgentRow, kind_by_id, require_agent_use, require_project_agent, require_project_team,
-        resolve_agents,
+        ChatAgentRow, ExecutionGrant, kind_by_id, require_agent_use, require_project_agent,
+        require_project_team, resolve_agents,
     },
 };
 use crate::{
-    board_snapshot::repository::{ProjectAccess, datetime_is_unset},
+    board_snapshot::repository::datetime_is_unset,
     cloud_projects::{LOOP_ITEMS_COLUMNS, members::active_project_participant_ids},
     loop_tasks::loop_repository::COORDINATION_COLUMNS,
     project_group_access::{coordination_key, member_id, participants},
@@ -33,7 +33,7 @@ pub(super) async fn require_current_group(
     redis: Option<&brz_redis::RedisService>,
     execution: &QueueExecution,
     issue: &IssueMeta,
-    access: &ProjectAccess,
+    access: &ExecutionGrant,
     project_id: i64,
     retained_agent: Option<&ChatAgentRow>,
     for_comment: bool,
@@ -98,7 +98,7 @@ pub(super) async fn require_current_group(
         mysql,
         project_id,
         access.workspace_id,
-        access.project.membership_mode(),
+        &access.membership_mode,
         "Developer",
     )
     .await?;

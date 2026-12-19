@@ -18,7 +18,9 @@
 
 use std::pin::Pin;
 
-use brz_mysql::{Mysql, MysqlError, MysqlResult, MysqlService, MysqlTransactionService};
+use brz_mysql::{
+    Mysql, MysqlError, MysqlResult, MysqlService, MysqlTransactionOptions, MysqlTransactionService,
+};
 use bytes::Bytes;
 use tokio::sync::oneshot;
 
@@ -47,17 +49,41 @@ where
     E: Send,
     F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
 {
+    run_with_options(
+        mysql,
+        MysqlTransactionOptions::default(),
+        operation,
+        database_error,
+    )
+    .await
+}
+
+/// Apply options to this transaction only, preserving [`run`]'s rollback contract.
+pub async fn run_with_options<M, T, E, F>(
+    mysql: &M,
+    options: MysqlTransactionOptions,
+    operation: F,
+    database_error: fn() -> E,
+) -> Result<T, E>
+where
+    M: Mysql,
+    T: Send,
+    E: Send,
+    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
+{
     let mut outcome: Option<Result<T, E>> = None;
     let result = mysql
-        .with_transaction(async |transaction| match operation(transaction).await {
-            Ok(Completion::Commit(value)) => Ok(value),
-            Ok(Completion::Rollback(value)) => {
-                outcome = Some(Ok(value));
-                Err(rollback())
-            }
-            Err(error) => {
-                outcome = Some(Err(error));
-                Err(rollback())
+        .with_transaction_options(options, async |transaction| {
+            match operation(transaction).await {
+                Ok(Completion::Commit(value)) => Ok(value),
+                Ok(Completion::Rollback(value)) => {
+                    outcome = Some(Ok(value));
+                    Err(rollback())
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    Err(rollback())
+                }
             }
         })
         .await;

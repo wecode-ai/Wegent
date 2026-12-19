@@ -47,7 +47,7 @@ COPY sdk/plugin-creator /workspace/src/sdk/plugin-creator
 COPY sdk/plugin-auth /workspace/src/sdk/plugin-auth
 COPY shared/protocol /workspace/src/shared/protocol
 COPY shared/data/collaboration-templates.json /workspace/src/shared/data/collaboration-templates.json
-COPY packages/collaboration/src/templates/builtins.en.json /workspace/src/packages/collaboration/src/templates/builtins.en.json
+COPY shared/data/collaboration-templates.en.json /workspace/src/shared/data/collaboration-templates.en.json
 # Compile workspace members for functional checks without optimizing each
 # change. The release profile and optimized third-party layer stay identical.
 RUN find src crates /workspace/src/shared/rust -type f -exec touch {} + \

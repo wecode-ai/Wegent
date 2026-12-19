@@ -30,6 +30,9 @@ pub(super) struct Input {
     pub(super) runner_selection: Option<Value>,
     pub(super) execution_config: Option<Value>,
     pub(super) automation_rule_id: Option<String>,
+    /// The composer needs the Issue ID to finish an interactive assignment.
+    #[serde(default)]
+    pub(super) assignment_pending: bool,
     #[serde(default)]
     pub(super) personal_task: bool,
     #[serde(default = "yes")]
@@ -109,6 +112,7 @@ impl Input {
             ));
         }
         if [
+            input.assignment_pending,
             input.assignee_user_id.is_some(),
             input.assignee_agent_id.is_some(),
             input.assignee_team_id.is_some(),
@@ -120,6 +124,12 @@ impl Input {
             > 1
         {
             return Err(validation(&[], "Only one assignee may be selected"));
+        }
+        if input.assignment_pending && input.personal_task {
+            return Err(validation(
+                &["assignment_pending"],
+                "Personal work already has an assignee",
+            ));
         }
         let start = parse_datetime(input.start_at.as_deref(), "start_at")?;
         let due = parse_datetime(input.due_at.as_deref(), "due_at")?;
@@ -160,6 +170,19 @@ impl Input {
         self.assignee_agent_id.is_none()
             && self.assignee_team_id.is_none()
             && self.assignee_group_id.is_none()
+    }
+
+    pub(super) fn has_creation_target(&self, definition: Option<&Value>) -> bool {
+        // The implicit creator and runner/model preferences are not dispatches.
+        self.assignment_pending
+            || self.personal_task
+            || self.assignee_user_id.is_some()
+            || !self.is_local_human_assignment()
+            || self
+                .workflow
+                .as_ref()
+                .or_else(|| definition.filter(|_| self.parent_id.is_none()))
+                .is_some_and(super::bound_workflow)
     }
 }
 
@@ -292,6 +315,42 @@ mod tests {
         assert_eq!(input.assignee_user_id, None);
         assert!(input.notify_assignee);
         assert_eq!(input.priority.as_str(), "none");
+    }
+
+    #[test]
+    fn creation_rules_only_apply_without_an_assignment_or_bound_workflow() {
+        for mut body in [
+            json!({"personal_task": true}),
+            json!({"assignee_user_id": 7}),
+            json!({"assignee_agent_id": "robot"}),
+            json!({"assignment_pending": true}),
+            json!({"assignee_group_id": "group"}),
+            json!({"assignee_team_id": 9}),
+            json!({"workflow": {"stage_mode":"dag"}}),
+        ] {
+            body["title"] = json!("Explicit");
+            assert!(Input::decode(body).unwrap().has_creation_target(None));
+        }
+        let implicit = Input::decode(json!({
+            "title":"Unassigned", "execution_config":{"model":"demo"},
+            "runner_selection":{"execution_policy":{"mode":"project_pool"}}
+        }))
+        .unwrap();
+        assert!(!implicit.has_creation_target(None));
+        let child = Input::decode(json!({"title":"Child","parent_id":"BOARD-1"})).unwrap();
+        let manual = Input::decode(json!({
+            "title":"Override", "workflow":{"stage_mode":"none","advancement_policy":"manual"}
+        }))
+        .unwrap();
+        for definition in [
+            json!({"stage_mode":"dag"}),
+            json!({"nodes":[{"id":"review","name":"Review"}]}),
+            json!({"advancement_policy":"ai","ai_automation_rule_id":"manager"}),
+        ] {
+            assert!(implicit.has_creation_target(Some(&definition)));
+            assert!(!child.has_creation_target(Some(&definition)));
+            assert!(!manual.has_creation_target(Some(&definition)));
+        }
     }
 
     #[test]

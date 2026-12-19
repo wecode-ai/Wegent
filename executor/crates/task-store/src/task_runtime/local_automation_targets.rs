@@ -9,6 +9,66 @@ struct Target<'a> {
     member: Option<&'a Value>,
 }
 
+pub(super) struct Assignments<'a> {
+    pub(super) groups: HashMap<&'a str, &'a Value>,
+    aliases: HashMap<String, Option<String>>,
+}
+
+impl Assignments<'_> {
+    pub(super) fn agent_id<'a>(&'a self, id: &'a str) -> Result<&'a str, TaskRuntimeError> {
+        match self.aliases.get(id) {
+            Some(Some(resolved)) => Ok(resolved),
+            Some(None) => Err(project_team::ambiguous_alias()),
+            None if id.parse::<u64>().is_ok() => Err(unavailable_agent()),
+            None => Ok(id),
+        }
+    }
+}
+
+fn unavailable_agent() -> TaskRuntimeError {
+    TaskRuntimeError::Invalid("Automation agent is unavailable in this project".into())
+}
+
+// Resolve the same first matching assignment as dispatch. Human and direct
+// agent rules do not need to visit unrelated role definitions.
+pub(super) fn assignments<'a>(
+    connection: &Connection,
+    project_id: &str,
+    metadata: &'a Value,
+    rules: &[&Value],
+) -> Result<Assignments<'a>, TaskRuntimeError> {
+    let wanted: HashSet<_> = rules
+        .iter()
+        .filter(|rule| rule["targetKind"] == "collaboration_group")
+        .map(|rule| text(rule, "targetId"))
+        .collect();
+    let mut assignments = HashMap::new();
+    if !wanted.is_empty() {
+        for assignment in metadata["collaboration_groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let id = text(assignment, "id");
+            if wanted.contains(id) {
+                assignments.entry(id).or_insert(assignment);
+                if assignments.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+    }
+    let numeric = assignments
+        .values()
+        .flat_map(|group| wegent_protocol::collaboration::group_agent_ids(group))
+        .filter(|id| id.parse::<u64>().is_ok())
+        .collect();
+    Ok(Assignments {
+        aliases: project_team::automation_aliases(connection, project_id, &numeric)?,
+        groups: assignments,
+    })
+}
+
 pub(super) fn validate(
     connection: &Connection,
     project_id: &str,
@@ -18,20 +78,22 @@ pub(super) fn validate(
     if rules.is_empty() {
         return Ok(());
     }
-    let assignments: HashMap<_, _> = metadata["collaboration_groups"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|assignment| (text(assignment, "id"), assignment))
-        .collect();
+    let assignments = assignments(connection, project_id, metadata, rules)?;
+    validate_assignments(connection, project_id, &assignments, rules)
+}
+
+pub(super) fn validate_assignments(
+    connection: &Connection,
+    project_id: &str,
+    assignments: &Assignments<'_>,
+    rules: &[&Value],
+) -> Result<(), TaskRuntimeError> {
     let mut targets = Vec::new();
-    let mut direct = HashSet::new();
     for rule in rules {
         let id = text(rule, "targetId");
         let selection = &rule["runnerSelection"];
         match text(rule, "targetKind") {
             "agent" => {
-                direct.insert(id);
                 targets.push(Target {
                     id,
                     selection,
@@ -40,12 +102,14 @@ pub(super) fn validate(
             }
             "collaboration_group" => {
                 let assignment = assignments
+                    .groups
                     .get(id)
                     .filter(|assignment| assignment["binding_required"] != true)
                     .ok_or_else(|| {
                         TaskRuntimeError::Invalid("Automation roles are unavailable".into())
                     })?;
-                add_members(&mut targets, assignment, selection);
+                collaboration::group_leader(assignment)?;
+                add_members(&mut targets, assignments, assignment, selection)?;
             }
             _ => (),
         }
@@ -54,23 +118,24 @@ pub(super) fn validate(
         return Ok(());
     }
     let ids: HashSet<_> = targets.iter().map(|target| target.id).collect();
-    let aliases = ids.difference(&direct).copied().collect();
     let policies = project_team::automation_policies(
         connection,
         project_id,
         &ids.into_iter().collect::<Vec<_>>(),
-        &aliases,
     )?;
     for target in targets {
-        let policy = policies.get(target.id).ok_or_else(|| {
-            TaskRuntimeError::Invalid("Automation agent is unavailable in this project".into())
-        })?;
+        let policy = policies.get(target.id).ok_or_else(unavailable_agent)?;
         validate_target(target, policy)?;
     }
     Ok(())
 }
 
-fn add_members<'a>(targets: &mut Vec<Target<'a>>, assignment: &'a Value, selection: &'a Value) {
+fn add_members<'a>(
+    targets: &mut Vec<Target<'a>>,
+    assignments: &'a Assignments<'_>,
+    assignment: &'a Value,
+    selection: &'a Value,
+) -> Result<(), TaskRuntimeError> {
     // Match the editor's groupAgentModels ordering. A leader also listed as
     // a member keeps its own model and every other agent uses its first role.
     let mut seen = HashSet::new();
@@ -79,8 +144,11 @@ fn add_members<'a>(targets: &mut Vec<Target<'a>>, assignment: &'a Value, selecti
         .chain(assignment["members"].as_array().into_iter().flatten())
         .enumerate()
     {
-        let id = text(member, "id");
-        if member["kind"] == "agent" && seen.insert(id) {
+        if member["kind"] != "agent" {
+            continue;
+        }
+        let id = assignments.agent_id(text(member, "id"))?;
+        if seen.insert(id) {
             targets.push(Target {
                 id,
                 selection,
@@ -88,6 +156,7 @@ fn add_members<'a>(targets: &mut Vec<Target<'a>>, assignment: &'a Value, selecti
             });
         }
     }
+    Ok(())
 }
 
 fn validate_target(target: Target<'_>, policy: &Value) -> Result<(), TaskRuntimeError> {

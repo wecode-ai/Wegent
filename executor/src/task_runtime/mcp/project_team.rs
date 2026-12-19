@@ -13,6 +13,7 @@ use std::collections::HashMap;
 mod assignments;
 mod roles;
 pub(super) use assignments::Assignments;
+pub(super) use roles::configure_backend_roles;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -167,7 +168,7 @@ pub(super) async fn backend(
             let row = project_config::request(context, method, &path, Some(&body)).await?;
             Ok(cloud_agent(row, args))
         }
-        CONFIGURE_ROLES => roles::backend(context, args).await,
+        CONFIGURE_ROLES => configure_backend_roles(context, args, None).await,
         _ => Err("Unknown project team tool".into()),
     }
 }

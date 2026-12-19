@@ -66,7 +66,8 @@ pub async fn check(state: &Scheduler<'_>) -> Result<usize> {
                 metadata["last_run_at"]=json!(iso(scheduled_for));Some(run)
             }else{None};
             metadata.as_object_mut().unwrap().remove("schedule_error");
-            tx.execute("UPDATE loop_items SET due_at=?,metadata=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(next,Json(metadata),rule.id.as_str())).await?;
+            // Advancing the schedule preserves the version used by rule editors.
+            tx.execute("UPDATE loop_items SET due_at=?,metadata=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(next,Json(metadata),rule.id.as_str())).await?;
             Ok(run.map(|run|(rule,run)))
         }).await?;
         if let Some((rule, run)) = claimed {

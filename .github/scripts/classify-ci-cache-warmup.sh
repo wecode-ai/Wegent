@@ -83,7 +83,7 @@ classify_path() {
     frontend/e2e/fixtures/claudecode-executor/*)
       changed[docker]=true
       ;;
-    shared/assets/* | shared/data/collaboration-templates.json | packages/collaboration/src/templates/builtins.en.json)
+    shared/assets/* | shared/data/collaboration-templates*.json)
       changed[node]=true
       changed[wework_target]=true
       changed[docker]=true

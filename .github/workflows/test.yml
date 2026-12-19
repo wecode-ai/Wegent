@@ -746,7 +746,6 @@ jobs:
             .github
             executor
             packages/chat-core/test-fixtures
-            packages/collaboration/src/templates
             shared
             sdk
             wework/electron/src/runtime

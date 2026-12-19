@@ -27,8 +27,7 @@ pub struct AppState {
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
     pub(crate) issue_creation_notices: crate::cloud_projects::issue_creation::delivery::Queue,
-    pub(crate) issue_automation_events:
-        crate::cloud_projects::issue_creation::delivery::Queue<String>,
+    pub(crate) issue_automation_events: crate::background_jobs::project::incoming::NativeEvents,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
     pub background_jobs: crate::background_jobs::BackgroundJobsClient,
     pub video_extensions: Arc<dyn crate::background_jobs::video::VideoExtensions>,

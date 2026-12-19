@@ -5,12 +5,14 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
+use futures_util::{StreamExt, stream};
 use tokio::sync::mpsc;
 use wegent_project_notifications::Pending;
 
 use crate::{background_jobs::project::notifications, state::AppState};
 
 const CAPACITY: usize = 64;
+const ACTIVE_EVENTS: usize = 8;
 
 pub(crate) type Queue<T = Pending> = OnceLock<mpsc::Sender<T>>;
 
@@ -20,7 +22,7 @@ pub(crate) fn start(state: &Arc<AppState>) {
         return;
     }
     let (events, inbox) = mpsc::channel(CAPACITY);
-    if state.issue_automation_events.set(events).is_ok() {
+    if state.issue_automation_events.sender.set(events).is_ok() {
         tokio::spawn(dispatch_events(Arc::downgrade(state), inbox));
     }
     let state = Arc::downgrade(state);
@@ -36,24 +38,36 @@ pub(crate) fn start(state: &Arc<AppState>) {
 
 // An independent bounded lane keeps destination dispatches off the source
 // request and prevents slow notification providers from delaying them.
-pub(crate) async fn dispatch_events(state: Weak<AppState>, mut inbox: mpsc::Receiver<String>) {
-    while let Some(id) = inbox.recv().await {
-        let Some(state) = state.upgrade() else { break };
-        super::automation::dispatch(&state, Some(id)).await;
-    }
+pub(crate) async fn dispatch_events(state: Weak<AppState>, inbox: mpsc::Receiver<String>) {
+    // Redis wake-ups, committed handoffs and recovery share one bounded queue.
+    // Device acknowledgements must not block the subscription reader.
+    // A busy task parks its receipt in MySQL and returns immediately.
+    stream::unfold(inbox, |mut inbox| async move {
+        inbox.recv().await.map(|id| (id, inbox))
+    })
+    .for_each_concurrent(ACTIVE_EVENTS, |id| {
+        let state = state.upgrade();
+        async move {
+            if let Some(state) = state {
+                crate::background_jobs::project::incoming::process(&state, &id).await;
+            }
+        }
+    })
+    .await;
 }
 
-pub(super) fn submit_event(state: &AppState, id: String) {
+pub(crate) fn submit_event(state: &AppState, id: String) -> bool {
     // Only the wake-up is best effort. When the worker is busy or unavailable,
-    // the committed incoming_event remains 'received' for normal recovery.
-    if let Some(sender) = state.issue_automation_events.get() {
-        if let Err(error) = sender.try_send(id) {
-            let queue_full = matches!(error, mpsc::error::TrySendError::Full(_));
-            tracing::warn!(event_id = %error.into_inner(),queue_full, "Issue event deferred to durable recovery");
+    // the committed incoming_event stays queued for normal recovery.
+    if let Some(sender) = state.issue_automation_events.sender.get() {
+        match sender.try_send(id) {
+            Ok(()) => return true,
+            Err(mpsc::error::TrySendError::Full(_)) => return false,
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
-    } else {
-        tracing::warn!(event_id = %id, "Issue event worker is unavailable");
     }
+    tracing::warn!("Issue event worker is unavailable");
+    false
 }
 
 pub(super) fn submit(state: &AppState, notice: Pending) {

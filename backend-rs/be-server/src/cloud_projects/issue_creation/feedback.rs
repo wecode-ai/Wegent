@@ -10,18 +10,17 @@ pub(crate) mod triage;
 use super::{
     AppState, Completion, Input, NativeIssue, Value,
     automation::{self, Feedback, Selection},
-    bound_workflow, creation_status, issue_statuses, json, repository, role_at_least,
-    transaction_outcome,
+    creation_status, issue_statuses, json, repository, role_at_least, transaction_outcome,
 };
 use anyhow::{Result, anyhow};
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService};
 use classification::Classification;
 use wegent_project_coordination::{
     cloud_projects::project_permission_statement,
-    feedback_handoff::{Destination, accepts_candidates, approved},
+    feedback_handoff::{Destination, accepts_board, accepts_candidates, approved},
     loop_tasks::item_response::creation_event_payload,
     project_authority::execution_access_on,
-    project_store::LIVE,
+    project_store::{LIVE, automation_write_options},
 };
 use wegent_project_scheduler::{AutomationEvent, FeedbackHandoff};
 use wegent_storage::s3_signing::hex_sha256;
@@ -53,8 +52,9 @@ pub(crate) async fn handoff_feedback(
     let Some(classification) = Classification::from_tags(&event.payload["tags"]) else {
         return Ok(FeedbackHandoff::Unclassified);
     };
-    let (result, next) = transaction_outcome::run(
+    let (result, next) = transaction_outcome::run_with_options(
         &state.mysql,
+        automation_write_options(),
         async |tx| deliver(state, tx, event, rule, revision, &classification).await,
         || anyhow!("Feedback delivery transaction failed"),
     )
@@ -93,6 +93,16 @@ async fn deliver(
     else {
         return Ok(skip(FeedbackHandoff::Stale));
     };
+    // The subscription can be revoked after a worker claims the receipt.
+    // Fence it through commit, including the automatic classification path.
+    let hook: Option<(String,)> = tx.fetch_optional(
+        format!("SELECT id FROM loop_items WHERE id=? AND cloud_project_id=? \
+            AND resource_type='incoming_hook' AND source='wework' AND status='active' AND {LIVE} FOR SHARE"),
+        (event.subscription_id.as_str(), event.project_id.as_str()),
+    ).await?;
+    if hook.is_none() {
+        return Ok(skip(FeedbackHandoff::Unavailable));
+    }
     let tags: Option<(Option<Json<Value>>,)> = tx.fetch_optional(
         format!("SELECT JSON_EXTRACT(metadata,'$.tags') FROM loop_items WHERE id=? AND cloud_project_id=? \
             AND resource_type='task' AND {LIVE} FOR SHARE"),
@@ -106,18 +116,22 @@ async fn deliver(
         project: &event.project_id,
         issue: &event.subject_id,
     };
-    deliver_candidate(state, tx, source, actor, destination, classification).await
+    deliver_candidate(state, tx, source, rule, actor, destination, classification).await
 }
 
 async fn deliver_candidate(
     state: &AppState,
     tx: &mut MysqlTransactionService,
     source: Source<'_>,
+    source_rule: &str,
     actor: i32,
     destination: Destination,
     classification: &Classification,
 ) -> Result<Outcome> {
-    let Some(input) = classification.issue(&destination.automation_id) else {
+    let Some(input) = destination
+        .classification_profile()
+        .and_then(|profile| classification.issue(profile, &destination.automation_id))
+    else {
         return Ok(skip(FeedbackHandoff::Unclassified));
     };
     // Match the project-before-rule lock order of concurrent configuration
@@ -128,10 +142,24 @@ async fn deliver_candidate(
     else {
         return Ok(skip(FeedbackHandoff::Unavailable));
     };
-    if !accepts_candidates(&target) || !matches_target(&destination, &target, &input) {
+    let mut event = automation::creation_event(&destination.project_id, "local", &input);
+    if !accepts_candidates(&target)
+        || !automation::bind_subscription(tx, &mut event).await?
+        || !event.matches_rule(&destination.automation_id, &target, &Value::Null)
+    {
         return Ok(skip(FeedbackHandoff::Unavailable));
     }
-    let Some(context) = access(tx, source, project, actor, owner).await? else {
+    let Some(context) = access(
+        tx,
+        source,
+        source_rule,
+        project,
+        &destination.automation_id,
+        actor,
+        owner,
+    )
+    .await?
+    else {
         return Ok(skip(FeedbackHandoff::Unavailable));
     };
     let receipt = receipt_id(source, &destination.project_id);
@@ -151,17 +179,6 @@ fn receipt_id(source: Source<'_>, destination: &str) -> String {
     hex_sha256(key.to_string().as_bytes())[..36].to_string()
 }
 
-fn matches_target(destination: &Destination, rule: &Value, input: &Input) -> bool {
-    // Native creation selects against the provider and later dispatches against
-    // the internal hook. A candidate must match at both points.
-    let mut event = automation::creation_event(&destination.project_id, "local", input);
-    if !event.matches_rule(&destination.automation_id, rule, &Value::Null) {
-        return false;
-    }
-    event.source = "wework".into();
-    event.matches_rule(&destination.automation_id, rule, &Value::Null)
-}
-
 struct Access {
     actor: i32,
     actor_name: String,
@@ -172,7 +189,9 @@ struct Access {
 async fn access(
     tx: &mut MysqlTransactionService,
     source: Source<'_>,
+    source_rule: &str,
     project: repository::LockedProject,
+    target_rule: &str,
     actor: i32,
     owner: i32,
 ) -> Result<Option<Access>> {
@@ -180,20 +199,14 @@ async fn access(
         return Ok(None);
     };
     // CP14: source administration includes visibility of this live native Issue.
-    let Some(source) = native_board(tx, source.project, actor, "Maintainer").await? else {
-        return Ok(None);
-    };
-    if bound_workflow(&source["workflow_definition"]) {
+    if !source_authorized(tx, source.project, actor, source_rule).await? {
         return Ok(None);
     }
     let board = project
         .metadata
         .as_ref()
         .map_or(&Value::Null, |metadata| &metadata.0);
-    if !matches!(board["task_provider"].as_str(), None | Some("local"))
-        || bound_workflow(&board["workflow_definition"])
-        || !allowed(tx, &project.id, actor, "Developer").await?
-    {
+    if !accepts_board(board, target_rule) || !allowed(tx, &project.id, actor, "Developer").await? {
         return Ok(None);
     }
     let security = if board["default_issue_security"] == "related" {
@@ -231,24 +244,17 @@ async fn allowed(
     Ok(matches!(permission, Some((Some(_), Some(priority))) if role_at_least(priority, required)))
 }
 
-async fn native_board(
+async fn source_authorized(
     tx: &mut MysqlTransactionService,
     id: &str,
     actor: i32,
-    role: &str,
-) -> Result<Option<Value>> {
+    rule: &str,
+) -> Result<bool> {
     match execution_access_on(&mut &mut *tx, id, actor.into()).await {
-        Ok(access)
-            if role_at_least(access.priority, role)
-                && matches!(
-                    access.project.metadata.0["task_provider"].as_str(),
-                    None | Some("local")
-                ) =>
-        {
-            Ok(Some(access.project.metadata.0))
-        }
+        Ok(access) => Ok(role_at_least(access.priority, "Maintainer")
+            && accepts_board(&access.project.metadata.0, rule)),
         Err(error) if error.is::<brz_mysql::MysqlError>() => Err(error),
-        _ => Ok(None),
+        _ => Ok(false),
     }
 }
 
@@ -256,7 +262,7 @@ async fn create_candidate(
     state: &AppState,
     tx: &mut MysqlTransactionService,
     input: &Input,
-    context: Access,
+    mut context: Access,
     destination: Destination,
     receipt: String,
 ) -> Result<Outcome> {
@@ -266,15 +272,10 @@ async fn create_candidate(
         return Ok(skip(FeedbackHandoff::Unavailable));
     };
     let draft = NativeIssue {
-        project: &context.project,
+        project: &mut context.project,
         actor,
         input,
         security: context.security,
-        definition: context
-            .project
-            .metadata
-            .as_ref()
-            .and_then(|m| m.0.get("workflow_definition")),
     };
     let Ok((issue, schema, _)) = draft.insert(state, tx, status, bucket).await? else {
         return Ok(skip(FeedbackHandoff::Unavailable));
@@ -292,6 +293,8 @@ async fn create_candidate(
     let item = crate::issue_assignment::refresh_on(&mut &mut *tx, &issue.id).await?;
     let selection = Selection {
         id: destination.automation_id,
+        subscription_id: None,
+        source: "wework".into(),
         feedback: Some(Feedback::Receipt(receipt)),
     };
     let next = automation::enqueue(
@@ -303,6 +306,8 @@ async fn create_candidate(
         &selection,
     )
     .await?;
-    let next = next.ok_or_else(|| anyhow!("Feedback creation did not persist its receipt"))?;
+    let Some(next) = next else {
+        return Ok(skip(FeedbackHandoff::Unavailable));
+    };
     Ok(Completion::Commit((FeedbackHandoff::Delivered, Some(next))))
 }

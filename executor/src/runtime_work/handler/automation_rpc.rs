@@ -56,10 +56,10 @@ fn has_calendar_history(entry: &Automation) -> bool {
             .is_some()
 }
 
-fn has_rolling_grant(entry: &Automation) -> bool {
-    ["historyWindowHours", "reviewProjectId"]
-        .iter()
-        .any(|key| entry.task_request["standInCalendar"].get(*key).is_some())
+pub(super) fn has_rolling_grant(entry: &Automation) -> bool {
+    let calendar = &entry.task_request["standInCalendar"];
+    calendar.get("historyWindowHours").is_some()
+        || crate::task_runtime::memory_policy::PersonalReviewGrant::has_destination(calendar)
 }
 
 // The authenticated primary assistant may still edit its fixed history arrangements.

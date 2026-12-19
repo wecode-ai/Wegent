@@ -20,6 +20,14 @@ export type TargetKind = 'human' | 'agent' | 'collaboration_group'
 export function automaticProcessingSaveError(error: unknown, translate: CollaborationTranslate) {
   const message =
     runnerEnvironmentError(error, translate) ?? (error instanceof Error ? error.message : '')
+  if (
+    message === 'AUTOMATION_AGENT_UNAVAILABLE' ||
+    /(?:^|:\s)Automation (?:agent is unavailable in this project|roles are unavailable)$/.test(
+      message
+    )
+  ) {
+    return { cronInvalid: false, message: translate('todo.automatic_processing_agent_unavailable') }
+  }
   // These messages are emitted by the executor's Cron validation contract.
   const cronInvalid = /(?:^|:\s)(?:invalid cron expression\b|cron expression must contain\b)/i.test(
     message
@@ -105,6 +113,7 @@ export interface AutomaticProcessingDraft {
   original?: WorkspaceAutomationRule
   hookId: string
   eventType: AutomationEventType | ''
+  unavailableEvent?: AutomationEventType
   targetKind: TargetKind
   targetId: string
   enabled: boolean
@@ -142,7 +151,15 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function sourceType(hook: WorkspaceIncomingHook) {
-  return text(hook as unknown as Record<string, unknown>, 'sourceType', 'source_type')
+  return text(hook, 'sourceType', 'source_type')
+}
+
+function supportsExactCommit(hook: WorkspaceIncomingHook) {
+  return (
+    sourceType(hook) === 'github' &&
+    hook.status === 'active' &&
+    text(hook, 'collectionMode', 'collection_mode') === 'webhook'
+  )
 }
 
 export function eventTypesForHook(hook: WorkspaceIncomingHook): AutomationEventType[] {
@@ -154,7 +171,7 @@ export function eventTypesForHook(hook: WorkspaceIncomingHook): AutomationEventT
       'change_request.review_submitted',
       'change_request.comment_created',
     ]
-    if (hook.status === 'active' && text(hook, 'collectionMode', 'collection_mode') === 'webhook') {
+    if (supportsExactCommit(hook)) {
       events.push('change_request.checks_completed')
     }
     return events
@@ -166,7 +183,21 @@ export function eventTypesForHook(hook: WorkspaceIncomingHook): AutomationEventT
       'change_request.comment_created',
     ]
   }
-  return ['document.changed']
+  return source === 'generic' ? ['document.changed'] : []
+}
+
+export function externalHookSelection(
+  hook: WorkspaceIncomingHook | undefined,
+  eventType: AutomaticProcessingDraft['eventType']
+): Pick<AutomaticProcessingDraft, 'hookId' | 'eventType' | 'unavailableEvent'> {
+  const events = hook ? eventTypesForHook(hook) : []
+  // Remember a previous choice across incompatible sources until the user selects another event.
+  const unavailableEvent = eventType && !events.includes(eventType) ? eventType : undefined
+  return {
+    hookId: hook?.id ?? '',
+    eventType: unavailableEvent ? '' : eventType || events[0] || '',
+    unavailableEvent,
+  }
 }
 
 export function eventLabel(value: string, locale: 'zh-CN' | 'en') {
@@ -266,7 +297,7 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
             ? 'created'
             : 'external'
   // Both schedulers interpret older status rules without a list as entry
-  // into the processing phase, even before the first edit or toggle.
+  // into the processing phase.
   const processingBoundary =
     eventConfig.transition === 'entered_processing' ||
     (trigger === 'status_changed' &&
@@ -281,7 +312,8 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
     tag: typeof tags[0] === 'string' ? tags[0] : '',
     statuses: statuses.filter((status): status is string => typeof status === 'string'),
     statusTransition: processingBoundary ? 'entered_processing' : 'any',
-    cronExpression: rule.cronExpression ?? '',
+    cronExpression:
+      trigger === 'schedule' ? (rule.cronExpression ?? '') : EMPTY_DRAFT.cronExpression,
     timezone: rule.timezone,
     workdayOnly: rule.workdayOnly ?? false,
     original: rule,
@@ -294,42 +326,124 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
   }
 }
 
-function changeRequestFilters(draft: AutomaticProcessingDraft, config: Record<string, unknown>) {
+type ExternalEventDraft = Pick<AutomaticProcessingDraft, 'original' | 'eventType' | 'hookId'>
+
+// The scheduler treats an omitted filter as unrestricted.
+function eventFilters(config: Record<string, unknown>, keys: string[]) {
+  const filters: Record<string, unknown> = {}
+  for (const key of keys) {
+    if (config[key] !== undefined) filters[key] = config[key]
+  }
+  return filters
+}
+
+function taskEventFilters(draft: AutomaticProcessingDraft, previousTag: string) {
+  const keys = ['priorities', 'sources']
+  // A new tag selection replaces the filter. An untouched selection retains
+  // every alternative, including tags the single input cannot display.
+  if (draft.trigger !== 'tag_added' || draft.tag.trim() === previousTag) keys.push('tags')
+  const filters = eventFilters(record(draft.original?.eventConfig), keys)
+  // Only creation events accept "local" as an alias for the Wework source.
+  if (draft.original?.eventType === 'task.created' && Array.isArray(filters.sources)) {
+    filters.sources = [
+      ...new Set(filters.sources.map(source => (source === 'local' ? 'wework' : source))),
+    ]
+  }
+  return filters
+}
+
+function changeRequestFilters(draft: ExternalEventDraft, config: Record<string, unknown>) {
   if (
     !draft.original?.eventType?.startsWith('change_request.') ||
     !draft.eventType.startsWith('change_request.')
   ) {
     return {}
   }
-  // The scheduler treats an omitted filter as unrestricted.
-  const filters: Record<string, unknown> = {}
-  for (const key of ['sources', 'repositories', 'priorities', 'tags']) {
-    if (config[key] !== undefined) filters[key] = config[key]
-  }
+  const filters = eventFilters(config, ['sources', 'repositories', 'priorities', 'tags'])
   const branches = config.target_branches ?? config.targetBranches
   if (branches !== undefined) filters.target_branches = branches
+  if (
+    draft.eventType === 'change_request.checks_failed' ||
+    draft.eventType === 'change_request.checks_completed'
+  ) {
+    const apps = config.excluded_check_apps ?? config.excludedCheckApps
+    if (apps !== undefined) filters.excluded_check_apps = apps
+  }
   return filters
 }
 
-export function externalEventConfig(draft: AutomaticProcessingDraft) {
+export function externalEventConfig(draft: ExternalEventDraft) {
   const original = record(draft.original?.eventConfig)
   const previousTarget = original.execution_target ?? original.executionTarget
+  const wasCompleted = draft.original?.eventType === 'change_request.checks_completed'
   const completed = draft.eventType === 'change_request.checks_completed'
   const resume =
     completed ||
-    (previousTarget === 'continue_binding' && draft.eventType.startsWith('change_request.'))
+    ((wasCompleted || previousTarget === 'continue_binding') &&
+      draft.eventType.startsWith('change_request.'))
   const requireHead =
     completed ||
     (resume &&
       (draft.eventType === 'change_request.checks_failed' ||
         draft.eventType === 'change_request.merge_conflict') &&
-      (original.require_head_match ?? original.requireHeadMatch) === true)
+      (wasCompleted || (original.require_head_match ?? original.requireHeadMatch) === true))
   return {
     ...changeRequestFilters(draft, original),
     execution_target: resume ? 'continue_binding' : 'create_issue',
     subscription_id: draft.hookId,
     ...(requireHead ? { require_head_match: true } : {}),
   }
+}
+
+function matchesHookFilters(hook: WorkspaceIncomingHook, config: Record<string, unknown>) {
+  const source = sourceType(hook)
+  const { sources, repositories } = config
+  if (Array.isArray(sources) && sources.length && !sources.includes(source)) return false
+  if (!Array.isArray(repositories) || !repositories.length) return true
+  const { path } = record(hook.resource)
+  if (source !== 'github') return repositories.includes(path)
+  // Match the GitHub repository identity used by the scheduler.
+  const normalize = (value: unknown) =>
+    typeof value === 'string'
+      ? value
+          .trim()
+          .replace(/^\/+|\/+$/g, '')
+          .toLowerCase()
+          .replace(/\.git$/, '')
+      : ''
+  const repository = normalize(path)
+  return Boolean(repository) && repositories.some(value => normalize(value) === repository)
+}
+
+export function externalEventError(
+  draft: ExternalEventDraft,
+  hook: WorkspaceIncomingHook | undefined,
+  translate: CollaborationTranslate
+) {
+  if (!hook || !draft.eventType || !eventTypesForHook(hook).includes(draft.eventType)) {
+    return translate(
+      'todo.automatic_processing_event_incompatible',
+      '请选择此来源支持的事件，或改选其他来源。'
+    )
+  }
+  const config: Record<string, unknown> = externalEventConfig(draft)
+  if (config.require_head_match && !supportsExactCommit(hook)) {
+    return translate(
+      'todo.automatic_processing_commit_incompatible',
+      '此规则要求匹配当前提交。请选择已启用的 GitHub Webhook，或改选其他事件。'
+    )
+  }
+  const apps = config.excluded_check_apps
+  if (
+    (Array.isArray(apps) && apps.length && sourceType(hook) !== 'github') ||
+    !matchesHookFilters(hook, config)
+  ) {
+    return translate(
+      'todo.automatic_processing_filters_incompatible',
+      '此来源与规则中保存的筛选条件不匹配。请选择符合条件的来源。'
+    )
+  }
+  return ''
 }
 
 // The editor only owns the fields it presents. Leave opaque trigger settings and
@@ -345,12 +459,32 @@ export function automationPatch(
     delete patch.targetKind
     delete patch.targetId
     delete patch.executionDeviceId
+    // Local edits merge the patch directly, including explicit undefined values.
+    if (patch.runnerSelection === undefined) delete patch.runnerSelection
   }
-  if (previous.trigger !== draft.trigger) return patch
+  if (previous.trigger !== draft.trigger) {
+    if (
+      draft.original.triggerType === 'event' &&
+      draft.original.eventType?.startsWith('task.') &&
+      input.eventType?.startsWith('task.')
+    ) {
+      patch.eventConfig = {
+        ...input.eventConfig,
+        ...taskEventFilters(draft, previous.tag),
+      }
+    }
+    return patch
+  }
   switch (draft.trigger) {
-    case 'tag_added':
-      if (draft.tag !== previous.tag) return patch
-      break
+    case 'tag_added': {
+      if (draft.tag.trim() === previous.tag) break
+      const config = { ...draft.original.eventConfig }
+      const tags = Array.isArray(config.tags) ? config.tags : []
+      // The single text field edits only the first alternative.
+      config.tags = [draft.tag.trim(), ...tags.slice(1)]
+      patch.eventConfig = config
+      return patch
+    }
     case 'status_changed': {
       // Status toggles must carry the entire selection. Keep filters that the
       // editor does not display, but never restore a cleared status list.
@@ -377,6 +511,21 @@ export type ProcessingTarget = {
   name: string
   description?: string
   humanLeader?: boolean
+  hasCollaborators?: boolean
+}
+
+export function processingTargetLabel(target: ProcessingTarget, translate: CollaborationTranslate) {
+  if (target.hasCollaborators) {
+    return target.name + ' · ' + translate('todo.automatic_processing_run_alone', '单独执行')
+  }
+  if (target.targetKind === 'collaboration_group' && !target.humanLeader) {
+    return (
+      target.name +
+      ' · ' +
+      translate('todo.automatic_processing_run_with_collaborators', '按分工执行')
+    )
+  }
+  return target.name
 }
 
 export function processingTargetKey(target: Pick<ProcessingTarget, 'targetKind' | 'targetId'>) {
@@ -395,18 +544,15 @@ export function processingTargets(
     name: member.user_name,
   }))
   const byKey = new Map<string, ProcessingTarget>()
-  // Existing direct rules must retain their destination even after an agent adds assistants.
-  const direct = (item: CollaborationAgent): ProcessingTarget => ({
-    targetId: item.id,
-    targetKind: 'agent',
-    name: item.name,
-  })
+  const soloOnly = new Set(standalone)
+  const agent: ProcessingTarget[] = []
   for (const item of agents) {
-    const target = direct(item)
+    const target: ProcessingTarget = { targetId: item.id, targetKind: 'agent', name: item.name }
+    if (!soloOnly.has(item)) target.hasCollaborators = true
     byKey.set(processingTargetKey(target), target)
+    agent.push(target)
   }
   for (const target of human) byKey.set(processingTargetKey(target), target)
-  const agent = standalone.map(direct)
   for (const { group, name } of leaders) {
     const { leader } = group
     const target: ProcessingTarget = {

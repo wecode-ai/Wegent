@@ -3,6 +3,7 @@ import type { IssueAttachmentContext } from '@wegent/collaboration'
 import type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 import type { RunnerSelection } from '@wegent/collaboration'
 import { deliveryUpdateForm } from '@wegent/collaboration'
+import { getClientRequestCache } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
 import type { ProjectChatAgent } from './projectChatAgents'
@@ -707,11 +708,22 @@ export function createTaskTrackingMutationQueue() {
 
 export const enqueueTaskTrackingMutation = createTaskTrackingMutationQueue()
 
+function cloudProjectReadKey(projectId: CloudProjectIdInput) {
+  return `cloud-project:${projectId}`
+}
+
 export function readCloudProject(
   client: HttpClient,
   projectId: CloudProjectId
 ): Promise<CloudProject> {
-  return client.get(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+  return getClientRequestCache(client).get(
+    cloudProjectReadKey(projectId),
+    () =>
+      client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`, {
+        cache: 'no-store',
+      }),
+    'in-flight'
+  )
 }
 
 export function createDeliveryApi(client: HttpClient) {
@@ -721,7 +733,7 @@ export function createDeliveryApi(client: HttpClient) {
   const api = {
     ...createIssueTaskBindingApi(client),
     listCloudProjects(): Promise<{ items: CloudProject[] }> {
-      return client.get('/v1/cloud-projects')
+      return client.get('/v1/cloud-projects', { cache: 'no-store' })
     },
     getCloudProject(projectId: CloudProjectId): Promise<CloudProject> {
       return readCloudProject(client, projectId)
@@ -803,13 +815,18 @@ export function createDeliveryApi(client: HttpClient) {
         version: number
       }
     ): Promise<CloudProject> {
-      if (data.leader_agent_id !== undefined) {
-        return client.put(`/v1/cloud-projects/${projectId}/leader-agent`, data)
-      }
-      return client.patch(`/v1/cloud-projects/${projectId}`, data)
+      const update =
+        data.leader_agent_id !== undefined
+          ? client.put<CloudProject>(`/v1/cloud-projects/${projectId}/leader-agent`, data)
+          : client.patch<CloudProject>(`/v1/cloud-projects/${projectId}`, data)
+      return update.finally(() =>
+        getClientRequestCache(client).invalidateKey(cloudProjectReadKey(projectId))
+      )
     },
     archiveCloudProject(projectId: CloudProjectIdInput, version: number): Promise<void> {
-      return client.delete(`/v1/cloud-projects/${projectId}?version=${version}`)
+      return client
+        .delete<void>(`/v1/cloud-projects/${projectId}?version=${version}`)
+        .finally(() => getClientRequestCache(client).invalidateKey(cloudProjectReadKey(projectId)))
     },
     listMyWork(options?: {
       cursor?: string
@@ -1066,6 +1083,7 @@ export function createDeliveryApi(client: HttpClient) {
         local_project_id?: number | null
         local_project_name?: string | null
         automation_rule_id?: string | null
+        assignment_pending?: boolean
         assignee_user_id?: number | null
         assignee_group_id?: string | null
         assignee_agent_id?: string | null
