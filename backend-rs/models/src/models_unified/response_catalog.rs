@@ -72,14 +72,13 @@ fn catalog_query(user_id: i32, user_name: &str) -> (String, Vec<String>) {
         "SELECT kinds.name, {MODEL_METADATA} AS model FROM kinds \
          WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = ? \
          AND {CALLER_ALLOWLIST} \
-         UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM kinds \
-         WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = 0 \
-         AND NOT (JSON_EXTRACT(kinds.json, '$.spec.isVisible') <=> CAST('false' AS JSON)) \
-         AND {CALLER_ALLOWLIST} \
-         AND NOT EXISTS (SELECT 1 FROM kinds AS earlier \
-            WHERE earlier.name = kinds.name AND CAST(earlier.name AS BINARY) = CAST(kinds.name AS BINARY) \
-              AND earlier.kind = 'Model' AND earlier.namespace = 'default' \
-              AND earlier.user_id = 0 AND earlier.is_active = 1 AND earlier.id < kinds.id)"
+         UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM ( \
+             SELECT MIN(kinds.id) AS id FROM kinds \
+             WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = 0 \
+             GROUP BY CAST(kinds.name AS BINARY) \
+         ) AS public_model INNER JOIN kinds ON kinds.id = public_model.id \
+         WHERE NOT (JSON_EXTRACT(kinds.json, '$.spec.isVisible') <=> CAST('false' AS JSON)) \
+         AND {CALLER_ALLOWLIST}"
     );
     let mut args = vec![
         user_id.to_string(),
