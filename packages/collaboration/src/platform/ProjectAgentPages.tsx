@@ -51,7 +51,7 @@ export function createProjectAgentGroups(
   let revision: symbol | undefined
   let active: EditorVisit | undefined
   let savedVisit: EditorVisit | undefined
-  // Consume invalidations on the next editor visit, never while editing.
+  // Consume invalidations on the next visit, never while editing.
   const invalidate = () => {
     revision = Symbol('team refresh')
   }
@@ -100,10 +100,17 @@ export function createProjectAgentGroups(
     acknowledgeLocalSave(groups: CollaborationGroup[] | undefined) {
       embedded = groups
     },
-    // New local project snapshots must not detach the editor's in-flight save.
     subscribeRoster(listener: () => void, groups?: CollaborationGroup[]) {
-      if (!local) return source.subscribe(listener)
-      if (groups !== embedded) {
+      if (!local) {
+        // A retained settings page can miss roster writes while hidden, even
+        // without a project version change. Share the new read with its editor.
+        if (source.hasSubscribers()) return source.subscribe(listener)
+        backendVersion = null
+        active = undefined
+        savedVisit = undefined
+        invalidate()
+      } else if (groups !== embedded) {
+        // New local snapshots must not detach the editor's in-flight save.
         embedded = groups
         invalidate()
       }
