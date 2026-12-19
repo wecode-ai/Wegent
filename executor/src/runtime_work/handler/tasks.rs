@@ -39,14 +39,6 @@ enum StandInSendAdmission {
     ScopedFollowup(ScopedFollowupAdmission),
 }
 
-struct AbortRoleDispatch(tokio::task::AbortHandle);
-
-impl Drop for AbortRoleDispatch {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 enum MessageDispatch {
     Schedule {
         turn: Box<SpawnTurnRequest>,
@@ -480,6 +472,12 @@ impl RuntimeWorkRpcHandler {
         let scope = super::transcript_sync::require_sync_account_scope(&payload)?;
         let mut create = payload["createParams"].clone();
         validate_sync_personal_create(&create)?;
+        if self.store.uses_legacy_storage() {
+            return Err(AppIpcError::new(
+                "invalid_sync_admission",
+                "This task store does not support account synchronization",
+            ));
+        }
         normalize_user_message_presentation(&mut create)?;
         let task_id = id_field(&create, "taskId")
             .or_else(|| id_field(&create, "task_id"))
@@ -1595,19 +1593,13 @@ impl RuntimeWorkRpcHandler {
             // The admitted attempt has a durable receipt. Poll native turn
             // admission separately from the MCP stack while retaining the send gate.
             let handler = self.clone();
-            let dispatch = tokio::spawn(super::dispatch::boxed_rpc(move || async move {
+            return super::dispatch::isolated_admission(move || async move {
                 let _guard = guard;
                 handler
                     .send_message_with_activity_checks(payload, context)
                     .await
-            }));
-            let _abort_on_drop = AbortRoleDispatch(dispatch.abort_handle());
-            return dispatch.await.map_err(|error| {
-                AppIpcError::new(
-                    "dispatch_rejected",
-                    format!("Assistant turn admission: {error}"),
-                )
-            })?;
+            })
+            .await;
         }
         let _guard = guard;
         self.send_message_with_activity_checks(payload, context)
@@ -2544,8 +2536,6 @@ impl RuntimeWorkRpcHandler {
         }
         if matches!(runtime.as_str(), "claude_code" | "acp") {
             self.record_shell_user_message(&local_task_id, &workspace_path, &request, &payload);
-            let mut turn = SpawnTurnRequest::new(local_task_id.clone(), runtime.clone(), request);
-            turn.task_kind = role_retry_attempt.map(|_| RuntimeTaskKind::StandIn);
             let admission = if was_busy {
                 TurnAdmission::Queue
             } else {
@@ -2561,6 +2551,8 @@ impl RuntimeWorkRpcHandler {
             } else {
                 StandInPermissionSource::SourcePolicy
             };
+            let mut turn = SpawnTurnRequest::new(local_task_id, runtime, request);
+            turn.task_kind = role_retry_attempt.map(|_| RuntimeTaskKind::StandIn);
             return Ok(MessageDispatch::Schedule {
                 turn: Box::new(turn),
                 admission,
@@ -2691,6 +2683,8 @@ impl RuntimeWorkRpcHandler {
                             id.starts_with(super::stand_in_subagents::COMMAND_PREFIX)
                         })),
         };
+        let settled_through =
+            settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         let turn = SpawnTurnRequest {
             claude_edit: None,
             // A verified retry already restored its origin and advanced only the attempt.
@@ -2698,7 +2692,7 @@ impl RuntimeWorkRpcHandler {
             scoped_followup,
             platform_command: None,
             task_kind: role_retry_attempt.map(|_| RuntimeTaskKind::StandIn),
-            local_task_id: local_task_id.clone(),
+            local_task_id,
             runtime: "codex".to_owned(),
             request,
             send_payload: Some(payload),
@@ -2708,16 +2702,15 @@ impl RuntimeWorkRpcHandler {
             resume_thread_id,
             initial_thread_goal,
         };
-        let settled_through =
-            settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         let permission_source = permission_admission.permission_source(&turn);
+        let admission = if was_busy && !completed_native_turn {
+            TurnAdmission::Continuation
+        } else {
+            TurnAdmission::Normal
+        };
         Ok(MessageDispatch::Schedule {
             turn: Box::new(turn),
-            admission: if was_busy && !completed_native_turn {
-                TurnAdmission::Continuation
-            } else {
-                TurnAdmission::Normal
-            },
+            admission,
             permission_source,
             settled_through,
         })

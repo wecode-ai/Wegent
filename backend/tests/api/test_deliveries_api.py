@@ -9,6 +9,7 @@ import io
 import json
 import uuid
 from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, BinaryIO
 from unittest.mock import AsyncMock, MagicMock
@@ -668,6 +669,34 @@ def test_external_loop_item_empty_comments_and_read_acknowledgement(
     assert read.json()["assignee_user_id"] == test_user.id
     assert read.json()["is_unread"] is False
     assert read.json()["notifications_marked_read"] == 0
+
+
+@pytest.mark.parametrize("sentinel_second", [0, 1])
+def test_start_date_without_deadline_on_sentinel_schema(
+    sentinel_second: int,
+    test_client: TestClient,
+    test_token: str,
+    test_db: Session,
+    delivery_project: CloudProject,
+) -> None:
+    headers = _auth(test_token)
+    issue = test_client.post(
+        f"/api/v1/cloud-projects/{delivery_project.id}/loop-items",
+        headers=headers,
+        json={"title": "Planning"},
+    ).json()
+    item = test_db.get(LoopItem, issue["id"])
+    item.due_at = datetime(1970, 1, 1, 0, 0, sentinel_second)
+    test_db.commit()
+
+    response = test_client.patch(
+        f"/api/v1/loop-items/{item.id}",
+        headers=headers,
+        json={"version": item.version, "start_at": "2026-10-11T00:00:00Z"},
+    )
+    assert response.status_code == 200
+    assert response.json()["start_at"].startswith("2026-10-11")
+    assert response.json()["due_at"] is None
 
 
 def test_loop_items_support_unbounded_hierarchy_and_reject_cycles(

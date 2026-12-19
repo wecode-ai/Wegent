@@ -101,6 +101,10 @@ pub(super) async fn recipients(
     if !mentions.iter().any(Mention::is_user) {
         return Ok((Vec::new(), target));
     }
+    if let Some(id) = task {
+        target["itemId"] = json!(id);
+        target["itemKey"] = json!(id);
+    }
     let project_id = project
         .id
         .parse()
@@ -144,23 +148,8 @@ pub(super) async fn recipients(
                     }
                     _ => error.ack(),
                 })?;
-            target["itemId"] = json!(task);
-            target["itemKey"] = json!(task);
             if let Some(issue) = issue {
                 target["itemTitle"] = json!(issue.title().unwrap_or(task));
-            } else if let Some(item) =
-                crate::loop_tasks::loop_repository::LoopItemRepository::new(&state.mysql)
-                    .get_task_item_entity(task)
-                    .await
-                    .map_err(|_| ack_error("INVALID_MESSAGE", "could not load issue"))?
-            {
-                target["itemTitle"] = json!(item.title.unwrap_or_default());
-                if let Some(status) = item.status.filter(|status| !status.is_empty()) {
-                    target["itemStatus"] = json!(status);
-                }
-                if let Some(priority) = item.priority.filter(|priority| priority != "none") {
-                    target["itemPriority"] = json!(priority);
-                }
             }
         }
         recipients.push(user);

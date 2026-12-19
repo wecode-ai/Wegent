@@ -18,20 +18,16 @@
 
 use std::sync::Arc;
 
-use brz_mysql::MysqlTransaction;
 use brz_socket_io::{ClientError, Reply};
 use serde_json::{Map, Value, json};
 
-use super::issue_discussion::publish_comment_on;
-use super::project_chat_mentions::{self, Mention};
+use super::project_chat_mentions::Mention;
 use super::project_chat_messages::{
-    InsertMessage, existing_agent_response, existing_client_message, insert_message,
-    load_active_agent_response, load_agent, load_message_by_id, load_messages, load_trigger,
-    load_user_message, message_view_with_actor, metadata_map, project_task_exists,
-    runtime_activity_key, shared_message_payload, update_message, utc_isoformat_micros, uuid4,
-    validate_agent,
+    InsertMessage, existing_agent_response, insert_message, load_active_agent_response, load_agent,
+    load_message_by_id, load_messages, load_trigger, load_user_message, message_view_with_actor,
+    metadata_map, project_task_exists, runtime_activity_key, shared_message_payload,
+    update_message, utc_isoformat_micros, uuid4, validate_agent,
 };
-use crate::background_jobs::project::notifications;
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
 use crate::loop_item_pages::PageIssue;
 use crate::loop_tasks::{assignment_repository, assignments, loop_repository::LoopItemRepository};
@@ -44,6 +40,11 @@ use crate::state::AppState;
 
 #[path = "project_chat_reply.rs"]
 mod reply;
+#[path = "project_chat_send.rs"]
+mod sending;
+use sending::send_message;
+#[cfg(test)]
+pub(crate) use sending::verify_concurrent_send;
 
 /// `PROJECT_CHAT_SEND`'s defaults and bounds.
 const CONTENT_MAX: usize = 100_000;
@@ -450,157 +451,6 @@ impl SendRequest {
     }
 }
 
-/// `ProjectChatService.send`: dedupe, reply context, insert, refresh, view.
-async fn send_message(
-    state: &AppState,
-    user_id: i64,
-    user_name: &str,
-    request: &SendRequest,
-    access: &ProjectAccess,
-) -> Result<(Value, bool), Value> {
-    if request.mentions.iter().any(|mention| !mention.is_user()) {
-        require_scope(
-            state,
-            user_id,
-            &request.project_id,
-            request.task_id.as_deref(),
-            true,
-        )
-        .await
-        .map_err(|failure| failure.ack())?;
-    }
-    project_chat_mentions::validate_agents(state, &request.project_id, &request.mentions).await?;
-    if let Some(existing) =
-        existing_client_message(state, user_id, &request.client_message_id).await
-    {
-        if existing.project_id != request.project_id {
-            return Err(ack_error(
-                "MESSAGE_CONFLICT",
-                "client_message_id already belongs to another project",
-            ));
-        }
-        return Ok((
-            message_view_with_actor(state, user_id, &existing).await?,
-            false,
-        ));
-    }
-    let reply = reply::resolve(state, request).await?;
-    let mut mentions = request.mentions.clone();
-    let mut metadata = Map::new();
-    reply.apply_stand_in(&mut mentions, &mut metadata);
-    let (recipients, mut target) = project_chat_mentions::recipients(
-        state,
-        user_id,
-        access,
-        request.task_id.as_deref(),
-        &mentions,
-    )
-    .await?;
-    metadata.insert("mentions".into(), json!(mentions));
-    if !mentions.is_empty() && mentions.iter().all(Mention::is_user) {
-        metadata.insert("execution_dispatch".into(), json!("comment_only"));
-    }
-    if let Some(model) = &request.model {
-        metadata.insert("model".into(), Value::String(model.clone()));
-    }
-    let message_id = uuid4();
-    let message = InsertMessage {
-        message_id: &message_id,
-        client_message_id: &request.client_message_id,
-        project_id: &request.project_id,
-        task_id: request.task_id.as_deref().unwrap_or_default(),
-        sender_type: "user",
-        sender_id: &user_id.to_string(),
-        sender_name: user_name,
-        message_type: "text",
-        content: &request.content,
-        metadata: Value::Object(metadata),
-        trigger_message_id: "",
-        reply_to_message_id: reply.reply_to.as_deref().unwrap_or_default(),
-        thread_root_message_id: reply.root.as_deref().unwrap_or_default(),
-        agent_id: "",
-        runtime_device_id: "",
-        runtime_task_id: "",
-        runtime_activity_key: "",
-        status: "completed",
-    };
-    if let Some(reply_preview) = reply.preview.filter(|preview| !preview.is_empty()) {
-        target["replyPreview"] = json!(reply_preview);
-    }
-    let (saved, pending) =
-        crate::transaction_outcome::run_mysql_with_deadlock_retry(&state.mysql, async |tx| {
-            let item = match request.task_id.as_deref() {
-                Some(item) => {
-                    crate::background_jobs::project::store::locked_existing(tx, "task", item)
-                        .await?
-                }
-                None => None,
-            };
-            if access.role == "IssueManager" {
-                use crate::loop_tasks::issue_invitation::{INVITATION_SQL, Invitation};
-                let task = request.task_id.as_deref().unwrap_or_default();
-                let invited: Option<Invitation> = tx
-                    .fetch_optional(
-                        INVITATION_SQL,
-                        (user_id as i32, task, user_id as i32, user_id as i32),
-                    )
-                    .await?;
-                if invited.is_none() {
-                    return Err(brz_mysql::MysqlError::InvalidQuery {
-                        reason: "Issue invitation revoked".into(),
-                    });
-                }
-            }
-            let (row_id, pending) = publish_comment_on(
-                tx,
-                &message,
-                user_id,
-                item.as_ref(),
-                &recipients,
-                target.clone(),
-            )
-            .await?;
-            if let Some(item_id) = request.task_id.as_deref() {
-                let users = mentions
-                    .iter()
-                    .filter_map(Mention::user_id)
-                    .collect::<std::collections::BTreeSet<_>>();
-                for recipient in users {
-                    crate::stand_in_issue_events::enqueue_mention_on(
-                        tx,
-                        recipient,
-                        &request.project_id,
-                        item_id,
-                        &message_id,
-                    )
-                    .await?;
-                }
-            }
-            let saved: super::project_chat_messages::MessageRow = tx
-                .fetch_optional(
-                    format!(
-                        "SELECT {} FROM project_chat_messages WHERE id = ? LIMIT 1",
-                        super::project_chat_messages::MESSAGE_COLUMNS
-                    ),
-                    (row_id,),
-                )
-                .await?
-                .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
-                    reason: "message refresh lost the row".to_owned(),
-                })?;
-            Ok((saved, pending))
-        })
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "project chat mention transaction failed");
-            ack_error("INVALID_MESSAGE", "database query failed")
-        })?;
-    for notification in pending {
-        notifications::deliver(state, notification).await;
-    }
-    Ok((message_view_with_actor(state, user_id, &saved).await?, true))
-}
-
 /// `on_project_chat_agent_start`.
 pub(crate) async fn agent_start(
     state: &AppState,
@@ -892,28 +742,16 @@ pub(crate) async fn comment_execute(
     if let Err(scope) = require_scope(state, user_id, &project_id, Some(&task_id), true).await {
         return Ok(Reply::payload(scope.ack()));
     }
-    let trigger = match super::project_chat_messages::load_comment_trigger(
+    match super::project_chat_comment::enqueue_root(
         state,
+        user_id,
         &project_id,
         &task_id,
         &trigger_id,
-        user_id,
+        &payload,
     )
     .await
     {
-        Ok(Some(trigger)) => trigger,
-        Ok(None) => {
-            return Ok(Reply::payload(ack_error(
-                "SCOPE_NOT_FOUND",
-                "The saved comment was not found",
-            )));
-        }
-        Err(ack) => return Ok(Reply::payload(ack)),
-    };
-    if trigger.metadata()["execution_dispatch"] == "comment_only" {
-        return Ok(Reply::payload(json!({"ok": true, "result": []})));
-    }
-    match super::project_chat_comment::enqueue_root(state, user_id, &trigger, &payload).await {
         Ok((result, created)) => {
             if created {
                 for message in &result {

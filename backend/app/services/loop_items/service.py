@@ -2203,8 +2203,8 @@ class LoopItemService:
             values.due_at if "due_at" in values.model_fields_set else item.due_at
         )
         if (
-            effective_start_at is not None
-            and effective_due_at is not None
+            not loop_datetime_value_is_unset(effective_start_at)
+            and not loop_datetime_value_is_unset(effective_due_at)
             and normalize_schedule_datetime(effective_start_at)
             > normalize_schedule_datetime(effective_due_at)
         ):

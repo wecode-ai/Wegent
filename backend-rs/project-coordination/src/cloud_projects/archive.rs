@@ -110,7 +110,6 @@ async fn archived_items(
         number: id,
         visibility: &visibility,
         provider_is_local: project.task_provider() == "local",
-        created_by_user_id: project.created_by_user_id,
         default_issue_security: security,
     };
     let filter = (!has_permission(&access.role, "Maintainer")).then_some((user.id, security));

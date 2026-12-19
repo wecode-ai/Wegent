@@ -412,6 +412,7 @@ export function mapCollaborationOwnedAgentDto(
     (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
   return {
     id: String(resourceId ?? teamId ?? row.id),
+    ...(row.technical_name ? { technicalName: String(row.technical_name) } : {}),
     can_edit: (row.can_edit ?? row.canEdit) === true,
     ...(row.capability_description ? { capabilityDescription: String(row.capability_description) } : {}),
     ...(row.category ? { category: String(row.category) } : {}),

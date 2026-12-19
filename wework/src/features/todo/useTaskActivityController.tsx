@@ -64,6 +64,7 @@ import {
 
 import {
   selectActivityRerunModel,
+  isCommentOnly,
   refreshTaskAfterComment,
   startTaskAiRun,
 } from './taskAiExecution'
@@ -1177,7 +1178,8 @@ export function useTaskActivityController({
       attachmentSelection.resetAttachments()
       scrollToLatestActivity()
       void persistConversationAttachments(attachments)
-      if (!submission?.commentOnly && client.executeTaskComment) {
+      if (submission?.commentOnly || isCommentOnly(message)) return true
+      if (client.executeTaskComment) {
         const incoming = await client.executeTaskComment({
           projectId: project.id,
           taskId: task.id,
@@ -1185,7 +1187,7 @@ export function useTaskActivityController({
           attachmentIds: prepared.attachments.map(file => file.id),
         })
         activity.receiveMessages(incoming)
-      } else if (!submission?.commentOnly && assignedAgent && !selfManagedExecution) {
+      } else if (assignedAgent && !selfManagedExecution) {
         await startTaskAiRun({
           client,
           services: taskAiServices,
