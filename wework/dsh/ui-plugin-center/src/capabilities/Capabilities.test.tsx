@@ -31,7 +31,7 @@ beforeEach(() => {
 describe('Plugins capability workspace', () => {
   test('switches between plugins and skills without loading unused panels', async () => {
     render(
-      <CapabilityWorkspace showPluginDetail={false}>
+      <CapabilityWorkspace>
         <div>Existing marketplace</div>
       </CapabilityWorkspace>
     )
@@ -55,7 +55,7 @@ describe('Plugins capability workspace', () => {
       )
     }
     render(
-      <CapabilityWorkspace showPluginDetail={false}>
+      <CapabilityWorkspace>
         <StatefulMarketplace />
       </CapabilityWorkspace>
     )
@@ -99,7 +99,7 @@ describe('Plugins capability workspace', () => {
       errors: [],
     })
     render(
-      <CapabilityWorkspace showPluginDetail={false}>
+      <CapabilityWorkspace>
         <div>Existing marketplace</div>
       </CapabilityWorkspace>
     )

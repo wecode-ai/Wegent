@@ -13,19 +13,17 @@ export function PluginsWorkspace(props: Parameters<typeof usePluginsWorkspaceCon
     pluginMarketplaceCacheKey(props.cloudApiBaseUrl, props.cloudToken),
     isDesktopRuntime() ? getKnownLocalExecutorDeviceId() : '',
   ])
-  return (
-    <CapabilityWorkspace
-      topBarLeftActions={props.topBarLeftActions}
-      showPluginDetail={Boolean(props.pluginReference)}
-    >
-      <PluginsWorkspaceContent key={key} {...props} topBarLeftActions={undefined} />
-    </CapabilityWorkspace>
-  )
+  return <PluginsWorkspaceContent key={key} {...props} />
 }
+
 function PluginsWorkspaceContent(props: Parameters<typeof usePluginsWorkspaceController>[0]) {
   const state = usePluginsWorkspaceController(props)
   const view = { ...state, ...renderPluginWorkspaceDialogs(state) }
   if (state.selectedPlugin) return renderInstalledPluginWorkspace(view)
   if (state.selectedMarketplacePlugin) return renderMarketplacePluginWorkspace(view)
-  return renderPluginCatalogWorkspace(view)
+  return (
+    <CapabilityWorkspace topBarLeftActions={props.topBarLeftActions}>
+      {renderPluginCatalogWorkspace({ ...view, topBarLeftActions: undefined })}
+    </CapabilityWorkspace>
+  )
 }

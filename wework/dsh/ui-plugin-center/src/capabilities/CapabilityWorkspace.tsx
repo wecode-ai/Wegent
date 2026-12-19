@@ -2,34 +2,33 @@ import { useState, type ReactNode } from 'react'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '@wegent/collaboration/controls'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { useTranslation } from '@/hooks/useTranslation'
-import { navigateTo } from '@/lib/navigation'
 import { SkillsPanel } from './SkillsPanel'
 
 export function CapabilityWorkspace({
   children,
   topBarLeftActions,
-  showPluginDetail,
 }: {
   children: ReactNode
   topBarLeftActions?: ReactNode
-  showPluginDetail: boolean
 }) {
   const { t } = useTranslation('capabilities')
-  const [selected, setSelected] = useState('plugins')
-  const active = showPluginDetail ? 'plugins' : selected
+  const [active, setSelected] = useState('plugins')
   return (
     <TabsRoot
       value={active}
       onValueChange={next => {
         if (next !== 'plugins' && next !== 'skills') return
         setSelected(next)
-        if (showPluginDetail) navigateTo('/plugins')
       }}
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-text-primary"
       data-testid="capability-workspace"
     >
       <div className="mx-auto flex w-full max-w-[1120px] shrink-0 items-center gap-3 px-5 pt-3 md:px-10">
-        {topBarLeftActions}
+        {topBarLeftActions && (
+          <div data-testid="plugins-topbar-left-actions" className="shrink-0">
+            {topBarLeftActions}
+          </div>
+        )}
         <TabsList
           appearance="surface"
           aria-label={t('capabilityTabs')}

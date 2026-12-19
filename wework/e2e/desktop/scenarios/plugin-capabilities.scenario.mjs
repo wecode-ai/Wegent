@@ -89,7 +89,17 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
       const draft = join(executorHome, 'codex/skills/created-locally/SKILL.md')
       assert.match(await readFile(draft, 'utf8'), /Write a brief report\./)
       await click('skill-use-0')
-      await wait('chat-message-input', 'created-locally')
+      const chip =
+        '[data-testid="chat-message-input"] [data-testid="local-skill-chip-created-locally"]'
+      await control.command('waitFor', chip, { visible: true, timeoutMs: 8000 })
+      assert.equal(
+        await control.command('getAttribute', chip, { value: 'data-composer-skill-name' }),
+        'created-locally'
+      )
+      assert.equal(
+        await control.command('getAttribute', chip, { value: 'data-composer-skill-path' }),
+        draft
+      )
       await control.command('navigate', 'body', { value: '/plugins' })
       await click('capability-tab-skills')
       await fill('skills-search', 'created-locally')
