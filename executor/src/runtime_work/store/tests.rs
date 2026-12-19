@@ -1748,3 +1748,143 @@ fn claude_turn_revision_rejects_a_source_with_newer_transcript_rows() {
     );
     assert_eq!(task.runtime_handle["messages"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn stopped_storage_migration_rejects_idle_wal_connection_until_writer_closes() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    let old = RuntimeWorkStore::new(legacy.clone());
+    old.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(old);
+
+    // Simulate a running schema-2 executor holding an idle WAL connection to data/tasks.sqlite.
+    let holder = crate::task_runtime::LocalTaskStore::open(&database).unwrap();
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(error.to_string().contains("active writer"));
+    assert!(sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .is_none());
+
+    drop(holder);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    let migrated = RuntimeWorkStore::open_device(legacy, &database, false);
+    assert!(!migrated.uses_legacy_storage());
+    assert_eq!(
+        migrated.get_task("legacy-task").unwrap().title,
+        "Legacy task"
+    );
+}
+
+#[test]
+fn stopped_storage_migration_rejects_live_codex_execution_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let old = RuntimeWorkStore::new(legacy.clone());
+    old.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(old);
+
+    let lock_path = home.path().join("codex/.execution.lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&lock_file).unwrap();
+
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!database.exists());
+
+    drop(lock_file);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    assert!(sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn stopped_storage_migration_rejects_live_legacy_runtime_work_store() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let seed = RuntimeWorkStore::new(legacy.clone());
+    seed.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(seed);
+
+    let live_legacy = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    assert!(live_legacy.uses_legacy_storage());
+
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!database.exists());
+
+    live_legacy.upsert_task(RuntimeTaskLink::new_pending(
+        "concurrent-task".into(),
+        "/tmp/workspace".into(),
+        "Concurrent task".into(),
+    ));
+    drop(live_legacy);
+
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    let migrated = RuntimeWorkStore::open_device(legacy, &database, true);
+    assert!(!migrated.uses_legacy_storage());
+    assert_eq!(
+        migrated.get_task("legacy-task").unwrap().title,
+        "Legacy task"
+    );
+    assert_eq!(
+        migrated.get_task("concurrent-task").unwrap().title,
+        "Concurrent task"
+    );
+}
+
+#[test]
+fn open_device_waits_for_active_migration_and_opens_sqlite_instead_of_legacy_json() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let seed = RuntimeWorkStore::new(legacy.clone());
+    seed.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(seed);
+
+    // Hold the exclusive legacy-storage lock to simulate an in-flight migration committing SQLite.
+    let migration_lock = acquire_legacy_storage_exclusive_lock(&legacy).unwrap();
+    let legacy_for_thread = legacy.clone();
+    let database_for_thread = database.clone();
+    let opener = std::thread::spawn(move || {
+        RuntimeWorkStore::open_device(legacy_for_thread, &database_for_thread, true)
+    });
+
+    std::thread::sleep(Duration::from_millis(75));
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    sqlite::TaskDatabase::migrate_stopped(&database, &legacy).unwrap();
+    drop(migration_lock);
+
+    let opened = opener.join().unwrap();
+    assert!(!opened.uses_legacy_storage());
+    assert!(!opened.persistence_unavailable);
+    assert_eq!(opened.get_task("legacy-task").unwrap().title, "Legacy task");
+}

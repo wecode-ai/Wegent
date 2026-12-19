@@ -470,6 +470,12 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let scope = super::transcript_sync::require_sync_account_scope(&payload)?;
+        if self.store.uses_legacy_storage() {
+            return Err(AppIpcError::new(
+                "invalid_sync_admission",
+                "Scoped personal synchronization requires migrated SQLite storage",
+            ));
+        }
         let mut create = payload["createParams"].clone();
         validate_sync_personal_create(&create)?;
         if self.store.uses_legacy_storage() {
@@ -5427,5 +5433,78 @@ mod scoped_admission_tests {
             validate_sync_personal_create(&inherited).unwrap_err().code,
             "invalid_sync_admission"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_personal_create_rejects_with_fallback_code_on_legacy_json_storage() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy_index = home.path().join("runtime-work/index.json");
+        std::fs::create_dir_all(legacy_index.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_index, r#"{"tasks":{},"workspaces":{}}"#).unwrap();
+
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::open_device(
+            legacy_index,
+            &home.path().join("data/tasks.sqlite"),
+            true,
+        );
+        assert!(handler.store.uses_legacy_storage());
+
+        let error = handler
+            .create_scoped_personal_task(json!({
+                "accountScope": "a".repeat(64),
+                "createParams": {
+                    "taskId": "legacy-task-1",
+                    "message": "hello",
+                    "workspacePath": home.path().display().to_string(),
+                    "executionRequest": {
+                        "task_id": "legacy-task-1",
+                        "subtask_id": "turn-1",
+                        "new_session": true,
+                        "team_namespace": "default",
+                        "history": []
+                    }
+                }
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_sync_admission");
+        assert!(handler.store.get_task("legacy-task-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn scoped_personal_create_preserves_error_when_sqlite_persistence_is_corrupt() {
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("data/tasks.sqlite");
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        std::fs::write(&database, b"not-a-valid-sqlite-database").unwrap();
+
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::open_device(
+            home.path().join("runtime-work/index.json"),
+            &database,
+            true,
+        );
+        assert!(!handler.store.uses_legacy_storage());
+
+        let error = handler
+            .create_scoped_personal_task(json!({
+                "accountScope": "a".repeat(64),
+                "createParams": {
+                    "taskId": "corrupt-task-1",
+                    "message": "hello",
+                    "workspacePath": home.path().display().to_string(),
+                    "executionRequest": {
+                        "task_id": "corrupt-task-1",
+                        "subtask_id": "turn-1",
+                        "new_session": true,
+                        "team_namespace": "default",
+                        "history": []
+                    }
+                }
+            }))
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, "invalid_sync_admission");
     }
 }

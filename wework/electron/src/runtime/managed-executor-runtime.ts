@@ -8,6 +8,18 @@ import { RuntimeSupervisor } from './runtime-supervisor.js'
 import { HostCapabilityError } from '../host/capability-router.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
+export interface ExecutorEndpointConfig {
+  endpoint: string
+  token: string
+}
+
+export function createExecutorEndpointConfig(): ExecutorEndpointConfig {
+  return {
+    endpoint: localExecutorEndpoint(),
+    token: randomBytes(32).toString('base64url'),
+  }
+}
+
 export interface ManagedExecutorRuntimeOptions {
   command: string
   args: string[]
@@ -16,13 +28,15 @@ export interface ManagedExecutorRuntimeOptions {
   logDirectory: string
   deviceId: string
   deviceName: string
+  endpoint?: string
+  token?: string
   onEvent?: (event: string, payload: Record<string, unknown>) => void
   onRestarted?: () => void
 }
 
 export class ManagedExecutorRuntime {
   private readonly endpoint: string
-  private readonly token = randomBytes(32).toString('base64url')
+  private readonly token: string
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
   private ownerConnection: ExecutorConnection | null = null
@@ -31,7 +45,8 @@ export class ManagedExecutorRuntime {
   private gracefulShutdownChild: ChildProcess | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
-    this.endpoint = localExecutorEndpoint()
+    this.endpoint = options.endpoint ?? localExecutorEndpoint()
+    this.token = options.token ?? randomBytes(32).toString('base64url')
     const environment = prepareManagedExecutorEnvironment(options)
     this.process = new RuntimeSupervisor({
       command: options.command,

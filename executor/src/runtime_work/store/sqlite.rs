@@ -4,7 +4,11 @@
 
 pub(super) use native_restore::RuntimeEventOwnershipReader;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::{io::Write, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    time::Duration,
+};
 
 use super::*;
 mod changes;
@@ -257,13 +261,16 @@ fn table_exists(db: &Connection, table: &str) -> io::Result<bool> {
 }
 
 fn write_role_receipt(db: &Connection, task_id: &str, command_id: &str) -> io::Result<bool> {
-    db.execute(
-        "INSERT INTO runtime_work_role_receipts(task_id, command_id) VALUES (?1, ?2)
-         ON CONFLICT(task_id, command_id) DO NOTHING",
-        params![task_id, command_id],
-    )
-    .map(|changed| changed != 0)
-    .map_err(io::Error::other)
+    let mut statement = db
+        .prepare_cached(
+            "INSERT INTO runtime_work_role_receipts(task_id, command_id) VALUES (?1, ?2)
+             ON CONFLICT(task_id, command_id) DO NOTHING",
+        )
+        .map_err(io::Error::other)?;
+    statement
+        .execute(params![task_id, command_id])
+        .map(|changed| changed != 0)
+        .map_err(io::Error::other)
 }
 
 #[derive(Clone, Copy)]
@@ -293,16 +300,46 @@ pub(super) struct IncrementalWrite<'a> {
 
 impl TaskDatabase {
     pub(super) fn open(path: &Path, legacy: &Path) -> io::Result<Self> {
+        Self::open_with_mode(path, legacy, false)
+    }
+
+    pub(super) fn migrate_stopped(path: &Path, legacy: &Path) -> io::Result<Self> {
+        Self::open_with_mode(path, legacy, true)
+    }
+
+    fn open_with_mode(path: &Path, legacy: &Path, require_exclusive: bool) -> io::Result<Self> {
         let mut connection = Connection::open(path).map_err(io::Error::other)?;
         connection
-            .busy_timeout(Duration::from_secs(5))
+            .busy_timeout(if require_exclusive {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(5)
+            })
             .map_err(io::Error::other)?;
         connection
             .pragma_update(None, "foreign_keys", true)
             .map_err(io::Error::other)?;
+        if require_exclusive {
+            connection
+                .pragma_update(None, "locking_mode", "EXCLUSIVE")
+                .map_err(io::Error::other)?;
+        }
         let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(if require_exclusive {
+                TransactionBehavior::Exclusive
+            } else {
+                TransactionBehavior::Immediate
+            })
+            .map_err(|error| {
+                if require_exclusive {
+                    io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        format!("Runtime work storage migration is blocked by an active writer: {error}"),
+                    )
+                } else {
+                    io::Error::other(error)
+                }
+            })?;
         tx.execute_batch(SCHEMA).map_err(io::Error::other)?;
         tx.execute_batch(WORKSPACE_UNLINKS)
             .map_err(io::Error::other)?;
@@ -331,21 +368,35 @@ impl TaskDatabase {
             })
             .optional()
             .map_err(io::Error::other)?;
-        match imported {
-            Some(INDEX_VERSION) => {}
+        let legacy_snapshot = match imported {
+            Some(INDEX_VERSION) => None,
             Some(version) => {
                 return Err(io::Error::other(format!(
                     "Unsupported runtime work storage version: {version}"
                 )));
             }
-            None => import_legacy(&tx, legacy)?,
-        }
+            None => {
+                let (snapshot, bytes) = LegacyIndexSnapshot::read(legacy)?;
+                import_legacy_bytes(&tx, bytes.as_deref())?;
+                drop(bytes);
+                Some(snapshot)
+            }
+        };
         ensure_issue_publication_index(&tx)?;
         collaboration_rounds::ensure(&tx)?;
         ensure_assignment_state_index(&tx)?;
+        if require_exclusive {
+            if let Some(snapshot) = legacy_snapshot.as_ref() {
+                snapshot.verify_unchanged(legacy)?;
+            }
+        }
         tx.commit().map_err(io::Error::other)?;
         crate::task_runtime::LocalTaskStore::ensure_runtime_binding_journal(&connection)
             .map_err(io::Error::other)?;
+        if require_exclusive {
+            let _ = connection.pragma_update(None, "locking_mode", "NORMAL");
+            let _ = connection.query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |_| Ok(()));
+        }
         Ok(Self { connection })
     }
 
@@ -1627,11 +1678,113 @@ fn write_replaced_task(
     Ok(metadata_only)
 }
 
+#[derive(PartialEq, Eq)]
+struct LegacyFileIdentity {
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl LegacyFileIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: metadata.len(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: metadata.len(),
+            }
+        }
+    }
+}
+
+struct LegacyIndexSnapshot {
+    entry: Option<(LegacyFileIdentity, [u8; 32])>,
+}
+
+impl LegacyIndexSnapshot {
+    fn read(legacy: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
+        match fs::symlink_metadata(legacy) {
+            Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(io::Error::other(
+                        "Legacy runtime work index must be a regular file",
+                    ));
+                }
+                let bytes = fs::read(legacy)?;
+                let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                Ok((
+                    Self {
+                        entry: Some((LegacyFileIdentity::from_metadata(&metadata), digest)),
+                    },
+                    Some(bytes),
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok((Self { entry: None }, None))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn fingerprint(legacy: &Path) -> io::Result<Self> {
+        match fs::symlink_metadata(legacy) {
+            Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(io::Error::other(
+                        "Legacy runtime work index must be a regular file",
+                    ));
+                }
+                let mut file = fs::File::open(legacy)?;
+                let mut hasher = Sha256::new();
+                let mut buffer = [0_u8; 64 * 1024];
+                loop {
+                    let read = file.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                let digest: [u8; 32] = hasher.finalize().into();
+                Ok(Self {
+                    entry: Some((LegacyFileIdentity::from_metadata(&metadata), digest)),
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self { entry: None }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn verify_unchanged(&self, legacy: &Path) -> io::Result<()> {
+        let current = Self::fingerprint(legacy)?;
+        if current.entry != self.entry {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work legacy index changed during migration; stop active writers and retry",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
-    let mut index: PersistedRuntimeWorkIndex = match fs::read(legacy) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
-        Err(error) => return Err(error),
+    let (_snapshot, bytes) = LegacyIndexSnapshot::read(legacy)?;
+    import_legacy_bytes(db, bytes.as_deref())
+}
+
+fn import_legacy_bytes(db: &Connection, bytes: Option<&[u8]>) -> io::Result<()> {
+    let mut index: PersistedRuntimeWorkIndex = match bytes {
+        Some(bytes) => serde_json::from_slice(bytes)?,
+        None => Default::default(),
     };
     if !matches!(index.version, 0 | INDEX_VERSION) {
         return Err(io::Error::other(format!(
@@ -1639,20 +1792,27 @@ fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
             index.version
         )));
     }
+    let mut insert_task = db
+        .prepare_cached(
+            "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)",
+        )
+        .map_err(io::Error::other)?;
     for (id, mut task) in std::mem::take(&mut index.tasks) {
         super::issue_publications::seed_counts(&mut task.runtime_handle);
-        let messages = task
+        let messages = match task
             .runtime_handle
             .as_object_mut()
-            .and_then(|handle| handle.get("messages"))
-            .and_then(Value::as_array)
-            .cloned();
-        if messages.is_some() {
-            task.runtime_handle
-                .as_object_mut()
-                .expect("legacy transcript is in an object")
-                .remove("messages");
-        }
+            .and_then(|handle| handle.remove("messages"))
+        {
+            Some(Value::Array(messages)) => Some(messages),
+            Some(other) => {
+                if let Some(handle) = task.runtime_handle.as_object_mut() {
+                    handle.insert("messages".into(), other);
+                }
+                None
+            }
+            None => None,
+        };
         let presentations = task
             .runtime_handle
             .as_object_mut()
@@ -1661,11 +1821,9 @@ fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
             .runtime_handle
             .as_object_mut()
             .and_then(|handle| handle.remove(ROLE_RECEIPTS_FIELD));
-        db.execute(
-            "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)",
-            params![id, serde_json::to_vec(&task)?, messages.is_some()],
-        )
-        .map_err(io::Error::other)?;
+        insert_task
+            .execute(params![id, serde_json::to_vec(&task)?, messages.is_some()])
+            .map_err(io::Error::other)?;
         import_role_receipts(db, &id, receipts)?;
         if let Some(messages) = messages {
             write_messages(db, &id, None, &messages)?;
