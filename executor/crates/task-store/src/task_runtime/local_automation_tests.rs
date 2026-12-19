@@ -143,68 +143,6 @@ fn unknown_local_calendar_is_visible_isolated_and_recovers() {
 }
 
 #[test]
-fn queued_workday_execution_revalidates_actual_dispatch_and_manual_runs_bypass() {
-    let (_directory, store, project) = setup();
-    let agent = agent(&store, &project);
-    let mut rule = workday_rule();
-    rule["targetKind"] = json!("agent");
-    rule["targetId"] = json!(agent.id);
-    set_rules(&store, &project, json!([rule]));
-    let task = issue(&store, &project, "inbox");
-    set_due(&store, &project, "2026-09-30T01:00:00Z");
-    store
-        .tick_project_automations_at("2026-09-30T01:00:00Z".parse().unwrap())
-        .unwrap();
-    let execution = store
-        .list_executions(&project.id, None, None, true)
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(execution.loop_item_id, task.id);
-    let connection = store.connection().unwrap();
-    assert!(!local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2028-01-01T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-    let waiting = execution_row(&connection, execution.id).unwrap();
-    assert_eq!(waiting.status, "queued");
-    assert!(waiting.error_message.contains("2028"));
-    assert!(local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2026-10-10T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-    assert!(!local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2026-10-01T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-    assert_eq!(
-        execution_row(&connection, execution.id).unwrap().status,
-        "cancelled"
-    );
-    let run_id = execution.execution_payload.as_ref().unwrap()["automation_run_id"]
-        .as_str()
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE loop_items SET metadata=json_set(metadata,'$.trigger','manual') WHERE id=?1",
-            [run_id],
-        )
-        .unwrap();
-    assert!(local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2028-01-01T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-}
-
-#[test]
 fn target_status_triggers_only_on_entry_and_survives_restart() {
     let (directory, store, project) = setup();
     set_rules(

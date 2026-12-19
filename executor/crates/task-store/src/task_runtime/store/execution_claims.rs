@@ -3,7 +3,7 @@ use super::*;
 // A separate predicate lets SQLite seek by device and status while retaining
 // legacy runs that have no device binding.
 fn next_eligible_execution(
-    connection: &Connection,
+    connection: &rusqlite::Transaction<'_>,
     device_id: Option<&str>,
 ) -> Result<Option<LocalExecution>, TaskRuntimeError> {
     static CANDIDATES: std::sync::LazyLock<[String; 2]> = std::sync::LazyLock::new(|| {
