@@ -624,7 +624,17 @@ test('worker search coalesces typing and ignores superseded and cancelled replie
     () => worker
   )
   const select = vi.fn()
-  const source = client(states, 'browser:1', select)
+  const active = 'browser:1'
+  const remaining = {
+    [active]: {
+      ...states[key],
+      label: active,
+      browserSessionId: '1',
+      url: 'https://example.test/',
+    },
+  }
+  const open = { ...states, ...remaining }
+  const source = client(open, active, select)
   const published = vi.fn()
   const stop = source.subscribe(published)
   expect(batches).toHaveLength(0)
@@ -650,19 +660,44 @@ test('worker search coalesces typing and ignores superseded and cancelled replie
     reply(batch.id, [])
   }
   expect(published).toHaveBeenCalledOnce()
-  const closed = client(recordBrowserStatesDelta(states, {}, [key]), 'browser:1', select)
+  const closed = client(recordBrowserStatesDelta(open, remaining, [key]), active, select)
   stop()
   const stopClosed = closed.subscribe(published)
   await Promise.resolve()
   expect(worker.terminate).not.toHaveBeenCalled()
-  closed.getSnapshot()('target')
   const removal = batches.at(-1)!
+  expect(removal.query).toBeUndefined()
   expect(removal.updates).toEqual([[key, null]])
+  closed.getSnapshot()('target')
+  expect(batches.at(-1)).toBe(removal)
   reply(removal.id, [])
+  const refreshed = batches.at(-1)!
+  expect(refreshed).toMatchObject({ query: 'target', updates: [] })
+  reply(refreshed.id, [])
   expect(closed.getSnapshot()('target')).toEqual([])
   stopClosed()
+  let previous = remaining
+  let lateReply = refreshed
+  for (let cycle = 1; cycle <= 2; cycle++) {
+    const empty = recordBrowserStatesDelta(previous, {}, [active])
+    const dormant = client(empty, active, select)
+    const stopDormant = dormant.subscribe(published)
+    expect(worker.terminate).toHaveBeenCalledTimes(cycle)
+    expect(dormant.getSnapshot()('target')).toEqual([])
+    stopDormant()
+    previous = recordBrowserStatesDelta(empty, { ...remaining }, [active])
+    const reopened = client(previous, active, select)
+    const stopReopened = reopened.subscribe(published)
+    reopened.getSnapshot()('target')
+    const pending = batches.at(-1)!
+    expect(pending.updates[0][1]).toContain(remaining[active].url)
+    reply(lateReply.id, [key])
+    lateReply = pending
+    expect(published).toHaveBeenCalledTimes(2)
+    stopReopened()
+  }
   await Promise.resolve()
-  expect(worker.terminate).toHaveBeenCalledOnce()
+  expect(worker.terminate).toHaveBeenCalledTimes(3)
 })
 
 test('both tab menus send only changed terms and keep shared matches through the worker', async () => {
@@ -706,8 +741,8 @@ test('both tab menus send only changed terms and keep shared matches through the
         const source = bind(states)
         const ready = Promise.withResolvers<void>()
         stop?.()
-        stop = source.subscribe(ready.resolve)
         expect(source.getSnapshot()(query)).toEqual([])
+        stop = source.subscribe(ready.resolve)
         await ready.promise
         return source
           .getSnapshot()(query)

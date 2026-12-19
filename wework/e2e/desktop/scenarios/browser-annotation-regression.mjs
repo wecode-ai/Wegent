@@ -469,9 +469,16 @@ export async function verifyBrowserAnnotationWorkflow({
       await control.command('clickWhenEnabled', closeButton, { timeoutMs: uiTimeoutMs })
       await waitForShadowNode('browser-annotation-toolbar', false)
       await waitForMarkerCount(0)
-      await evalPage(
-        `document.getElementById('annotation-text').style.transform = 'scale(${scale})'`
-      )
+      // Collapse the live range and change the paragraph without changing the selected text.
+      await evalPage(`(() => {
+        const paragraph = document.getElementById('annotation-text')
+        paragraph.remove()
+        document.body.prepend(paragraph)
+        const empty = document.createElement('span')
+        empty.className = 'annotation-empty'
+        paragraph.append(empty)
+        paragraph.style.transform = 'scale(${scale})'
+      })()`)
       await control.command('clickWhenEnabled', annotateButton, { timeoutMs: uiTimeoutMs })
       await waitForShadowNode('browser-annotation-toolbar')
       await waitForMarkerCount(1)
@@ -502,6 +509,7 @@ export async function verifyBrowserAnnotationWorkflow({
     }
     await evalPage(`(() => {
       const paragraph = document.getElementById('annotation-text')
+      paragraph.querySelectorAll('.annotation-empty').forEach(span => span.remove())
       paragraph.firstElementChild.remove()
       paragraph.lastElementChild.remove()
       paragraph.style.cssText = ''

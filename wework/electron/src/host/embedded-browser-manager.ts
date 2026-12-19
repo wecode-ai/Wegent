@@ -362,8 +362,6 @@ export class EmbeddedBrowserManager {
       this.profile,
       reviewRequired => this.emit('extensions-changed', { reviewRequired })
     )
-    const isAgent = (entry: BrowserEntry) =>
-      this.agentActive.has(entry.label) || entry.agentAttributed === true
     const permitsDownload = (origin: string, approved: boolean) => {
       const browse = this.profile.rule(origin, 'browse')
       const download = this.profile.rule(origin, 'download')
@@ -375,7 +373,7 @@ export class EmbeddedBrowserManager {
       id => {
         const entry = this.tabs.byGuest(id)?.tab as BrowserEntry | undefined
         if (!entry || entry.contents.isDestroyed()) return undefined
-        if (!isAgent(entry)) return 'user'
+        if (!this.agentOwnsInteraction(entry)) return 'user'
         const url = entry.contents.getURL()
         const empty = !url || url === 'about:blank' || /^data:/i.test(url)
         return {
@@ -391,16 +389,18 @@ export class EmbeddedBrowserManager {
         event.preventDefault()
         return
       }
-      const agentActiveAtResponse = entry && isAgent(entry)
+      const agentActiveAtResponse = Boolean(entry && this.agentOwnsInteraction(entry))
+      const request = downloadAttribution(item)
+      const agent = request?.agent ?? agentActiveAtResponse
+      const watchId = entry && this.downloads.matchWatch(entry.nativeLabel, item, request, agent)
       const denyDownload = () => {
         event.preventDefault()
-        this.downloads.rejectExpected(entry?.nativeLabel, item)
+        if (entry && watchId) this.downloads.rejectExpected(entry.nativeLabel, watchId)
         if (process.env.VITE_WEWORK_E2E === 'true' && entry && !agentActiveAtResponse) {
           console.info('[browser-download] denied agent response after user input')
         }
       }
-      const request = downloadAttribution(item)
-      if (request?.agent ?? agentActiveAtResponse) {
+      if (agent) {
         if (!entry || request?.blocked) return denyDownload()
         try {
           const pageUrl = webContents.getURL()
@@ -420,9 +420,8 @@ export class EmbeddedBrowserManager {
             origins.add(origin)
           }
           if (!origins.size) origins.add('*')
-          const expected = this.downloads.isExpected(entry.nativeLabel, item)
           for (const origin of origins) {
-            const approved = expected && origin === (pageOrigin ?? '*')
+            const approved = Boolean(watchId) && origin === (pageOrigin ?? '*')
             if (!permitsDownload(origin, approved)) return denyDownload()
           }
         } catch {
@@ -432,14 +431,19 @@ export class EmbeddedBrowserManager {
       }
       this.downloadPolicy?.apply(item, webContents)
       if (event.defaultPrevented) {
-        this.downloads.rejectExpected(entry?.nativeLabel, item)
+        if (entry && watchId) this.downloads.rejectExpected(entry.nativeLabel, watchId)
         return
       }
-      if (entry) this.downloads.track(entry, item)
+      if (entry) this.downloads.track(entry, item, watchId)
     })
     browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
       callback({ requestHeaders: this.requestHeaders(details.url, details.requestHeaders) })
     })
+  }
+
+  private agentOwnsInteraction(entry: BrowserEntry) {
+    // An operation can still be awaiting a receipt after the user took over.
+    return entry.agentAttributed ?? this.agentActive.has(entry.label)
   }
 
   private interceptWeworkNavigation(contents: WebContents): void {
@@ -730,12 +734,8 @@ export class EmbeddedBrowserManager {
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
-      if (
-        !this.agentActive.has(entry.label) &&
-        (input.type === 'keyDown' || input.type === 'mouseDown')
-      ) {
-        entry.agentAttributed = false
-      }
+      // Agent key presses use DOM KeyboardEvents and never reach this native hook.
+      if (input.type === 'keyDown') entry.agentAttributed = false
       if (input.type === 'keyDown' && input.key === 'Enter')
         this.markInteraction(entry.label, 'user')
       if (input.type !== 'keyDown' || input.isComposing) return
@@ -881,7 +881,7 @@ export class EmbeddedBrowserManager {
           status: 'pending',
           createdAtUnixMs: Date.now(),
           warning: null,
-          agentAttributed: this.agentActive.has(entry.label) || entry.agentAttributed === true,
+          agentAttributed: this.agentOwnsInteraction(entry),
         })
       } else if (!/^view-source:/i.test(url)) {
         void shell.openExternal(url)

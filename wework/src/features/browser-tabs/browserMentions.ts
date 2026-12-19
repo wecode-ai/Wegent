@@ -8,6 +8,7 @@ import { HotSuffixIndex, type SuffixState } from './browserMentionSuffixIndex'
 const FIELD_SEP = '\u0000'
 export const BROWSER_MENTION_LIMIT = 50
 export const BROWSER_SWITCH_LIMIT = 4
+export const TAB_SEARCH_BATCH_SIZE = 32
 const GRAM_TWO_UNIT = 0x10000
 const GRAM_THREE_HIGH_UNIT = 0x100000000
 // Cold buckets stay bounded at 64 keys; hot buckets index remaining states in ordered suffix indexes.
@@ -584,7 +585,6 @@ export function createTabSearchSource<T>(
   whenReady: (resume: () => void) => () => void = nextSlice
 ) {
   const listeners = new Set<() => void>()
-  const batchSize = 32
   let pending: string | undefined
   let cancel: (() => void) | undefined
   const schedule = () => {
@@ -592,7 +592,7 @@ export function createTabSearchSource<T>(
     cancel = whenReady(() => {
       cancel = undefined
       if (pending === undefined) return
-      if (!sync(batchSize, pending)) {
+      if (!sync(TAB_SEARCH_BATCH_SIZE, pending)) {
         schedule()
         return
       }
@@ -602,7 +602,8 @@ export function createTabSearchSource<T>(
     })
   }
   const run = (query: string) => {
-    if (listeners.size && pending === undefined && sync(batchSize, query)) return search(query)
+    if (listeners.size && pending === undefined && sync(TAB_SEARCH_BATCH_SIZE, query))
+      return search(query)
     pending = query
     schedule()
     return []
@@ -629,19 +630,20 @@ export function createTabSearchSource<T>(
   }
 }
 
-function* rebuildKeys(
-  states: BrowserStatesMap,
-  keys: Iterable<string>,
-  knownKeys: Iterable<string>
-) {
-  for (const key of knownKeys) yield Object.hasOwn(states, key) ? undefined : key
+function* rebuildKeys(keys: Set<string>, knownKeys: Iterable<string>) {
+  for (const key of knownKeys) yield keys.has(key) ? undefined : key
   yield* keys
+}
+
+export interface TabSearchMaintenance {
+  pruneClosed(states: BrowserStatesMap, limit: number): 'reset' | 'more' | 'done'
 }
 
 class TimelineSyncedIndex {
   private timeline: BrowserStateTimeline | undefined
   private lastVersion = -1
   private readonly pendingKeys = new Map<string, number>()
+  private readonly closedKeys = new Set<string>()
   private readonly subscriber = new WeakRef(this)
   private readonly known: ReadonlyMap<string, unknown>
   private compactedBefore = -1
@@ -659,7 +661,27 @@ class TimelineSyncedIndex {
     if (!present && !this.known.has(key)) {
       this.pendingKeys.delete(key)
       this.compactedBefore = version
-    } else this.pendingKeys.set(key, version)
+    } else {
+      this.pendingKeys.set(key, version)
+      if (present) this.closedKeys.delete(key)
+      else this.closedKeys.add(key)
+    }
+  }
+
+  // Only prune a committed current snapshot. Leave opens and renames lazy until a search.
+  pruneClosed(states: BrowserStatesMap, limit: number, remove: (key: string) => void) {
+    const timeline = stateTimelines.get(states)
+    if (!timeline || timeline !== this.timeline) return 'reset'
+    if (stateVersions.get(states) !== timeline.version) return 'done'
+    if (!timeline.keys.size || !timeline.subscribers.has(this.subscriber)) return 'reset'
+    if (this.closedKeys.size && this.closedKeys.size === this.known.size) return 'reset'
+    for (const key of this.closedKeys) {
+      if (limit-- === 0) return 'more'
+      this.closedKeys.delete(key)
+      this.pendingKeys.delete(key)
+      remove(key)
+    }
+    return 'done'
   }
 
   get fullSyncCount(): number {
@@ -687,14 +709,14 @@ class TimelineSyncedIndex {
       this.fullSyncs++
       this.timeline?.subscribers.delete(this.subscriber)
       this.pendingKeys.clear()
+      this.closedKeys.clear()
       this.compactedBefore = -1
       this.timeline = timeline
       this.category = category
       const current = version === timeline.version
       if (current) timeline.subscribers.add(this.subscriber)
       this.initial = rebuildKeys(
-        states,
-        current ? timeline.keys : Object.keys(states),
+        current ? timeline.keys : new Set(Object.keys(states)),
         this.known.keys()
       )
       this.changes = undefined
@@ -718,7 +740,10 @@ class TimelineSyncedIndex {
         if (next.done) this.changes = undefined
         else {
           const [key, changedAt] = next.value
-          if (changedAt <= version) this.pendingKeys.delete(key)
+          if (changedAt <= version) {
+            this.pendingKeys.delete(key)
+            this.closedKeys.delete(key)
+          }
           onKey(key, states[key as BrowserTabKey])
         }
       }
@@ -727,7 +752,7 @@ class TimelineSyncedIndex {
   }
 }
 
-export interface BrowserMentionIndex {
+export interface BrowserMentionIndex extends TabSearchMaintenance {
   readonly updateCount: number
   readonly fullSyncCount: number
   readonly lastSearchVisitedNodes: number
@@ -775,11 +800,13 @@ export function createBrowserMentionIndex(
       return index.lastSearchVisitedNodes
     },
     sync,
+    pruneClosed: (states, limit) =>
+      tracker.pruneClosed(states, limit, key => syncKey(key, undefined, '')),
     search: query => (tracker.ready ? index.search(query, limit) : []),
   }
 }
 
-export interface BrowserSwitchTabIndex<T extends string> {
+export interface BrowserSwitchTabIndex<T extends string> extends TabSearchMaintenance {
   readonly updateCount: number
   readonly fullSyncCount: number
   readonly lastSearchVisitedNodes: number
@@ -832,6 +859,8 @@ export function createBrowserSwitchTabIndex<T extends string>(
       return index.lastSearchVisitedNodes
     },
     sync,
+    pruneClosed: (states, limit) =>
+      tracker.pruneClosed(states, limit, key => syncKey(key, undefined)),
     search: (activeView, query) =>
       tracker.ready ? index.search(query, limit, key => key !== activeView) : [],
   }

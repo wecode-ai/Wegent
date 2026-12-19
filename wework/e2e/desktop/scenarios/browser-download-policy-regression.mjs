@@ -1267,12 +1267,14 @@ async function verifyPendingDownloads(run, control, tabId, appLog, downloadsPath
     pendingAgentDownload = undefined
   }
   await waitForFileContent(join(downloadsPath, manual.name), 'payload', timeoutMs, manual.name)
+  return label
 }
 
-async function verifyDownloadReceipt(run, tabId, downloadsPath, timeoutMs) {
+async function verifyDownloadReceipt(run, control, label, tabId, downloadsPath, timeoutMs) {
   const target = await pendingDownloadLink(run, tabId)
   const earlier = holdAgentDownload('agent-earlier.txt')
   let current
+  let manual
   try {
     await run('browser_click', target)
     await withTimeout(earlier.started.promise, timeoutMs, 'Earlier download did not start')
@@ -1286,6 +1288,15 @@ async function verifyDownloadReceipt(run, tabId, downloadsPath, timeoutMs) {
     assert.ok(started, 'A download receipt arrived before its request')
     earlier.release.resolve()
     await waitForFileContent(join(downloadsPath, earlier.name), 'payload', timeoutMs, earlier.name)
+    manual = holdAgentDownload('manual-first.txt')
+    await control.command('pressWindowKey', 'body', { key: 'ArrowDown', value: label })
+    await withTimeout(
+      manual.started.promise,
+      timeoutMs,
+      'Manual download during the watch did not start'
+    )
+    manual.release.resolve()
+    await waitForFileContent(join(downloadsPath, manual.name), 'payload', timeoutMs, manual.name)
     current.release.resolve()
     const result = await receipt
     assert.equal(result.fileName, current.name)
@@ -1293,6 +1304,7 @@ async function verifyDownloadReceipt(run, tabId, downloadsPath, timeoutMs) {
   } finally {
     earlier.release.resolve()
     current?.release.resolve()
+    manual?.release.resolve()
     pendingAgentDownload = undefined
   }
 }
@@ -1338,7 +1350,7 @@ export async function verifyAgentDownloadPolicy({
       uiTimeoutMs
     )
     await run('browser_inspect', { tabId: agentTabId })
-    await verifyPendingDownloads(
+    const label = await verifyPendingDownloads(
       run,
       control,
       agentTabId,
@@ -1369,7 +1381,7 @@ export async function verifyAgentDownloadPolicy({
       false,
       'Agent-attributed download bypassed the blocked site download rule'
     )
-    await verifyDownloadReceipt(run, agentTabId, downloadsPath, uiTimeoutMs)
+    await verifyDownloadReceipt(run, control, label, agentTabId, downloadsPath, uiTimeoutMs)
     await run('browser_select_tab', { tabId: foreground.tabId })
     await waitForValue(
       () => run('browser_tabs'),

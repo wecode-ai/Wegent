@@ -168,20 +168,33 @@ function findRange(element: Element, selected: string) {
   return null
 }
 
+function validEndpoint(scope: Element, node: Node, offset: number) {
+  return (
+    scope.contains(node) &&
+    offset <= (node instanceof CharacterData ? node.length : node.childNodes.length)
+  )
+}
+
 export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
   let scope = cached?.scope
-  if (cached && scope?.isConnected && scopeRevision(scope) === cached.revision) {
-    // DOM moves collapse live ranges into the former parent. The original
-    // endpoints are still valid when the container's contents are unchanged.
-    if (range?.collapsed && cached.endpoints) {
-      const { startContainer, startOffset, endContainer, endOffset } = cached.endpoints
+  const unchanged = cached && scope?.isConnected && scopeRevision(scope) === cached.revision
+  // Moving a container collapses the live range into its former parent. An
+  // unrelated edit can leave both endpoints intact. Verify the text below.
+  if (range?.collapsed && cached?.endpoints && scope?.isConnected) {
+    const { startContainer, startOffset, endContainer, endOffset } = cached.endpoints
+    if (
+      unchanged ||
+      (validEndpoint(scope, startContainer, startOffset) &&
+        validEndpoint(scope, endContainer, endOffset))
+    ) {
       range.setStart(startContainer, startOffset)
       range.setEnd(endContainer, endOffset)
     }
-  } else {
+  }
+  if (!unchanged) {
     const raw = cached?.raw ?? anchor.selectedText
     const rangeDisconnected = Boolean(
       range && (!range.startContainer.isConnected || !range.endContainer.isConnected)

@@ -532,12 +532,13 @@ function retainActiveRanges() {
 }
 
 function refreshMarkers(notify: boolean) {
-  markerScroll?.dispose()
+  const previous = markerScroll
+  previous?.dispose()
   markerScroll = undefined
   if (!markerLayer?.isConnected || (!draftAnchor && state.mode === 'off')) return
   // Read geometry before touching the overlay so each write cannot force
   // another layout when measuring the next selection.
-  const scroll = new MarkerScroll(markerLayer)
+  const scroll = new MarkerScroll(markerLayer, previous)
   const changes: Array<() => void> = []
   const place = (rects: Rect[], element: Element, anchor: Anchor, comment?: RuntimeComment) => {
     const movement = scroll.movement(element, anchor.kind === 'text')

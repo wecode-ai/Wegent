@@ -3,6 +3,7 @@ import type { RightWorkspacePanelProps } from '@/components/layout/workspace-pan
 import {
   BROWSER_MENTION_LIMIT,
   BROWSER_SWITCH_LIMIT,
+  TAB_SEARCH_BATCH_SIZE,
   createBrowserMentionIndex,
   createBrowserSwitchTabIndex,
   createTabSearchSource,
@@ -10,12 +11,13 @@ import {
   type BrowserMentionIndex,
   type BrowserSwitchTabIndex,
   type TabIndex,
+  type TabSearchMaintenance,
   type TabSignature,
 } from './browserMentions'
 import type { TabSearchBatch, TabSearchResult } from './browserTabSearch.worker'
 
 /** Keep display data local. Send only changed terms and at most one unacknowledged batch. */
-function createTabSearchClient<K extends string, T, Index>(
+function createTabSearchClient<K extends string, T, Index extends TabSearchMaintenance>(
   createIndex: (storage: TabIndex<K, T>) => Index,
   limit: number,
   createWorker: () => Worker
@@ -26,7 +28,8 @@ function createTabSearchClient<K extends string, T, Index>(
   let worker: Worker | undefined
   let revision = 0
   let updates: TabSearchBatch['updates'] = []
-  let inFlight: { id: number; source: symbol; query: string; ready: boolean } | undefined
+  type Request = { source: symbol; query: string; ready: boolean }
+  let inFlight: { id: number; request?: Request } | undefined
   let result: { source: symbol; query: string; keys: string[] } | undefined
   let lastSearchVisitedNodes = 0
   let updateCount = 0
@@ -85,7 +88,7 @@ function createTabSearchClient<K extends string, T, Index>(
   }
 
   function fail() {
-    const failed = inFlight
+    const failed = inFlight?.request
     reset()
     console.error('[Browser] Tab search worker failed')
     if (failed) {
@@ -101,16 +104,36 @@ function createTabSearchClient<K extends string, T, Index>(
     }
     current.onmessage = ({ data }: MessageEvent<TabSearchResult>) => {
       if (worker !== current || inFlight?.id !== data.id) return
-      const { source, query, ready } = inFlight
+      const { request } = inFlight
       inFlight = undefined
       lastSearchVisitedNodes = data.visited
-      if (ready) result = { source, query, keys: data.keys }
+      if (request?.ready) result = { source: request.source, query: request.query, keys: data.keys }
       resume()
     }
     return current
   }
 
+  function send(request?: Request, exclude?: string) {
+    const id = ++revision
+    result = undefined
+    inFlight = { id, request }
+    try {
+      worker ??= startWorker()
+      worker.postMessage({
+        id,
+        updates,
+        query: request?.ready ? request.query : undefined,
+        limit,
+        exclude,
+      } satisfies TabSearchBatch)
+      updates = []
+    } catch {
+      fail()
+    }
+  }
+
   function bind<U>(
+    states: BrowserStates,
     sync: (index: Index, batchSize: number) => boolean,
     search: (index: Index, query: string) => U[],
     exclude?: string
@@ -121,22 +144,8 @@ function createTabSearchClient<K extends string, T, Index>(
         if (inFlight) return false
         if (result?.source === source && result.query === query) return true
         const ready = sync(index, batchSize)
-        const id = ++revision
-        result = undefined
-        inFlight = { id, source, query, ready }
-        try {
-          worker ??= startWorker()
-          worker.postMessage({
-            id,
-            updates,
-            query: ready ? query : undefined,
-            limit,
-            exclude,
-          } satisfies TabSearchBatch)
-          updates = []
-        } catch {
-          fail()
-        }
+        if (ready && !items.size && !worker) return true
+        send({ source, query, ready }, exclude)
         return false
       },
       query => search(index, query),
@@ -146,8 +155,20 @@ function createTabSearchClient<K extends string, T, Index>(
       ...channel,
       subscribe(listener: () => void) {
         subscribers++
+        let cancelPrune: (() => void) | undefined
+        const prune = () => {
+          if (!worker) return
+          const status = index.pruneClosed(states, inFlight ? 0 : TAB_SEARCH_BATCH_SIZE)
+          if (status === 'reset') reset()
+          else {
+            if (!inFlight && (updates.length || status === 'more')) send()
+            if (status === 'more') cancelPrune = whenReady(prune)
+          }
+        }
+        prune()
         const stop = channel.subscribe(listener)
         return () => {
+          cancelPrune?.()
           stop()
           subscribers--
           // A new state snapshot replaces the subscription during the same React commit.
@@ -177,6 +198,7 @@ export function createMentionSearchClient(createWorker: () => Worker) {
   )
   return (states: BrowserStates, category: string) =>
     client.bind(
+      states,
       (index, size) => index.sync(states, category, size),
       (index, query) => index.search(query)
     )
@@ -197,6 +219,7 @@ export function createSwitchSearchClient<T extends string>(
   )
   return (states: BrowserStates, activeView: string, select: (id: T) => void) =>
     client.bind(
+      states,
       (index, size) => index.sync(states, size),
       (index, query) =>
         index.search(activeView, query).map(item => ({ ...item, select: () => select(item.id) })),

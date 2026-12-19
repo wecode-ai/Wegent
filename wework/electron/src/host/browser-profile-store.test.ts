@@ -1566,15 +1566,15 @@ test('checks a delayed agent attachment independently of a manual download of th
   const download = on.mock.calls.findLast(([name]) => name === 'will-download')![1]
   const requests = attachmentRequests(page)
   const start = (id: number, target = url) => requests.start(id, target)
-  const finish = (id: number) => {
-    const disposition = requests.respond(id)
+  const finish = (id: number, target = url) => {
+    const disposition = target === url ? requests.respond(id) : ''
     const event = { preventDefault: vi.fn() }
     download(
       event,
       {
         getContentDisposition: () => disposition,
-        getURL: () => url,
-        getURLChain: () => [url],
+        getURL: () => target,
+        getURLChain: () => [target],
         getFilename: () => 'report.txt',
         getSavePath: () => '',
         getState: () => 'completed',
@@ -1630,13 +1630,23 @@ test('checks a delayed agent attachment independently of a manual download of th
     start(6)
     const approved = manager.downloads.watchNext(tab)
     try {
+      manager.emitAgentState('tab', 'running', { action: 'click' })
       start(7)
       start(6)
       expect(finish(5)).toBe(true)
       expect(finish(6)).toBe(true)
+      const watch = manager.downloads.watchId(tab)
+      expect(watch).toBeDefined()
+      page.emit('before-input-event', {}, { type: 'keyDown', key: 'ArrowDown' })
+      start(9)
+      expect(finish(9)).toBe(false)
+      expect(manager.downloads.watchId(tab)).toBe(watch)
+      expect(finish(10, 'blob:' + origin + '/manual')).toBe(false)
+      expect(manager.downloads.watchId(tab)).toBe(watch)
       expect(finish(7)).toBe(false)
       expect(manager.downloads.watchId(tab)).toBeUndefined()
     } finally {
+      manager.emitAgentState('tab', 'idle', { action: 'click' })
       approved.release()
     }
   } finally {

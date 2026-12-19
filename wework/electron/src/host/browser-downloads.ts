@@ -1,5 +1,5 @@
 import { writeBrowserStore, pendingBrowserWrites } from './browser-storage-task.js'
-import { downloadAttribution } from './browser-download-attribution.js'
+import type { downloadAttribution } from './browser-download-attribution.js'
 import {
   clearLibrarySearchIndexes,
   libraryRows,
@@ -118,21 +118,25 @@ export class BrowserDownloads {
     return this.pending.get(nativeLabel)?.id
   }
 
-  isExpected(nativeLabel: string, item: DownloadItem) {
-    const pending = this.pending.get(nativeLabel)
-    if (!pending) return false
-    const initial = item.getURLChain()[0] ?? item.getURL()
-    if (pending.expectedUrl) return initial === pending.expectedUrl
-    // Only an HTTP request started under this watch can receive its approval
-    // or complete it. Chromium handles local data/blob clicks without WebRequest.
-    const request = downloadAttribution(item)
-    return request ? request.watchId === pending.id : /^(?:blob|data):/i.test(initial)
-  }
-
-  rejectExpected(nativeLabel: string | undefined, item: DownloadItem) {
-    if (!nativeLabel || !this.isExpected(nativeLabel, item)) return
+  matchWatch(
+    nativeLabel: string,
+    item: DownloadItem,
+    request: ReturnType<typeof downloadAttribution>,
+    agent: boolean
+  ) {
     const pending = this.pending.get(nativeLabel)
     if (!pending) return
+    const initial = item.getURLChain()[0] ?? item.getURL()
+    if (pending.expectedUrl) return initial === pending.expectedUrl ? pending.id : undefined
+    // Only an HTTP request started under this watch can receive its approval
+    // or complete it. Chromium handles local data/blob clicks without WebRequest.
+    if (request) return request.watchId === pending.id ? pending.id : undefined
+    return agent && /^(?:blob|data):/i.test(initial) ? pending.id : undefined
+  }
+
+  rejectExpected(nativeLabel: string, watchId: string) {
+    const pending = this.pending.get(nativeLabel)
+    if (pending?.id !== watchId) return
     this.pending.delete(nativeLabel)
     pending.block()
   }
@@ -199,7 +203,7 @@ export class BrowserDownloads {
     else this.counts.delete(record.nativeLabel)
   }
 
-  track(owner: { label: string; nativeLabel: string }, item: DownloadItem): void {
+  track(owner: { label: string; nativeLabel: string }, item: DownloadItem, watchId?: string): void {
     const id = randomUUID()
     const startedAtMs = Date.now()
     const record: BrowserDownloadRecord = {
@@ -216,8 +220,9 @@ export class BrowserDownloads {
     }
     this.active.set(id, { item, record })
     this.counts.set(record.nativeLabel, (this.counts.get(record.nativeLabel) ?? 0) + 1)
-    if (this.isExpected(record.nativeLabel, item)) {
-      this.pending.get(record.nativeLabel)?.start(id)
+    const pending = this.pending.get(record.nativeLabel)
+    if (pending && pending.id === watchId) {
+      pending.start(id)
       this.pending.delete(record.nativeLabel)
     }
     const update = (status: BrowserDownloadRecord['status'], done = false, cancelled = false) => {
