@@ -1608,6 +1608,27 @@ async function verifyScopedBrowserTab(
     await control.command('fill', composer, { value: draft })
   }
 
+  // Choosing the full renamed title must switch documents without submitting a web search.
+  await control.command('fill', address, { value: 'SavedCaptions' })
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="workspace-browser-switch-option"][title="${fixtureUrl}?captions"]`,
+    { visible: true, text: 'SavedCaptions', timeoutMs }
+  )
+  const waitForActiveDocument = tab =>
+    waitForValue(
+      () => run('browser_tabs'),
+      state =>
+        state.tabs.some(
+          item => item.active && item.tabId === tab.tabId && item.documentId === tab.documentId
+        ),
+      'Expected the original document to become active for ' + tab.tabId,
+      timeoutMs
+    )
+  await waitForActiveDocument(target)
+  await run('browser_select_tab', { tabId: foreground.tabId })
+  await waitForActiveDocument(foreground)
+
   const match = await run('browser_locate', {
     ...target,
     locator: [{ selector: 'body' }, { role: 'textbox', name: 'Agent name' }],

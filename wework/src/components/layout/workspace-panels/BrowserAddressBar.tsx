@@ -76,6 +76,7 @@ export function BrowserAddressBar({
   const historyFailed = historyAvailable && history.query === query && history.status === 'error'
   const historyRetryLabel = t('workbench.browser_history_retry')
   const historyErrorLabel = t('workbench.browser_history_load_error')
+  const switchTabLabel = t('workbench.browser_bar_switch')
   const entries =
     historyAvailable && history.query === query && history.status === 'idle' ? history.items : []
   const source = active && suggestTabs ? suggestTabs : noTabSuggestions
@@ -234,15 +235,17 @@ export function BrowserAddressBar({
                 key={tab.id}
                 data-testid="workspace-browser-switch-option"
                 value={'__switch__' + tab.id}
-                label={tab.title}
+                // The SDK skips onValueChange for an unchanged label. Include the
+                // visible action on exact matches so it still passes the selected ID.
+                label={
+                  tab.title === displayAddress ? tab.title + ' · ' + switchTabLabel : tab.title
+                }
                 title={tab.url}
                 className={controlOption}
               >
                 <PanelsTopLeft className="size-4 shrink-0 text-text-secondary" />
                 <span className="min-w-0 flex-1 truncate">{tab.title}</span>
-                <span className="shrink-0 text-xs text-text-secondary">
-                  {t('workbench.browser_bar_switch')}
-                </span>
+                <span className="shrink-0 text-xs text-text-secondary">{switchTabLabel}</span>
               </AutocompleteItem>
             ))}
             {removeFailed && (

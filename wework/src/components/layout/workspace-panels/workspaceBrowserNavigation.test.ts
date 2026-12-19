@@ -1,8 +1,10 @@
-import { renderHook } from '@testing-library/react'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
+import { createElement, useState } from 'react'
 import { expect, test, vi } from 'vitest'
 import {
   createBrowserMentionIndex,
   createBrowserSwitchTabIndex,
+  createTabSearchSource,
 } from '@/features/browser-tabs/browserMentions'
 import { normalizeBrowserUrl } from '@/lib/browser-url'
 import {
@@ -22,6 +24,7 @@ import {
 import { useDesktopPaneBrowserActions } from '../useDesktopPaneBrowserActions'
 import { useDesktopPanePanelActions } from '../useDesktopPanePanelActions'
 import type { RightWorkspaceBrowserTab, RightWorkspacePanelTab } from './RightWorkspacePanel.types'
+import { BrowserAddressBar } from './BrowserAddressBar'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
 import {
   createBrowserSessionInitial,
@@ -43,6 +46,44 @@ vi.mock('@/lib/embedded-browser', async importOriginal => ({
 vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
 // These actions need only panel types. Keep the full desktop view out of this unit suite.
 vi.mock('./RightWorkspacePanel', () => ({}))
+
+test('choosing an exact tab title never submits the title to web search', async () => {
+  const title = 'SavedCaptions'
+  const navigate = vi.fn()
+  const select = vi.fn()
+  const suggestTabs = createTabSearchSource(
+    () => true,
+    () => [{ id: 'browser:2', title, url: 'https://example.test/', select }]
+  )
+  function Address() {
+    const [address, onChange] = useState('')
+    return createElement(BrowserAddressBar, {
+      active: true,
+      historyAvailable: false,
+      suggestTabs,
+      address,
+      onChange,
+      onNavigate: navigate,
+    })
+  }
+  for (const inputMethod of ['click', 'keyboard']) {
+    const view = render(createElement(Address))
+    const input = view.getByTestId('workspace-browser-url-input')
+    act(() => input.focus())
+    fireEvent.input(input, { target: { value: title } })
+    const option = await view.findByTestId('workspace-browser-switch-option')
+    if (inputMethod === 'click') fireEvent.click(option)
+    else {
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      expect(input.getAttribute('aria-activedescendant')).toBe(option.id)
+      fireEvent.keyDown(input, { key: 'Enter' })
+    }
+    expect(navigate).not.toHaveBeenCalled()
+    expect(select).toHaveBeenCalledOnce()
+    select.mockClear()
+    view.unmount()
+  }
+})
 
 function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
   const tabs = Array.from({ length: count }, (_, i) => `browser:${i + 1}` as const)

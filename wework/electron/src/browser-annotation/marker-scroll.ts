@@ -3,8 +3,9 @@ type Shift = {
   origin: Point
   read: () => Point
   movement: MarkerMovement
+  scope: PinScope
 }
-type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly }
+type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slotted: boolean }
 export type Marker = Point & { button: HTMLButtonElement }
 
 // Scroll offsets are local CSS pixels. Compose the linear parts in CSS order,
@@ -186,13 +187,32 @@ class Edges {
   }
 }
 
+// Store each visible pin only at its nearest scroller. Link a nested scope
+// into its parent only while it has visible pins anywhere below it.
+class PinScope {
+  readonly visible = new Set<Shift | PinScope>()
+
+  constructor(private readonly parent?: PinScope) {}
+
+  show(item: Shift | PinScope) {
+    if (!this.visible.size) this.parent?.show(this)
+    this.visible.add(item)
+  }
+
+  hide(item: Shift | PinScope) {
+    if (!this.visible.delete(item)) return false
+    if (!this.visible.size) this.parent?.hide(this)
+    return true
+  }
+}
+
 // A scroll moves every marker in the same coordinate space by the same amount.
 // Accumulate related displacements before writing the shared transforms.
 export class MarkerScroll {
   private readonly sources = new Map<EventTarget, Shift>()
   private readonly positions = new Map<Element, Position>()
   private readonly pinned = new Map<Element, Shift>()
-  private readonly visible = new Set<Shift>()
+  private readonly scrolled = new Set<PinScope>()
   private readonly pending = new Set<Shift>()
   private readonly roots: MarkerMovement[] = []
   private readonly layers: HTMLElement[]
@@ -229,10 +249,10 @@ export class MarkerScroll {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
   }
 
-  private shift(read: () => Point, parent?: Shift): Shift {
+  private shift(read: () => Point, scope: PinScope, parent?: Shift): Shift {
     const movement = new MarkerMovement(this.layer, this.takeLayer, parent?.movement)
     if (!parent) this.roots.push(movement)
-    return { origin: read(), read, movement }
+    return { origin: read(), read, movement, scope }
   }
 
   prepare() {
@@ -242,8 +262,8 @@ export class MarkerScroll {
     while (this.layers.length > this.used) this.layers.pop()!.remove()
   }
 
-  private position(element: Element): Shift {
-    const shift = this.shift(() => element.getBoundingClientRect())
+  private position(element: Element, scope: PinScope): Shift {
+    const shift = this.shift(() => element.getBoundingClientRect(), scope)
     this.pinned.set(element, shift)
     // Fixed and sticky ancestors can move independently of their scroll roots.
     // Only track those near the viewport, measuring once on either crossing.
@@ -251,8 +271,8 @@ export class MarkerScroll {
       if (!this.observer) return
       for (const entry of entries) {
         const target = this.pinned.get(entry.target)!
-        if (entry.isIntersecting) this.visible.add(target)
-        else if (!this.visible.delete(target)) continue
+        if (entry.isIntersecting) target.scope.show(target)
+        else if (!target.scope.hide(target)) continue
         this.pending.add(target)
       }
       this.schedule()
@@ -271,7 +291,7 @@ export class MarkerScroll {
         const y = -element.scrollTop * zoom
         return matrix ? matrix.transformPoint({ x, y, w: 0 }) : { x, y }
       }
-      shift = this.shift(read, parent)
+      shift = this.shift(read, new PinScope(parent?.scope), parent)
       this.sources.set(element, shift)
       // Element scroll events do not cross a shadow boundary.
       if (element instanceof Element) {
@@ -289,21 +309,31 @@ export class MarkerScroll {
     let position = this.positions.get(element)
     if (!position) {
       const root = element.parentElement ? null : element.getRootNode()
+      const slot = element.assignedSlot
       const parent =
-        element.assignedSlot ??
-        element.parentElement ??
-        (root instanceof ShadowRoot ? root.host : null)
+        slot ?? element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
       const style = getComputedStyle(element)
       const ancestor = parent ? this.coordinates(parent) : undefined
       const matrix = viewportMatrix(style, ancestor?.matrix)
-      const box =
-        style.position === 'fixed' || style.position === 'sticky'
-          ? this.position(element)
-          : (ancestor?.contents ?? this.scroller(window))
+      const inherited = ancestor?.contents ?? this.scroller(window)
+      const slotted = Boolean(slot || ancestor?.slotted)
+      let box = inherited
+      if (style.position === 'sticky' || style.position === 'fixed') {
+        let scope = inherited.scope
+        // For fixed boxes Chromium exposes the containing block as offsetParent,
+        // or null for the viewport. Slots can hide that block across a shadow
+        // boundary, so keep the composed scroll chain in that case.
+        if (style.position === 'fixed' && !slotted && element instanceof HTMLElement) {
+          const block = element.offsetParent
+          scope = block ? this.coordinates(block).contents.scope : new PinScope()
+        }
+        box = this.position(element, scope)
+      }
       const scrollable =
         element !== document.scrollingElement &&
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
-      position = { box, matrix, contents: scrollable ? this.scroller(element, box, matrix) : box }
+      const contents = scrollable ? this.scroller(element, box, matrix) : box
+      position = { box, matrix, contents, slotted }
       this.positions.set(element, position)
     }
     return position
@@ -317,16 +347,25 @@ export class MarkerScroll {
 
   scroll(target: EventTarget | null) {
     const source = this.sources.get(target instanceof Element ? target : window)
-    if (source) this.pending.add(source)
+    if (!source) return
+    this.pending.add(source)
+    this.scrolled.add(source.scope)
     this.schedule()
   }
 
   private schedule() {
-    if (this.frame !== undefined || !(this.pending.size || this.visible.size)) return
+    if (this.frame !== undefined || !this.pending.size) return
     this.frame = requestAnimationFrame(() => {
       this.frame = undefined
       if (!this.layer.isConnected) return
-      for (const shift of this.visible) this.pending.add(shift)
+      // Set iteration visits added scopes once, even for overlapping scrolls.
+      for (const scope of this.scrolled) {
+        for (const item of scope.visible) {
+          if (item instanceof PinScope) this.scrolled.add(item)
+          else this.pending.add(item)
+        }
+      }
+      this.scrolled.clear()
       const updates: Array<() => void> = []
       for (const shift of this.pending) {
         const point = shift.read()
