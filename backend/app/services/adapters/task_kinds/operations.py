@@ -72,7 +72,7 @@ INPROCESS_CHAT_EXECUTOR = ("standalone", "inprocess-chat")
 
 
 class ProjectCleanupUnavailable(RuntimeError):
-    """Stop the current batch and return unprocessed IDs as retryable."""
+    """Signal a runtime cleanup failure or exhausted cleanup budget."""
 
 
 class ProjectTaskBusy(HTTPException):
@@ -1431,23 +1431,36 @@ class TaskOperationsMixin:
         task_ids: list[int],
         user_id: int,
         client_origin: str,
+        isolate_cleanup_budget: bool = False,
     ) -> tuple[list[str], list[str], list[str], list[str]]:
         deleted, failed, busy, queued = [], [], [], []
         deadline = monotonic() + PROJECT_DELETION_BATCH_SECONDS
         from app.services.execution.device_socketio import ProjectDeviceRoutes
 
         device_routes = ProjectDeviceRoutes()
-        pending = iter(dict.fromkeys(task_ids))
-        for task_id in pending:
+        pending = list(dict.fromkeys(task_ids))
+        for index, task_id in enumerate(pending):
+            now = monotonic()
+            if now >= deadline:
+                logger.warning(
+                    "Project deletion batch budget exhausted project_id=%s remaining=%s",
+                    project_id,
+                    len(pending) - index,
+                )
+                failed.extend(str(task_id) for task_id in pending[index:])
+                break
+            task_deadline = deadline
+            if isolate_cleanup_budget:
+                # Share the remaining budget so every later task gets a turn.
+                task_deadline = now + (deadline - now) / (len(pending) - index)
             try:
-                _cleanup_timeout(deadline, PROJECT_DELETION_BATCH_SECONDS)
                 if self._delete_scoped_project_task(
                     db,
                     task_id=task_id,
                     user_id=user_id,
                     client_origin=client_origin,
                     project_id=project_id,
-                    deadline=deadline,
+                    deadline=task_deadline,
                     device_routes=device_routes,
                 ):
                     deleted.append(str(task_id))
@@ -1457,9 +1470,14 @@ class TaskOperationsMixin:
                 queued.append(str(task_id))
             except ProjectCleanupUnavailable as exc:
                 db.rollback()
-                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
                 failed.append(str(task_id))
-                failed.extend(str(task_id) for task_id in pending)
+                if isolate_cleanup_budget:
+                    logger.warning(
+                        "Project task cleanup incomplete task_id=%s: %s", task_id, exc
+                    )
+                    continue
+                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
+                failed.extend(str(task_id) for task_id in pending[index + 1 :])
                 break
             except Exception:
                 db.rollback()

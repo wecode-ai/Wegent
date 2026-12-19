@@ -5,7 +5,7 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-import { apiClient } from '@/apis/client'
+import { ApiError, apiClient } from '@/apis/client'
 import { projectApis } from '@/apis/projects'
 import { taskApis } from '@/apis/tasks'
 import { ProjectDeleteDialog } from '@/features/projects/components/ProjectDeleteDialog'
@@ -102,7 +102,10 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: { count?: number }) =>
+      key === 'delete.progressCount' || key === 'delete.unconfirmed'
+        ? `${key}:${options?.count}`
+        : key,
   }),
 }))
 
@@ -440,12 +443,16 @@ describe('project sidebar behavior', () => {
     })
   })
 
-  test('waits for a complete task list before sending any delete request', async () => {
+  test.each([
+    ['incomplete', { task_ids: ['1'], count: 2, next_cursor: 'page-two' }],
+    ['string instead of IDs', { task_ids: '42', count: 2 }],
+    ['invalid scope flag', { task_ids: ['1', '2'], count: 2, has_more_tasks: 'true' }],
+  ])('does not send a delete request for a scope with %s', async (_label, response) => {
     const taskIds = ['1', '2']
     jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length })
     jest
       .spyOn(apiClient, 'get')
-      .mockResolvedValueOnce({ task_ids: ['1'], count: 2, next_cursor: 'page-two' })
+      .mockResolvedValueOnce(response)
       .mockResolvedValueOnce({ task_ids: taskIds, count: taskIds.length })
     const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks').mockResolvedValue({
       deleted_task_ids: taskIds,
@@ -461,7 +468,7 @@ describe('project sidebar behavior', () => {
       expect(bulkDelete).not.toHaveBeenCalled()
       expect(deleteProjectMock).not.toHaveBeenCalled()
 
-      fireEvent.click(confirm)
+      fireEvent.click(screen.getByTestId('project-delete-confirm'))
       await waitFor(() => expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true))
       expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, taskIds)
     } finally {
@@ -469,7 +476,8 @@ describe('project sidebar behavior', () => {
     }
   })
 
-  test('retries failed and unsent tasks from the same list before deleting the project', async () => {
+  test('requires reconfirmation on scope growth, then deletes later batches before retrying failures', async () => {
+    jest.useFakeTimers()
     const taskIds = Array.from({ length: 13 }, (_, index) => String(index + 1))
     jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length - 1 })
     const scope = jest
@@ -496,29 +504,28 @@ describe('project sidebar behavior', () => {
       await screen.findByText('delete.previewChanged')
       expect(bulkDelete).not.toHaveBeenCalled()
 
-      fireEvent.click(confirm)
-      await screen.findByText('delete.partial')
-
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
       expect(bulkDelete).toHaveBeenCalledTimes(1)
       expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, taskIds.slice(0, 10))
       expect(scope).toHaveBeenCalledTimes(2)
+      await act(async () => jest.advanceTimersByTimeAsync(50))
+      expect(bulkDelete).toHaveBeenNthCalledWith(2, pathlessProject.id, taskIds.slice(10))
       expect(deleteProjectMock).not.toHaveBeenCalled()
       expect(handleOpenChange).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByText('delete.retry'))
 
-      await waitFor(() => expect(handleOpenChange).toHaveBeenCalledWith(false))
+      await act(async () => jest.advanceTimersByTimeAsync(5000))
+      expect(handleOpenChange).toHaveBeenCalledWith(false)
       expect(scope).toHaveBeenCalledTimes(2)
-      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, [
-        taskIds[0],
-        ...taskIds.slice(10),
-      ])
+      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, [taskIds[0]])
       expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
     } finally {
+      jest.useRealTimers()
       jest.restoreAllMocks()
     }
   })
 
   test('continues after busy and queued tasks and retries only those tasks', async () => {
+    jest.useFakeTimers()
     const ids = Array.from({ length: 11 }, (_, index) => String(index + 1))
     jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
     jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
@@ -542,15 +549,16 @@ describe('project sidebar behavior', () => {
       fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
       const confirm = screen.getByTestId('project-delete-confirm')
       await waitFor(() => expect(confirm).toBeEnabled())
-      fireEvent.click(confirm)
-      await screen.findByText('delete.busyTasks')
-      expect(screen.getByText('delete.queuedTasks')).toBeInTheDocument()
+      await act(async () => fireEvent.click(confirm))
+      await act(async () => jest.advanceTimersByTimeAsync(5000))
+      expect(screen.getByText('delete.retryPending')).toBeInTheDocument()
       expect(bulkDelete).toHaveBeenNthCalledWith(2, pathlessProject.id, ids.slice(10))
       expect(deleteProjectMock).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByText('delete.retry'))
-      await waitFor(() => expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true))
+      await act(async () => jest.advanceTimersByTimeAsync(50))
+      expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
       expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, ids.slice(0, 2))
     } finally {
+      jest.useRealTimers()
       jest.restoreAllMocks()
     }
   })
@@ -569,11 +577,11 @@ describe('project sidebar behavior', () => {
       await waitFor(() => expect(confirm).toHaveTextContent('delete.confirmLimited'))
       fireEvent.click(confirm)
       await screen.findByText('delete.previewChanged')
-      expect(confirm).toHaveTextContent('delete.confirmAll')
+      expect(screen.getByTestId('project-delete-confirm')).toHaveTextContent('delete.confirmAll')
       expect(bulkDelete).not.toHaveBeenCalled()
       expect(deleteProjectMock).not.toHaveBeenCalled()
 
-      fireEvent.click(confirm)
+      fireEvent.click(screen.getByTestId('project-delete-confirm'))
       await waitFor(() => expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true))
       expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, ['1'])
     } finally {
@@ -606,14 +614,17 @@ describe('project sidebar behavior', () => {
           )
           expect(bulkDelete).not.toHaveBeenCalled()
         }
-        expect(confirm).toHaveTextContent('delete.confirmLimited')
-        fireEvent.click(confirm)
+        expect(screen.getByTestId('project-delete-confirm')).toHaveTextContent(
+          'delete.confirmLimited'
+        )
+        fireEvent.click(screen.getByTestId('project-delete-confirm'))
 
         await screen.findByText('delete.limitedComplete')
         expect(bulkDelete).toHaveBeenCalledTimes(1)
         expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, ['10'])
         expect(deleteProjectMock).not.toHaveBeenCalled()
         expect(screen.queryByTestId('project-delete-confirm')).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'common:actions.close' })).toHaveFocus()
       } finally {
         jest.restoreAllMocks()
       }
@@ -669,17 +680,28 @@ describe('project sidebar behavior', () => {
     }
   })
 
-  test('spaces a manual retry after a rejected deletion request', async () => {
+  test('continues after a timeout and reconciles committed deletions before retrying', async () => {
     jest.useFakeTimers()
-    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 1 })
+    const ids = Array.from({ length: 11 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
     jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
-      task_ids: ['1'],
-      count: 1,
+      task_ids: ids,
+      count: ids.length,
     })
+    let finishCheck!: (deleted: string[]) => void
+    const pendingCheck = new Promise<string[]>(resolve => {
+      finishCheck = resolve
+    })
+    const checkDeleted = jest
+      .spyOn(projectApis, 'getDeletedProjectTaskIds')
+      .mockReturnValue(pendingCheck)
     const bulkDelete = jest
       .spyOn(taskApis, 'bulkDeleteProjectTasks')
-      .mockRejectedValueOnce(new Error('batch unavailable'))
-      .mockResolvedValueOnce({ deleted_task_ids: ['1'], failed_task_ids: [] })
+      .mockRejectedValueOnce(new ApiError('Gateway timeout', 504))
+      .mockImplementation(async (_projectId, batch) => ({
+        deleted_task_ids: batch,
+        failed_task_ids: [],
+      }))
     try {
       render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
       await act(async () => {
@@ -688,20 +710,401 @@ describe('project sidebar behavior', () => {
       await act(async () => {
         fireEvent.click(screen.getByTestId('project-delete-confirm'))
       })
-      expect(screen.getByRole('status')).toHaveTextContent('delete.partial')
       expect(bulkDelete).toHaveBeenCalledTimes(1)
 
-      await act(async () => {
-        fireEvent.click(screen.getByText('delete.retry'))
-        await jest.advanceTimersByTimeAsync(49)
-      })
-      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      await act(async () => jest.advanceTimersByTimeAsync(50))
+      expect(bulkDelete).toHaveBeenNthCalledWith(2, pathlessProject.id, ids.slice(10))
+      expect(checkDeleted).not.toHaveBeenCalled()
+      await act(async () => jest.advanceTimersByTimeAsync(4950))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(checkDeleted).toHaveBeenCalledWith(
+        pathlessProject.id,
+        ids.slice(0, 10),
+        expect.any(AbortSignal)
+      )
+      expect(screen.getByText('delete.retryPending')).toBeInTheDocument()
       expect(deleteProjectMock).not.toHaveBeenCalled()
 
-      await act(async () => jest.advanceTimersByTimeAsync(1))
+      await act(async () => jest.advanceTimersByTimeAsync(50))
       expect(bulkDelete).toHaveBeenCalledTimes(2)
-      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, ['1'])
+      await act(async () => finishCheck(ids.slice(0, 4)))
+      expect(bulkDelete).toHaveBeenCalledTimes(3)
+      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, ids.slice(4, 10))
       expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
+
+  test('finishes during backoff when the progress check confirms the last deletion', async () => {
+    jest.useFakeTimers()
+    const ids = ['1']
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 1 })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({ task_ids: ids, count: 1 })
+    const checkDeleted = jest
+      .spyOn(projectApis, 'getDeletedProjectTaskIds')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(ids)
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockRejectedValue(new ApiError('Gateway timeout', 504))
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+      await act(async () => jest.advanceTimersByTimeAsync(5000))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+      await act(async () => jest.advanceTimersByTimeAsync(5000))
+      expect(checkDeleted).toHaveBeenCalledTimes(2)
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
+
+  test.each([
+    ['legacy', { message: 'Tasks deleted', count: 2 }],
+    ['conflicting IDs', { deleted_task_ids: ['1'], failed_task_ids: ['1'] }],
+  ])(
+    'retries after a %s batch response without accepting a malformed status check',
+    async (_label, response) => {
+      jest.useFakeTimers()
+      const ids = ['1', '2']
+      jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
+      jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+        task_ids: ids,
+        count: ids.length,
+      })
+      const statusRead = jest.spyOn(apiClient, 'get').mockResolvedValue({ deleted_task_ids: '12' })
+      const bulkDelete = jest
+        .spyOn(apiClient, 'delete')
+        .mockResolvedValueOnce(response)
+        .mockResolvedValueOnce({ deleted_task_ids: ids, failed_task_ids: [] })
+      try {
+        render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+        await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+        await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+        expect(deleteProjectMock).not.toHaveBeenCalled()
+        await act(async () => jest.advanceTimersByTimeAsync(5000))
+        expect(statusRead).toHaveBeenCalledTimes(1)
+        expect(bulkDelete).toHaveBeenNthCalledWith(
+          2,
+          '/tasks/bulk',
+          { project_id: pathlessProject.id, task_ids: ids },
+          expect.anything()
+        )
+        expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+      } finally {
+        jest.useRealTimers()
+        jest.restoreAllMocks()
+      }
+    }
+  )
+
+  test('checks a newer timeout even if an older status read has just returned', async () => {
+    jest.useFakeTimers()
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 1 })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({ count: 1, task_ids: ['1'] })
+    let finishOldCheck!: (deleted: string[]) => void
+    let finishNewCheck!: (deleted: string[]) => void
+    const checkDeleted = jest
+      .spyOn(projectApis, 'getDeletedProjectTaskIds')
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          finishOldCheck = resolve
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          finishNewCheck = resolve
+        })
+      )
+    let rejectRetry!: (error: Error) => void
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockRejectedValueOnce(new ApiError('Gateway timeout', 504))
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectRetry = reject
+        })
+      )
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+      await act(async () => jest.advanceTimersByTimeAsync(10_000))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(checkDeleted).toHaveBeenCalledTimes(2)
+
+      await act(async () => rejectRetry(new ApiError('Gateway timeout', 504)))
+      await act(async () => jest.advanceTimersByTimeAsync(10_000))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      await act(async () => finishOldCheck([]))
+      expect(checkDeleted).toHaveBeenCalledTimes(3)
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+
+      await act(async () => finishNewCheck(['1']))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
+
+  test('publishes progress every five seconds and stops after the in-flight batch', async () => {
+    jest.useFakeTimers()
+    const ids = Array.from({ length: 40 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+      task_ids: ids,
+      count: ids.length,
+    })
+    type BatchResult = Awaited<ReturnType<typeof taskApis.bulkDeleteProjectTasks>>
+    let finishBatch!: (result: BatchResult) => void
+    const inFlight = new Promise<BatchResult>(resolve => {
+      finishBatch = resolve
+    })
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockResolvedValueOnce({ deleted_task_ids: ids.slice(0, 10), failed_task_ids: [] })
+      .mockReturnValueOnce(inFlight)
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+
+      await act(async () => jest.advanceTimersByTimeAsync(4999))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
+      expect(screen.getByTestId('project-delete-stop')).toHaveFocus()
+      await act(async () => jest.advanceTimersByTimeAsync(1))
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25')
+      expect(screen.getByText('delete.currentBatch')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('project-delete-stop'))
+      expect(screen.getByText('delete.stopping')).toBeInTheDocument()
+      expect(screen.getByTestId('project-delete-stop')).toBeDisabled()
+      await act(async () =>
+        finishBatch({ deleted_task_ids: ids.slice(10, 20), failed_task_ids: [] })
+      )
+      expect(screen.getByText('delete.stopped')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'common:actions.close' })).toHaveFocus()
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50')
+      await act(async () => jest.advanceTimersByTimeAsync(30_000))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+      expect(reloadProjectTasksMock).toHaveBeenCalledWith(pathlessProject.id)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
+
+  test('reports the stopped batch separately when its deletion result is unknown', async () => {
+    const ids = Array.from({ length: 11 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+      task_ids: ids,
+      count: ids.length,
+    })
+    let failBatch!: (error: Error) => void
+    const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks').mockReturnValue(
+      new Promise((_resolve, reject) => {
+        failBatch = reject
+      })
+    )
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+      expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, ids.slice(0, 10))
+      fireEvent.click(screen.getByTestId('project-delete-stop'))
+      await act(async () => failBatch(new ApiError('Gateway timeout', 504)))
+
+      expect(screen.getByText('delete.stoppedUnconfirmed')).toBeInTheDocument()
+      expect(screen.getByText('delete.unconfirmed:10')).toBeInTheDocument()
+      expect(screen.getByText('delete.progressCount:1')).toBeInTheDocument()
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
+  test.each([false, true])(
+    'times out a stalled folder delete (requireEmpty=%s)',
+    async requireEmpty => {
+      jest.useFakeTimers()
+      const deleteRequest = jest.spyOn(apiClient, 'delete').mockImplementation(
+        (_endpoint, _data, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(new Error('Request aborted')))
+          })
+      )
+      try {
+        const result = expect(
+          projectApis.deleteProject(pathlessProject.id, requireEmpty)
+        ).rejects.toThrow('Request aborted')
+        const signal = deleteRequest.mock.calls[0][2]?.signal
+        expect(signal).toBeDefined()
+        jest.advanceTimersByTime(59_999)
+        expect(signal?.aborted).toBe(false)
+        jest.advanceTimersByTime(1)
+        await result
+      } finally {
+        jest.useRealTimers()
+        jest.restoreAllMocks()
+      }
+    }
+  )
+
+  test('does not expand the confirmed scope when retrying folder removal', async () => {
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 1 })
+    const scope = jest
+      .spyOn(projectApis, 'getTaskDeletionScope')
+      .mockResolvedValueOnce({ count: 1, task_ids: ['1'] })
+      .mockResolvedValueOnce({ count: 1, task_ids: ['2'] })
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockResolvedValue({ deleted_task_ids: ['1'], failed_task_ids: [] })
+    deleteProjectMock
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new ApiError('Project still contains tasks', 409))
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      const confirm = screen.getByTestId('project-delete-confirm')
+      await waitFor(() => expect(confirm).toBeEnabled())
+      fireEvent.click(confirm)
+      await screen.findByText('delete.folderRemovalFailed')
+      expect(screen.getByText('delete.deletedLabel')).toBeInTheDocument()
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
+
+      expect(screen.getByTestId('project-delete-confirm')).toHaveTextContent('delete.retryFolder')
+      fireEvent.click(screen.getByTestId('project-delete-confirm'))
+      await screen.findByText('delete.newTasks')
+      expect(scope).toHaveBeenCalledTimes(1)
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      expect(deleteProjectMock).toHaveBeenCalledTimes(2)
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
+  test('stops while loading the confirmed scope and discards a late response', async () => {
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 1 })
+    type Scope = Awaited<ReturnType<typeof projectApis.getTaskDeletionScope>>
+    let finishScope!: (value: Scope) => void
+    const pendingScope = new Promise<Scope>(resolve => {
+      finishScope = resolve
+    })
+    const getScope = jest.spyOn(projectApis, 'getTaskDeletionScope').mockReturnValue(pendingScope)
+    const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks')
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      const confirm = screen.getByTestId('project-delete-confirm')
+      await waitFor(() => expect(confirm).toBeEnabled())
+      fireEvent.click(confirm)
+      const stop = screen.getByTestId('project-delete-stop')
+      expect(stop).toHaveFocus()
+      fireEvent.click(stop)
+
+      expect(getScope.mock.calls[0]?.[1].aborted).toBe(true)
+      expect(screen.getByText('delete.stopped')).toBeInTheDocument()
+      await act(async () => finishScope({ count: 1, task_ids: ['1'] }))
+      expect(bulkDelete).not.toHaveBeenCalled()
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
+  test.each(['transport errors', 'failed task results'])(
+    'paces consecutive %s and terminates on a rejected request',
+    async failure => {
+      jest.useFakeTimers()
+      const taskIds = Array.from({ length: 31 }, (_, index) => String(index + 1))
+      jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length })
+      jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+        task_ids: taskIds,
+        count: taskIds.length,
+      })
+      const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks')
+      if (failure === 'transport errors') {
+        bulkDelete
+          .mockRejectedValueOnce(new ApiError('Rate limited', 429))
+          .mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+      } else {
+        bulkDelete
+          .mockResolvedValueOnce({ deleted_task_ids: [], failed_task_ids: taskIds.slice(0, 10) })
+          .mockResolvedValueOnce({ deleted_task_ids: [], failed_task_ids: taskIds.slice(10, 20) })
+      }
+      bulkDelete.mockRejectedValueOnce(
+        failure === 'transport errors'
+          ? new ApiError('Endpoint not found', 404)
+          : new ApiError('Forbidden', 403)
+      )
+      try {
+        render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+        await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+        await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+        await act(async () => jest.advanceTimersByTimeAsync(50))
+        expect(bulkDelete).toHaveBeenCalledTimes(2)
+        await act(async () => jest.advanceTimersByTimeAsync(999))
+        expect(bulkDelete).toHaveBeenCalledTimes(2)
+        await act(async () => jest.advanceTimersByTimeAsync(1))
+        expect(bulkDelete).toHaveBeenNthCalledWith(3, pathlessProject.id, taskIds.slice(20, 30))
+        if (failure === 'transport errors') {
+          expect(screen.getByText('delete.requestRejectedUnconfirmed')).toBeInTheDocument()
+          expect(screen.getByText('delete.unconfirmed:20')).toBeInTheDocument()
+        } else {
+          expect(screen.getByText('delete.requestRejected')).toBeInTheDocument()
+        }
+        await act(async () => jest.advanceTimersByTimeAsync(30_000))
+        expect(bulkDelete).toHaveBeenCalledTimes(3)
+        expect(deleteProjectMock).not.toHaveBeenCalled()
+      } finally {
+        jest.useRealTimers()
+        jest.restoreAllMocks()
+      }
+    }
+  )
+
+  test('keeps retry batches at ten and preserves the folder after three unsuccessful rounds', async () => {
+    jest.useFakeTimers()
+    const ids = Array.from({ length: 10 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+      task_ids: ids,
+      count: ids.length,
+    })
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockImplementation(async (_projectId, batch) => ({
+        deleted_task_ids: [],
+        failed_task_ids: batch,
+      }))
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-include-tasks')))
+      await act(async () => fireEvent.click(screen.getByTestId('project-delete-confirm')))
+      expect(bulkDelete).toHaveBeenNthCalledWith(1, pathlessProject.id, ids)
+      await act(async () => jest.advanceTimersByTimeAsync(5000))
+      expect(bulkDelete).toHaveBeenNthCalledWith(2, pathlessProject.id, ids)
+      await act(async () => jest.advanceTimersByTimeAsync(10_000))
+      expect(bulkDelete).toHaveBeenNthCalledWith(3, pathlessProject.id, ids, true)
+      expect(screen.getByText('delete.retryExhausted')).toBeInTheDocument()
+      expect(screen.getByText('delete.progressCount:10')).toBeInTheDocument()
+      await act(async () => jest.advanceTimersByTimeAsync(30_000))
+      expect(bulkDelete).toHaveBeenCalledTimes(3)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
     } finally {
       jest.useRealTimers()
       jest.restoreAllMocks()
@@ -730,11 +1133,16 @@ describe('project sidebar behavior', () => {
     }
   })
 
-  test('retries the task count without changing the delete option', async () => {
-    jest
-      .spyOn(projectApis, 'getTaskDeletionCount')
-      .mockRejectedValueOnce(new Error('request failed'))
-      .mockResolvedValueOnce({ count: 1 })
+  test.each([
+    ['failed request', new Error('request failed')],
+    ['missing count', {}],
+    ['non-integer count', { count: 1.5 }],
+    ['invalid cleanup flag', { count: 1, has_pending_cleanup: 'true' }],
+  ])('keeps confirmation disabled until a valid count after %s', async (_label, response) => {
+    const get = jest.spyOn(apiClient, 'get')
+    if (response instanceof Error) get.mockRejectedValueOnce(response)
+    else get.mockResolvedValueOnce(response)
+    get.mockResolvedValueOnce({ count: 1 })
     try {
       render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
       const includeTasks = screen.getByTestId('project-delete-include-tasks')
