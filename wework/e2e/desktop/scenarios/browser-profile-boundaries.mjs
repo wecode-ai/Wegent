@@ -28,14 +28,24 @@ export function handleBrowserBoundaryHttp(request, response, url) {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
     })
-    response.end(`<!doctype html><input autofocus aria-label="Note"><script>
+    response.end(`<!doctype html><label>Note <input autofocus></label><script>
       const note = document.querySelector('input')
       note.focus()
       const visit = navigation.currentEntry.id
       window.addEventListener('focus', () => note.focus())
       window.addEventListener('pageshow', event => {
         const type = event.persisted ? 'cached' : performance.getEntriesByType('navigation')[0].type
-        document.title = location.search ? 'away' : type + ':' + visit + ':' + note.value
+        const reportVisit = () => {
+          document.title = location.search ? 'away' : type + ':' + visit + ':' + note.value
+        }
+        if (location.search || type !== 'navigate') return reportVisit()
+        // Chromium can drop native keys before content paints, even with a focused input.
+        const paint = new PerformanceObserver(entries => {
+          if (!entries.getEntriesByName('first-contentful-paint').length) return
+          paint.disconnect()
+          reportVisit()
+        })
+        paint.observe({ type: 'paint', buffered: true })
       })
       note.addEventListener('input', event => {
         if (event.isTrusted) document.title = 'edited:' + visit + ':' + note.value
