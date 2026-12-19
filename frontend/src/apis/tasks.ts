@@ -360,14 +360,19 @@ export const taskApis = {
 
   bulkDeleteProjectTasks: async (
     projectId: number,
-    taskIds: string[]
+    taskIds: string[],
+    isolateCleanupBudget = false
   ): Promise<ProjectTaskBulkDeleteResult> => {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 60_000)
     try {
       const result = await apiClient.delete<ProjectTaskBulkDeleteResult>(
         '/tasks/bulk',
-        { project_id: projectId, task_ids: taskIds },
+        {
+          project_id: projectId,
+          task_ids: taskIds,
+          ...(isolateCleanupBudget && { isolate_cleanup_budget: true }),
+        },
         { signal: controller.signal }
       )
       if (!Array.isArray(result?.deleted_task_ids) || !Array.isArray(result.failed_task_ids)) {

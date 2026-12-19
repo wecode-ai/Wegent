@@ -331,7 +331,10 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           // A previous request can commit even if the browser times out.
           if (!(error instanceof ApiError && error.status === 404)) throw error
         }
-        if (!isCurrentRequest()) return false
+        if (!isCurrentRequest()) {
+          if (accountRef.current === requestAccount) await refreshProjects(true)
+          return false
+        }
         // Remove from local state
         updateProjects(prev => prev.filter(p => p.id !== id))
         resetProjectTasks(new Set(projectsRef.current.map(project => project.id)))
@@ -353,7 +356,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         return false
       }
     },
-    [toast, t, resetProjectTasks, updateProjects]
+    [toast, t, refreshProjects, resetProjectTasks, updateProjects]
   )
 
   // Add task to project

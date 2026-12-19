@@ -192,7 +192,10 @@ function ProjectDeleteConfirmation({
         taskIds: scope.task_ids,
         stop: stop.signal,
         isCurrent,
-        deleteBatch: ids => taskApis.bulkDeleteProjectTasks(project.id, ids),
+        deleteBatch: (ids, finalPass) =>
+          finalPass
+            ? taskApis.bulkDeleteProjectTasks(project.id, ids, true)
+            : taskApis.bulkDeleteProjectTasks(project.id, ids),
         checkDeleted: (ids, signal) =>
           projectApis.getDeletedProjectTaskIds(project.id, ids, signal),
         onProgress: setProgress,

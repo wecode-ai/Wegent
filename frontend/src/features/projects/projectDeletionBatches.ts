@@ -61,7 +61,7 @@ export async function runProjectDeletionBatches({
   taskIds: string[]
   stop: AbortSignal
   isCurrent: () => boolean
-  deleteBatch: (ids: string[]) => Promise<BatchResult>
+  deleteBatch: (ids: string[], finalPass: boolean) => Promise<BatchResult>
   checkDeleted: (ids: string[], signal: AbortSignal) => Promise<string[]>
   onDeleted: (ids: string[]) => void
   onProgress: (progress: ProjectDeletionProgress) => void
@@ -185,7 +185,7 @@ export async function runProjectDeletionBatches({
         try {
           // Replaying an uncertain batch rechecks each ID server-side. Already
           // deleted tasks are acknowledged without repeating runtime cleanup.
-          result = await deleteBatch(batch)
+          result = await deleteBatch(batch, pass === MAX_DELETION_PASSES - 1)
         } catch (error) {
           if (error instanceof ApiError && REJECTED_REQUEST_STATUSES.has(error.status)) {
             requestRejected = true
@@ -229,11 +229,7 @@ export async function runProjectDeletionBatches({
         batchDelay = Math.max(interval, requestFailureGap)
       }
 
-      // Give later IDs a chance if the server stopped each retry batch early.
-      pending =
-        pass === MAX_DELETION_PASSES - 2 && pendingIds.size === remainingBeforePass
-          ? nextPass.reverse()
-          : nextPass
+      pending = nextPass
       batchDelay = Math.max(retryDelay, requestFailureGap)
       retryDelay =
         pendingIds.size < remainingBeforePass

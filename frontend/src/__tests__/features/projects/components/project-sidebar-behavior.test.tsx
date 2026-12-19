@@ -1099,7 +1099,7 @@ describe('project sidebar behavior', () => {
       await act(async () => jest.advanceTimersByTimeAsync(5000))
       expect(bulkDelete).toHaveBeenNthCalledWith(2, pathlessProject.id, ids)
       await act(async () => jest.advanceTimersByTimeAsync(10_000))
-      expect(bulkDelete).toHaveBeenNthCalledWith(3, pathlessProject.id, [...ids].reverse())
+      expect(bulkDelete).toHaveBeenNthCalledWith(3, pathlessProject.id, ids, true)
       expect(screen.getByText('delete.retryExhausted')).toBeInTheDocument()
       expect(screen.getByText('delete.progressCount:10')).toBeInTheDocument()
       await act(async () => jest.advanceTimersByTimeAsync(30_000))

@@ -76,12 +76,17 @@ const mockedProjectApis = projectApis as jest.Mocked<typeof projectApis>
 const mockedTaskApis = taskApis as jest.Mocked<typeof taskApis>
 
 function DeleteProjectProbe() {
-  const { deleteProject } = useProjectContext()
+  const { deleteProject, projects } = useProjectContext()
 
   return (
-    <button type="button" onClick={() => void deleteProject(42)}>
-      delete project
-    </button>
+    <>
+      <button type="button" onClick={() => void deleteProject(42)}>
+        delete project
+      </button>
+      {projects.map(project => (
+        <span key={project.id}>{project.name}</span>
+      ))}
+    </>
   )
 }
 
@@ -199,7 +204,8 @@ describe('ProjectContext delete project behavior', () => {
     }
   )
 
-  test('ignores a late folder deletion result after the API session changes', async () => {
+  test('refreshes projects after a late folder deletion with a renewed API session', async () => {
+    mockedProjectApis.getProjects.mockResolvedValueOnce({ total: 1, items: [projectFixture] })
     const requestScope = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('initial-session')
     let rejectDelete!: (error: Error) => void
     mockedProjectApis.deleteProject.mockReturnValueOnce(
@@ -215,13 +221,14 @@ describe('ProjectContext delete project behavior', () => {
           <DeleteProjectProbe />
         </ProjectProvider>
       )
-      await waitFor(() => expect(mockedProjectApis.getProjects).toHaveBeenCalled())
+      await screen.findByText(projectFixture.name)
       fireEvent.click(screen.getByText('delete project'))
       expect(mockedProjectApis.deleteProject).toHaveBeenCalledWith(42)
 
       requestScope.mockReturnValue('new-session')
       await act(async () => rejectDelete(new ApiError('Project not found', 404)))
 
+      await waitFor(() => expect(screen.queryByText(projectFixture.name)).not.toBeInTheDocument())
       expect(deletedListener).not.toHaveBeenCalled()
       expect(toastMock).not.toHaveBeenCalled()
     } finally {
